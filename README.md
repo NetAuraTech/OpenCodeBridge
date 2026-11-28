@@ -22,17 +22,19 @@ Remote access runs on a locally-managed **named Cloudflare tunnel** exposed on y
   - a floating permissions banner, above the prompt bar, to answer the agent's permission requests.
 - **Docker** — monitor the containers and compose projects on the host.
 - **Orbs** — a Docker container running its own opencode service on a dedicated clone of one project: the project's long-lived sandboxed workspace, where the agent's tools really run inside the container. Create an orb from the UI or from a session, with an app-owned image build pipeline; **stopping** an orb moves its sessions to the host without loss; **waking** brings it back with the workspace and branch untouched.
-- **Push notifications** — in server mode the bridge sends FCM push for the moments that matter: a permission is requested, a turn ended, or a Docker container stopped or crashed. On Android they deep-link straight into the relevant session.
+- **AFK agent** — an autonomous, per-project implementation agent: arm a project's session group (or set its model and orb cap in Settings) and the bridge feeds that project's `ready-for-agent` issues to a resident AFK agent, which implements each one into orbs and opens the PRs. It never merges.
+- **Push notifications** — in server mode the bridge sends FCM push for the moments that matter: a permission is requested, a turn ended, a Docker container stopped or crashed, or an AFK run opened its PR (or failed) — the PR's deep link opens in the browser. On Android the in-app kinds deep-link straight into the relevant session.
+- **Sounds** — desktop-only session sounds, a distinct tone per outcome: turn succeeded, failed or stopped, and permission or question asked — played on one shared SSE connection, toggleable in Settings.
 - **Themes** — a persisted Light / Dark / System choice.
 
 ## Repository layout
 
 - `app/` — the Flutter app:
-  - `lib/bridge/` — the embedded bridge: loopback-only HTTP server over sessions, Docker, events, filesystem, notifications, tunnel, and orbs;
+  - `lib/bridge/` — the embedded bridge: loopback-only HTTP server over sessions, Docker, events, filesystem, notifications, tunnel, orbs, and the AFK system (the resident agent, the ready-gate poller, the run service);
   - `lib/client/` — the client side: authenticated HTTP, SSE events, health monitoring, per-domain clients;
   - `lib/access/` — Cloudflare Access (managed OAuth, loopback server, token store);
-  - `lib/ui/` — mode choice, 3-tab shell (Sessions, Docker, Settings), structured view, permission banner, tunnel setup wizard;
-  - `lib/model/` — data models; `lib/sse/`, `lib/notify/`, `lib/settings/` — transport, FCM, persisted settings.
+  - `lib/ui/` — mode choice, 4-tab shell (Sessions, Orbs, Docker, Settings), structured view, permission banner, tunnel setup wizard;
+  - `lib/model/` — data models; `lib/sse/` — the SSE transport; `lib/notify/` — FCM push and deep links; `lib/sound/` — desktop session sounds; `lib/settings/` — persisted settings (last mode, tunnel URL, theme, push toggles, AFK settings).
 - `GLOSSARY.md` — the domain glossary: bridge, session, turn, permission, orb, stop, wake, move, seed, and friends.
 - `docs/` — ADRs, the orbs spec, the Cloudflare dashboard setup reference, and research notes.
 - `scripts/git-hooks/` — the committed git hooks (currently the pre-commit Dart format check; see [docs/git-hooks.md](docs/git-hooks.md)).
@@ -47,12 +49,13 @@ flutter run -d linux   # desktop — shows the mode choice at launch
 - **Server mode** — the app hosts the embedded bridge and its client connects to it locally.
 - **Client mode** — the app connects to a bridge at the tunnel URL entered in Settings. Android always launches in client mode.
 
-The previous mode is preselected at every desktop launch. The small dot in the app bar is the connection indicator: green = the bridge's `GET /api/health` answers, red = disconnected, grey = connecting.
+The previous mode is preselected at every desktop launch. The small dot in the bottom navigation bar (right of the Settings item) is the connection indicator: green = the bridge's `GET /api/health` answers, red = disconnected, grey = connecting.
 
 ### Tests
 
+The single local verification command (see [AGENTS.md](AGENTS.md)):
+
 ```sh
 cd app
-flutter analyze
-flutter test
+flutter pub get --enforce-lockfile && flutter analyze && dart format --set-exit-if-changed --output=none lib test && flutter test --exclude-tags docker
 ```
