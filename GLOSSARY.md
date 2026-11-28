@@ -1,6 +1,6 @@
 # OpenCodeBridge
 
-A cross-platform app (Android first, desktop Linux/Windows) for viewing and controlling, in real time, opencode sessions and Docker containers running on a host PC.
+A cross-platform app (Android first, desktop Linux) for viewing and controlling, in real time, opencode sessions and Docker containers running on a host PC.
 
 ## Language
 
@@ -101,3 +101,11 @@ _Avoid_: task (that's an orb task), job
 **Ready gate**:
 The `ready-for-agent` label as the entry to the AFK system: an issue enters when the label is added and leaves the run's input side when the run reaches its PR (the human's review is the exit). The label is the gate, not a remote control: removing it mid-run does not stop the run.
 _Avoid_: trigger (mechanism-impl specific), queue
+
+**Arm** (a repo):
+Opting a project in to the AFK system: the per-project-group toggle in the Sessions tab (server mode only) adds the repo identity to the persisted `afk.armedRepos` set, and the bridge creates (or reuses) that repo's AFK session. Arming is per repo identity: disarming holds the work — the session and its stored id outlive the disarm, and a re-arm reuses the session.
+_Avoid_: enable, activate, arm the AFK agent (the system is per repo)
+
+**AFK settings**:
+The persisted settings that shape every armed repo's AFK agent: the model (a `provider/model` reference, empty = inherit the service's default) and the parallel-orb cap (the max concurrent AFK orbs across the repo's runs). Changed in the Settings tab's AFK section; a changed model applies from the next AFK session creation, a changed cap from the next orb spawn — no restart.
+_Avoid_: AFK config, agent settings
