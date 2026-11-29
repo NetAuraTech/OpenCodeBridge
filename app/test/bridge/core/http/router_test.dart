@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
-import 'package:opencodebridge/bridge/router.dart';
+import 'package:opencodebridge/bridge/core/http/router.dart';
 
 /// The route dispatch (issue #253, C3 of the turn-outcome series).
 ///
