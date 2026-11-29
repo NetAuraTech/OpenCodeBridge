@@ -20,6 +20,7 @@ import 'events/bridge_event.dart';
 import 'events/composite_event_service.dart';
 import 'events/event_hub.dart';
 import 'fs/fs_service.dart';
+import 'fs/http/fs_http.dart';
 import 'fs/linux_fs_service.dart';
 import 'notify/fcm_http_v1_sender.dart';
 import 'notify/fcm_sender.dart';
@@ -99,14 +100,6 @@ class BridgeServer {
   /// The project list endpoint (spec section 5, fill-in †): feeds the
   /// new-session project picker.
   static const String projectsPath = '/api/projects';
-
-  /// The "New project" file-picker's drives (issue #54): the host's real
-  /// filesystem mounts, the picker's top level.
-  static const String fsDrivesPath = '/api/fs/drives';
-
-  /// The "New project" file-picker's directory listing (issue #54): the
-  /// subdirectories of the `path` query parameter, one level at a time.
-  static const String fsDirectoriesPath = '/api/fs/directories';
 
   /// The unified event stream (spec section 8, endpoint 14): SSE.
   static const String eventsPath = '/api/events';
@@ -1670,22 +1663,10 @@ class BridgeServer {
       ),
       // The "New project" file-picker's fs endpoints (issue #54), before the
       // session matchers (a bare path would otherwise read as a session id to
-      // them).
-      RouteEntry.fixed(
-        'GET',
-        BridgeServer.fsDrivesPath,
-        (request) => BridgeServer._fsDrives(request, fs),
-      ),
-      RouteEntry.fixed(
-        'GET',
-        BridgeServer.fsDirectoriesPath,
-        (request) => BridgeServer._fsDirectories(request, fs),
-      ),
-      RouteEntry.fixed(
-        'POST',
-        BridgeServer.fsDirectoriesPath,
-        (request) => BridgeServer._fsCreateDirectory(request, fs),
-      ),
+      // them). The routes live in the filesystem domain's HTTP module
+      // (v1.0.0, ticket #455): the table is spliced here in place, so the
+      // dispatch order is unchanged.
+      ...fsRouteTable(fs).entries,
       // The docker endpoints (issue #21), before the session matchers (a bare
       // list path would otherwise read as a session id to them).
       RouteEntry.fixed(
@@ -2991,94 +2972,6 @@ class BridgeServer {
     response.statusCode = HttpStatus.notFound;
     response.write(jsonEncode({'error': 'not_found'}));
     await response.close();
-  }
-
-  /// The "New project" file-picker's drives (issue #54): the host's real
-  /// filesystem mounts, a JSON list of absolute paths, sorted.
-  static Future<void> _fsDrives(HttpRequest request, FsService fs) async {
-    final response = request.response;
-    try {
-      final drives = await fs.drives();
-      await BridgeServer._jsonOk(response, jsonEncode(drives));
-    } on FsError catch (e) {
-      BridgeServer._fsError(response, e);
-    }
-  }
-
-  /// The "New project" file-picker's directory listing (issue #54): the
-  /// subdirectories of the `path` query parameter (directories only), a JSON
-  /// list of absolute paths, sorted. A missing or non-absolute `path` is a
-  /// 400 `invalid_path`.
-  static Future<void> _fsDirectories(HttpRequest request, FsService fs) async {
-    final response = request.response;
-    final path = request.uri.queryParameters['path'];
-    if (path == null || !isAbsolutePath(path)) {
-      response.statusCode = HttpStatus.badRequest;
-      response.write(jsonEncode({'error': 'invalid_path'}));
-      await response.close();
-      return;
-    }
-    try {
-      final subdirectories = await fs.subdirectories(path);
-      await BridgeServer._jsonOk(response, jsonEncode(subdirectories));
-    } on FsError catch (e) {
-      BridgeServer._fsError(response, e);
-    }
-  }
-
-  /// The "New project" file-picker's directory creation (issue #54's
-  /// "New folder"): the body's `path` is created as an empty directory and
-  /// the response is a 201. A missing or non-absolute `path` is a 400
-  /// `invalid_path`; a missing parent is a 404 `not_found`; an existing
-  /// entry is a 409 `already_exists`.
-  static Future<void> _fsCreateDirectory(
-    HttpRequest request,
-    FsService fs,
-  ) async {
-    final response = request.response;
-    String? path;
-    try {
-      final raw = await utf8.decodeStream(request);
-      final decoded = jsonDecode(raw);
-      if (decoded is Map<String, Object?>) {
-        final p = decoded['path'];
-        path = p is String && isAbsolutePath(p) ? p : null;
-      }
-    } catch (_) {
-      path = null; // A non-JSON body is an invalid path.
-    }
-    if (path == null) {
-      response.statusCode = HttpStatus.badRequest;
-      response.write(jsonEncode({'error': 'invalid_path'}));
-      await response.close();
-      return;
-    }
-    try {
-      await fs.createDirectory(path);
-      response.statusCode = HttpStatus.created;
-      await response.close();
-    } on FsError catch (e) {
-      BridgeServer._fsError(response, e);
-    }
-  }
-
-  /// Maps an [FsError] to the bridge contract: [FsErrorKind.badPath] is a
-  /// 400 `invalid_path`, [FsErrorKind.notFound] is a 404 `not_found`,
-  /// [FsErrorKind.permissionDenied] is a 403 `permission_denied`, and
-  /// [FsErrorKind.alreadyExists] is a 409 `already_exists`.
-  static void _fsError(HttpResponse response, FsError e) {
-    final (status, code) = switch (e.kind) {
-      FsErrorKind.badPath => (HttpStatus.badRequest, 'invalid_path'),
-      FsErrorKind.notFound => (HttpStatus.notFound, 'not_found'),
-      FsErrorKind.permissionDenied => (
-        HttpStatus.forbidden,
-        'permission_denied',
-      ),
-      FsErrorKind.alreadyExists => (HttpStatus.conflict, 'already_exists'),
-    };
-    response.statusCode = status;
-    response.write(jsonEncode({'error': code}));
-    response.close();
   }
 
   /// Endpoint 2 (spec section 5, fill-in †): create a session on the shared
