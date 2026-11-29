@@ -4,7 +4,7 @@ import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../access/access_session.dart';
+import '../access/access_service.dart';
 import '../core/app/app_mode.dart';
 import '../afk/model/repo_identity.dart';
 import '../orbs/model/orb_state_machine.dart';
@@ -90,7 +90,7 @@ class SessionsTab extends StatefulWidget {
   /// brings the app to the foreground before the token exchange finishes, so
   /// the foreground re-fetch hits a `401` and the finishing login is what
   /// carries the token (issue #41).
-  final AccessSession? access;
+  final AccessService? access;
 
   /// Where the bridge's sessions API lives. `null` when this client has no
   /// bridge to point at (client mode without a tunnel URL yet).

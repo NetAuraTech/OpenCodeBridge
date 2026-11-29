@@ -3,9 +3,9 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../access/access_session.dart';
+import '../../access/access_service.dart';
 import '../../access/browser_opener.dart';
-import '../../access/token_store.dart';
+import '../../access/access_token_store.dart';
 import 'app_mode.dart';
 import '../../bridge/bridge_server.dart';
 import '../net/connection_monitor.dart';
@@ -40,7 +40,7 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   AppMode? _mode;
   BridgeServer? _bridge;
   String? _serverError;
-  AccessSession? _access;
+  AccessService? _access;
   NotificationService? _notifications;
 
   /// The one-shot deep-link target (issues #24, #287), held by the app
@@ -153,7 +153,7 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
         // The session and the monitor read the tunnel URL live: the Settings
         // field writes it on every keystroke, so the login and the health
         // probe follow the URL before it is committed.
-        final session = AccessSession(
+        final session = AccessService(
           tunnelBase: () => parseTunnelUrl(settings.tunnelUrl),
           store: await AccessTokenStore.load(),
         );
@@ -193,7 +193,7 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   /// (issue #24): a fresh [NotificationService] per call, so a Firebase
   /// project saved in Settings re-initializes the flow. The flow is a no-op
   /// off Android (no FCM) and until the project is pasted.
-  void _startNotifications(AppSettings settings, AccessSession session) {
+  void _startNotifications(AppSettings settings, AccessService session) {
     final old = _notifications;
     _notifications = null;
     unawaited(old?.stop());

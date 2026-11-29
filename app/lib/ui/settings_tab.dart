@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../access/access_session.dart';
+import '../access/access_service.dart';
 import '../core/app/app_info.dart';
 import '../core/app/app_mode.dart';
 import '../notify/model/firebase_service_account.dart';
@@ -45,7 +45,7 @@ class SettingsTab extends StatefulWidget {
 
   /// The Cloudflare Access login for the tunnel (issue #23, client mode);
   /// `null` when there is no tunnel URL yet.
-  final AccessSession? access;
+  final AccessService? access;
 
   /// Called when the user commits the tunnel URL (submit or focus loss), so
   /// the app can re-point its connection at the new bridge.
@@ -272,7 +272,7 @@ class _TunnelSection extends StatefulWidget {
   /// bounce brought the app to the foreground before the token exchange
   /// finished, so the status fetched before the token saw a `401`
   /// (issue #41).
-  final AccessSession? access;
+  final AccessService? access;
 
   /// Server mode: offers the assisted-setup wizard (issue #34), a
   /// server-mode feature (client mode only connects to the hostname).
@@ -578,7 +578,7 @@ class _AccessSection extends StatefulWidget {
   const _AccessSection({this.session});
 
   /// The tunnel's Access login; `null` when there is no tunnel URL yet.
-  final AccessSession? session;
+  final AccessService? session;
 
   @override
   State<_AccessSection> createState() => _AccessSectionState();

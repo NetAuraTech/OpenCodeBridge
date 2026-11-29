@@ -3,8 +3,9 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/access/access_session.dart';
-import 'package:opencodebridge/access/token_store.dart';
+import 'package:opencodebridge/access/access_service.dart';
+import 'package:opencodebridge/access/model/token.dart';
+import 'package:opencodebridge/access/access_token_store.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/bridge/sessions/backend.dart';
@@ -467,7 +468,7 @@ Future<_FakeSessionsClient> _pumpTab(
   List<Session> rows = const [],
   List<Project> projects = const [],
   _FakeEventsSource? events,
-  AccessSession? access,
+  AccessService? access,
   _FakeFsClient? fs,
   _FakeOrbsClient? orbs,
   ValueChanged<String>? onOrbChipTapped,
@@ -1119,7 +1120,7 @@ void main() {
       ) async {
         SharedPreferences.setMockInitialValues({});
         final store = await AccessTokenStore.load();
-        final access = AccessSession(
+        final access = AccessService(
           tunnelBase: () => Uri.parse('https://tunnel.test/'),
           store: store,
         );

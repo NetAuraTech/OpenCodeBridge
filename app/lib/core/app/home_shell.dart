@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../../access/access_session.dart';
+import '../../access/access_service.dart';
 import 'app_mode.dart';
 import '../net/authenticated_http.dart';
 import '../net/connection_monitor.dart';
@@ -55,7 +55,7 @@ class HomeShell extends StatefulWidget {
 
   /// The tunnel's Access login (issue #23, client mode) for the Settings
   /// tab; `null` in server mode or without a tunnel URL.
-  final AccessSession? access;
+  final AccessService? access;
 
   /// The one-shot deep-link target (issues #24, #287): the tapped
   /// notification's link (who to open), owned by this model, which the app

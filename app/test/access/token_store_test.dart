@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/access/token_store.dart';
+import 'package:opencodebridge/access/access_token_store.dart';
+import 'package:opencodebridge/access/model/token.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {

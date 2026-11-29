@@ -2,9 +2,10 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/access/access_session.dart';
+import 'package:opencodebridge/access/access_service.dart';
+import 'package:opencodebridge/access/model/token.dart';
 import 'package:opencodebridge/notify/model/firebase_service_account.dart';
-import 'package:opencodebridge/access/token_store.dart';
+import 'package:opencodebridge/access/access_token_store.dart';
 import 'package:opencodebridge/core/app/app_info.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/client/tunnel_client.dart';
@@ -110,7 +111,7 @@ void main() {
     AppMode mode = AppMode.client,
     Uri? localBridgeUri,
     FakeTunnelClient? tunnelClient,
-    AccessSession? access,
+    AccessService? access,
     String? tunnelUrl,
     VoidCallback? onNotifyToggled,
     VoidCallback? onPushProjectCommitted,
@@ -779,7 +780,7 @@ void main() {
       final tunnel = FakeTunnelClient()
         ..reportError = const TunnelClientError(401, 'unauthorized');
       final store = await AccessTokenStore.load();
-      final access = AccessSession(
+      final access = AccessService(
         tunnelBase: () => Uri.parse('https://tunnel.test/'),
         store: store,
       );
