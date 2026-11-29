@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import 'package:opencodebridge/core/net/authenticated_http.dart';
+import 'package:opencodebridge/core/net/client_pool.dart';
 
 /// The state of the app's link to the bridge, as driven by the health
 /// endpoint. This is what the discreet connection indicator reflects.
@@ -98,7 +99,7 @@ class ConnectionMonitor extends ChangeNotifier {
     Uri healthUri,
     AuthHeaderProvider? auth,
   ) async {
-    final client = HttpClient();
+    final client = sharedClientPool.forBase(healthUri);
     try {
       final response = await bridgeRequest(
         client,
@@ -110,8 +111,6 @@ class ConnectionMonitor extends ChangeNotifier {
       return response.statusCode == HttpStatus.ok;
     } catch (_) {
       return false;
-    } finally {
-      client.close(force: true);
     }
   }
 

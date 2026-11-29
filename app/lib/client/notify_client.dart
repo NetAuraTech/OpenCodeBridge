@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:opencodebridge/core/net/authenticated_http.dart';
+import 'package:opencodebridge/core/net/client_pool.dart';
 import 'package:opencodebridge/notify/notify_kind.dart';
 
 /// The app-side client of the bridge's push registration (issue #24):
@@ -19,10 +20,9 @@ class NotifyClient {
   /// Registers (or re-registers) the device's FCM [token] with exactly the
   /// enabled [events]; the bridge's latest call wins.
   Future<void> registerDevice(String token, Set<NotifyKind> events) async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'POST',
         _base.replace(path: 'api/notify/device-token'),
         body: jsonEncode({
@@ -43,8 +43,6 @@ class NotifyClient {
       rethrow;
     } catch (error) {
       throw NotifyClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 }

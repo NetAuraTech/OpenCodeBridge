@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:opencodebridge/core/net/authenticated_http.dart';
+import 'package:opencodebridge/core/net/client_pool.dart';
 import 'package:opencodebridge/model/compose_project.dart';
 import 'package:opencodebridge/model/container.dart';
 import 'package:opencodebridge/core/net/sse.dart';
@@ -22,10 +23,9 @@ class DockerClient {
 
   /// Every container on the host: name, image, state, uptime (issue #21).
   Future<List<DockerContainer>> list() async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'GET',
         _base.replace(path: 'api/docker/containers'),
         auth: _auth,
@@ -41,8 +41,6 @@ class DockerClient {
       rethrow;
     } catch (error) {
       throw DockerClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -50,10 +48,9 @@ class DockerClient {
   /// on): the docker-compose files found, each with its creatable services and
   /// their live state.
   Future<List<ComposeProject>> compose() async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'GET',
         _base.replace(path: 'api/docker/compose'),
         auth: _auth,
@@ -69,8 +66,6 @@ class DockerClient {
       rethrow;
     } catch (error) {
       throw DockerClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -83,10 +78,9 @@ class DockerClient {
     ComposeAction action, {
     String? service,
   }) async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'POST',
         _base.replace(path: 'api/docker/compose/$id/action'),
         body: jsonEncode({'action': action.wire, 'service': ?service}),
@@ -101,18 +95,15 @@ class DockerClient {
       rethrow;
     } catch (error) {
       throw DockerClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
   /// Take the [action] on the container named [name] (issue #21). The
   /// bridge blocks until the docker CLI's command completes.
   Future<void> action(String name, DockerAction action) async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'POST',
         _base.replace(
           path: 'api/docker/containers/${Uri.encodeComponent(name)}/action',
@@ -129,8 +120,6 @@ class DockerClient {
       rethrow;
     } catch (error) {
       throw DockerClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -141,10 +130,9 @@ class DockerClient {
   /// [DockerClientError] when the bridge rejects the request (unknown
   /// container, docker unreachable) or the bridge goes away mid-stream.
   Stream<String> logs(String name, {bool follow = true}) async* {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'GET',
         _base.replace(
           path: 'api/docker/containers/${Uri.encodeComponent(name)}/logs',
@@ -165,8 +153,6 @@ class DockerClient {
       rethrow;
     } catch (error) {
       throw DockerClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 }
