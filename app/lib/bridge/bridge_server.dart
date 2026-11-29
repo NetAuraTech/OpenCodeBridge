@@ -16,6 +16,9 @@ import 'docker/http/docker_http.dart';
 import 'events/bridge_event.dart';
 import 'events/composite_event_service.dart';
 import 'events/event_hub.dart';
+import 'events/event_publisher.dart';
+import 'events/http/events_http.dart';
+import 'events/orb_upstream_source.dart';
 import 'fs/fs_service.dart';
 import 'fs/http/fs_http.dart';
 import 'fs/linux_fs_service.dart';
@@ -98,9 +101,6 @@ class BridgeServer {
   /// The project list endpoint (spec section 5, fill-in †): feeds the
   /// new-session project picker.
   static const String projectsPath = '/api/projects';
-
-  /// The unified event stream (spec section 8, endpoint 14): SSE.
-  static const String eventsPath = '/api/events';
 
   /// The push registration (issue #24): the app's FCM device token plus the
   /// events its Settings toggles have enabled.
@@ -422,10 +422,12 @@ class BridgeServer {
     // composite sessions/event services (issue #95) reach the orb service
     // through the live-orb-upstreams module, which wraps it (issue #278),
     // and the orb defaults need only the image builder and the host CLIs.
-    // The orb service's boot-log [emit] is
-    // deferred: the event hub does not exist yet, so it forwards to
-    // [orbEmit] once the hub is built (any orb creation happens on the HTTP
-    // surface, after [start] returns).
+    // The orb's build/boot events are published through the deferred
+    // [EventPublisher]: the event hub does not exist yet when the orb
+    // defaults are built, so the publisher's sink — [orbEmit] — is wired to
+    // the hub's `emit` once the hub is (any orb creation happens on the HTTP
+    // surface, after [start] returns). Until then — or when there is no hub —
+    // publishing is a no-op.
     void Function(String)? orbEmit;
     // The spawn surface's global agent tools (issue #99, spec §8.1): the
     // opencode v2 plugin registering orb_spawn/orb_wait, materialized into
@@ -437,7 +439,12 @@ class BridgeServer {
       await OrbAgentTools.materialize();
     } catch (_) {}
     final orbBuilder =
-        orb ?? await BridgeServer._defaultOrb((line) => orbEmit?.call(line));
+        orb ??
+        await BridgeServer._defaultOrb(
+          FunctionEventPublisher((line) {
+            orbEmit?.call(line);
+          }),
+        );
     // The backend the orb service's PR repo resolver (issue #96) reaches:
     // it does not exist yet when the orbs default is built, so it is a
     // getter — the caller-provided [sessions] up front, the built default
@@ -446,9 +453,13 @@ class BridgeServer {
     SessionsBackend? orbBackend;
     final orbService =
         orbs ??
-        await BridgeServer._defaultOrbs(orbBuilder, (line) {
-          orbEmit?.call(line);
-        }, () => orbBackend ?? sessions);
+        await BridgeServer._defaultOrbs(
+          orbBuilder,
+          FunctionEventPublisher((line) {
+            orbEmit?.call(line);
+          }),
+          () => orbBackend ?? sessions,
+        );
     // The live-orb-upstreams module (issue #274, wired once here — the
     // bridge's orb↔composite seam, issue #278): every consumer takes this
     // one instance — the sessions backend, the event hub, the task service,
@@ -505,11 +516,11 @@ class BridgeServer {
     SessionLifecycle? lifecycle;
     if (backend != null) {
       TurnTracker? turnTracker;
-      void Function(String)? emit;
+      EventPublisher? emit;
       if (eventHub != null) {
         turnTracker = TurnTracker();
         eventHub.add(turnTracker);
-        emit = eventHub.emit;
+        emit = eventHub;
       }
       // The order store's cleanup listener (issue #292): the read no longer
       // prunes the order map, so the entry of a session the bridge observes
@@ -527,8 +538,7 @@ class BridgeServer {
     }
     final speed =
         speedFeed ?? await BridgeServer._defaultSpeedFeed(eventHub?.emit);
-    final dockerBackend =
-        docker ?? await BridgeServer._defaultDocker(eventHub?.emit);
+    final dockerBackend = docker ?? await BridgeServer._defaultDocker(eventHub);
     // The AFK subsystem (spec #376, T1): the arming toggle, the parallel-orbs
     // cap, the model, and the AFK session's create/reuse + stored id. Built on
     // the backend (a machine without a shared opencode service has no host to
@@ -603,7 +613,7 @@ class BridgeServer {
               backend,
             ),
             readerFor: BridgeServer._afkReaderFor,
-            emitEvent: eventHub.emit,
+            emitEvent: eventHub,
           );
     // The AFK run service (spec #376, T3; **per repo** by spec #407, T4):
     // the per-repo reader wiring (the same provider/builder pair the
@@ -639,7 +649,7 @@ class BridgeServer {
               component: afkComponent,
               backend: backend,
             ),
-            emitEvent: eventHub.emit,
+            emitEvent: eventHub,
             // The run service's **per-repo** new-work gate (spec #407, T4):
             // the row's repo in the live armed set — arming B never feeds
             // A's idle runs, a disarm of A never strands A's in-flight runs.
@@ -1238,9 +1248,7 @@ class BridgeServer {
   /// container exits re-emitted onto the unified stream through the event
   /// hub when there is one. Returns `null` when this machine has no docker
   /// CLI, in which case the docker endpoints report `docker_unavailable`.
-  static Future<DockerRepository?> _defaultDocker(
-    void Function(String)? emit,
-  ) async {
+  static Future<DockerRepository?> _defaultDocker(EventPublisher? emit) async {
     try {
       return await DockerRepository.host(emit: emit);
     } catch (_) {
@@ -1255,9 +1263,7 @@ class BridgeServer {
   /// `null` when this machine has no docker CLI (the rebuild endpoint then
   /// reports `docker_unavailable`); a materialization failure likewise
   /// degrades to `null` rather than keeping the bridge from starting.
-  static Future<OrbImageBuilder?> _defaultOrb(
-    void Function(String)? emit,
-  ) async {
+  static Future<OrbImageBuilder?> _defaultOrb(EventPublisher? emit) async {
     final context = OrbBuildContext();
     try {
       await context.materialize();
@@ -1287,7 +1293,7 @@ class BridgeServer {
   /// case the orbs endpoints report `docker_unavailable`.
   static Future<OrbService?> _defaultOrbs(
     OrbImageBuilder? builder,
-    void Function(String)? emit,
+    EventPublisher? emit,
     SessionsBackend? Function()? projectBackend,
   ) async {
     final cli = DockerRepository.hostCli();
@@ -1462,11 +1468,11 @@ class BridgeServer {
     final tunnelSetup = _tunnelSetupService;
     final dockerLogKeepAlive = _dockerLogKeepAlive;
     return RouteTable([
-      RouteEntry.fixed(
-        'GET',
-        BridgeServer.eventsPath,
-        (request) => BridgeServer._handleEvents(request, events),
-      ),
+      // The unified event stream (endpoint 14, `GET /api/events`, spec §8):
+      // the one long-lived SSE stream every consumer listens to. The route
+      // lives in the events domain's HTTP module (v1.0.0, ticket #456): the
+      // table is spliced here in place, so the dispatch order is unchanged.
+      ...eventsRouteTable(events).entries,
       // The push registration (issue #24), before the session matchers (a
       // bare list path would otherwise read as a session id to them). The
       // live [_notify] is read per request (the Settings-save reload).
@@ -1802,24 +1808,6 @@ class BridgeServer {
         },
       ),
     ]);
-  }
-
-  /// Endpoint 14: the unified event stream (SSE). Attaches the request as a
-  /// downstream connection on the event hub; the hub fans out every opencode
-  /// event (verbatim) and every bridge-native event to it.
-  static Future<void> _handleEvents(
-    HttpRequest request,
-    EventHub? events,
-  ) async {
-    final response = request.response;
-    if (events == null) {
-      BridgeServer._unavailable(response);
-      return;
-    }
-    // The SSE response setup (UTF-8 content-type, headers, the `: connected`
-    // flush) lives in the shared writer; the hub owns the connection's
-    // lifecycle from here.
-    events.add(HttpEventConnection(response));
   }
 
   /// The push registration (issue #24): the app's FCM device token plus the

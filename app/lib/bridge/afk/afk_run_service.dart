@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../events/bridge_event.dart';
+import '../events/event_publisher.dart';
 import '../sessions/backend.dart';
 import 'afk_component.dart';
 import 'afk_rules.dart' as afk_rules;
@@ -305,7 +306,7 @@ class AfkRunService {
 
   /// The event hub's emit — the run's `afk.pr_open` / `afk.failed` events
   /// go out on it (the push mapping is the push ticket, T5).
-  final void Function(String rawPayload) emitEvent;
+  final EventPublisher emitEvent;
 
   /// The live **per-repo** arming predicate (spec #407, T4 — the new-work
   /// gate, user story #24, scoped to the row's repo): the `idle →
@@ -688,7 +689,7 @@ class AfkRunService {
             narrationId: comment.id,
           ),
         );
-        emitEvent(
+        emitEvent.emit(
           bridgeEvent(
             type: BridgeEventType.afkPrOpen,
             data: {
@@ -757,7 +758,7 @@ class AfkRunService {
       );
       if (narrationId != null) next = next.copyWith(narrationId: narrationId);
       await store.updateRun(next);
-      emitEvent(
+      emitEvent.emit(
         bridgeEvent(
           type: BridgeEventType.afkFailed,
           data: {

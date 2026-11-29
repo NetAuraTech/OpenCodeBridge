@@ -18,6 +18,7 @@ import '../core/opencode/opencode_service.dart';
 import 'orb_embedded.dart';
 import 'orb_service.dart';
 import '../../orbs/model/orb_state_machine.dart';
+import '../events/orb_upstream_source.dart';
 import 'orb_task.dart';
 import 'orb_upstreams.dart';
 

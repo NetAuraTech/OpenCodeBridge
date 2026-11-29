@@ -80,7 +80,10 @@ RouteTable tunnelRouteTable(
 /// The tunnel status (issue #22): the child's liveness plus its registered
 /// edge connections. A bridge without a tunnel supervisor (one that does
 /// not run a tunnel) answers `not_configured`.
-Future<void> _tunnelStatus(HttpRequest request, TunnelSupervisor? tunnel) async {
+Future<void> _tunnelStatus(
+  HttpRequest request,
+  TunnelSupervisor? tunnel,
+) async {
   final response = request.response;
   response.headers.contentType = ContentType.json;
   response.statusCode = HttpStatus.ok;
@@ -143,9 +146,7 @@ Future<void> _tunnelSetup(
     await tunnelSetup(tunnel).apply(body);
   } on TunnelSetupError catch (e) {
     response.statusCode = HttpStatus.badRequest;
-    response.write(
-      jsonEncode({'error': 'invalid_body', 'details': e.message}),
-    );
+    response.write(jsonEncode({'error': 'invalid_body', 'details': e.message}));
     await response.close();
     return;
   } on TunnelSetupCreateError catch (e) {
@@ -158,10 +159,7 @@ Future<void> _tunnelSetup(
   } on TunnelSetupWriteError catch (e) {
     response.statusCode = HttpStatus.internalServerError;
     response.write(
-      jsonEncode({
-        'error': 'tunnel_files_not_writable',
-        'details': e.message,
-      }),
+      jsonEncode({'error': 'tunnel_files_not_writable', 'details': e.message}),
     );
     await response.close();
     return;

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../events/bridge_event.dart';
+import '../events/event_publisher.dart';
 import 'afk_store.dart';
 import 'github_reader.dart';
 
@@ -71,7 +72,7 @@ class AfkReadyGatePoller {
   final GitHubReader Function(String repo, String directory) readerFor;
 
   /// The event hub's emit — the ready-admission events go out on it.
-  final void Function(String rawPayload) emitEvent;
+  final EventPublisher emitEvent;
 
   /// The pass pace (the spec's ~60 s; tests inject milliseconds).
   final Duration pollInterval;
@@ -138,7 +139,7 @@ class AfkReadyGatePoller {
         } catch (_) {
           continue;
         }
-        emitEvent(
+        emitEvent.emit(
           bridgeEvent(
             type: BridgeEventType.afkReadyAdmitted,
             data: {

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'event_publisher.dart';
 import 'opencode_event_service.dart';
 
 /// A downstream SSE connection the [EventHub] fans out to (one app
@@ -29,7 +30,11 @@ abstract class EventConnection {
 /// same stream through [emit]. Every live connection
 /// receives an identical frame for every event, so a raw SSE client and the
 /// app always see the same stream.
-class EventHub {
+///
+/// Implements the events domain's [EventPublisher] contract (v1.0.0, ticket
+/// #456): the publish seam every emitting domain depends on instead of this
+/// implementation type.
+class EventHub implements EventPublisher {
   EventHub({required OpencodeEventService service}) : _service = service {
     _upstream = service.events.listen(_ingest);
   }
@@ -59,6 +64,7 @@ class EventHub {
   void remove(EventConnection connection) => _live.remove(connection);
 
   /// Fan out a verbatim `data:` payload to every live connection.
+  @override
   void emit(String rawPayload) {
     if (_closed) return;
     for (final connection in Set.of(_live)) {
