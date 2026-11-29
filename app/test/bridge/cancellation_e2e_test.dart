@@ -15,7 +15,7 @@ import 'package:opencodebridge/bridge/sessions/paths.dart';
 import 'package:opencodebridge/client/events_client.dart';
 import 'package:opencodebridge/client/sessions_client.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
-import 'package:opencodebridge/model/orb.dart';
+import 'package:opencodebridge/orbs/model/orb.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 
 /// Cancellation end to end (issue #165): the whole cancel path exercised

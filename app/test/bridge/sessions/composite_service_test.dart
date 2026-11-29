@@ -9,7 +9,7 @@ import 'package:opencodebridge/sessions/model/command.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
-import 'package:opencodebridge/model/orb.dart';
+import 'package:opencodebridge/orbs/model/orb.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 
 import '../orb/orb_upstream_contract.dart';

@@ -8,7 +8,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/bridge/orb/orb_state_machine.dart';
+import 'package:opencodebridge/orbs/model/orb_state_machine.dart';
 
 /// The full state set (spec §2.2): the base states, the two preparing and
 /// cleanup-pending sub-states with a detail, the three broken parts, and
@@ -560,7 +560,7 @@ void main() {
         );
       }
       // ... and the basenames are centralized in the module.
-      final module = File('$libDir/bridge/orb/orb_state_machine.dart')
+      final module = File('$libDir/orbs/model/orb_state_machine.dart')
           .readAsStringSync();
       for (final name in markerNames) {
         expect(
@@ -575,7 +575,7 @@ void main() {
         'shapes are gone, the marker store is the service\'s seam)', () {
       // The model's private comparison shapes (hasNoShell, isStoppedLike) are
       // deleted: the record carries the string, the module derives it.
-      final model = File('$libDir/model/orb.dart').readAsStringSync();
+      final model = File('$libDir/orbs/model/orb.dart').readAsStringSync();
       expect(model.contains('hasNoShell'), isFalse);
       expect(model.contains('isStoppedLike'), isFalse);
 

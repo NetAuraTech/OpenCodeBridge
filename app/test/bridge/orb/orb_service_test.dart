@@ -7,7 +7,7 @@ import 'package:opencodebridge/bridge/docker/docker_backend.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
-import 'package:opencodebridge/model/orb.dart';
+import 'package:opencodebridge/orbs/model/orb.dart';
 
 /// A scripted docker CLI child.
 class _FakeProcess {

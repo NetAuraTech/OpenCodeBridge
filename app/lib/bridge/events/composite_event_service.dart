@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import '../orb/orb_state_machine.dart';
+import '../../orbs/model/orb_state_machine.dart';
 import '../orb/orb_upstreams.dart';
 import 'opencode_event_service.dart';
 import 'opencode_http_event_service.dart';
