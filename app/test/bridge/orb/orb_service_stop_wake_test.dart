@@ -7,8 +7,8 @@ import 'package:opencodebridge/bridge/docker/docker_backend.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_cli.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_service.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_cli.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/sessions/model/command.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 

@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_service.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/session_row.dart';
 import 'package:opencodebridge/sessions/model/command.dart';
 import 'package:opencodebridge/sessions/model/message.dart';

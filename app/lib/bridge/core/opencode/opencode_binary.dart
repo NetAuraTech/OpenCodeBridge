@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import '../sessions/paths.dart';
+import '../../sessions/paths.dart';
 
 /// The app-managed opencode binary (issue #153, the ADR-0002 app-owned
 /// binary pattern): a pinned version, downloaded into the app's own data

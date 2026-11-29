@@ -3,7 +3,7 @@ import 'dart:io';
 import '../../sessions/model/command.dart';
 import '../../sessions/model/session.dart';
 import '../../sessions/model/session_detail.dart';
-import 'opencode_service.dart';
+import '../core/opencode/opencode_service.dart';
 import 'order_store.dart';
 import 'session_row.dart';
 

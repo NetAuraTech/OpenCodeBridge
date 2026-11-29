@@ -14,7 +14,7 @@ import '../afk/afk_spawn_gate.dart';
 import '../notify/delivery_policy.dart';
 import '../notify/notify_service.dart';
 import '../sessions/backend.dart';
-import '../sessions/opencode_service.dart';
+import '../core/opencode/opencode_service.dart';
 import 'orb_embedded.dart';
 import 'orb_service.dart';
 import '../../orbs/model/orb_state_machine.dart';

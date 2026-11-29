@@ -1,10 +1,10 @@
 library;
 
-import '../../sessions/model/command.dart';
-import '../../sessions/model/message.dart';
-import '../../sessions/model/permission.dart';
-import '../../sessions/model/question.dart';
-import '../../sessions/model/session_detail.dart';
+import '../../../sessions/model/command.dart';
+import '../../../sessions/model/message.dart';
+import '../../../sessions/model/permission.dart';
+import '../../../sessions/model/question.dart';
+import '../../../sessions/model/session_detail.dart';
 
 /// The bridge's seam over the shared opencode service (ADR-0001: the app
 /// never talks to the service directly; the bridge owns it and its

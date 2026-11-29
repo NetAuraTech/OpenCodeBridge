@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/events/turn_tracker.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_service.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/session_lifecycle.dart';
 
 /// The session-lifecycle module (issue #251, C1 of the turn-outcome series),
