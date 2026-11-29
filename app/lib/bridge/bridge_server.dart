@@ -5,8 +5,6 @@ import 'dart:io';
 import '../sessions/model/command.dart';
 import '../sessions/model/permission.dart';
 import '../sessions/model/question.dart';
-import '../tunnel/model/tunnel_report.dart';
-import '../tunnel/model/tunnel_setup.dart';
 import 'afk/afk_component.dart';
 import 'afk/afk_ready_gate_poller.dart';
 import 'afk/afk_run_service.dart';
@@ -43,6 +41,7 @@ import 'sessions/order_store.dart';
 import 'sessions/session_lifecycle.dart';
 import 'tunnel/cloudflared_binary.dart';
 import 'tunnel/cloudflared_config.dart';
+import 'tunnel/http/tunnel_http.dart';
 import 'tunnel/tunnel_cli.dart';
 import 'tunnel/tunnel_preconditions.dart';
 import 'tunnel/tunnel_setup.dart';
@@ -106,29 +105,6 @@ class BridgeServer {
   /// The push registration (issue #24): the app's FCM device token plus the
   /// events its Settings toggles have enabled.
   static const String deviceTokenPath = '/api/notify/device-token';
-
-  /// The tunnel status (issue #22): the cloudflared child the bridge
-  /// supervises, and the setup steps still missing when the tunnel is down.
-  static const String tunnelPath = '/api/tunnel';
-
-  /// The tunnel recheck (issue #22): re-runs the precondition pass and
-  /// answers with the fresh tunnel report.
-  static const String tunnelCheckPath = '/api/tunnel/check';
-
-  /// The tunnel (re)start (issue #22): the manual start, for after the
-  /// guided setup or a capped auto-respawn.
-  static const String tunnelStartPath = '/api/tunnel/start';
-
-  /// The assisted tunnel setup (issue #34, ADR-0003): the bridge, the sole
-  /// file owner, writes the app-owned files from the wizard's input and
-  /// answers with the fresh tunnel report.
-  static const String tunnelSetupPath = '/api/tunnel/setup';
-
-  /// The app-driven Cloudflare login (issue #37, ADR-0003): the bridge runs
-  /// the app-managed `cloudflared tunnel login`, which opens the browser on
-  /// Cloudflare's consent page and stores the session in the user's own
-  /// `~/.cloudflared/`.
-  static const String tunnelLoginPath = '/api/tunnel/login';
 
   /// The explicit shared-base-image rebuild (spec §5.3, §9.5; issue #92):
   /// always rebuilds the image for the expected tag, the build logs streaming
@@ -1454,142 +1430,6 @@ class BridgeServer {
   static OpencodeServiceBooter defaultOpencodeBooter() =>
       OpencodeServiceBooter();
 
-  /// The tunnel status (issue #22): the child's liveness plus its registered
-  /// edge connections. A bridge without a tunnel supervisor (one that does
-  /// not run a tunnel) answers `not_configured`.
-  static Future<void> _tunnelStatus(
-    HttpRequest request,
-    TunnelSupervisor? tunnel,
-  ) async {
-    final response = request.response;
-    response.headers.contentType = ContentType.json;
-    response.statusCode = HttpStatus.ok;
-    final report = tunnel == null
-        ? const TunnelReport(
-            status: TunnelStatus.notConfigured,
-            running: false,
-            registeredConnections: 0,
-          )
-        : await tunnel.report();
-    response.write(jsonEncode(report.toJson()));
-    await response.close();
-  }
-
-  /// The tunnel recheck and manual start (issue #22): each runs its half of
-  /// the supervisor, then answers with the fresh report. A bridge without a
-  /// tunnel supervisor answers 404.
-  static Future<void> _tunnelAction(
-    HttpRequest request,
-    TunnelSupervisor? tunnel,
-    Future<void> Function(TunnelSupervisor) action,
-  ) async {
-    final response = request.response;
-    response.headers.contentType = ContentType.json;
-    if (tunnel == null) {
-      response.statusCode = HttpStatus.notFound;
-      response.write(jsonEncode({'error': 'tunnel_not_configured'}));
-      await response.close();
-      return;
-    }
-    await action(tunnel);
-    response.statusCode = HttpStatus.ok;
-    final report = await tunnel.report();
-    response.write(jsonEncode(report.toJson()));
-    await response.close();
-  }
-
-  /// The assisted tunnel setup (issue #34, ADR-0003): the bridge, the sole
-  /// file owner, writes the app-owned files from the pasted credentials and
-  /// the chosen hostname, then re-runs the precondition pass and, when
-  /// every step is met, (re)starts the tunnel child — answering with the
-  /// fresh report. An invalid payload answers 400 with the explanation;
-  /// unwriteable files answer 500; a bridge without a tunnel supervisor
-  /// answers 404.
-  static Future<void> _tunnelSetup(
-    HttpRequest request,
-    TunnelSupervisor? tunnel,
-    TunnelSetup Function(TunnelSupervisor) tunnelSetup,
-  ) async {
-    final response = request.response;
-    response.headers.contentType = ContentType.json;
-    if (tunnel == null) {
-      response.statusCode = HttpStatus.notFound;
-      response.write(jsonEncode({'error': 'tunnel_not_configured'}));
-      await response.close();
-      return;
-    }
-    final body = await utf8.decodeStream(request);
-    try {
-      await tunnelSetup(tunnel).apply(body);
-    } on TunnelSetupError catch (e) {
-      response.statusCode = HttpStatus.badRequest;
-      response.write(
-        jsonEncode({'error': 'invalid_body', 'details': e.message}),
-      );
-      await response.close();
-      return;
-    } on TunnelSetupCreateError catch (e) {
-      response.statusCode = HttpStatus.internalServerError;
-      response.write(
-        jsonEncode({'error': 'tunnel_create_failed', 'details': e.message}),
-      );
-      await response.close();
-      return;
-    } on TunnelSetupWriteError catch (e) {
-      response.statusCode = HttpStatus.internalServerError;
-      response.write(
-        jsonEncode({
-          'error': 'tunnel_files_not_writable',
-          'details': e.message,
-        }),
-      );
-      await response.close();
-      return;
-    }
-    response.statusCode = HttpStatus.ok;
-    final report = await tunnel.report();
-    response.write(jsonEncode(report.toJson()));
-    await response.close();
-  }
-
-  /// The app-driven Cloudflare login (issue #37, ADR-0003): the bridge runs
-  /// the app-managed `cloudflared tunnel login`, which opens the default
-  /// browser on Cloudflare's consent page and stores the session in the
-  /// user's own `~/.cloudflared/` — the app never sees a token. Answers
-  /// `{'status': 'ok'}`; a failed or timed-out login answers 500 with the
-  /// explanation; a bridge without a tunnel supervisor answers 404.
-  static Future<void> _tunnelLogin(
-    HttpRequest request,
-    TunnelSupervisor? tunnel,
-    TunnelSetup Function(TunnelSupervisor) tunnelSetup,
-  ) async {
-    final response = request.response;
-    response.headers.contentType = ContentType.json;
-    if (tunnel == null) {
-      response.statusCode = HttpStatus.notFound;
-      response.write(jsonEncode({'error': 'tunnel_not_configured'}));
-      await response.close();
-      return;
-    }
-    try {
-      final run = await tunnelSetup(tunnel).cli.login();
-      if (!run.success) {
-        throw CloudflaredCliError(
-          'the Cloudflare login failed: ${run.firstOutputLine}',
-        );
-      }
-      response.statusCode = HttpStatus.ok;
-      response.write(jsonEncode({'status': 'ok'}));
-      await response.close();
-    } on CloudflaredCliError catch (e) {
-      response.statusCode = HttpStatus.internalServerError;
-      response.write(
-        jsonEncode({'error': 'tunnel_login_failed', 'details': e.message}),
-      );
-      await response.close();
-    }
-  }
-
   /// The route dispatch table (issue #253, C3 of the turn-outcome series):
   /// the composition root's route wiring. It flattens the previous
   /// ~440-line sequential if-chain over method+path into the thin, ordered
@@ -1738,35 +1578,12 @@ class BridgeServer {
           return BridgeServer._handleOrbAction(request, id, action, orbs);
         },
       ),
-      // The tunnel endpoints (issue #22), before the session matchers (a bare
-      // list path would otherwise read as a session id to them).
-      RouteEntry.fixed(
-        'GET',
-        BridgeServer.tunnelPath,
-        (request) => BridgeServer._tunnelStatus(request, tunnel),
-      ),
-      RouteEntry.fixed(
-        'POST',
-        BridgeServer.tunnelCheckPath,
-        (request) =>
-            BridgeServer._tunnelAction(request, tunnel, (s) => s.check()),
-      ),
-      RouteEntry.fixed(
-        'POST',
-        BridgeServer.tunnelStartPath,
-        (request) =>
-            BridgeServer._tunnelAction(request, tunnel, (s) => s.restart()),
-      ),
-      RouteEntry.fixed(
-        'POST',
-        BridgeServer.tunnelSetupPath,
-        (request) => BridgeServer._tunnelSetup(request, tunnel, tunnelSetup),
-      ),
-      RouteEntry.fixed(
-        'POST',
-        BridgeServer.tunnelLoginPath,
-        (request) => BridgeServer._tunnelLogin(request, tunnel, tunnelSetup),
-      ),
+      // The tunnel endpoints (issue #22, and the assisted setup of issue #34
+      // and the login of issue #37), before the session matchers (a bare list
+      // path would otherwise read as a session id to them). The routes live in
+      // the tunnel domain's HTTP module (v1.0.0, ticket #456): the table is
+      // spliced here in place, so the dispatch order is unchanged.
+      ...tunnelRouteTable(tunnel, tunnelSetup).entries,
       // The structured view's `/` command menu, global commands (issue #46),
       // before the session matchers (a bare list path would otherwise read as
       // a session id to them).

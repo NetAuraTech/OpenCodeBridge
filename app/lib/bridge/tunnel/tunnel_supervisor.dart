@@ -5,6 +5,7 @@ import '../../tunnel/model/tunnel_report.dart';
 import 'cloudflared_binary.dart';
 import 'cloudflared_config.dart';
 import 'port_holder.dart';
+import 'tunnel_api.dart';
 import 'tunnel_metrics.dart';
 import 'tunnel_preconditions.dart';
 
@@ -102,7 +103,11 @@ Future<TunnelProcess> hostSpawnProcess(List<String> argv) async {
 /// Supervises the cloudflared child (issue #22, ADR-0002): spawns it with
 /// the app-owned config, handles the orphaned tunnel, auto-respawns with a
 /// cap, and reports the tunnel health.
-class TunnelSupervisor {
+///
+/// Implements the tunnel domain's [TunnelApi] contract (v1.0.0, ticket
+/// #456): the read/act surface a sibling domain depends on instead of this
+/// implementation type.
+class TunnelSupervisor implements TunnelApi {
   TunnelSupervisor({
     required this._binary,
     required this._configFile,
@@ -190,6 +195,7 @@ class TunnelSupervisor {
   /// recheck brings the tunnel up once every step is done (issue #34),
   /// waiting up to [connectTimeout] for the fresh child's edge connections
   /// so the answer already shows the connected tunnel.
+  @override
   Future<PreconditionResult?> check() async {
     final preconditions = this.preconditions;
     if (preconditions == null) return null;
@@ -242,6 +248,7 @@ class TunnelSupervisor {
 
   /// Manual restart, for the user after the capped auto-respawn was
   /// exhausted: re-runs the precondition pass and respawns.
+  @override
   Future<void> restart() async {
     await _killChild();
     _respawnCapExhausted = false;
@@ -412,6 +419,7 @@ class TunnelSupervisor {
   /// The current tunnel report. The health definition: `up` is the child
   /// running *and* holding registered connections to the edge; anything
   /// else is `down` (with the missing steps when the setup is incomplete).
+  @override
   Future<TunnelReport> report() async {
     var running = false;
     if (_active && _child != null) {
