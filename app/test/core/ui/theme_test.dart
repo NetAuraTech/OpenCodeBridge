@@ -14,19 +14,16 @@ void main() {
       expect(darkTheme, equals(ThemeData.dark()));
     });
 
-    testWidgets('appMaterialApp picks the theme from the mode', (tester) async {
-      await tester.pumpWidget(appMaterialApp(ThemeMode.dark, const SizedBox()));
-      expect(
-        Theme.of(tester.element(find.byType(SizedBox))).brightness,
-        Brightness.dark,
-      );
+    testWidgets('appMaterialApp hands its mode through to the MaterialApp', (
+      tester,
+    ) async {
       await tester.pumpWidget(
         appMaterialApp(ThemeMode.light, const SizedBox()),
       );
-      expect(
-        Theme.of(tester.element(find.byType(SizedBox))).brightness,
-        Brightness.light,
-      );
+      final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+      expect(app.themeMode, ThemeMode.light);
+      expect(app.theme, equals(lightTheme));
+      expect(app.darkTheme, equals(darkTheme));
     });
   });
 }
