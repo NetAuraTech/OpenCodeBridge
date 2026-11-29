@@ -33,11 +33,11 @@ import 'events/turn_tracker.dart';
 import 'health.dart';
 import 'sessions/backend.dart';
 import 'sessions/composite_service.dart';
-import 'sessions/opencode_cli.dart';
-import 'sessions/opencode_http_service.dart';
-import 'sessions/opencode_service_boot.dart';
+import 'core/opencode/opencode_cli.dart';
+import 'core/opencode/opencode_http_service.dart';
+import 'core/opencode/opencode_service_boot.dart';
 import 'sessions/paths.dart';
-import 'sessions/opencode_service.dart';
+import 'core/opencode/opencode_service.dart';
 import 'sessions/order_cleanup.dart';
 import 'sessions/order_store.dart';
 import 'sessions/session_lifecycle.dart';
@@ -53,7 +53,8 @@ import 'orb/orb_image_builder.dart';
 import 'orb/orb_service.dart';
 import 'orb/orb_task_service.dart';
 import 'orb/orb_upstreams.dart';
-import 'router.dart';
+import 'core/http/bridge_server_plumbing.dart';
+import 'core/http/router.dart';
 
 /// The embedded bridge (ADR-0001): a localhost-only HTTP server that is the
 /// single API the app consumes, in every mode and on every machine.
@@ -63,7 +64,7 @@ import 'router.dart';
 /// `GET /api/projects` fill-in †, #4 `DELETE /api/sessions/{id}`).
 class BridgeServer {
   BridgeServer._(
-    this._server,
+    this._plumbing,
     this._health,
     this._sessions,
     this._fs,
@@ -215,7 +216,13 @@ class BridgeServer {
   /// The plugins (the service's `GET /api/plugin`).
   static const String pluginsPath = '/api/plugins';
 
-  final HttpServer _server;
+  /// The bridge server plumbing (ADR-0001): the loopback bind, the dispatch
+  /// loop, and the shutdown — the transport half of the bridge's HTTP core
+  /// (`bridge/core/http/`), the bridge counterpart of the client's network
+  /// core. It holds no route wiring of its own: [start] hands it the
+  /// per-request dispatch (a single dispatch through the route table the
+  /// composition root built, issue #253, C3).
+  final BridgeServerPlumbing _plumbing;
 
   /// The health report served on every health request (the `start`
   /// parameter, or the scaffold default).
@@ -273,14 +280,6 @@ class BridgeServer {
   /// backend resolved at start (no re-arm needed) or the re-arm has fired /
   /// been cancelled. Cancelled in [stop].
   Timer? _tasksArmTimer;
-
-  /// The listener on the host's docker-bridge address (spec §8.5): orb
-  /// containers reach the bridge as `http://host.docker.internal:<port>`,
-  /// which `--add-host` maps to that address (not loopback). `null` when
-  /// the bind is unneeded (loopback/0.0.0.0) or failed (degraded mode: the
-  /// loopback app is unaffected, the containers just cannot reach the
-  /// bridge).
-  HttpServer? _hostServer;
 
   /// The tunnel supervisor (issue #22, ADR-0002); `null` when this bridge
   /// does not run a tunnel, in which case the tunnel endpoints report
@@ -448,7 +447,7 @@ class BridgeServer {
     OpencodeServiceBooter? bootstrapOpencode,
     AfkComponent? afk,
   }) async {
-    final server = await HttpServer.bind(host, port);
+    final plumbing = await BridgeServerPlumbing.bind(host: host, port: port);
     // The host opencode service boot (issue #153, ADR-0002/ADR-0008): it runs
     // **after** the port is bound and **before** the sessions/events backends
     // are built, so a second server-mode instance (detected by the port
@@ -690,7 +689,7 @@ class BridgeServer {
                 _afkLiveness(afkComponent, taskService, backend, repo),
           );
     final bridge = BridgeServer._(
-      server,
+      plumbing,
       health ?? BridgeServer._defaultHealth(bootstrapOpencode),
       backend,
       fsService,
@@ -769,7 +768,7 @@ class BridgeServer {
     if (tunnelSupervisor != null) {
       await tunnelSupervisor.start();
     }
-    server.listen(bridge._route);
+    plumbing.listen(bridge._route);
     await bridge._listenOnHostIp();
     // The startup recovery (issue #102, spec §2.11): the bridge owns every
     // start. It runs after the port is bound and unawaited — a crashed
@@ -814,24 +813,12 @@ class BridgeServer {
   /// re-building the table (issue #24, the Settings save; issue #211).
   Future<void> _route(HttpRequest request) => _routes.dispatch(request);
 
-  /// The host-IP listener (spec §8.5): the bridge additionally listens on
-  /// the host's docker-bridge address (the `docker0` interface's address)
-  /// at the same port, because the orb containers reach it as
-  /// `http://host.docker.internal:<port>` and `--add-host` maps that name
-  /// to this address — the loopback bind never covers it. A bind failure
-  /// is degraded mode: the loopback app is unaffected, the containers just
-  /// cannot reach the bridge.
-  Future<void> _listenOnHostIp() async {
-    final host = await hostDockerHostIp();
-    if (host == loopbackHost || host == '0.0.0.0') return;
-    try {
-      final hostServer = await HttpServer.bind(host, _server.port);
-      _hostServer = hostServer;
-      hostServer.listen(_route);
-    } catch (_) {
-      // Degraded mode: the loopback listener serves the app as usual.
-    }
-  }
+  /// The host-IP listener (spec §8.5): the plumbing's second listener on the
+  /// host's docker-bridge address, so the orb containers reach the bridge as
+  /// `http://host.docker.internal:<port>` (the loopback bind never covers it;
+  /// a bind failure is degraded mode — see
+  /// [BridgeServerPlumbing.listenOnHostIp]).
+  Future<void> _listenOnHostIp() => _plumbing.listenOnHostIp(hostDockerHostIp);
 
   /// The per-repo `gh` reader builder the AFK consumers share (spec #407):
   /// one [GhGitHubReader] per checkout [directory] — the reader runs every
@@ -1139,8 +1126,7 @@ class BridgeServer {
   }
 
   /// Where the bridge listens, e.g. `http://127.0.0.1:48201/`.
-  Uri get baseUri =>
-      Uri.parse('http://${_server.address.host}:${_server.port}/');
+  Uri get baseUri => _plumbing.baseUri;
 
   /// The health endpoint, e.g. `http://127.0.0.1:48201/api/health`.
   Uri get healthUri => baseUri.replace(path: healthPath);
@@ -1153,8 +1139,7 @@ class BridgeServer {
     _afkPoller?.stop();
     _afkRuns?.stop();
     _tasks?.close();
-    await _server.close(force: true);
-    await _hostServer?.close(force: true);
+    await _plumbing.close();
     await _events?.close();
     await _speed?.close();
     await _docker?.close();

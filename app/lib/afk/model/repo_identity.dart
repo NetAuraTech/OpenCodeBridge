@@ -19,7 +19,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
-import '../../bridge/sessions/opencode_service.dart';
+import '../../bridge/core/opencode/opencode_service.dart';
 
 /// The remote the identity is read from: a project tracks its repo on
 /// `origin`, and only `origin` counts (another remote is not the project's

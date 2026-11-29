@@ -1,6 +1,6 @@
 import '../../sessions/model/session.dart';
 import '../../sessions/model/session_detail.dart';
-import 'opencode_service.dart';
+import '../core/opencode/opencode_service.dart';
 
 /// One home-list row, the single composition of a session's per-row flags.
 ///

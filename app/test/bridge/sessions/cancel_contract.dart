@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_service.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 
 /// The shared cancel contract (issue #160): every [OpencodeService] answers
 /// the interrupt request — an implementation whose service has the interrupt
