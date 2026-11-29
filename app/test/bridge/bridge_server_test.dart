@@ -14,7 +14,7 @@ import 'package:opencodebridge/bridge/events/opencode_event_service.dart';
 import 'package:opencodebridge/bridge/fs/fs_service.dart';
 import 'package:opencodebridge/bridge/health.dart';
 import 'package:opencodebridge/bridge/notify/fcm_sender.dart';
-import 'package:opencodebridge/bridge/notify/firebase_service_account.dart';
+import 'package:opencodebridge/notify/model/firebase_service_account.dart';
 import 'package:opencodebridge/bridge/notify/notify_service.dart';
 import 'package:opencodebridge/bridge/sessions/backend.dart';
 import 'package:opencodebridge/bridge/sessions/opencode_service.dart';

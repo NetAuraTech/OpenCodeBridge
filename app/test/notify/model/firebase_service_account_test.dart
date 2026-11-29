@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/bridge/notify/firebase_service_account.dart';
+import 'package:opencodebridge/notify/model/firebase_service_account.dart';
 
 String _raw([void Function(Map<String, Object?>)? mutate]) {
   final map = jsonDecode(

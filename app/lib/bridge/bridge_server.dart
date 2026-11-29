@@ -23,7 +23,7 @@ import 'fs/fs_service.dart';
 import 'fs/linux_fs_service.dart';
 import 'notify/fcm_http_v1_sender.dart';
 import 'notify/fcm_sender.dart';
-import 'notify/firebase_service_account.dart';
+import '../notify/model/firebase_service_account.dart';
 import '../notify/notify_kind.dart';
 import 'notify/notify_service.dart';
 import 'notify/push_dispatcher.dart';

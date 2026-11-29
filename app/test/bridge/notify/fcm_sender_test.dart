@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:firebase_admin_sdk/firebase_admin_sdk.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/notify/fcm_sender.dart';
-import 'package:opencodebridge/bridge/notify/firebase_service_account.dart';
+import 'package:opencodebridge/notify/model/firebase_service_account.dart';
 
 /// A real RSA PEM: `Credential.fromServiceAccountParams` parses it at
 /// construction. No delivery happens in these tests (no `send` calls), so
