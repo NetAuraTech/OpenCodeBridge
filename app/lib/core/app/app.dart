@@ -18,11 +18,7 @@ import '../../ui/deep_link_target.dart';
 import 'home_shell.dart';
 import 'mode_choice_screen.dart';
 
-/// The app's themes (issue #49): the stock Material light and dark themes,
-/// picked by the persisted theme choice. The light one is exactly what the
-/// app rendered before the choice existed.
-final ThemeData _lightTheme = ThemeData.light();
-final ThemeData _darkTheme = ThemeData.dark();
+import '../ui/theme.dart';
 
 /// The app root.
 ///
@@ -234,13 +230,8 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   /// The app's [MaterialApp] (issue #49): the theme follows the persisted
   /// choice; a changed choice rebuilds here and re-themes the whole app
   /// live (no restart).
-  Widget _materialApp(ThemeMode mode, Widget home) => MaterialApp(
-    title: 'OpenCodeBridge',
-    theme: _lightTheme,
-    darkTheme: _darkTheme,
-    themeMode: mode,
-    home: home,
-  );
+  Widget _materialApp(ThemeMode mode, Widget home) =>
+      appMaterialApp(mode, home);
 
   @override
   Widget build(BuildContext context) {
