@@ -1,16 +1,16 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../access/access_session.dart';
-import '../app_info.dart';
-import '../app_mode.dart';
-import '../bridge/notify/firebase_service_account.dart';
-import '../client/authenticated_http.dart';
+import '../core/app/app_info.dart';
+import '../core/app/app_mode.dart';
+import '../notify/model/firebase_service_account.dart';
+import '../core/net/authenticated_http.dart';
 import '../client/tunnel_client.dart';
-import '../model/tunnel_report.dart';
+import '../tunnel/model/tunnel_report.dart';
 import '../notify/firebase_project.dart';
-import '../bridge/afk/afk_settings.dart';
+import '../afk/model/afk_settings.dart';
 import '../settings/app_settings.dart';
-import '../tunnel_url.dart';
+import '../core/app/tunnel_url.dart';
 import 'tunnel_setup_wizard.dart';
 
 /// The Settings tab (spec: section 13): the theme choice (issue #49:

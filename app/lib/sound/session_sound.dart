@@ -5,8 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../bridge/events/bridge_event.dart';
-import '../bridge/events/opencode_event_types.dart';
-import '../bridge/sessions/cancel_dedup.dart';
+import '../sessions/model/opencode_event_types.dart';
+import '../sessions/model/cancel_dedup.dart';
 import '../client/events_client.dart';
 
 /// The sounds a session event can call for (issue #246): one per distinct

@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../sessions/paths.dart';
-import '../../sse/sse.dart';
+import '../../core/net/sse.dart';
 import 'opencode_event_service.dart';
 
 /// The real [OpencodeEventService]: a single upstream `GET /api/event`

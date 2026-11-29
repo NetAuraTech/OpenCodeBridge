@@ -1,7 +1,7 @@
 import '../bridge/events/bridge_event.dart';
-import '../bridge/events/opencode_event_types.dart';
+import '../sessions/model/opencode_event_types.dart';
 import '../client/events_client.dart';
-import '../model/session.dart';
+import '../sessions/model/session.dart';
 
 /// The home list's merged state (issue #266, the S7 expand): one module owns
 /// everything the Sessions tab's list is about to show — the fetched rows,

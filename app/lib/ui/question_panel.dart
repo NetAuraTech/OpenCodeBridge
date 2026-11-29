@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../model/question.dart';
+import '../sessions/model/question.dart';
 
 /// The TUI-style question panel for the agent's `question` tool (issue #50).
 /// One card per pending [QuestionForm], each rendering its questions in the

@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/client/events_decode.dart';
-import 'package:opencodebridge/model/message.dart';
-import 'package:opencodebridge/model/session_detail.dart';
+import 'package:opencodebridge/sessions/model/message.dart';
+import 'package:opencodebridge/sessions/model/session_detail.dart';
 
 // The events-side decode (issue #285): the client owns the decode of the
 // live event payloads and routes each shape through the model's decoder.

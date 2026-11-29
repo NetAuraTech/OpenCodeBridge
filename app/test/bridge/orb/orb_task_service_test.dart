@@ -18,12 +18,12 @@ import 'package:opencodebridge/bridge/orb/orb_upstreams.dart';
 import 'package:opencodebridge/bridge/sessions/backend.dart';
 import 'package:opencodebridge/bridge/sessions/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
-import 'package:opencodebridge/model/command.dart';
-import 'package:opencodebridge/model/message.dart';
-import 'package:opencodebridge/model/orb.dart';
-import 'package:opencodebridge/model/permission.dart';
-import 'package:opencodebridge/model/session.dart';
-import 'package:opencodebridge/model/session_detail.dart';
+import 'package:opencodebridge/sessions/model/command.dart';
+import 'package:opencodebridge/sessions/model/message.dart';
+import 'package:opencodebridge/orbs/model/orb.dart';
+import 'package:opencodebridge/sessions/model/permission.dart';
+import 'package:opencodebridge/sessions/model/session.dart';
+import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/notify/notify_kind.dart';
 
 import 'orb_upstream_contract.dart';

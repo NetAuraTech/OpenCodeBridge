@@ -4,11 +4,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../access/access_session.dart';
 import '../bridge/events/bridge_event.dart';
-import '../client/authenticated_http.dart';
+import '../core/net/authenticated_http.dart';
 import '../client/docker_client.dart';
 import '../client/events_client.dart';
-import '../model/compose_project.dart';
-import '../model/container.dart';
+import '../docker/model/compose_project.dart';
+import '../docker/model/container.dart';
 import 'deep_link_target.dart';
 
 /// The Docker tab (issue #21): the host's container list, each row opening

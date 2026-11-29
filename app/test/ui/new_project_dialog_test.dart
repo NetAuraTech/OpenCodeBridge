@@ -2,7 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/client/fs_client.dart';
 import 'package:opencodebridge/client/sessions_client.dart';
-import 'package:opencodebridge/model/session.dart';
+import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/ui/new_project_dialog.dart';
 
 const _created = Session(

@@ -7,7 +7,7 @@ import 'package:opencodebridge/bridge/tunnel/cloudflared_config.dart';
 import 'package:opencodebridge/bridge/tunnel/port_holder.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_preconditions.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_supervisor.dart';
-import 'package:opencodebridge/model/tunnel_report.dart';
+import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 
 const String _kCredentialsUuid = '11111111-2222-3333-4444-555555555555';
 const int _kChildPid = 4242;

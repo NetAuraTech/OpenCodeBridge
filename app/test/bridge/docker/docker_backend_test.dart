@@ -5,8 +5,8 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/docker/docker_backend.dart';
-import 'package:opencodebridge/model/compose_project.dart';
-import 'package:opencodebridge/model/container.dart';
+import 'package:opencodebridge/docker/model/compose_project.dart';
+import 'package:opencodebridge/docker/model/container.dart';
 
 /// A scripted docker CLI child for the spawner seam.
 class _FakeProcess {

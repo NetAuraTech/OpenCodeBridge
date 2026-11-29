@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import '../../model/tunnel_setup.dart';
+import '../../tunnel/model/tunnel_setup.dart';
 import 'cloudflared_config.dart';
 import 'tunnel_cli.dart';
 import 'tunnel_supervisor.dart';

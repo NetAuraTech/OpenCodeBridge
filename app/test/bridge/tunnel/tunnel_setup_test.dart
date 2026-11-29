@@ -9,7 +9,7 @@ import 'package:opencodebridge/bridge/tunnel/tunnel_cli.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_preconditions.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_setup.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_supervisor.dart';
-import 'package:opencodebridge/model/tunnel_setup.dart';
+import 'package:opencodebridge/tunnel/model/tunnel_setup.dart';
 
 const String _kCredentialsUuid = '11111111-2222-3333-4444-555555555555';
 const String _kCreatedUuid = '99999999-8888-7777-6666-555555555555';

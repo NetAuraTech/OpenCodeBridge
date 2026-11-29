@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/model/message.dart';
+import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/ui/structured_view.dart';
 
 void main() {

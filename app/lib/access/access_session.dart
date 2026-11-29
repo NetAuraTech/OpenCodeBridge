@@ -23,7 +23,7 @@ const Duration _loginTimeout = Duration(minutes: 5);
 /// a re-login.
 ///
 /// Exposes [authorizationHeader], an [`AuthHeaderProvider`
-/// ](../client/authenticated_http.dart): the current
+/// ](../core/net/authenticated_http.dart): the current
 /// `Authorization: Bearer` header, refreshing proactively or on demand
 /// (`forceRefresh`, i.e. after a `401`), and logging out when the grant
 /// session ends.
@@ -138,8 +138,8 @@ class AccessSession {
 
   /// The current `Authorization: Bearer <opaque token>` header (the
   /// [`AuthHeaderProvider`
-  /// ](../client/authenticated_http.dart) for [bridgeRequest
-  /// ](../client/authenticated_http.dart)), or `null` when logged out.
+  /// ](../core/net/authenticated_http.dart) for [bridgeRequest
+  /// ](../core/net/authenticated_http.dart)), or `null` when logged out.
   ///
   /// Refreshes proactively near the access token's expiry and when
   /// [forceRefresh] is set (a `401` was just received). When the grant

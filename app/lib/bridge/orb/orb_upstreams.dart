@@ -50,9 +50,9 @@
 // (this change) makes the bridge seam the module — no ad-hoc derivation
 // remains.
 
-import '../../model/orb.dart';
+import '../../orbs/model/orb.dart';
 import 'orb_service.dart';
-import 'orb_state_machine.dart';
+import '../../orbs/model/orb_state_machine.dart';
 
 /// One reachable orb's descriptor (spec §7.1): the per-orb service URL
 /// with the password its current boot logged.

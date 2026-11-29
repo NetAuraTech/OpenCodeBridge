@@ -11,8 +11,8 @@ import 'package:opencodebridge/bridge/sessions/backend.dart';
 import 'package:opencodebridge/bridge/sessions/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
 import 'package:opencodebridge/bridge/sessions/paths.dart';
-import 'package:opencodebridge/model/orb.dart';
-import 'package:opencodebridge/model/session.dart';
+import 'package:opencodebridge/orbs/model/orb.dart';
+import 'package:opencodebridge/sessions/model/session.dart';
 
 Future<(int, String)> _get(Uri base, String path) async {
   final client = HttpClient();

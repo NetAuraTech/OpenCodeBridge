@@ -1,9 +1,9 @@
 import 'dart:async';
 
 import 'bridge_event.dart';
-import 'event_frame.dart';
+import '../../sessions/model/event_frame.dart';
 import 'event_hub.dart';
-import 'opencode_event_types.dart';
+import '../../sessions/model/opencode_event_types.dart';
 
 /// The bridge's per-session turn state, re-derived from the unified event
 /// stream (issue #164): which sessions are running a turn right now, and —

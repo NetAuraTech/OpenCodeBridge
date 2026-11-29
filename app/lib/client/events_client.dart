@@ -2,17 +2,17 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:opencodebridge/bridge/events/event_frame.dart'
+import 'package:opencodebridge/sessions/model/event_frame.dart'
     show BridgeEvent, Durable, parseEventFrame;
-import 'package:opencodebridge/client/authenticated_http.dart';
-import 'package:opencodebridge/sse/sse.dart';
+import 'package:opencodebridge/core/net/authenticated_http.dart';
+import 'package:opencodebridge/core/net/sse.dart';
 
 // The event envelope ([BridgeEvent], [Durable], and the one session-identity
-// rule in [BridgeEvent.sessionId]) lives in the bridge layer, because the
-// bridge's own event connections consume it directly and the bridge must not
-// depend on the client (ADR-0001). This file re-exports it so the app-side
-// public surface is unchanged (issue #256, S2c).
-export 'package:opencodebridge/bridge/events/event_frame.dart'
+// rule in [BridgeEvent.sessionId]) lives in the sessions domain's model
+// layer — the shared contract both halves import (v1.0.0 #453). This file
+// re-exports it so the app-side public surface is unchanged (issue #256,
+// S2c) until the sessions domain ticket re-aims the importers.
+export 'package:opencodebridge/sessions/model/event_frame.dart'
     show BridgeEvent, Durable;
 
 /// A detected gap in one session's durable seq: events were missed between

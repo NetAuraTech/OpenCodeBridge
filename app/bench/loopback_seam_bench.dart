@@ -12,9 +12,11 @@
 //
 //   (A) the JSON (de)serialization cost (bridge jsonEncode, app jsonDecode);
 //   (B) the HTTP loopback transport cost, both with the app's ACTUAL client
-//       pattern (a fresh HttpClient() per request — sessions_client.dart —
-//       no keep-alive) and with a reused connection (to isolate the
-//       connect/close cost from the loopback RTT);
+//       pattern (the one shared kept-open HttpClient per base URL —
+//       core/net/client_pool.dart, approved behavior change #1, #453) and
+//       with a fresh client per request (the pre-#453 pattern, kept as the
+//       reference), so the connect/close cost stays visible against the
+//       loopback RTT;
 //   (C) the per-event cost of the long-lived SSE stream (the bridge writes
 //       `data: <raw>\n\n`, the app re-parses + jsonDecodes each frame);
 //   (D) the in-process baseline: the same work with neither serialization nor
@@ -29,10 +31,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:opencodebridge/bridge/events/event_frame.dart';
-import 'package:opencodebridge/model/message.dart';
-import 'package:opencodebridge/model/session.dart';
-import 'package:opencodebridge/sse/sse.dart';
+import 'package:opencodebridge/sessions/model/event_frame.dart';
+import 'package:opencodebridge/sessions/model/message.dart';
+import 'package:opencodebridge/sessions/model/session.dart';
+import 'package:opencodebridge/core/net/sse.dart';
 
 // ---------------------------------------------------------------------------
 // Build the app's real payloads.
@@ -233,8 +235,8 @@ Future<HttpServer> startServer(
   return server;
 }
 
-// The app's ACTUAL client pattern (sessions_client.dart:59): a fresh
-// HttpClient() per request, no keep-alive, closed in finally.
+// The pre-#453 client pattern: a fresh HttpClient() per request, no
+// keep-alive, closed in finally (sessions_client.dart, before #453).
 Future<String> freshGet(Uri uri) async {
   final client = HttpClient();
   try {
@@ -246,10 +248,10 @@ Future<String> freshGet(Uri uri) async {
   }
 }
 
-// A kept-open HttpClient (the client *could* do, but does not): reuse one
-// socket so the TCP connection is established once and the round trip is a
-// plain loopback RTT — isolating what "transport" costs with no connect/close
-// per call.
+// The app's ACTUAL client pattern since #453 (approved behavior change #1):
+// one shared, kept-open HttpClient per base URL (core/net/client_pool.dart),
+// so the TCP connection is established once and the round trip is a plain
+// loopback RTT.
 Future<String> warmGet(Uri uri, HttpClient client) async {
   final req = await client.getUrl(uri);
   final res = await req.close();
@@ -317,10 +319,12 @@ void main() async {
   );
   a4.report('A4  app decode: jsonDecode + $messagesN SessionMessage.fromJson');
 
-  // (B) Full loopback round trip (transport + both serializations).
+  // (B) Full loopback round trip (transport + both serializations). The
+  // fresh-client block runs first — it warms the host the way the pre-#453
+  // bench did — so the pool's numbers are measured on a fully warm loopback.
   stdout.writeln('');
   stdout.writeln('(B) Full loopback round trip (transport + encode + decode):');
-  final b1 = await timeIt(
+  final b3 = await timeIt(
     n: 2000,
     bytesIn: sessionsJson.length,
     fn: () async {
@@ -328,8 +332,7 @@ void main() async {
       decodeSessionList(jsonDecode(text) as List);
     },
   );
-  b1.report('B1  loopback GET /api/sessions ($sessionsN rows, fresh client)');
-  final b2 = await timeIt(
+  final b4 = await timeIt(
     n: 1000,
     bytesIn: messagesJson.length,
     fn: () async {
@@ -337,31 +340,47 @@ void main() async {
       decodeMessageList(jsonDecode(text) as List);
     },
   );
-  b2.report('B2  loopback GET /api/messages ($messagesN msgs, fresh client)');
-
-  final warm = HttpClient();
-  for (var i = 0; i < 5; i++) {
-    await warmGet(base.replace(path: '/api/health'), warm);
+  // The app's actual pattern since #453: the one shared kept-open client.
+  final pool = HttpClient();
+  for (var i = 0; i < 20; i++) {
+    await warmGet(base.replace(path: '/api/health'), pool);
   }
-  final b3 = await timeIt(
+  final b1 = await timeIt(
     n: 2000,
     bytesIn: sessionsJson.length,
     fn: () async {
-      final text = await warmGet(base.replace(path: '/api/sessions'), warm);
+      final text = await warmGet(base.replace(path: '/api/sessions'), pool);
       decodeSessionList(jsonDecode(text) as List);
     },
   );
-  b3.report('B3  loopback GET /api/sessions ($sessionsN rows, reused conn)');
-  final b4 = await timeIt(
+  b1.report('B1  loopback GET /api/sessions ($sessionsN rows, kept-open pool)');
+  final b2 = await timeIt(
     n: 1000,
     bytesIn: messagesJson.length,
     fn: () async {
-      final text = await warmGet(base.replace(path: '/api/messages'), warm);
+      final text = await warmGet(base.replace(path: '/api/messages'), pool);
       decodeMessageList(jsonDecode(text) as List);
     },
   );
-  b4.report('B4  loopback GET /api/messages ($messagesN msgs, reused conn)');
-  warm.close(force: true);
+  b2.report('B2  loopback GET /api/messages ($messagesN msgs, kept-open pool)');
+  b3.report(
+    'B3  loopback GET /api/sessions ($sessionsN rows, fresh client — '
+    'pre-#453)',
+  );
+  b4.report(
+    'B4  loopback GET /api/messages ($messagesN msgs, fresh client — '
+    'pre-#453)',
+  );
+
+  // Approved behavior change #1 changed the transport, not the responses:
+  // the pooled and the fresh patterns see byte-identical bodies.
+  final pooledBody = await warmGet(base.replace(path: '/api/sessions'), pool);
+  final freshBody = await freshGet(base.replace(path: '/api/sessions'));
+  stdout.writeln(
+    '  identical responses (kept-open pool vs fresh client): '
+    '${pooledBody == freshBody}',
+  );
+  pool.close(force: true);
 
   // (D) In-process baseline: the same logic with no HTTP and no JSON
   // (models built in memory, handed straight over) — what a seam leaves.
@@ -422,13 +441,13 @@ void main() async {
   );
   c2.report('C2  in-process: pass a pre-parsed BridgeEvent (no re-encode)');
 
-  // Report the transport-only decomposition. The app's per-call
-  // fresh-HttpClient pattern (fresh client) vs a reused connection isolates
-  // how much of the "transport" is the per-call connect+close rather than the
-  // loopback RTT itself.
+  // Report the transport-only decomposition: the pre-#453 fresh-HttpClient-
+  // per-call pattern vs the app's current kept-open pool isolates how much of
+  // the "transport" is the per-call connect+close rather than the loopback
+  // RTT itself.
   stdout.writeln('');
   stdout.writeln('Transport decomposition (round trip - encode - decode):');
-  final tb1 = await timeIt(
+  final tb3 = await timeIt(
     n: 500,
     bytesIn: sessionsJson.length,
     fn: () async {
@@ -451,30 +470,32 @@ void main() async {
     },
     warmup: 50,
   );
-  final warm2 = HttpClient();
+  final pool2 = HttpClient();
   for (var i = 0; i < 20; i++) {
-    await warmGet(base.replace(path: '/api/health'), warm2);
+    await warmGet(base.replace(path: '/api/health'), pool2);
   }
-  final tb3 = await timeIt(
+  final tb1 = await timeIt(
     n: 500,
     bytesIn: sessionsJson.length,
     fn: () async {
-      final text = await warmGet(base.replace(path: '/api/sessions'), warm2);
+      final text = await warmGet(base.replace(path: '/api/sessions'), pool2);
       decodeSessionList(jsonDecode(text) as List);
     },
     warmup: 50,
   );
-  warm2.close(force: true);
+  pool2.close(force: true);
   stdout.writeln('  sessions (${sessionsJson.length} bytes):');
   stdout.writeln(
-    '    round trip (fresh client)  ${tb1.meanUs.toStringAsFixed(1)} µs  '
+    '    round trip (kept-open pool, the app since #453)  '
+    '${tb1.meanUs.toStringAsFixed(1)} µs  '
     '=>  transport ≈ ${(tb1.meanUs - tenc.meanUs - tdec.meanUs).toStringAsFixed(1)} µs '
-    '(connect + close + RTT)',
+    '(loopback RTT only)',
   );
   stdout.writeln(
-    '    round trip (reused conn)   ${tb3.meanUs.toStringAsFixed(1)} µs  '
+    '    round trip (fresh client, pre-#453)              '
+    '${tb3.meanUs.toStringAsFixed(1)} µs  '
     '=>  transport ≈ ${(tb3.meanUs - tenc.meanUs - tdec.meanUs).toStringAsFixed(1)} µs '
-    '(loopback RTT only)',
+    '(connect + close + RTT)',
   );
   stdout.writeln(
     '    serialize (encode + decode) ${(tenc.meanUs + tdec.meanUs).toStringAsFixed(1)} µs '

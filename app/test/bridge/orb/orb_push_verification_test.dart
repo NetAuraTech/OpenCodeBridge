@@ -29,11 +29,11 @@ import 'package:opencodebridge/bridge/orb/orb_task_service.dart';
 import 'package:opencodebridge/bridge/sessions/backend.dart';
 import 'package:opencodebridge/bridge/sessions/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
-import 'package:opencodebridge/model/message.dart';
-import 'package:opencodebridge/model/orb.dart';
-import 'package:opencodebridge/model/permission.dart';
-import 'package:opencodebridge/model/session.dart';
-import 'package:opencodebridge/model/session_detail.dart';
+import 'package:opencodebridge/sessions/model/message.dart';
+import 'package:opencodebridge/orbs/model/orb.dart';
+import 'package:opencodebridge/sessions/model/permission.dart';
+import 'package:opencodebridge/sessions/model/session.dart';
+import 'package:opencodebridge/sessions/model/session_detail.dart';
 
 const _project = OpencodeProject(
   id: 'prj_1',

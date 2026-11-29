@@ -2,7 +2,7 @@ import 'package:firebase_admin_sdk/firebase_admin_sdk.dart';
 import 'package:firebase_admin_sdk/messaging.dart';
 
 import '../../notify/deep_link.dart';
-import 'firebase_service_account.dart';
+import '../../notify/model/firebase_service_account.dart';
 
 /// Sends one push (issue #24). The [FcmSender.send.link] is the tap target
 /// the app opens (a [DeepLink] URI); it rides in the message's `data`

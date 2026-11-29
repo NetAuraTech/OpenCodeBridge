@@ -6,7 +6,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-import '../client/authenticated_http.dart';
+import '../core/net/authenticated_http.dart';
 import '../client/notify_client.dart';
 import '../settings/app_settings.dart';
 import 'deep_link.dart';

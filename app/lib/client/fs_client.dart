@@ -1,7 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:opencodebridge/client/authenticated_http.dart';
+import 'package:opencodebridge/core/net/authenticated_http.dart';
+import 'package:opencodebridge/core/net/client_pool.dart';
 
 /// The app-side client of the bridge's filesystem endpoints (issue #54's
 /// "New project" file-picker): the host's drives, the subdirectories of a
@@ -21,10 +22,9 @@ class FsClient {
   /// The host's drives (the picker's top level), a sorted list of absolute
   /// paths.
   Future<List<String>> drives() async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'GET',
         _base.replace(path: 'api/fs/drives'),
         auth: _auth,
@@ -40,18 +40,15 @@ class FsClient {
       rethrow;
     } catch (error) {
       throw FsClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
   /// The subdirectories of [path] (directories only, no files), a sorted list
   /// of absolute paths.
   Future<List<String>> subdirectories(String path) async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'GET',
         _base.replace(
           path: 'api/fs/directories',
@@ -70,18 +67,15 @@ class FsClient {
       rethrow;
     } catch (error) {
       throw FsClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
   /// Creates [path] as an empty directory on the bridge host (the picker's
   /// "New folder").
   Future<void> createDirectory(String path) async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'POST',
         _base.replace(path: 'api/fs/directories'),
         body: jsonEncode({'path': path}),
@@ -96,8 +90,6 @@ class FsClient {
       rethrow;
     } catch (error) {
       throw FsClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 }

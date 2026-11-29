@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/client/orbs_client.dart';
-import 'package:opencodebridge/model/orb.dart';
+import 'package:opencodebridge/orbs/model/orb.dart';
 
 void main() {
   late HttpServer server;

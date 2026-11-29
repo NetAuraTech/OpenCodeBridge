@@ -8,8 +8,8 @@
 // The view adapts, not decodes: it reads the values these functions return
 // and applies them to its in-flight row/state.
 
-import 'package:opencodebridge/model/message.dart';
-import 'package:opencodebridge/model/session_detail.dart';
+import 'package:opencodebridge/sessions/model/message.dart';
+import 'package:opencodebridge/sessions/model/session_detail.dart';
 
 /// The session's cumulative tokens from a `session.usage.updated` event's
 /// `data` (the live cost bar): the `tokens` payload decoded through the

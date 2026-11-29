@@ -1,9 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:opencodebridge/client/authenticated_http.dart';
-import 'package:opencodebridge/model/orb.dart';
-import 'package:opencodebridge/model/session.dart';
+import 'package:opencodebridge/core/net/authenticated_http.dart';
+import 'package:opencodebridge/core/net/client_pool.dart';
+import 'package:opencodebridge/orbs/model/orb.dart';
+import 'package:opencodebridge/sessions/model/session.dart';
 
 /// The app-side client of the bridge's orb endpoints (issue #93, #96):
 /// the orb list (with the optional PR state), the creation (which blocks
@@ -29,10 +30,9 @@ class OrbsClient {
   /// per row, so the Orbs tab is the only caller that sets it (and it
   /// refreshes on foreground-return, not on a poll).
   Future<List<OrbRecord>> list({bool includePr = false}) async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'GET',
         _base.replace(path: 'api/orbs', query: includePr ? 'pr=1' : null),
         auth: _auth,
@@ -48,8 +48,6 @@ class OrbsClient {
       rethrow;
     } catch (error) {
       throw OrbsClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -60,10 +58,9 @@ class OrbsClient {
   /// not a spinner. Failures surface as [OrbCreateError] (the up-front
   /// refusals, the taken name, the failed boot with its log tail).
   Future<OrbRecord> create(String projectId, String name) async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'POST',
         _base.replace(path: 'api/orbs'),
         body: jsonEncode({'project': projectId, 'name': name}),
@@ -81,8 +78,6 @@ class OrbsClient {
       rethrow;
     } catch (error) {
       throw OrbsClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -90,10 +85,9 @@ class OrbsClient {
   /// the freshly built image; the build logs stream as events. A 503
   /// `docker_unavailable` or a 502 failure is an [OrbsClientError].
   Future<String> rebuildImage() async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'POST',
         _base.replace(path: 'api/orb/image/rebuild'),
         auth: _auth,
@@ -109,8 +103,6 @@ class OrbsClient {
       rethrow;
     } catch (error) {
       throw OrbsClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -119,10 +111,9 @@ class OrbsClient {
   /// or a 409 `orb_exists` (a container still exists) is an
   /// [OrbsClientError] carrying the wire code.
   Future<void> deleteOrphan(String id) async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'DELETE',
         _base.replace(path: 'api/orbs/$id'),
         auth: _auth,
@@ -135,8 +126,6 @@ class OrbsClient {
       rethrow;
     } catch (error) {
       throw OrbsClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -148,10 +137,9 @@ class OrbsClient {
   /// record goes through the orphan cleanup (its 404 surfaces here too); a
   /// 204 is the removal (container, volumes, state dir).
   Future<void> delete(String id, {bool force = false}) async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'DELETE',
         _base.replace(path: 'api/orbs/$id'),
         body: force ? jsonEncode({'force': true}) : null,
@@ -166,8 +154,6 @@ class OrbsClient {
       rethrow;
     } catch (error) {
       throw OrbsClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -180,10 +166,9 @@ class OrbsClient {
   /// the 502 `orb_boot_failed` with its log tail) or an [OrbsClientError]
   /// (the 503 when the orb password cannot be read).
   Future<OrbRecord> update(String id) async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'POST',
         _base.replace(path: 'api/orbs/$id/update'),
         auth: _auth,
@@ -199,8 +184,6 @@ class OrbsClient {
       rethrow;
     } catch (error) {
       throw OrbsClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -210,10 +193,9 @@ class OrbsClient {
   /// [OrbCreateError] (the 400 `missing_checkout` / `missing_workspace`
   /// refusals) or an [OrbsClientError].
   Future<String> export(String id) async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'POST',
         _base.replace(path: 'api/orbs/$id/export'),
         auth: _auth,
@@ -231,8 +213,6 @@ class OrbsClient {
       rethrow;
     } catch (error) {
       throw OrbsClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -247,10 +227,9 @@ class OrbsClient {
   /// with its detail, the 502 `docker_unreachable`, or the 404 of an
   /// unknown id).
   Future<void> stop(String id) async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'POST',
         _base.replace(path: 'api/orbs/$id/stop'),
         auth: _auth,
@@ -263,8 +242,6 @@ class OrbsClient {
       rethrow;
     } catch (error) {
       throw OrbsClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -276,10 +253,9 @@ class OrbsClient {
   /// as an [OrbCreateError] (the 400 `not_wakeable` refusal and the 502
   /// `orb_boot_failed` with its log tail) or an [OrbsClientError].
   Future<OrbRecord> wake(String id) async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'POST',
         _base.replace(path: 'api/orbs/$id/wake'),
         auth: _auth,
@@ -295,8 +271,6 @@ class OrbsClient {
       rethrow;
     } catch (error) {
       throw OrbsClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -306,10 +280,9 @@ class OrbsClient {
   /// stopped orb refuses with the 400 `not_running` (an [OrbCreateError])
   /// — wake it first.
   Future<Session> createSessionOnOrb(String id) async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'POST',
         _base.replace(path: 'api/orbs/$id/sessions'),
         auth: _auth,
@@ -325,8 +298,6 @@ class OrbsClient {
       rethrow;
     } catch (error) {
       throw OrbsClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -337,10 +308,9 @@ class OrbsClient {
   /// [OrbCreateError]), a failed boot the 502 `orb_boot_failed` with its
   /// log tail.
   Future<OrbRecord> startWithFreshState(String id) async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(_base),
         'POST',
         _base.replace(path: 'api/orbs/$id/fresh-state'),
         auth: _auth,
@@ -356,8 +326,6 @@ class OrbsClient {
       rethrow;
     } catch (error) {
       throw OrbsClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 

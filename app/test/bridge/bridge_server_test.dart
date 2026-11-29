@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/afk/afk_component.dart';
-import 'package:opencodebridge/bridge/afk/afk_settings.dart';
+import 'package:opencodebridge/afk/model/afk_settings.dart';
 import 'package:opencodebridge/bridge/afk/afk_store.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
 import 'package:opencodebridge/bridge/docker/docker_backend.dart';
@@ -14,7 +14,7 @@ import 'package:opencodebridge/bridge/events/opencode_event_service.dart';
 import 'package:opencodebridge/bridge/fs/fs_service.dart';
 import 'package:opencodebridge/bridge/health.dart';
 import 'package:opencodebridge/bridge/notify/fcm_sender.dart';
-import 'package:opencodebridge/bridge/notify/firebase_service_account.dart';
+import 'package:opencodebridge/notify/model/firebase_service_account.dart';
 import 'package:opencodebridge/bridge/notify/notify_service.dart';
 import 'package:opencodebridge/bridge/sessions/backend.dart';
 import 'package:opencodebridge/bridge/sessions/opencode_service.dart';
@@ -24,11 +24,11 @@ import 'package:opencodebridge/bridge/sessions/paths.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_binary.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_config.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_supervisor.dart';
-import 'package:opencodebridge/model/command.dart';
-import 'package:opencodebridge/model/message.dart';
-import 'package:opencodebridge/model/permission.dart';
-import 'package:opencodebridge/model/question.dart';
-import 'package:opencodebridge/model/session_detail.dart';
+import 'package:opencodebridge/sessions/model/command.dart';
+import 'package:opencodebridge/sessions/model/message.dart';
+import 'package:opencodebridge/sessions/model/permission.dart';
+import 'package:opencodebridge/sessions/model/question.dart';
+import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/notify/notify_kind.dart';
 
 void main() {

@@ -5,14 +5,14 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../access/access_session.dart';
 import '../bridge/events/bridge_event.dart';
-import '../bridge/orb/orb_state_machine.dart';
-import '../client/authenticated_http.dart';
+import '../orbs/model/orb_state_machine.dart';
+import '../core/net/authenticated_http.dart';
 import '../client/events_client.dart';
 import '../client/orbs_client.dart';
 import '../client/sessions_client.dart';
-import '../model/orb.dart';
-import '../model/project.dart';
-import '../model/session.dart';
+import '../orbs/model/orb.dart';
+import '../orbs/model/project.dart';
+import '../sessions/model/session.dart';
 import 'structured_view.dart';
 
 /// The Orbs tab (spec section 9, issue #96): a grid of **workspace cards** —

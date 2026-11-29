@@ -5,12 +5,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/afk/afk_component.dart';
 import 'package:opencodebridge/bridge/afk/afk_rules.dart';
 import 'package:opencodebridge/bridge/afk/afk_session_manager.dart';
-import 'package:opencodebridge/bridge/afk/afk_settings.dart';
+import 'package:opencodebridge/afk/model/afk_settings.dart';
 import 'package:opencodebridge/bridge/afk/afk_store.dart';
 import 'package:opencodebridge/bridge/sessions/backend.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
 import 'package:opencodebridge/bridge/sessions/opencode_service.dart';
-import 'package:opencodebridge/model/command.dart';
+import 'package:opencodebridge/sessions/model/command.dart';
 
 /// A scripted [OpencodeService] for the AFK tests: it records create
 /// arguments and answers create/probe/projects from scripted state. The rest

@@ -3,8 +3,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/client/docker_client.dart';
-import 'package:opencodebridge/model/compose_project.dart';
-import 'package:opencodebridge/model/container.dart';
+import 'package:opencodebridge/docker/model/compose_project.dart';
+import 'package:opencodebridge/docker/model/container.dart';
 
 void main() {
   late HttpServer server;

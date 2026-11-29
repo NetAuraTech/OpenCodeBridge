@@ -3,18 +3,18 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import '../../model/orb.dart';
-import '../../model/session.dart';
+import '../../orbs/model/orb.dart';
+import '../../sessions/model/session.dart';
 import '../docker/docker_backend.dart';
 import '../events/bridge_event.dart';
 import '../sessions/opencode_cli.dart';
 import '../sessions/opencode_http_service.dart';
 import '../sessions/opencode_service.dart';
 import '../sessions/session_row.dart';
-import '../../model/command.dart';
+import '../../sessions/model/command.dart';
 import 'orb_image_builder.dart';
 import 'orb_record_composition.dart';
-import 'orb_state_machine.dart';
+import '../../orbs/model/orb_state_machine.dart';
 import 'orb_upstreams.dart';
 
 /// The result of one short git CLI invocation.

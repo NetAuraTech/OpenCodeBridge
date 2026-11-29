@@ -5,9 +5,9 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 
-import '../../model/command.dart';
-import '../../model/orb.dart';
-import '../../model/session_detail.dart';
+import '../../sessions/model/command.dart';
+import '../../orbs/model/orb.dart';
+import '../../sessions/model/session_detail.dart';
 import '../../notify/deep_link.dart';
 import '../../notify/notify_kind.dart';
 import '../afk/afk_spawn_gate.dart';
@@ -17,7 +17,7 @@ import '../sessions/backend.dart';
 import '../sessions/opencode_service.dart';
 import 'orb_embedded.dart';
 import 'orb_service.dart';
-import 'orb_state_machine.dart';
+import '../../orbs/model/orb_state_machine.dart';
 import 'orb_task.dart';
 import 'orb_upstreams.dart';
 

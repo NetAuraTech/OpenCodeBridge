@@ -1,8 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:opencodebridge/client/authenticated_http.dart';
-import 'package:opencodebridge/model/tunnel_report.dart';
+import 'package:opencodebridge/core/net/authenticated_http.dart';
+import 'package:opencodebridge/core/net/client_pool.dart';
+import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 
 /// The app-side client of the bridge's tunnel endpoints (issue #22). The
 /// app talks only to the bridge (ADR-0001): in server mode that is
@@ -85,10 +86,9 @@ class TunnelClient {
     String path,
     AuthHeaderProvider? auth,
   ) async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(base),
         'GET',
         base.replace(path: path),
         auth: auth,
@@ -102,8 +102,6 @@ class TunnelClient {
       rethrow;
     } catch (error) {
       throw TunnelClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -113,10 +111,9 @@ class TunnelClient {
     String body = '{}',
     AuthHeaderProvider? auth,
   }) async {
-    final client = HttpClient();
     try {
       final response = await bridgeRequest(
-        client,
+        sharedClientPool.forBase(base),
         'POST',
         base.replace(path: path),
         body: body,
@@ -132,8 +129,6 @@ class TunnelClient {
       rethrow;
     } catch (error) {
       throw TunnelClientError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 }

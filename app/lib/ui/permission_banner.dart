@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../model/permission.dart';
+import '../sessions/model/permission.dart';
 
 /// The approve/deny banner for pending permission requests (spec §6:
 /// "Permissions"). One row per pending request, each with the
