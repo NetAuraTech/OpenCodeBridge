@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/core/net/client_pool.dart';
 
@@ -10,19 +12,25 @@ void main() {
       final other = Uri.parse('http://127.0.0.1:48202/');
       final tls = Uri.parse('https://127.0.0.1:48201/');
 
-      expect(pool.forBase(a), identical(pool.forBase(a)));
+      expect(pool.forBase(a), same(pool.forBase(a)));
       // The base's path/query is not part of the pool key: the same bridge
       // (scheme + host + port) shares one client across its endpoints.
-      expect(pool.forBase(a), identical(pool.forBase(b)));
+      expect(pool.forBase(a), same(pool.forBase(b)));
       // A different port or scheme is a different bridge: its own client.
-      expect(identical(pool.forBase(a), pool.forBase(other)), isFalse);
-      expect(identical(pool.forBase(a), pool.forBase(tls)), isFalse);
+      expect(pool.forBase(a), isNot(same(pool.forBase(other))));
+      expect(pool.forBase(a), isNot(same(pool.forBase(tls))));
     });
   });
 
   group('sharedClientPool', () {
-    test('is the app-wide pool (stable identity)', () {
-      expect(sharedClientPool, identical(sharedClientPool));
+    test('serves one client per base (the app-wide shared plumbing)', () {
+      expect(sharedClientPool, isA<ClientPool>());
+      final base = Uri.parse('http://127.0.0.1:48301/');
+      expect(sharedClientPool.forBase(base), isA<HttpClient>());
+      expect(
+        sharedClientPool.forBase(base),
+        same(sharedClientPool.forBase(base)),
+      );
     });
   });
 }
