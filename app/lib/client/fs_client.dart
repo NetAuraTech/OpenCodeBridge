@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:opencodebridge/client/authenticated_http.dart';
+import 'package:opencodebridge/core/net/authenticated_http.dart';
 
 /// The app-side client of the bridge's filesystem endpoints (issue #54's
 /// "New project" file-picker): the host's drives, the subdirectories of a

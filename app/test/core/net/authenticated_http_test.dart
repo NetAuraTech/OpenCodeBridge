@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/client/authenticated_http.dart';
+import 'package:opencodebridge/core/net/authenticated_http.dart';
 
 void main() {
   group('bridgeRequest', () {

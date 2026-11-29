@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
-import 'package:opencodebridge/client/authenticated_http.dart';
+import 'package:opencodebridge/core/net/authenticated_http.dart';
 
 /// The state of the app's link to the bridge, as driven by the health
 /// endpoint. This is what the discreet connection indicator reflects.

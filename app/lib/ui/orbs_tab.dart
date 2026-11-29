@@ -6,7 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../access/access_session.dart';
 import '../bridge/events/bridge_event.dart';
 import '../bridge/orb/orb_state_machine.dart';
-import '../client/authenticated_http.dart';
+import '../core/net/authenticated_http.dart';
 import '../client/events_client.dart';
 import '../client/orbs_client.dart';
 import '../client/sessions_client.dart';

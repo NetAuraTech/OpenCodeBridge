@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:opencodebridge/client/authenticated_http.dart';
+import 'package:opencodebridge/core/net/authenticated_http.dart';
 import 'package:opencodebridge/model/compose_project.dart';
 import 'package:opencodebridge/model/container.dart';
-import 'package:opencodebridge/sse/sse.dart';
+import 'package:opencodebridge/core/net/sse.dart';
 
 /// The app-side client of the bridge's docker endpoints (issue #21). The
 /// app talks only to the bridge (ADR-0001): in server mode that is

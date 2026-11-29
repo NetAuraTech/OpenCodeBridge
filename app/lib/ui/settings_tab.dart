@@ -4,7 +4,7 @@ import '../access/access_session.dart';
 import '../app_info.dart';
 import '../app_mode.dart';
 import '../bridge/notify/firebase_service_account.dart';
-import '../client/authenticated_http.dart';
+import '../core/net/authenticated_http.dart';
 import '../client/tunnel_client.dart';
 import '../model/tunnel_report.dart';
 import '../notify/firebase_project.dart';

@@ -84,7 +84,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/app_mode.dart';
 import 'package:opencodebridge/bridge/events/event_frame.dart';
 import 'package:opencodebridge/bridge/events/opencode_event_types.dart';
-import 'package:opencodebridge/client/connection_monitor.dart';
+import 'package:opencodebridge/core/net/connection_monitor.dart';
 import 'package:opencodebridge/client/sessions_client.dart';
 import 'package:opencodebridge/model/permission.dart';
 import 'package:opencodebridge/model/question.dart';

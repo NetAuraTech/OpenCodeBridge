@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
-import 'package:opencodebridge/client/connection_monitor.dart';
+import 'package:opencodebridge/core/net/connection_monitor.dart';
 
 extension on ConnectionMonitor {
   /// Completes when the monitor first reports [s], failing after [timeout].

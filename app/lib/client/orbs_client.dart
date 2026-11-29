@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:opencodebridge/client/authenticated_http.dart';
+import 'package:opencodebridge/core/net/authenticated_http.dart';
 import 'package:opencodebridge/model/orb.dart';
 import 'package:opencodebridge/model/session.dart';
 

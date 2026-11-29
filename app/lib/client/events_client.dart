@@ -4,8 +4,8 @@ import 'dart:io';
 
 import 'package:opencodebridge/bridge/events/event_frame.dart'
     show BridgeEvent, Durable, parseEventFrame;
-import 'package:opencodebridge/client/authenticated_http.dart';
-import 'package:opencodebridge/sse/sse.dart';
+import 'package:opencodebridge/core/net/authenticated_http.dart';
+import 'package:opencodebridge/core/net/sse.dart';
 
 // The event envelope ([BridgeEvent], [Durable], and the one session-identity
 // rule in [BridgeEvent.sessionId]) lives in the bridge layer, because the

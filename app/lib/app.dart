@@ -8,7 +8,7 @@ import 'access/browser_opener.dart';
 import 'access/token_store.dart';
 import 'app_mode.dart';
 import 'bridge/bridge_server.dart';
-import 'client/connection_monitor.dart';
+import 'core/net/connection_monitor.dart';
 import 'notify/deep_link.dart';
 import 'notify/notification_service.dart';
 import 'settings/app_settings.dart';

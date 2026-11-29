@@ -32,7 +32,7 @@ import 'dart:math';
 import 'package:opencodebridge/bridge/events/event_frame.dart';
 import 'package:opencodebridge/model/message.dart';
 import 'package:opencodebridge/model/session.dart';
-import 'package:opencodebridge/sse/sse.dart';
+import 'package:opencodebridge/core/net/sse.dart';
 
 // ---------------------------------------------------------------------------
 // Build the app's real payloads.

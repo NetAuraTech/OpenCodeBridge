@@ -4,8 +4,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../access/access_session.dart';
 import '../app_mode.dart';
-import '../client/authenticated_http.dart';
-import '../client/connection_monitor.dart';
+import '../core/net/authenticated_http.dart';
+import '../core/net/connection_monitor.dart';
 import '../client/events_client.dart';
 import '../notify/deep_link.dart';
 import '../settings/app_settings.dart';

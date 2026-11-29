@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:opencodebridge/client/authenticated_http.dart';
+import 'package:opencodebridge/core/net/authenticated_http.dart';
 import 'package:opencodebridge/notify/notify_kind.dart';
 
 /// The app-side client of the bridge's push registration (issue #24):

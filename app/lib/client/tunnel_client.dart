@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:opencodebridge/client/authenticated_http.dart';
+import 'package:opencodebridge/core/net/authenticated_http.dart';
 import 'package:opencodebridge/model/tunnel_report.dart';
 
 /// The app-side client of the bridge's tunnel endpoints (issue #22). The

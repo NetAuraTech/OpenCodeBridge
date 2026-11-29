@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/sse/sse.dart';
+import 'package:opencodebridge/core/net/sse.dart';
 
 void main() {
   // Drive [sseDataLines] with a list of chunks, collecting every yielded
