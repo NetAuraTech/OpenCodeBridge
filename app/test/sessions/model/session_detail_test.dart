@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/model/command.dart';
-import 'package:opencodebridge/model/session_detail.dart';
+import 'package:opencodebridge/sessions/model/command.dart';
+import 'package:opencodebridge/sessions/model/session_detail.dart';
 
 void main() {
   group('TokenUsage', () {

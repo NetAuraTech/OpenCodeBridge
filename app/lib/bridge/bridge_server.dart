@@ -2,11 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import '../model/command.dart';
+import '../sessions/model/command.dart';
 import '../model/compose_project.dart';
 import '../model/container.dart';
-import '../model/permission.dart';
-import '../model/question.dart';
+import '../sessions/model/permission.dart';
+import '../sessions/model/question.dart';
 import '../model/tunnel_report.dart';
 import '../model/tunnel_setup.dart';
 import 'afk/afk_component.dart';

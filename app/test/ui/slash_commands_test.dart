@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/model/command.dart';
+import 'package:opencodebridge/sessions/model/command.dart';
 import 'package:opencodebridge/ui/slash_commands.dart';
 
 void main() {

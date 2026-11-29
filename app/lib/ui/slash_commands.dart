@@ -30,7 +30,7 @@
 ///   host, which the bridge runs as the same user but does not own.
 library;
 
-import '../model/command.dart';
+import '../sessions/model/command.dart';
 
 /// The family of a command, which decides how the screen executes it.
 enum CommandFamily { service, custom, local }

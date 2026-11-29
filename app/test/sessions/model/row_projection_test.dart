@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/model/message.dart';
-import 'package:opencodebridge/model/row_projection.dart';
+import 'package:opencodebridge/sessions/model/message.dart';
+import 'package:opencodebridge/sessions/model/row_projection.dart';
 
 /// The provider rate-limit error, reused as the terminal error of the
 /// exhausted-retry turn (the captured in-flight fixtures' error).

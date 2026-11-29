@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/model/permission.dart';
+import 'package:opencodebridge/sessions/model/permission.dart';
 
 void main() {
   group('PermissionReply wire mapping', () {

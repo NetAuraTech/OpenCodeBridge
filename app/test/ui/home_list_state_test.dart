@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/client/events_client.dart';
-import 'package:opencodebridge/model/session.dart';
+import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/ui/home_list_state.dart';
 
 /// The home list's merged state (issue #266), tested flat: apply a fresh

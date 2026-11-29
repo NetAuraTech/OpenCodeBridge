@@ -16,7 +16,7 @@ import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/sessions/opencode_cli.dart';
 import 'package:opencodebridge/bridge/sessions/opencode_service.dart';
-import 'package:opencodebridge/model/permission.dart';
+import 'package:opencodebridge/sessions/model/permission.dart';
 
 /// A deep-equal index lookup ([List.indexOf] compares list elements by
 /// identity, which never matches a fresh literal).

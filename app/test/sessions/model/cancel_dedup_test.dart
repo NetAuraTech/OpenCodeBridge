@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/bridge/sessions/cancel_dedup.dart';
+import 'package:opencodebridge/sessions/model/cancel_dedup.dart';
 
 /// The cancel's follow-on dedup (issue #258): the one pure, per-session
 /// classifier that answers the same-turn question — *is this

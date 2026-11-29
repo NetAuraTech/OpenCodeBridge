@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:opencodebridge/core/net/authenticated_http.dart';
 import 'package:opencodebridge/core/net/client_pool.dart';
 import 'package:opencodebridge/model/orb.dart';
-import 'package:opencodebridge/model/session.dart';
+import 'package:opencodebridge/sessions/model/session.dart';
 
 /// The app-side client of the bridge's orb endpoints (issue #93, #96):
 /// the orb list (with the optional PR state), the creation (which blocks

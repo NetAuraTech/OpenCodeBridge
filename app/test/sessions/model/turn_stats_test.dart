@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/model/message.dart';
-import 'package:opencodebridge/model/turn_stats.dart';
+import 'package:opencodebridge/sessions/model/message.dart';
+import 'package:opencodebridge/sessions/model/turn_stats.dart';
 
 /// An assistant step of a turn: created at [created], first streamed token at
 /// [streamed] (omitted when null — a step without a streamed timestamp),

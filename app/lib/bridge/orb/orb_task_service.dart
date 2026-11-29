@@ -5,9 +5,9 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 
-import '../../model/command.dart';
+import '../../sessions/model/command.dart';
 import '../../model/orb.dart';
-import '../../model/session_detail.dart';
+import '../../sessions/model/session_detail.dart';
 import '../../notify/deep_link.dart';
 import '../../notify/notify_kind.dart';
 import '../afk/afk_spawn_gate.dart';

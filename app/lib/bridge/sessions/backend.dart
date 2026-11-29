@@ -1,8 +1,8 @@
 import 'dart:io';
 
-import '../../model/command.dart';
-import '../../model/session.dart';
-import '../../model/session_detail.dart';
+import '../../sessions/model/command.dart';
+import '../../sessions/model/session.dart';
+import '../../sessions/model/session_detail.dart';
 import 'opencode_service.dart';
 import 'order_store.dart';
 import 'session_row.dart';

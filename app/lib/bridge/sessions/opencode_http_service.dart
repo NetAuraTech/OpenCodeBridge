@@ -2,11 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import '../../model/command.dart';
-import '../../model/message.dart';
-import '../../model/permission.dart';
-import '../../model/question.dart';
-import '../../model/session_detail.dart';
+import '../../sessions/model/command.dart';
+import '../../sessions/model/message.dart';
+import '../../sessions/model/permission.dart';
+import '../../sessions/model/question.dart';
+import '../../sessions/model/session_detail.dart';
 import 'opencode_service.dart';
 import 'paths.dart';
 

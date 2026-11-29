@@ -3,13 +3,13 @@ import 'dart:io';
 
 import 'package:opencodebridge/core/net/authenticated_http.dart';
 import 'package:opencodebridge/core/net/client_pool.dart';
-import 'package:opencodebridge/model/command.dart';
-import 'package:opencodebridge/model/message.dart';
-import 'package:opencodebridge/model/permission.dart';
+import 'package:opencodebridge/sessions/model/command.dart';
+import 'package:opencodebridge/sessions/model/message.dart';
+import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/model/project.dart';
-import 'package:opencodebridge/model/question.dart';
-import 'package:opencodebridge/model/session.dart';
-import 'package:opencodebridge/model/session_detail.dart';
+import 'package:opencodebridge/sessions/model/question.dart';
+import 'package:opencodebridge/sessions/model/session.dart';
+import 'package:opencodebridge/sessions/model/session_detail.dart';
 
 /// The app-side client of the bridge's sessions endpoints (spec section 5).
 /// The app talks only to the bridge (ADR-0001): in server mode that is

@@ -3,12 +3,12 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/client/sessions_client.dart';
-import 'package:opencodebridge/model/command.dart';
-import 'package:opencodebridge/model/message.dart';
-import 'package:opencodebridge/model/permission.dart';
+import 'package:opencodebridge/sessions/model/command.dart';
+import 'package:opencodebridge/sessions/model/message.dart';
+import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/model/project.dart';
-import 'package:opencodebridge/model/session.dart';
-import 'package:opencodebridge/model/session_detail.dart';
+import 'package:opencodebridge/sessions/model/session.dart';
+import 'package:opencodebridge/sessions/model/session_detail.dart';
 
 void main() {
   late HttpServer server;

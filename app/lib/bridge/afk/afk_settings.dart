@@ -1,4 +1,4 @@
-import '../../model/command.dart';
+import '../../sessions/model/command.dart';
 
 /// The AFK agent's settings as the bridge holds them (spec #407, reshaped
 /// from #376, "Settings").

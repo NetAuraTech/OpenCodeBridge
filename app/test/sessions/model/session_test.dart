@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/model/session.dart';
+import 'package:opencodebridge/sessions/model/session.dart';
 
 void main() {
   group('Session', () {

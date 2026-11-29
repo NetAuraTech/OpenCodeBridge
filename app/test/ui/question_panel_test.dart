@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/model/question.dart';
+import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/ui/question_panel.dart';
 
 const _form = QuestionForm(

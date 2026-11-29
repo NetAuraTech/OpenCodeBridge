@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/afk/afk_settings.dart';
-import 'package:opencodebridge/model/command.dart';
+import 'package:opencodebridge/sessions/model/command.dart';
 
 void main() {
   group('AfkSettings (spec #407, T1: per-repo arming)', () {

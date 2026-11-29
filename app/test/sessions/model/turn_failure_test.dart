@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/model/message.dart';
-import 'package:opencodebridge/model/turn_stats.dart';
+import 'package:opencodebridge/sessions/model/message.dart';
+import 'package:opencodebridge/sessions/model/turn_stats.dart';
 
 /// The provider rate-limit error of the captured in-flight fixtures
 /// (issue #154's probe), reused here as the terminal error of an

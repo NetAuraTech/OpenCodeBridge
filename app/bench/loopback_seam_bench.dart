@@ -29,9 +29,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:opencodebridge/bridge/events/event_frame.dart';
-import 'package:opencodebridge/model/message.dart';
-import 'package:opencodebridge/model/session.dart';
+import 'package:opencodebridge/sessions/model/event_frame.dart';
+import 'package:opencodebridge/sessions/model/message.dart';
+import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/core/net/sse.dart';
 
 // ---------------------------------------------------------------------------

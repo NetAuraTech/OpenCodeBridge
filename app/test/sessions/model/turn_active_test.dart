@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/model/message.dart';
-import 'package:opencodebridge/model/session_detail.dart';
-import 'package:opencodebridge/model/turn_active.dart';
+import 'package:opencodebridge/sessions/model/message.dart';
+import 'package:opencodebridge/sessions/model/session_detail.dart';
+import 'package:opencodebridge/sessions/model/turn_active.dart';
 
 const _zero = TokenUsage(
   input: 0,

@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/model/message.dart';
+import 'package:opencodebridge/sessions/model/message.dart';
 
 // The captured 429 wire shape (issue #155), shared by the model and the
 // HTTP-service replay tests. `message` is the provider's one-line error with

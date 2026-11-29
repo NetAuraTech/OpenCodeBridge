@@ -15,7 +15,7 @@ import '../client/orbs_client.dart';
 import '../client/sessions_client.dart';
 import '../model/orb.dart';
 import '../model/project.dart';
-import '../model/session.dart';
+import '../sessions/model/session.dart';
 import '../settings/app_settings.dart';
 import 'deep_link_target.dart';
 import 'home_list_state.dart';

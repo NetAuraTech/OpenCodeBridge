@@ -12,7 +12,7 @@ import '../client/orbs_client.dart';
 import '../client/sessions_client.dart';
 import '../model/orb.dart';
 import '../model/project.dart';
-import '../model/session.dart';
+import '../sessions/model/session.dart';
 import 'structured_view.dart';
 
 /// The Orbs tab (spec section 9, issue #96): a grid of **workspace cards** —
