@@ -3,8 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../sessions/model/command.dart';
-import '../docker/model/compose_project.dart';
-import '../docker/model/container.dart';
 import '../sessions/model/permission.dart';
 import '../sessions/model/question.dart';
 import '../tunnel/model/tunnel_report.dart';
@@ -16,6 +14,7 @@ import '../afk/model/afk_settings.dart';
 import 'afk/github_reader.dart';
 import '../afk/model/repo_identity.dart';
 import 'docker/docker_repository.dart';
+import 'docker/http/docker_http.dart';
 import 'events/bridge_event.dart';
 import 'events/composite_event_service.dart';
 import 'events/event_hub.dart';
@@ -107,15 +106,6 @@ class BridgeServer {
   /// The push registration (issue #24): the app's FCM device token plus the
   /// events its Settings toggles have enabled.
   static const String deviceTokenPath = '/api/notify/device-token';
-
-  /// The container list (issue #21); the per-container action and logs
-  /// endpoints hang off it by name.
-  static const String dockerContainersPath = '/api/docker/containers';
-
-  /// The compose project list (issue #21 follow-on): the docker-compose files
-  /// found in the repos opencode lists, with their creatable services. The
-  /// per-project action hangs off it by the project's address.
-  static const String dockerComposePath = '/api/docker/compose';
 
   /// The tunnel status (issue #22): the cloudflared child the bridge
   /// supervises, and the setup steps still missing when the tunnel is down.
@@ -1668,50 +1658,10 @@ class BridgeServer {
       // dispatch order is unchanged.
       ...fsRouteTable(fs).entries,
       // The docker endpoints (issue #21), before the session matchers (a bare
-      // list path would otherwise read as a session id to them).
-      RouteEntry.fixed(
-        'GET',
-        BridgeServer.dockerContainersPath,
-        (request) => BridgeServer._listDockerContainers(request, docker),
-      ),
-      RouteEntry.fixed(
-        'GET',
-        BridgeServer.dockerComposePath,
-        (request) =>
-            BridgeServer._listComposeProjects(request, sessions, docker),
-      ),
-      // The container's log stream (`/api/docker/containers/{name}/logs`).
-      RouteEntry(
-        methods: {'GET'},
-        match: (uri) => BridgeServer._dockerLogsIn(uri),
-        handler: (request, params) {
-          final (name, follow) = params! as (String, bool);
-          return BridgeServer._handleDockerLogs(
-            request,
-            name,
-            follow,
-            docker,
-            dockerLogKeepAlive,
-          );
-        },
-      ),
-      // The container action (`/api/docker/containers/{name}/action`).
-      RouteEntry(
-        methods: {'POST'},
-        match: (uri) => BridgeServer._dockerActionIn(uri.path),
-        handler: (request, params) =>
-            BridgeServer._handleDockerAction(request, params as String, docker),
-      ),
-      // The compose action (`/api/docker/compose/{dir}/action`).
-      RouteEntry(
-        methods: {'POST'},
-        match: (uri) => BridgeServer._composeActionIn(uri.path),
-        handler: (request, params) => BridgeServer._handleComposeAction(
-          request,
-          params as String,
-          docker,
-        ),
-      ),
+      // list path would otherwise read as a session id to them). The routes
+      // live in the docker domain's HTTP module (v1.0.0, ticket #455): the
+      // table is spliced here in place, so the dispatch order is unchanged.
+      ...dockerRouteTable(docker, sessions, dockerLogKeepAlive).entries,
       // The orb shared-base-image rebuild (issue #92), before the session
       // matchers (a bare list path would otherwise read as a session id to
       // them).
@@ -3151,176 +3101,6 @@ class BridgeServer {
     await response.close();
   }
 
-  /// The container list (issue #21): name, image, state, uptime per
-  /// container.
-  static Future<void> _listDockerContainers(
-    HttpRequest request,
-    DockerRepository? docker,
-  ) async {
-    final response = request.response;
-    if (docker == null) {
-      BridgeServer._dockerUnavailable(response);
-      return;
-    }
-    try {
-      final rows = await docker.list();
-      response.statusCode = HttpStatus.ok;
-      response.write(jsonEncode([for (final c in rows) c.toJson()]));
-    } on DockerNotFoundError {
-      response.statusCode = HttpStatus.notFound;
-      response.write(jsonEncode({'error': 'not_found'}));
-    } on DockerUnavailableError {
-      response.statusCode = HttpStatus.badGateway;
-      response.write(jsonEncode({'error': 'docker_unreachable'}));
-    }
-    await response.close();
-  }
-
-  /// The container action (issue #21): the body is
-  /// `{"action": "start"|"stop"|"restart"}`; anything else is a 400. An
-  /// unknown container is a 404; a daemon failure is a 502.
-  static Future<void> _handleDockerAction(
-    HttpRequest request,
-    String name,
-    DockerRepository? docker,
-  ) async {
-    final response = request.response;
-    if (docker == null) {
-      BridgeServer._dockerUnavailable(response);
-      return;
-    }
-    DockerAction? action;
-    try {
-      final raw = await utf8.decodeStream(request);
-      final decoded = jsonDecode(raw);
-      final value = decoded is Map<String, Object?> ? decoded['action'] : null;
-      action = DockerAction.fromWire(value); // throws on an unknown value
-    } catch (_) {
-      action = null; // A non-JSON body or unknown action is invalid.
-    }
-    if (action == null) {
-      response.statusCode = HttpStatus.badRequest;
-      response.write(jsonEncode({'error': 'invalid_body'}));
-      await response.close();
-      return;
-    }
-    try {
-      switch (action) {
-        case DockerAction.start:
-          await docker.start(name);
-        case DockerAction.stop:
-          await docker.stop(name);
-        case DockerAction.restart:
-          await docker.restart(name);
-      }
-      response.statusCode = HttpStatus.ok;
-      response.write(jsonEncode({'name': name}));
-    } on DockerNotFoundError {
-      response.statusCode = HttpStatus.notFound;
-      response.write(jsonEncode({'error': 'not_found'}));
-    } on DockerUnavailableError {
-      response.statusCode = HttpStatus.badGateway;
-      response.write(jsonEncode({'error': 'docker_unreachable'}));
-    }
-    await response.close();
-  }
-
-  /// The compose project list (issue #21 follow-on): the docker-compose files
-  /// found in the repos opencode lists (the project list's canonical
-  /// directories), each with its creatable services and their live state.
-  /// Without docker the endpoint reports `docker_unavailable`; without an
-  /// opencode service (no projects to scan) it is an empty list. A compose
-  /// file that cannot be read is a 502.
-  static Future<void> _listComposeProjects(
-    HttpRequest request,
-    SessionsBackend? sessions,
-    DockerRepository? docker,
-  ) async {
-    final response = request.response;
-    if (docker == null) {
-      BridgeServer._dockerUnavailable(response);
-      return;
-    }
-    try {
-      var projects = const <ComposeProject>[];
-      if (sessions != null) {
-        final projectList = await sessions.service.projects();
-        final dirs = [for (final p in projectList) p.canonical];
-        projects = await docker.composeProjects(dirs);
-      }
-      response.statusCode = HttpStatus.ok;
-      response.write(jsonEncode([for (final p in projects) p.toJson()]));
-    } on ComposeNotFoundError {
-      response.statusCode = HttpStatus.notFound;
-      response.write(jsonEncode({'error': 'not_found'}));
-    } on DockerUnavailableError {
-      response.statusCode = HttpStatus.badGateway;
-      response.write(jsonEncode({'error': 'docker_unreachable'}));
-    } on OpencodeServiceError {
-      response.statusCode = HttpStatus.badGateway;
-      response.write(jsonEncode({'error': 'opencode_unreachable'}));
-    }
-    await response.close();
-  }
-
-  /// The compose project action (issue #21 follow-on): the body is
-  /// `{"action": "up"|"stop", "service": "<name>"?}`; a `service` targets one
-  /// service, its absence the whole project. Anything but up/stop is a 400;
-  /// a directory with no compose file is a 404; a docker failure is a 502.
-  static Future<void> _handleComposeAction(
-    HttpRequest request,
-    String dir,
-    DockerRepository? docker,
-  ) async {
-    final response = request.response;
-    if (docker == null) {
-      BridgeServer._dockerUnavailable(response);
-      return;
-    }
-    ComposeAction? action;
-    String? service;
-    try {
-      final raw = await utf8.decodeStream(request);
-      final decoded = jsonDecode(raw);
-      final map = decoded is Map<String, Object?>
-          ? decoded
-          : const <String, Object?>{};
-      action = ComposeAction.fromWire(
-        map['action'],
-      ); // throws on an unknown value
-      final serviceValue = map['service'];
-      service = serviceValue is String && serviceValue.isNotEmpty
-          ? serviceValue
-          : null;
-    } catch (_) {
-      action = null; // A non-JSON body or unknown action is invalid.
-    }
-    if (action == null) {
-      response.statusCode = HttpStatus.badRequest;
-      response.write(jsonEncode({'error': 'invalid_body'}));
-      await response.close();
-      return;
-    }
-    final services = service == null ? null : [service];
-    try {
-      switch (action) {
-        case ComposeAction.up:
-          await docker.composeUp(dir, services: services);
-        case ComposeAction.stop:
-          await docker.composeStop(dir, services: services);
-      }
-      response.statusCode = HttpStatus.ok;
-      response.write(jsonEncode({'path': dir, 'service': ?service}));
-    } on ComposeNotFoundError {
-      response.statusCode = HttpStatus.notFound;
-      response.write(jsonEncode({'error': 'not_found'}));
-    } on DockerUnavailableError {
-      response.statusCode = HttpStatus.badGateway;
-      response.write(jsonEncode({'error': 'docker_unreachable'}));
-    }
-    await response.close();
-  }
-
   /// The explicit shared-base-image rebuild (spec §5.3, §9.5; issue #92):
   /// always rebuilds the image for the expected tag, the build logs streaming
   /// as events. No docker CLI on the host is a 503 `docker_unavailable`; a
@@ -4011,99 +3791,6 @@ class BridgeServer {
     final id = path.substring(prefix.length, path.length - suffix.length);
     if (id.isEmpty || id.contains('/')) return null;
     return Uri.decodeComponent(id);
-  }
-
-  /// The project directory behind a compose action path, or `null` when
-  /// [path] is not a compose action path. The client percent-encodes the
-  /// directory so it rides the path as a single segment; `Uri.path` keeps
-  /// percent-escapes, so the extracted id is decoded back to the directory.
-  static String? _composeActionIn(String path) {
-    const prefix = '/api/docker/compose/';
-    const suffix = '/action';
-    if (!path.startsWith(prefix) || !path.endsWith(suffix)) return null;
-    // An empty id (`.../compose/action`) is not a compose action path.
-    if (path.length < prefix.length + suffix.length) return null;
-    final id = path.substring(prefix.length, path.length - suffix.length);
-    // A raw `/` would mean the id is not the percent-encoded directory.
-    if (id.contains('/')) return null;
-    return Uri.decodeComponent(id);
-  }
-
-  /// The container's log stream (issue #21): the `docker logs` output as an
-  /// SSE stream, one log line per `data:` frame; `?follow=1` keeps the
-  /// stream open on the container's new output. The keyword filtering is the
-  /// app's (the bridge never filters). An unknown container is a 404; a
-  /// daemon failure is a 502.
-  static Future<void> _handleDockerLogs(
-    HttpRequest request,
-    String name,
-    bool follow,
-    DockerRepository? docker,
-    Duration keepAlive,
-  ) async {
-    final response = request.response;
-    if (docker == null) {
-      BridgeServer._dockerUnavailable(response);
-      return;
-    }
-    DockerLogStream stream;
-    try {
-      stream = await docker.logs(name, follow: follow);
-    } on DockerNotFoundError {
-      response.statusCode = HttpStatus.notFound;
-      response.write(jsonEncode({'error': 'not_found'}));
-      await response.close();
-      return;
-    } on DockerUnavailableError {
-      response.statusCode = HttpStatus.badGateway;
-      response.write(jsonEncode({'error': 'docker_unreachable'}));
-      await response.close();
-      return;
-    }
-    // The SSE response setup (UTF-8 content-type, headers, the `: connected`
-    // flush) is the shared writer's: a container with no output yet would
-    // otherwise hold the response open without a single byte.
-    final conn = HttpEventConnection(response, keepAliveInterval: keepAlive);
-    // One log line per `data:` frame; the shared writer's keep-alive is what
-    // completes [conn.done] when the client disconnects (a silent container
-    // would otherwise hold the CLI child with no write left to fail).
-    stream.lines.listen(
-      (line) => conn.write(line),
-      onDone: () => conn.close(),
-      onError: (_) => conn.close(),
-    );
-    // The CLI child lives for this connection: it is killed when the client
-    // disconnects or the log ends.
-    unawaited(conn.done.then((_) => stream.close()));
-  }
-
-  /// The single container name in an action path, or `null` when [path] is
-  /// not `api/docker/containers/{name}/action` (exactly one segment, so it
-  /// falls through to the 404).
-  static String? _dockerActionIn(String path) {
-    const prefix = '/api/docker/containers/';
-    const suffix = '/action';
-    if (!path.startsWith(prefix) || !path.endsWith(suffix)) return null;
-    // An empty name (`.../containers/action`) is not a container path.
-    if (path.length < prefix.length + suffix.length) return null;
-    final name = path.substring(prefix.length, path.length - suffix.length);
-    if (name.contains('/')) return null;
-    return Uri.decodeComponent(name);
-  }
-
-  /// The (container name, follow) of a logs path, or `null` when [uri] is
-  /// not `api/docker/containers/{name}/logs` (exactly one segment, so it
-  /// falls through to the 404).
-  static (String, bool)? _dockerLogsIn(Uri uri) {
-    final path = uri.path;
-    const prefix = '/api/docker/containers/';
-    const suffix = '/logs';
-    if (!path.startsWith(prefix) || !path.endsWith(suffix)) return null;
-    // An empty name (`.../containers/logs`) is not a container path.
-    if (path.length < prefix.length + suffix.length) return null;
-    final name = path.substring(prefix.length, path.length - suffix.length);
-    if (name.contains('/')) return null;
-    return (Uri.decodeComponent(name), uri.queryParameters['follow'] == '1');
   }
 
   static void _unavailable(HttpResponse response) {
