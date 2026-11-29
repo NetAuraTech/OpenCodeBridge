@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/bridge/docker/docker_backend.dart';
+import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
 
@@ -47,16 +47,16 @@ class _FakeDocker {
 
   /// Results queued for the next [run] calls, in order; consumed before
   /// [runResult] (which is the fallback for any un-queued call). Lets one
-  /// backend return distinct output for `config --services` and `ps --all`.
+  /// repository return distinct output for `config --services` and `ps --all`.
   final List<DockerCliResult> runResults = [];
 
   /// The next children the spawner returns, in order.
   final List<_FakeProcess> processes = [];
 
-  DockerBackend bind({
+  DockerRepository bind({
     bool watch = false,
     Duration reconnectDelay = const Duration(milliseconds: 1),
-  }) => DockerBackend(
+  }) => DockerRepository(
     run: _run,
     spawn: _spawn,
     emit: watch ? emitted.add : null,
@@ -116,7 +116,7 @@ Future<void> _until(
 }
 
 void main() {
-  group('DockerBackend.list', () {
+  group('DockerRepository.list', () {
     test('returns the containers in the CLI order', () async {
       final fake = _FakeDocker();
       fake.runResult = const DockerCliResult(
@@ -124,9 +124,9 @@ void main() {
         stdout: _psOutput,
         stderr: '',
       );
-      final backend = fake.bind();
+      final repository = fake.bind();
       try {
-        final rows = await backend.list();
+        final rows = await repository.list();
         expect(rows, [
           const DockerContainer(
             name: 'web',
@@ -148,7 +148,7 @@ void main() {
           '{{json .}}',
         ]);
       } finally {
-        await backend.close();
+        await repository.close();
       }
     });
 
@@ -159,33 +159,33 @@ void main() {
         stdout: '',
         stderr: 'Cannot connect to the Docker daemon',
       );
-      final backend = fake.bind();
+      final repository = fake.bind();
       try {
         await expectLater(
-          backend.list(),
+          repository.list(),
           throwsA(isA<DockerUnavailableError>()),
         );
       } finally {
-        await backend.close();
+        await repository.close();
       }
     });
   });
 
-  group('DockerBackend actions', () {
+  group('DockerRepository actions', () {
     test('start, stop, restart address the container by name', () async {
       final fake = _FakeDocker();
-      final backend = fake.bind();
+      final repository = fake.bind();
       try {
-        await backend.start('web');
-        await backend.stop('web');
-        await backend.restart('web');
+        await repository.start('web');
+        await repository.stop('web');
+        await repository.restart('web');
         expect(fake.runArgs, [
           const ['start', 'web'],
           const ['stop', 'web'],
           const ['restart', 'web'],
         ]);
       } finally {
-        await backend.close();
+        await repository.close();
       }
     });
 
@@ -196,22 +196,22 @@ void main() {
         stdout: '',
         stderr: 'Error response from daemon: No such container: web',
       );
-      final backend = fake.bind();
+      final repository = fake.bind();
       try {
         await expectLater(
-          backend.start('web'),
+          repository.start('web'),
           throwsA(isA<DockerNotFoundError>()),
         );
         await expectLater(
-          backend.stop('web'),
+          repository.stop('web'),
           throwsA(isA<DockerNotFoundError>()),
         );
         await expectLater(
-          backend.restart('web'),
+          repository.restart('web'),
           throwsA(isA<DockerNotFoundError>()),
         );
       } finally {
-        await backend.close();
+        await repository.close();
       }
     });
 
@@ -222,28 +222,28 @@ void main() {
         stdout: '',
         stderr: 'Cannot connect to the Docker daemon',
       );
-      final backend = fake.bind();
+      final repository = fake.bind();
       try {
         await expectLater(
-          backend.stop('web'),
+          repository.stop('web'),
           throwsA(isA<DockerUnavailableError>()),
         );
       } finally {
-        await backend.close();
+        await repository.close();
       }
     });
   });
 
-  group('DockerBackend.logs', () {
+  group('DockerRepository.logs', () {
     test(
       'probes with inspect, then spawns docker logs with --follow',
       () async {
         final fake = _FakeDocker();
         final child = _FakeProcess();
         fake.processes.add(child);
-        final backend = fake.bind();
+        final repository = fake.bind();
         try {
-          final stream = await backend.logs('web', follow: true);
+          final stream = await repository.logs('web', follow: true);
           expect(fake.runArgs.single, [
             'inspect',
             '--format',
@@ -261,7 +261,7 @@ void main() {
           expect(lines, ['alpha', 'beta']);
           await stream.close();
         } finally {
-          await backend.close();
+          await repository.close();
         }
       },
     );
@@ -270,14 +270,14 @@ void main() {
       final fake = _FakeDocker();
       final child = _FakeProcess();
       fake.processes.add(child);
-      final backend = fake.bind();
+      final repository = fake.bind();
       try {
-        final stream = await backend.logs('web', follow: false);
+        final stream = await repository.logs('web', follow: false);
         expect(fake.spawnArgs.single, ['logs', 'web']);
         child.stdout.close();
         await stream.close();
       } finally {
-        await backend.close();
+        await repository.close();
       }
     });
 
@@ -288,15 +288,15 @@ void main() {
         stdout: '',
         stderr: 'Error: No such container: web',
       );
-      final backend = fake.bind();
+      final repository = fake.bind();
       try {
         await expectLater(
-          backend.logs('web', follow: true),
+          repository.logs('web', follow: true),
           throwsA(isA<DockerNotFoundError>()),
         );
         expect(fake.spawnArgs, isEmpty);
       } finally {
-        await backend.close();
+        await repository.close();
       }
     });
 
@@ -307,25 +307,25 @@ void main() {
         stdout: '',
         stderr: 'Cannot connect to the Docker daemon',
       );
-      final backend = fake.bind();
+      final repository = fake.bind();
       try {
         await expectLater(
-          backend.logs('web', follow: true),
+          repository.logs('web', follow: true),
           throwsA(isA<DockerUnavailableError>()),
         );
         expect(fake.spawnArgs, isEmpty);
       } finally {
-        await backend.close();
+        await repository.close();
       }
     });
   });
 
-  group('DockerBackend event watch', () {
+  group('DockerRepository event watch', () {
     test('a clean die emits docker.container.stopped', () async {
       final fake = _FakeDocker();
       final child = _FakeProcess();
       fake.processes.add(child);
-      final backend = fake.bind(watch: true);
+      final repository = fake.bind(watch: true);
       try {
         await _until(() => fake.spawnArgs.length == 1);
         expect(fake.spawnArgs.single, const [
@@ -342,7 +342,7 @@ void main() {
         expect(event['type'], 'docker.container.stopped');
         expect(event['data'], {'name': 'web'});
       } finally {
-        await backend.close();
+        await repository.close();
       }
     });
 
@@ -352,7 +352,7 @@ void main() {
         final fake = _FakeDocker();
         final child = _FakeProcess();
         fake.processes.add(child);
-        final backend = fake.bind(watch: true);
+        final repository = fake.bind(watch: true);
         try {
           await _until(() => fake.spawnArgs.length == 1);
 
@@ -362,7 +362,7 @@ void main() {
           expect(event['type'], 'docker.container.crashed');
           expect(event['data'], {'name': 'web', 'exitCode': 137});
         } finally {
-          await backend.close();
+          await repository.close();
         }
       },
     );
@@ -373,7 +373,7 @@ void main() {
         final fake = _FakeDocker();
         final child = _FakeProcess();
         fake.processes.add(child);
-        final backend = fake.bind(watch: true);
+        final repository = fake.bind(watch: true);
         try {
           await _until(() => fake.spawnArgs.length == 1);
 
@@ -390,7 +390,7 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 20));
           expect(fake.emitted, isEmpty);
         } finally {
-          await backend.close();
+          await repository.close();
         }
       },
     );
@@ -400,7 +400,7 @@ void main() {
       final first = _FakeProcess();
       fake.processes.add(first);
       fake.processes.add(_FakeProcess());
-      final backend = fake.bind(watch: true);
+      final repository = fake.bind(watch: true);
       try {
         await _until(() => fake.spawnArgs.length == 1);
         first.stdout.close(); // The daemon dropped the watch.
@@ -409,7 +409,7 @@ void main() {
           timeout: const Duration(seconds: 5),
         );
       } finally {
-        await backend.close();
+        await repository.close();
       }
     });
 
@@ -417,9 +417,9 @@ void main() {
       final fake = _FakeDocker();
       final child = _FakeProcess();
       fake.processes.add(child);
-      final backend = fake.bind(watch: true);
+      final repository = fake.bind(watch: true);
       await _until(() => fake.spawnArgs.length == 1);
-      await backend.close();
+      await repository.close();
       expect(child.killed, isTrue);
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(fake.spawnArgs.length, 1);
@@ -474,16 +474,16 @@ void main() {
     });
   });
 
-  group('DockerBackend.host', () {
+  group('DockerRepository.host', () {
     test('resolves the docker CLI on the given PATH', () async {
       final dir = await Directory.systemTemp.createTemp('oc-docker-host');
       try {
         final binary = File('${dir.path}/docker');
         await binary.writeAsString('#!/bin/sh\n');
         Process.runSync('chmod', ['755', binary.path]);
-        final backend = await DockerBackend.host(path: dir.path);
-        expect(backend, isNotNull);
-        await backend?.close();
+        final repository = await DockerRepository.host(path: dir.path);
+        expect(repository, isNotNull);
+        await repository?.close();
       } finally {
         await dir.delete(recursive: true);
       }
@@ -492,7 +492,7 @@ void main() {
     test('returns null when the docker CLI is absent', () async {
       final dir = await Directory.systemTemp.createTemp('oc-docker-none');
       try {
-        expect(await DockerBackend.host(path: dir.path), isNull);
+        expect(await DockerRepository.host(path: dir.path), isNull);
       } finally {
         await dir.delete(recursive: true);
       }
@@ -523,7 +523,7 @@ void main() {
       try {
         final file = File('${dir.path}/docker-compose.yml');
         await file.writeAsString('services: {}\n');
-        expect(DockerBackend.findComposeFile(dir.path), file.path);
+        expect(DockerRepository.findComposeFile(dir.path), file.path);
       } finally {
         await dir.delete(recursive: true);
       }
@@ -532,7 +532,7 @@ void main() {
     test('returns null when no compose file is present', () async {
       final dir = await Directory.systemTemp.createTemp('oc-compose-none');
       try {
-        expect(DockerBackend.findComposeFile(dir.path), isNull);
+        expect(DockerRepository.findComposeFile(dir.path), isNull);
       } finally {
         await dir.delete(recursive: true);
       }
@@ -568,7 +568,7 @@ void main() {
     });
   });
 
-  group('DockerBackend.composeProjects', () {
+  group('DockerRepository.composeProjects', () {
     Future<Directory> repo() async {
       final dir = await Directory.systemTemp.createTemp('oc-compose-repo');
       await File('${dir.path}/docker-compose.yml')
@@ -583,9 +583,9 @@ void main() {
       fake.runResults
         ..add(const DockerCliResult(exitCode: 0, stdout: 'web\n', stderr: ''))
         ..add(const DockerCliResult(exitCode: 0, stdout: '', stderr: ''));
-      final backend = fake.bind();
+      final repository = fake.bind();
       try {
-        final projects = await backend.composeProjects([
+        final projects = await repository.composeProjects([
           without.path,
           withCompose.path,
         ]);
@@ -594,7 +594,7 @@ void main() {
         // Only the directory with a compose file ran docker.
         expect(fake.runWorkingDirs, [withCompose.path, withCompose.path]);
       } finally {
-        await backend.close();
+        await repository.close();
         await withCompose.delete(recursive: true);
         await without.delete(recursive: true);
       }
@@ -614,9 +614,9 @@ void main() {
             stderr: '',
           ),
         );
-      final backend = fake.bind();
+      final repository = fake.bind();
       try {
-        final projects = await backend.composeProjects([dir.path]);
+        final projects = await repository.composeProjects([dir.path]);
         final project = projects.single;
         expect(project.path, dir.path);
         expect(project.project, _basename(dir.path));
@@ -631,7 +631,7 @@ void main() {
           ),
         ]);
       } finally {
-        await backend.close();
+        await repository.close();
         await dir.delete(recursive: true);
       }
     });
@@ -646,20 +646,20 @@ void main() {
           stderr: 'cannot connect to the daemon',
         ),
       );
-      final backend = fake.bind();
+      final repository = fake.bind();
       try {
         await expectLater(
-          backend.composeProjects([dir.path]),
+          repository.composeProjects([dir.path]),
           throwsA(isA<DockerUnavailableError>()),
         );
       } finally {
-        await backend.close();
+        await repository.close();
         await dir.delete(recursive: true);
       }
     });
   });
 
-  group('DockerBackend compose actions', () {
+  group('DockerRepository compose actions', () {
     Future<Directory> repo() async {
       final dir = await Directory.systemTemp.createTemp('oc-compose-act');
       await File('${dir.path}/docker-compose.yml')
@@ -670,13 +670,13 @@ void main() {
     test('up the whole project', () async {
       final dir = await repo();
       final fake = _FakeDocker();
-      final backend = fake.bind();
+      final repository = fake.bind();
       try {
-        await backend.composeUp(dir.path);
+        await repository.composeUp(dir.path);
         expect(fake.runArgs.single, const ['compose', 'up', '-d']);
         expect(fake.runWorkingDirs.single, dir.path);
       } finally {
-        await backend.close();
+        await repository.close();
         await dir.delete(recursive: true);
       }
     });
@@ -684,12 +684,12 @@ void main() {
     test('up one service', () async {
       final dir = await repo();
       final fake = _FakeDocker();
-      final backend = fake.bind();
+      final repository = fake.bind();
       try {
-        await backend.composeUp(dir.path, services: ['web']);
+        await repository.composeUp(dir.path, services: ['web']);
         expect(fake.runArgs.single, const ['compose', 'up', '-d', 'web']);
       } finally {
-        await backend.close();
+        await repository.close();
         await dir.delete(recursive: true);
       }
     });
@@ -697,12 +697,12 @@ void main() {
     test('stop the services', () async {
       final dir = await repo();
       final fake = _FakeDocker();
-      final backend = fake.bind();
+      final repository = fake.bind();
       try {
-        await backend.composeStop(dir.path, services: ['db', 'web']);
+        await repository.composeStop(dir.path, services: ['db', 'web']);
         expect(fake.runArgs.single, const ['compose', 'stop', 'db', 'web']);
       } finally {
-        await backend.close();
+        await repository.close();
         await dir.delete(recursive: true);
       }
     });
@@ -712,14 +712,14 @@ void main() {
       () async {
         final dir = await Directory.systemTemp.createTemp('oc-compose-none');
         final fake = _FakeDocker();
-        final backend = fake.bind();
+        final repository = fake.bind();
         try {
           await expectLater(
-            backend.composeUp(dir.path),
+            repository.composeUp(dir.path),
             throwsA(isA<ComposeNotFoundError>()),
           );
         } finally {
-          await backend.close();
+          await repository.close();
           await dir.delete(recursive: true);
         }
       },
@@ -733,21 +733,21 @@ void main() {
         stdout: '',
         stderr: 'no such service',
       );
-      final backend = fake.bind();
+      final repository = fake.bind();
       try {
         await expectLater(
-          backend.composeStop(dir.path),
+          repository.composeStop(dir.path),
           throwsA(isA<DockerUnavailableError>()),
         );
       } finally {
-        await backend.close();
+        await repository.close();
         await dir.delete(recursive: true);
       }
     });
   });
 }
 
-/// The directory's basename as the backend derives the compose project name
+/// The directory's basename as the repository derives the compose project name
 /// (lower-cased; the temp names are all `[a-z0-9]`, so this is exact).
 String _basename(String path) {
   final trimmed = path.endsWith('/')
