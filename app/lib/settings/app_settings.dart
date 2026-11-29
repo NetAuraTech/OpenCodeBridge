@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../app_mode.dart';
+import '../core/app/app_mode.dart';
 import '../afk/model/afk_settings.dart';
 
 /// Persisted app settings, backed by [SharedPreferences].

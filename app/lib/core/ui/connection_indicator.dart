@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../core/net/connection_monitor.dart';
+import '../net/connection_monitor.dart';
 
 /// A discreet, non-screen connection indicator driven by the bridge health
 /// endpoint. A small colored dot: green = connected, red = disconnected,

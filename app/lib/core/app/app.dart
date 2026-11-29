@@ -3,20 +3,20 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'access/access_session.dart';
-import 'access/browser_opener.dart';
-import 'access/token_store.dart';
+import '../../access/access_session.dart';
+import '../../access/browser_opener.dart';
+import '../../access/token_store.dart';
 import 'app_mode.dart';
-import 'bridge/bridge_server.dart';
-import 'core/net/connection_monitor.dart';
-import 'notify/deep_link.dart';
-import 'notify/notification_service.dart';
-import 'settings/app_settings.dart';
-import 'sound/session_sound.dart';
+import '../../bridge/bridge_server.dart';
+import '../net/connection_monitor.dart';
+import '../../notify/deep_link.dart';
+import '../../notify/notification_service.dart';
+import '../../settings/app_settings.dart';
+import '../../sound/session_sound.dart';
 import 'tunnel_url.dart';
-import 'ui/deep_link_target.dart';
-import 'ui/home_shell.dart';
-import 'ui/mode_choice_screen.dart';
+import '../../ui/deep_link_target.dart';
+import 'home_shell.dart';
+import 'mode_choice_screen.dart';
 
 /// The app's themes (issue #49): the stock Material light and dark themes,
 /// picked by the persisted theme choice. The light one is exactly what the

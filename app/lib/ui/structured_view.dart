@@ -7,7 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../app_info.dart';
+import '../core/app/app_info.dart';
 import '../bridge/events/bridge_event.dart';
 import '../sessions/model/opencode_event_types.dart';
 import '../client/events_client.dart';

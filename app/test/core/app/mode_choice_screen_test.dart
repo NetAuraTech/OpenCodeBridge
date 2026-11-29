@@ -1,8 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/app_mode.dart';
+import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/settings/app_settings.dart';
-import 'package:opencodebridge/ui/mode_choice_screen.dart';
+import 'package:opencodebridge/core/app/mode_choice_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 AppMode? groupValue(WidgetTester tester) => tester

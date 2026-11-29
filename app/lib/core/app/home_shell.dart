@@ -2,19 +2,19 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../access/access_session.dart';
-import '../app_mode.dart';
-import '../core/net/authenticated_http.dart';
-import '../core/net/connection_monitor.dart';
-import '../client/events_client.dart';
-import '../notify/deep_link.dart';
-import '../settings/app_settings.dart';
-import 'connection_indicator.dart';
-import 'deep_link_target.dart';
-import 'docker_tab.dart';
-import 'orbs_tab.dart';
-import 'sessions_tab.dart';
-import 'settings_tab.dart';
+import '../../access/access_session.dart';
+import 'app_mode.dart';
+import '../net/authenticated_http.dart';
+import '../net/connection_monitor.dart';
+import '../../client/events_client.dart';
+import '../../notify/deep_link.dart';
+import '../../settings/app_settings.dart';
+import '../ui/connection_indicator.dart';
+import '../../ui/deep_link_target.dart';
+import '../../ui/docker_tab.dart';
+import '../../ui/orbs_tab.dart';
+import '../../ui/sessions_tab.dart';
+import '../../ui/settings_tab.dart';
 
 /// The 4-tab information architecture (spec: section 13, section 9):
 /// Sessions (default), Orbs, Docker, Settings — with the discreet connection

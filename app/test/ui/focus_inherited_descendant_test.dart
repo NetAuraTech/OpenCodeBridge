@@ -81,7 +81,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/app_mode.dart';
+import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/sessions/model/event_frame.dart';
 import 'package:opencodebridge/sessions/model/opencode_event_types.dart';
 import 'package:opencodebridge/core/net/connection_monitor.dart';
@@ -91,7 +91,7 @@ import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/settings/app_settings.dart';
-import 'package:opencodebridge/ui/home_shell.dart';
+import 'package:opencodebridge/core/app/home_shell.dart';
 import 'package:opencodebridge/ui/structured_view.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 

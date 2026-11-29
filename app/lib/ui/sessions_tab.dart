@@ -5,7 +5,7 @@ import 'dart:math';
 import 'package:material_ui/material_ui.dart';
 
 import '../access/access_session.dart';
-import '../app_mode.dart';
+import '../core/app/app_mode.dart';
 import '../afk/model/repo_identity.dart';
 import '../orbs/model/orb_state_machine.dart';
 import '../core/net/authenticated_http.dart';

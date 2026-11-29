@@ -3,13 +3,13 @@ import 'dart:async';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/app_mode.dart';
+import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/core/net/connection_monitor.dart';
 import 'package:opencodebridge/notify/deep_link.dart';
 import 'package:opencodebridge/notify/notification_service.dart';
 import 'package:opencodebridge/settings/app_settings.dart';
 import 'package:opencodebridge/ui/deep_link_target.dart';
-import 'package:opencodebridge/ui/home_shell.dart';
+import 'package:opencodebridge/core/app/home_shell.dart';
 import 'package:opencodebridge/ui/orbs_tab.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 

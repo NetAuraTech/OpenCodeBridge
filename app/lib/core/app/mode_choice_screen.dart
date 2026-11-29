@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../app_mode.dart';
-import '../settings/app_settings.dart';
+import 'app_mode.dart';
+import '../../settings/app_settings.dart';
 
 /// The desktop launch mode choice (spec: section 3, section 13).
 ///
