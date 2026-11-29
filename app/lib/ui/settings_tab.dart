@@ -6,7 +6,7 @@ import '../app_mode.dart';
 import '../notify/model/firebase_service_account.dart';
 import '../core/net/authenticated_http.dart';
 import '../client/tunnel_client.dart';
-import '../model/tunnel_report.dart';
+import '../tunnel/model/tunnel_report.dart';
 import '../notify/firebase_project.dart';
 import '../afk/model/afk_settings.dart';
 import '../settings/app_settings.dart';

@@ -8,7 +8,7 @@ import 'package:opencodebridge/access/token_store.dart';
 import 'package:opencodebridge/app_info.dart';
 import 'package:opencodebridge/app_mode.dart';
 import 'package:opencodebridge/client/tunnel_client.dart';
-import 'package:opencodebridge/model/tunnel_report.dart';
+import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 import 'package:opencodebridge/settings/app_settings.dart';
 import 'package:opencodebridge/ui/settings_tab.dart';
 import 'package:shared_preferences/shared_preferences.dart';

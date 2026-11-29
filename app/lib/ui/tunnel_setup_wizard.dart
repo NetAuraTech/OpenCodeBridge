@@ -4,8 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../client/tunnel_client.dart';
-import '../model/tunnel_report.dart';
-import '../model/tunnel_setup.dart';
+import '../tunnel/model/tunnel_report.dart';
+import '../tunnel/model/tunnel_setup.dart';
 
 /// The assisted tunnel setup wizard (issue #34, ADR-0003): collects the
 /// tunnel name, the public hostname, and the credentials JSON paste

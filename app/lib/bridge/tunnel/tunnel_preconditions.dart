@@ -4,7 +4,7 @@ import 'dart:io';
 import '../sessions/paths.dart';
 import 'cloudflared_binary.dart';
 import 'cloudflared_config.dart';
-import '../../model/tunnel_report.dart';
+import '../../tunnel/model/tunnel_report.dart';
 
 /// One setup step that is not met, as the guided setup reports it.
 class MissingStep {

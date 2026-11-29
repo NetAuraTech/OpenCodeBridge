@@ -3,8 +3,8 @@ import 'dart:io';
 
 import 'package:opencodebridge/core/net/authenticated_http.dart';
 import 'package:opencodebridge/core/net/client_pool.dart';
-import 'package:opencodebridge/model/compose_project.dart';
-import 'package:opencodebridge/model/container.dart';
+import 'package:opencodebridge/docker/model/compose_project.dart';
+import 'package:opencodebridge/docker/model/container.dart';
 import 'package:opencodebridge/core/net/sse.dart';
 
 /// The app-side client of the bridge's docker endpoints (issue #21). The

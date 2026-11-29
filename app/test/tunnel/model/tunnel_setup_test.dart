@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/model/tunnel_setup.dart';
+import 'package:opencodebridge/tunnel/model/tunnel_setup.dart';
 
 const String _kUuid = '11111111-2222-3333-4444-555555555555';
 

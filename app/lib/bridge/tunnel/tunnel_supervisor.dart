@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import '../../model/tunnel_report.dart';
+import '../../tunnel/model/tunnel_report.dart';
 import 'cloudflared_binary.dart';
 import 'cloudflared_config.dart';
 import 'port_holder.dart';

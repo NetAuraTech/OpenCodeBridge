@@ -6,8 +6,8 @@ import 'package:opencodebridge/access/access_session.dart';
 import 'package:opencodebridge/access/token_store.dart';
 import 'package:opencodebridge/client/docker_client.dart';
 import 'package:opencodebridge/client/events_client.dart';
-import 'package:opencodebridge/model/compose_project.dart';
-import 'package:opencodebridge/model/container.dart';
+import 'package:opencodebridge/docker/model/compose_project.dart';
+import 'package:opencodebridge/docker/model/container.dart';
 import 'package:opencodebridge/ui/docker_tab.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 

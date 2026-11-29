@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import '../../model/compose_project.dart';
-import '../../model/container.dart';
+import '../../docker/model/compose_project.dart';
+import '../../docker/model/container.dart';
 import '../events/bridge_event.dart';
 
 /// The result of one short docker CLI invocation (the list and the

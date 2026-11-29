@@ -3,12 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../sessions/model/command.dart';
-import '../model/compose_project.dart';
-import '../model/container.dart';
+import '../docker/model/compose_project.dart';
+import '../docker/model/container.dart';
 import '../sessions/model/permission.dart';
 import '../sessions/model/question.dart';
-import '../model/tunnel_report.dart';
-import '../model/tunnel_setup.dart';
+import '../tunnel/model/tunnel_report.dart';
+import '../tunnel/model/tunnel_setup.dart';
 import 'afk/afk_component.dart';
 import 'afk/afk_ready_gate_poller.dart';
 import 'afk/afk_run_service.dart';

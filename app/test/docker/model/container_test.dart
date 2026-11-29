@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/model/container.dart';
+import 'package:opencodebridge/docker/model/container.dart';
 
 void main() {
   group('DockerState.fromWire', () {

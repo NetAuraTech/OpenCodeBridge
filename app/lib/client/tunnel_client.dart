@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:opencodebridge/core/net/authenticated_http.dart';
 import 'package:opencodebridge/core/net/client_pool.dart';
-import 'package:opencodebridge/model/tunnel_report.dart';
+import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 
 /// The app-side client of the bridge's tunnel endpoints (issue #22). The
 /// app talks only to the bridge (ADR-0001): in server mode that is

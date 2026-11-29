@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/model/tunnel_report.dart';
+import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 
 void main() {
   group('TunnelStatusJson', () {
