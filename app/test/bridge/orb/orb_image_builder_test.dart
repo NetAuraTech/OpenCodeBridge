@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
+import 'package:opencodebridge/bridge/events/event_publisher.dart';
 
 /// A scripted docker CLI child.
 class _FakeProcess {
@@ -115,7 +116,7 @@ void main() {
         context: context,
         run: run,
         spawn: spawn,
-        emit: emit,
+        emit: emit == null ? null : FunctionEventPublisher(emit),
       );
     }
 

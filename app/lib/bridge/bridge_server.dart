@@ -5,8 +5,6 @@ import 'dart:io';
 import '../sessions/model/command.dart';
 import '../sessions/model/permission.dart';
 import '../sessions/model/question.dart';
-import '../tunnel/model/tunnel_report.dart';
-import '../tunnel/model/tunnel_setup.dart';
 import 'afk/afk_component.dart';
 import 'afk/afk_ready_gate_poller.dart';
 import 'afk/afk_run_service.dart';
@@ -18,6 +16,9 @@ import 'docker/http/docker_http.dart';
 import 'events/bridge_event.dart';
 import 'events/composite_event_service.dart';
 import 'events/event_hub.dart';
+import 'events/event_publisher.dart';
+import 'events/http/events_http.dart';
+import 'events/orb_upstream_source.dart';
 import 'fs/fs_service.dart';
 import 'fs/http/fs_http.dart';
 import 'fs/linux_fs_service.dart';
@@ -43,6 +44,7 @@ import 'sessions/order_store.dart';
 import 'sessions/session_lifecycle.dart';
 import 'tunnel/cloudflared_binary.dart';
 import 'tunnel/cloudflared_config.dart';
+import 'tunnel/http/tunnel_http.dart';
 import 'tunnel/tunnel_cli.dart';
 import 'tunnel/tunnel_preconditions.dart';
 import 'tunnel/tunnel_setup.dart';
@@ -100,35 +102,9 @@ class BridgeServer {
   /// new-session project picker.
   static const String projectsPath = '/api/projects';
 
-  /// The unified event stream (spec section 8, endpoint 14): SSE.
-  static const String eventsPath = '/api/events';
-
   /// The push registration (issue #24): the app's FCM device token plus the
   /// events its Settings toggles have enabled.
   static const String deviceTokenPath = '/api/notify/device-token';
-
-  /// The tunnel status (issue #22): the cloudflared child the bridge
-  /// supervises, and the setup steps still missing when the tunnel is down.
-  static const String tunnelPath = '/api/tunnel';
-
-  /// The tunnel recheck (issue #22): re-runs the precondition pass and
-  /// answers with the fresh tunnel report.
-  static const String tunnelCheckPath = '/api/tunnel/check';
-
-  /// The tunnel (re)start (issue #22): the manual start, for after the
-  /// guided setup or a capped auto-respawn.
-  static const String tunnelStartPath = '/api/tunnel/start';
-
-  /// The assisted tunnel setup (issue #34, ADR-0003): the bridge, the sole
-  /// file owner, writes the app-owned files from the wizard's input and
-  /// answers with the fresh tunnel report.
-  static const String tunnelSetupPath = '/api/tunnel/setup';
-
-  /// The app-driven Cloudflare login (issue #37, ADR-0003): the bridge runs
-  /// the app-managed `cloudflared tunnel login`, which opens the browser on
-  /// Cloudflare's consent page and stores the session in the user's own
-  /// `~/.cloudflared/`.
-  static const String tunnelLoginPath = '/api/tunnel/login';
 
   /// The explicit shared-base-image rebuild (spec §5.3, §9.5; issue #92):
   /// always rebuilds the image for the expected tag, the build logs streaming
@@ -446,10 +422,12 @@ class BridgeServer {
     // composite sessions/event services (issue #95) reach the orb service
     // through the live-orb-upstreams module, which wraps it (issue #278),
     // and the orb defaults need only the image builder and the host CLIs.
-    // The orb service's boot-log [emit] is
-    // deferred: the event hub does not exist yet, so it forwards to
-    // [orbEmit] once the hub is built (any orb creation happens on the HTTP
-    // surface, after [start] returns).
+    // The orb's build/boot events are published through the deferred
+    // [EventPublisher]: the event hub does not exist yet when the orb
+    // defaults are built, so the publisher's sink — [orbEmit] — is wired to
+    // the hub's `emit` once the hub is (any orb creation happens on the HTTP
+    // surface, after [start] returns). Until then — or when there is no hub —
+    // publishing is a no-op.
     void Function(String)? orbEmit;
     // The spawn surface's global agent tools (issue #99, spec §8.1): the
     // opencode v2 plugin registering orb_spawn/orb_wait, materialized into
@@ -461,7 +439,12 @@ class BridgeServer {
       await OrbAgentTools.materialize();
     } catch (_) {}
     final orbBuilder =
-        orb ?? await BridgeServer._defaultOrb((line) => orbEmit?.call(line));
+        orb ??
+        await BridgeServer._defaultOrb(
+          FunctionEventPublisher((line) {
+            orbEmit?.call(line);
+          }),
+        );
     // The backend the orb service's PR repo resolver (issue #96) reaches:
     // it does not exist yet when the orbs default is built, so it is a
     // getter — the caller-provided [sessions] up front, the built default
@@ -470,9 +453,13 @@ class BridgeServer {
     SessionsBackend? orbBackend;
     final orbService =
         orbs ??
-        await BridgeServer._defaultOrbs(orbBuilder, (line) {
-          orbEmit?.call(line);
-        }, () => orbBackend ?? sessions);
+        await BridgeServer._defaultOrbs(
+          orbBuilder,
+          FunctionEventPublisher((line) {
+            orbEmit?.call(line);
+          }),
+          () => orbBackend ?? sessions,
+        );
     // The live-orb-upstreams module (issue #274, wired once here — the
     // bridge's orb↔composite seam, issue #278): every consumer takes this
     // one instance — the sessions backend, the event hub, the task service,
@@ -529,11 +516,11 @@ class BridgeServer {
     SessionLifecycle? lifecycle;
     if (backend != null) {
       TurnTracker? turnTracker;
-      void Function(String)? emit;
+      EventPublisher? emit;
       if (eventHub != null) {
         turnTracker = TurnTracker();
         eventHub.add(turnTracker);
-        emit = eventHub.emit;
+        emit = eventHub;
       }
       // The order store's cleanup listener (issue #292): the read no longer
       // prunes the order map, so the entry of a session the bridge observes
@@ -551,8 +538,7 @@ class BridgeServer {
     }
     final speed =
         speedFeed ?? await BridgeServer._defaultSpeedFeed(eventHub?.emit);
-    final dockerBackend =
-        docker ?? await BridgeServer._defaultDocker(eventHub?.emit);
+    final dockerBackend = docker ?? await BridgeServer._defaultDocker(eventHub);
     // The AFK subsystem (spec #376, T1): the arming toggle, the parallel-orbs
     // cap, the model, and the AFK session's create/reuse + stored id. Built on
     // the backend (a machine without a shared opencode service has no host to
@@ -627,7 +613,7 @@ class BridgeServer {
               backend,
             ),
             readerFor: BridgeServer._afkReaderFor,
-            emitEvent: eventHub.emit,
+            emitEvent: eventHub,
           );
     // The AFK run service (spec #376, T3; **per repo** by spec #407, T4):
     // the per-repo reader wiring (the same provider/builder pair the
@@ -663,7 +649,7 @@ class BridgeServer {
               component: afkComponent,
               backend: backend,
             ),
-            emitEvent: eventHub.emit,
+            emitEvent: eventHub,
             // The run service's **per-repo** new-work gate (spec #407, T4):
             // the row's repo in the live armed set — arming B never feeds
             // A's idle runs, a disarm of A never strands A's in-flight runs.
@@ -1262,9 +1248,7 @@ class BridgeServer {
   /// container exits re-emitted onto the unified stream through the event
   /// hub when there is one. Returns `null` when this machine has no docker
   /// CLI, in which case the docker endpoints report `docker_unavailable`.
-  static Future<DockerRepository?> _defaultDocker(
-    void Function(String)? emit,
-  ) async {
+  static Future<DockerRepository?> _defaultDocker(EventPublisher? emit) async {
     try {
       return await DockerRepository.host(emit: emit);
     } catch (_) {
@@ -1279,9 +1263,7 @@ class BridgeServer {
   /// `null` when this machine has no docker CLI (the rebuild endpoint then
   /// reports `docker_unavailable`); a materialization failure likewise
   /// degrades to `null` rather than keeping the bridge from starting.
-  static Future<OrbImageBuilder?> _defaultOrb(
-    void Function(String)? emit,
-  ) async {
+  static Future<OrbImageBuilder?> _defaultOrb(EventPublisher? emit) async {
     final context = OrbBuildContext();
     try {
       await context.materialize();
@@ -1311,7 +1293,7 @@ class BridgeServer {
   /// case the orbs endpoints report `docker_unavailable`.
   static Future<OrbService?> _defaultOrbs(
     OrbImageBuilder? builder,
-    void Function(String)? emit,
+    EventPublisher? emit,
     SessionsBackend? Function()? projectBackend,
   ) async {
     final cli = DockerRepository.hostCli();
@@ -1454,142 +1436,6 @@ class BridgeServer {
   static OpencodeServiceBooter defaultOpencodeBooter() =>
       OpencodeServiceBooter();
 
-  /// The tunnel status (issue #22): the child's liveness plus its registered
-  /// edge connections. A bridge without a tunnel supervisor (one that does
-  /// not run a tunnel) answers `not_configured`.
-  static Future<void> _tunnelStatus(
-    HttpRequest request,
-    TunnelSupervisor? tunnel,
-  ) async {
-    final response = request.response;
-    response.headers.contentType = ContentType.json;
-    response.statusCode = HttpStatus.ok;
-    final report = tunnel == null
-        ? const TunnelReport(
-            status: TunnelStatus.notConfigured,
-            running: false,
-            registeredConnections: 0,
-          )
-        : await tunnel.report();
-    response.write(jsonEncode(report.toJson()));
-    await response.close();
-  }
-
-  /// The tunnel recheck and manual start (issue #22): each runs its half of
-  /// the supervisor, then answers with the fresh report. A bridge without a
-  /// tunnel supervisor answers 404.
-  static Future<void> _tunnelAction(
-    HttpRequest request,
-    TunnelSupervisor? tunnel,
-    Future<void> Function(TunnelSupervisor) action,
-  ) async {
-    final response = request.response;
-    response.headers.contentType = ContentType.json;
-    if (tunnel == null) {
-      response.statusCode = HttpStatus.notFound;
-      response.write(jsonEncode({'error': 'tunnel_not_configured'}));
-      await response.close();
-      return;
-    }
-    await action(tunnel);
-    response.statusCode = HttpStatus.ok;
-    final report = await tunnel.report();
-    response.write(jsonEncode(report.toJson()));
-    await response.close();
-  }
-
-  /// The assisted tunnel setup (issue #34, ADR-0003): the bridge, the sole
-  /// file owner, writes the app-owned files from the pasted credentials and
-  /// the chosen hostname, then re-runs the precondition pass and, when
-  /// every step is met, (re)starts the tunnel child — answering with the
-  /// fresh report. An invalid payload answers 400 with the explanation;
-  /// unwriteable files answer 500; a bridge without a tunnel supervisor
-  /// answers 404.
-  static Future<void> _tunnelSetup(
-    HttpRequest request,
-    TunnelSupervisor? tunnel,
-    TunnelSetup Function(TunnelSupervisor) tunnelSetup,
-  ) async {
-    final response = request.response;
-    response.headers.contentType = ContentType.json;
-    if (tunnel == null) {
-      response.statusCode = HttpStatus.notFound;
-      response.write(jsonEncode({'error': 'tunnel_not_configured'}));
-      await response.close();
-      return;
-    }
-    final body = await utf8.decodeStream(request);
-    try {
-      await tunnelSetup(tunnel).apply(body);
-    } on TunnelSetupError catch (e) {
-      response.statusCode = HttpStatus.badRequest;
-      response.write(
-        jsonEncode({'error': 'invalid_body', 'details': e.message}),
-      );
-      await response.close();
-      return;
-    } on TunnelSetupCreateError catch (e) {
-      response.statusCode = HttpStatus.internalServerError;
-      response.write(
-        jsonEncode({'error': 'tunnel_create_failed', 'details': e.message}),
-      );
-      await response.close();
-      return;
-    } on TunnelSetupWriteError catch (e) {
-      response.statusCode = HttpStatus.internalServerError;
-      response.write(
-        jsonEncode({
-          'error': 'tunnel_files_not_writable',
-          'details': e.message,
-        }),
-      );
-      await response.close();
-      return;
-    }
-    response.statusCode = HttpStatus.ok;
-    final report = await tunnel.report();
-    response.write(jsonEncode(report.toJson()));
-    await response.close();
-  }
-
-  /// The app-driven Cloudflare login (issue #37, ADR-0003): the bridge runs
-  /// the app-managed `cloudflared tunnel login`, which opens the default
-  /// browser on Cloudflare's consent page and stores the session in the
-  /// user's own `~/.cloudflared/` — the app never sees a token. Answers
-  /// `{'status': 'ok'}`; a failed or timed-out login answers 500 with the
-  /// explanation; a bridge without a tunnel supervisor answers 404.
-  static Future<void> _tunnelLogin(
-    HttpRequest request,
-    TunnelSupervisor? tunnel,
-    TunnelSetup Function(TunnelSupervisor) tunnelSetup,
-  ) async {
-    final response = request.response;
-    response.headers.contentType = ContentType.json;
-    if (tunnel == null) {
-      response.statusCode = HttpStatus.notFound;
-      response.write(jsonEncode({'error': 'tunnel_not_configured'}));
-      await response.close();
-      return;
-    }
-    try {
-      final run = await tunnelSetup(tunnel).cli.login();
-      if (!run.success) {
-        throw CloudflaredCliError(
-          'the Cloudflare login failed: ${run.firstOutputLine}',
-        );
-      }
-      response.statusCode = HttpStatus.ok;
-      response.write(jsonEncode({'status': 'ok'}));
-      await response.close();
-    } on CloudflaredCliError catch (e) {
-      response.statusCode = HttpStatus.internalServerError;
-      response.write(
-        jsonEncode({'error': 'tunnel_login_failed', 'details': e.message}),
-      );
-      await response.close();
-    }
-  }
-
   /// The route dispatch table (issue #253, C3 of the turn-outcome series):
   /// the composition root's route wiring. It flattens the previous
   /// ~440-line sequential if-chain over method+path into the thin, ordered
@@ -1622,11 +1468,11 @@ class BridgeServer {
     final tunnelSetup = _tunnelSetupService;
     final dockerLogKeepAlive = _dockerLogKeepAlive;
     return RouteTable([
-      RouteEntry.fixed(
-        'GET',
-        BridgeServer.eventsPath,
-        (request) => BridgeServer._handleEvents(request, events),
-      ),
+      // The unified event stream (endpoint 14, `GET /api/events`, spec §8):
+      // the one long-lived SSE stream every consumer listens to. The route
+      // lives in the events domain's HTTP module (v1.0.0, ticket #456): the
+      // table is spliced here in place, so the dispatch order is unchanged.
+      ...eventsRouteTable(events).entries,
       // The push registration (issue #24), before the session matchers (a
       // bare list path would otherwise read as a session id to them). The
       // live [_notify] is read per request (the Settings-save reload).
@@ -1738,35 +1584,12 @@ class BridgeServer {
           return BridgeServer._handleOrbAction(request, id, action, orbs);
         },
       ),
-      // The tunnel endpoints (issue #22), before the session matchers (a bare
-      // list path would otherwise read as a session id to them).
-      RouteEntry.fixed(
-        'GET',
-        BridgeServer.tunnelPath,
-        (request) => BridgeServer._tunnelStatus(request, tunnel),
-      ),
-      RouteEntry.fixed(
-        'POST',
-        BridgeServer.tunnelCheckPath,
-        (request) =>
-            BridgeServer._tunnelAction(request, tunnel, (s) => s.check()),
-      ),
-      RouteEntry.fixed(
-        'POST',
-        BridgeServer.tunnelStartPath,
-        (request) =>
-            BridgeServer._tunnelAction(request, tunnel, (s) => s.restart()),
-      ),
-      RouteEntry.fixed(
-        'POST',
-        BridgeServer.tunnelSetupPath,
-        (request) => BridgeServer._tunnelSetup(request, tunnel, tunnelSetup),
-      ),
-      RouteEntry.fixed(
-        'POST',
-        BridgeServer.tunnelLoginPath,
-        (request) => BridgeServer._tunnelLogin(request, tunnel, tunnelSetup),
-      ),
+      // The tunnel endpoints (issue #22, and the assisted setup of issue #34
+      // and the login of issue #37), before the session matchers (a bare list
+      // path would otherwise read as a session id to them). The routes live in
+      // the tunnel domain's HTTP module (v1.0.0, ticket #456): the table is
+      // spliced here in place, so the dispatch order is unchanged.
+      ...tunnelRouteTable(tunnel, tunnelSetup).entries,
       // The structured view's `/` command menu, global commands (issue #46),
       // before the session matchers (a bare list path would otherwise read as
       // a session id to them).
@@ -1985,24 +1808,6 @@ class BridgeServer {
         },
       ),
     ]);
-  }
-
-  /// Endpoint 14: the unified event stream (SSE). Attaches the request as a
-  /// downstream connection on the event hub; the hub fans out every opencode
-  /// event (verbatim) and every bridge-native event to it.
-  static Future<void> _handleEvents(
-    HttpRequest request,
-    EventHub? events,
-  ) async {
-    final response = request.response;
-    if (events == null) {
-      BridgeServer._unavailable(response);
-      return;
-    }
-    // The SSE response setup (UTF-8 content-type, headers, the `: connected`
-    // flush) lives in the shared writer; the hub owns the connection's
-    // lifecycle from here.
-    events.add(HttpEventConnection(response));
   }
 
   /// The push registration (issue #24): the app's FCM device token plus the

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/events/turn_tracker.dart';
+import 'package:opencodebridge/bridge/events/event_publisher.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/session_lifecycle.dart';
 
@@ -28,7 +29,7 @@ void main() {
       final lifecycle = SessionLifecycle(
         serviceCancel: (id) async => cancels.add(id),
         turnTracker: tracker,
-        emit: emitted.add,
+        emit: FunctionEventPublisher(emitted.add),
       );
 
       final outcome = await lifecycle.cancel('ses_1');
@@ -62,7 +63,7 @@ void main() {
       final lifecycle = SessionLifecycle(
         serviceCancel: (id) async => cancels.add(id),
         turnTracker: tracker,
-        emit: emitted.add,
+        emit: FunctionEventPublisher(emitted.add),
       );
 
       final outcome = await lifecycle.cancel('ses_1');
@@ -86,7 +87,7 @@ void main() {
         final lifecycle = SessionLifecycle(
           serviceCancel: (id) async => cancels.add(id),
           turnTracker: tracker,
-          emit: emitted.add,
+          emit: FunctionEventPublisher(emitted.add),
         );
 
         final outcome = await lifecycle.cancel('ses_idle');
@@ -116,7 +117,7 @@ void main() {
             );
           },
           turnTracker: tracker,
-          emit: emitted.add,
+          emit: FunctionEventPublisher(emitted.add),
         );
 
         await expectLater(

@@ -21,6 +21,7 @@ import 'package:opencodebridge/bridge/afk/afk_rules.dart';
 import 'package:opencodebridge/bridge/afk/afk_run_service.dart';
 import 'package:opencodebridge/bridge/afk/afk_store.dart';
 import 'package:opencodebridge/bridge/afk/github_reader.dart';
+import 'package:opencodebridge/bridge/events/event_publisher.dart';
 
 /// A fake [GitHubReader] — the service's only GitHub seam: scripted labels,
 /// last comments, issue states, and PRs; recorded writes; no network, no
@@ -250,7 +251,7 @@ void main() {
       readerFor: table.build,
       store: store,
       sessions: sessions,
-      emitEvent: payloads.add,
+      emitEvent: FunctionEventPublisher(payloads.add),
       // The per-repo arming gate (spec #407, T4): the row's repo in the
       // armed set.
       isArmed: (repo) => armed.contains(repo),

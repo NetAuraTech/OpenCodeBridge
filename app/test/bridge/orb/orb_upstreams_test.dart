@@ -13,6 +13,7 @@ import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_upstreams.dart';
+import 'package:opencodebridge/bridge/events/orb_upstream_source.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
 
 const _url = 'http://127.0.0.1:49153';

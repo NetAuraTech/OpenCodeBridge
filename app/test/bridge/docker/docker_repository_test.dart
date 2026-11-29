@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/docker/docker_repository.dart';
+import 'package:opencodebridge/bridge/events/event_publisher.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
 
@@ -59,7 +60,7 @@ class _FakeDocker {
   }) => DockerRepository(
     run: _run,
     spawn: _spawn,
-    emit: watch ? emitted.add : null,
+    emit: watch ? FunctionEventPublisher(emitted.add) : null,
     reconnectDelay: reconnectDelay,
   );
 

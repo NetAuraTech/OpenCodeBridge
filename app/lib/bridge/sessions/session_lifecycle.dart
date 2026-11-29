@@ -1,4 +1,5 @@
 import '../events/bridge_event.dart';
+import '../events/event_publisher.dart';
 import '../events/turn_tracker.dart';
 
 /// The bridge's session-lifecycle module (issue #251, C1 of the turn-outcome
@@ -39,7 +40,7 @@ class SessionLifecycle {
   /// Fan a verbatim `data:` payload out to every watcher (the event hub's
   /// `emit`), or `null` without a hub (a cancel then performs the service
   /// cancel but reports nothing to the stream).
-  final void Function(String rawPayload)? emit;
+  final EventPublisher? emit;
 
   /// Cancel [id]'s running turn (issue #158) and decide its outcome.
   ///
@@ -65,7 +66,7 @@ class SessionLifecycle {
       // The in-flight message id, when there is one, rides along.
       final data = <String, Object?>{'sessionID': id};
       if (inFlight != null) data['messageID'] = inFlight;
-      emit?.call(bridgeEvent(type: BridgeEventType.turnCancelled, data: data));
+      emit?.emit(bridgeEvent(type: BridgeEventType.turnCancelled, data: data));
       return CancelOutcome(reported: true, messageID: inFlight);
     }
     // An idle session's cancel is a no-op outcome: nothing is emitted.

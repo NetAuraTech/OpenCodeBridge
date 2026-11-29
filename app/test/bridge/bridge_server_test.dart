@@ -10,6 +10,7 @@ import 'package:opencodebridge/bridge/bridge_server.dart';
 import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/bridge/events/event_hub.dart';
+import 'package:opencodebridge/bridge/events/event_publisher.dart';
 import 'package:opencodebridge/bridge/events/opencode_event_service.dart';
 import 'package:opencodebridge/bridge/fs/fs_service.dart';
 import 'package:opencodebridge/bridge/health.dart';
@@ -5159,7 +5160,11 @@ class _FakeFsService implements FsService {
 /// gets the event-watch child, `logs` gets the log-stream child).
 class _FakeDockerBridge {
   _FakeDockerBridge({void Function(String)? emit}) {
-    _backend = DockerRepository(run: _run, spawn: _spawn, emit: emit);
+    _backend = DockerRepository(
+      run: _run,
+      spawn: _spawn,
+      emit: emit == null ? null : FunctionEventPublisher(emit),
+    );
   }
 
   final List<List<String>> runArgs = [];

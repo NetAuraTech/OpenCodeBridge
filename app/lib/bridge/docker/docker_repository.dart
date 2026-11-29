@@ -5,6 +5,7 @@ import 'dart:io';
 import '../../docker/model/compose_project.dart';
 import '../../docker/model/container.dart';
 import '../events/bridge_event.dart';
+import '../events/event_publisher.dart';
 import 'docker_repository_contract.dart';
 
 /// The result of one short docker CLI invocation (the list and the
@@ -128,7 +129,7 @@ class DockerRepository implements DockerRepositoryContract {
   DockerRepository({
     required DockerRunner run,
     required DockerSpawner spawn,
-    void Function(String)? emit,
+    EventPublisher? emit,
     this.reconnectDelay = const Duration(milliseconds: 200),
   }) {
     _run = run;
@@ -146,7 +147,7 @@ class DockerRepository implements DockerRepositoryContract {
 
   /// Where the watched container events go (the event hub's [emit]); `null`
   /// when this machine has no event hub, in which case there is no watch.
-  late final void Function(String)? _emit;
+  late final EventPublisher? _emit;
 
   /// How long to wait before re-subscribing the event watch after the
   /// daemon drops it.
@@ -160,7 +161,7 @@ class DockerRepository implements DockerRepositoryContract {
   /// `null` when the host has no docker CLI, in which case the docker
   /// endpoints report `docker_unavailable`.
   static Future<DockerRepository?> host({
-    void Function(String)? emit,
+    EventPublisher? emit,
     String? path,
   }) async {
     final binary = findHostDocker(path: path);
@@ -392,14 +393,14 @@ class DockerRepository implements DockerRepositoryContract {
     if (name is! String || name.isEmpty) return;
     final exitCode = _intValue(attributes['exitCode']) ?? 0;
     if (exitCode == 0) {
-      emit(
+      emit.emit(
         bridgeEvent(
           type: BridgeEventType.dockerContainerStopped,
           data: {'name': name},
         ),
       );
     } else {
-      emit(
+      emit.emit(
         bridgeEvent(
           type: BridgeEventType.dockerContainerCrashed,
           data: {'name': name, 'exitCode': exitCode},
