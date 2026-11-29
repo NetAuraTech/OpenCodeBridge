@@ -1,8 +1,8 @@
 import 'afk_session_manager.dart';
-import 'afk_settings.dart';
+import '../../afk/model/afk_settings.dart';
 import 'afk_spawn_gate.dart';
 import 'afk_store.dart';
-import 'repo_identity.dart';
+import '../../afk/model/repo_identity.dart';
 import '../sessions/backend.dart';
 
 /// The bridge's AFK subsystem (spec #407, reshaped from #376, T3): the

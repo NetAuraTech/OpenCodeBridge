@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/bridge/afk/repo_identity.dart';
+import 'package:opencodebridge/afk/model/repo_identity.dart';
 
 /// The repo identity (spec #407, T1): the one fact that pins both the AFK
 /// session's home and the `gh` reader's cwd to the armed project's checkout.
