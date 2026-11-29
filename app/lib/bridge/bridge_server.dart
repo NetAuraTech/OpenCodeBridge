@@ -15,7 +15,7 @@ import 'afk/afk_run_service.dart';
 import '../afk/model/afk_settings.dart';
 import 'afk/github_reader.dart';
 import '../afk/model/repo_identity.dart';
-import 'docker/docker_backend.dart';
+import 'docker/docker_repository.dart';
 import 'events/bridge_event.dart';
 import 'events/composite_event_service.dart';
 import 'events/event_hub.dart';
@@ -240,9 +240,9 @@ class BridgeServer {
   /// the speed header stays empty.
   final LlamaSpeedFeed? _speed;
 
-  /// The Docker backend (issue #21); `null` when this machine has no docker
+  /// The Docker repository (issue #21); `null` when this machine has no docker
   /// CLI, in which case the docker endpoints report `docker_unavailable`.
-  final DockerBackend? _docker;
+  final DockerRepository? _docker;
 
   /// The orb shared-base-image pipeline (issue #92): the materialized
   /// build context plus the docker build of the `orb:<hash>` image; `null`
@@ -377,7 +377,7 @@ class BridgeServer {
   /// the default builds an [EventHub] over the shared opencode event
   /// service (the bridge's single upstream subscription).
   /// [docker], when provided, serves the docker endpoints (issue #21,
-  /// tests); the default builds a [DockerBackend] over the host docker CLI,
+  /// tests); the default builds a [DockerRepository] over the host docker CLI,
   /// its container exits re-emitted onto the event stream.
   /// [orb], when provided, serves the explicit image-rebuild endpoint
   /// (issue #92, tests); the default materializes the embedded build context
@@ -425,7 +425,7 @@ class BridgeServer {
     FsService? fs,
     EventHub? events,
     LlamaSpeedFeed? speedFeed,
-    DockerBackend? docker,
+    DockerRepository? docker,
     OrbImageBuilder? orb,
     OrbService? orbs,
     OrbTaskService? tasks,
@@ -1268,15 +1268,15 @@ class BridgeServer {
     }
   }
 
-  /// The default Docker backend (issue #21): the host docker CLI, its
+  /// The default Docker repository (issue #21): the host docker CLI, its
   /// container exits re-emitted onto the unified stream through the event
   /// hub when there is one. Returns `null` when this machine has no docker
   /// CLI, in which case the docker endpoints report `docker_unavailable`.
-  static Future<DockerBackend?> _defaultDocker(
+  static Future<DockerRepository?> _defaultDocker(
     void Function(String)? emit,
   ) async {
     try {
-      return await DockerBackend.host(emit: emit);
+      return await DockerRepository.host(emit: emit);
     } catch (_) {
       return null;
     }
@@ -1298,7 +1298,7 @@ class BridgeServer {
     } catch (_) {
       return null;
     }
-    final cli = DockerBackend.hostCli();
+    final cli = DockerRepository.hostCli();
     if (cli == null) return null;
     return OrbImageBuilder(
       context: context,
@@ -1324,7 +1324,7 @@ class BridgeServer {
     void Function(String)? emit,
     SessionsBackend? Function()? projectBackend,
   ) async {
-    final cli = DockerBackend.hostCli();
+    final cli = DockerRepository.hostCli();
     final gitBinary = findHostGit();
     if (cli == null || gitBinary == null || builder == null) return null;
     final ghBinary = findHostGh();
@@ -3155,7 +3155,7 @@ class BridgeServer {
   /// container.
   static Future<void> _listDockerContainers(
     HttpRequest request,
-    DockerBackend? docker,
+    DockerRepository? docker,
   ) async {
     final response = request.response;
     if (docker == null) {
@@ -3182,7 +3182,7 @@ class BridgeServer {
   static Future<void> _handleDockerAction(
     HttpRequest request,
     String name,
-    DockerBackend? docker,
+    DockerRepository? docker,
   ) async {
     final response = request.response;
     if (docker == null) {
@@ -3234,7 +3234,7 @@ class BridgeServer {
   static Future<void> _listComposeProjects(
     HttpRequest request,
     SessionsBackend? sessions,
-    DockerBackend? docker,
+    DockerRepository? docker,
   ) async {
     final response = request.response;
     if (docker == null) {
@@ -3270,7 +3270,7 @@ class BridgeServer {
   static Future<void> _handleComposeAction(
     HttpRequest request,
     String dir,
-    DockerBackend? docker,
+    DockerRepository? docker,
   ) async {
     final response = request.response;
     if (docker == null) {
@@ -4038,7 +4038,7 @@ class BridgeServer {
     HttpRequest request,
     String name,
     bool follow,
-    DockerBackend? docker,
+    DockerRepository? docker,
     Duration keepAlive,
   ) async {
     final response = request.response;

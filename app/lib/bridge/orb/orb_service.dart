@@ -5,7 +5,7 @@ import 'dart:math';
 
 import '../../orbs/model/orb.dart';
 import '../../sessions/model/session.dart';
-import '../docker/docker_backend.dart';
+import '../docker/docker_repository.dart';
 import '../events/bridge_event.dart';
 import '../core/opencode/opencode_cli.dart';
 import '../core/opencode/opencode_http_service.dart';
@@ -59,7 +59,7 @@ String? findHostGit({String? path}) {
   return null;
 }
 
-/// The host git CLI's [GitRunner] seam (like [DockerBackend.hostCli] is for
+/// The host git CLI's [GitRunner] seam (like [DockerRepository.hostCli] is for
 /// docker): the same host invocation the default [OrbService] uses.
 GitRunner hostGitRunner(String binary) =>
     (argv, {workingDirectory}) =>

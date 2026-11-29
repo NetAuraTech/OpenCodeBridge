@@ -7,7 +7,7 @@ import 'package:opencodebridge/bridge/afk/afk_component.dart';
 import 'package:opencodebridge/afk/model/afk_settings.dart';
 import 'package:opencodebridge/bridge/afk/afk_store.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
-import 'package:opencodebridge/bridge/docker/docker_backend.dart';
+import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/bridge/events/event_hub.dart';
 import 'package:opencodebridge/bridge/events/opencode_event_service.dart';
@@ -5154,12 +5154,12 @@ class _FakeFsService implements FsService {
   }
 }
 
-/// A scripted docker backend for the route tests: the run seam is scripted,
+/// A scripted docker repository for the route tests: the run seam is scripted,
 /// and the spawn seam hands out a controllable child per command (`events`
 /// gets the event-watch child, `logs` gets the log-stream child).
 class _FakeDockerBridge {
   _FakeDockerBridge({void Function(String)? emit}) {
-    _backend = DockerBackend(run: _run, spawn: _spawn, emit: emit);
+    _backend = DockerRepository(run: _run, spawn: _spawn, emit: emit);
   }
 
   final List<List<String>> runArgs = [];
@@ -5174,9 +5174,9 @@ class _FakeDockerBridge {
   final List<DockerCliResult> runResults = [];
   final StreamController<String> eventsLines = StreamController<String>();
   final StreamController<String> logsLines = StreamController<String>();
-  late final DockerBackend _backend;
+  late final DockerRepository _backend;
 
-  DockerBackend get backend => _backend;
+  DockerRepository get backend => _backend;
 
   Future<DockerCliResult> _run(
     List<String> argv, {
@@ -5272,13 +5272,13 @@ class _LogsTap {
 }
 
 /// On a host with the docker CLI on PATH the bridge default builds a real
-/// docker backend, so the 503 path is not observable there: the test marks
+/// docker repository, so the 503 path is not observable there: the test marks
 /// itself skipped and returns true.
 bool _hostHasDockerCli() {
   if (findHostDocker() != null) {
     markTestSkipped(
       'the host has a docker CLI on PATH, so the bridge default builds a '
-      'real docker backend',
+      'real docker repository',
     );
     return true;
   }
