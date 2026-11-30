@@ -2,14 +2,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/client/docker_client.dart';
+import 'package:opencodebridge/docker/docker_repository.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
 
 void main() {
   late HttpServer server;
   late Uri base;
-  late DockerClient client;
+  late DockerRepository client;
   late List<String?> followQueries;
   late List<(String, String)> actions;
   late List<String> logNames;
@@ -22,7 +22,7 @@ void main() {
     composeActions = [];
     server = await HttpServer.bind('127.0.0.1', 0);
     base = Uri.parse('http://127.0.0.1:${server.port}');
-    client = DockerClient(base);
+    client = DockerRepository(base);
     server.listen((request) async {
       final response = request.response;
       final path = request.uri.path;
@@ -169,7 +169,7 @@ void main() {
     await server.close(force: true);
   });
 
-  group('DockerClient', () {
+  group('DockerRepository', () {
     test('list decodes the container rows', () async {
       final rows = await client.list();
       expect(rows, [
@@ -188,7 +188,7 @@ void main() {
       ]);
     });
 
-    test('list throws DockerClientError with the bridge status', () async {
+    test('list throws DockerRepositoryError with the bridge status', () async {
       final failing = await HttpServer.bind('127.0.0.1', 0);
       try {
         failing.listen((request) async {
@@ -197,9 +197,10 @@ void main() {
           await request.response.close();
         });
         await expectLater(
-          DockerClient(Uri.parse('http://127.0.0.1:${failing.port}')).list(),
+          DockerRepository(Uri.parse('http://127.0.0.1:${failing.port}'))
+              .list(),
           throwsA(
-            isA<DockerClientError>().having(
+            isA<DockerRepositoryError>().having(
               (e) => e.statusCode,
               'statusCode',
               HttpStatus.serviceUnavailable,
@@ -218,18 +219,21 @@ void main() {
       expect(actions, [('web', 'start'), ('web', 'stop'), ('web', 'restart')]);
     });
 
-    test('action throws DockerClientError with the bridge status', () async {
-      await expectLater(
-        client.action('missing', DockerAction.start),
-        throwsA(
-          isA<DockerClientError>().having(
-            (e) => e.statusCode,
-            'statusCode',
-            HttpStatus.notFound,
+    test(
+      'action throws DockerRepositoryError with the bridge status',
+      () async {
+        await expectLater(
+          client.action('missing', DockerAction.start),
+          throwsA(
+            isA<DockerRepositoryError>().having(
+              (e) => e.statusCode,
+              'statusCode',
+              HttpStatus.notFound,
+            ),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
 
     test(
       'logs streams the data payloads and sends follow=1 by default',
@@ -253,11 +257,11 @@ void main() {
       expect(followQueries, [null]);
     });
 
-    test('logs errors surface as DockerClientError', () async {
+    test('logs errors surface as DockerRepositoryError', () async {
       await expectLater(
         client.logs('missing').first,
         throwsA(
-          isA<DockerClientError>().having(
+          isA<DockerRepositoryError>().having(
             (e) => e.statusCode,
             'statusCode',
             HttpStatus.notFound,
@@ -267,7 +271,7 @@ void main() {
     });
   });
 
-  group('DockerClient compose', () {
+  group('DockerRepository compose', () {
     test('compose decodes the project rows', () async {
       final projects = await client.compose();
       expect(projects, [
@@ -306,31 +310,35 @@ void main() {
       expect(composeActions, [('/repos/proj', 'stop', 'db')]);
     });
 
-    test('compose throws DockerClientError with the bridge status', () async {
-      final failing = await HttpServer.bind('127.0.0.1', 0);
-      try {
-        failing.listen((request) async {
-          request.response.statusCode = HttpStatus.serviceUnavailable;
-          request.response.write(jsonEncode({'error': 'docker_unavailable'}));
-          await request.response.close();
-        });
-        await expectLater(
-          DockerClient(Uri.parse('http://127.0.0.1:${failing.port}')).compose(),
-          throwsA(
-            isA<DockerClientError>().having(
-              (e) => e.statusCode,
-              'statusCode',
-              HttpStatus.serviceUnavailable,
+    test(
+      'compose throws DockerRepositoryError with the bridge status',
+      () async {
+        final failing = await HttpServer.bind('127.0.0.1', 0);
+        try {
+          failing.listen((request) async {
+            request.response.statusCode = HttpStatus.serviceUnavailable;
+            request.response.write(jsonEncode({'error': 'docker_unavailable'}));
+            await request.response.close();
+          });
+          await expectLater(
+            DockerRepository(Uri.parse('http://127.0.0.1:${failing.port}'))
+                .compose(),
+            throwsA(
+              isA<DockerRepositoryError>().having(
+                (e) => e.statusCode,
+                'statusCode',
+                HttpStatus.serviceUnavailable,
+              ),
             ),
-          ),
-        );
-      } finally {
-        await failing.close(force: true);
-      }
-    });
+          );
+        } finally {
+          await failing.close(force: true);
+        }
+      },
+    );
 
     test(
-      'composeAction throws DockerClientError with the bridge status',
+      'composeAction throws DockerRepositoryError with the bridge status',
       () async {
         final failing = await HttpServer.bind('127.0.0.1', 0);
         try {
@@ -340,13 +348,13 @@ void main() {
             await request.response.close();
           });
           await expectLater(
-            DockerClient(Uri.parse('http://127.0.0.1:${failing.port}'))
+            DockerRepository(Uri.parse('http://127.0.0.1:${failing.port}'))
                 .composeAction(
                   Uri.encodeComponent('/repos/proj'),
                   ComposeAction.up,
                 ),
             throwsA(
-              isA<DockerClientError>().having(
+              isA<DockerRepositoryError>().having(
                 (e) => e.statusCode,
                 'statusCode',
                 HttpStatus.notFound,

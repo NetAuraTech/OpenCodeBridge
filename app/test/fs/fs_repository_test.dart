@@ -86,30 +86,39 @@ void main() {
   test(
     'subdirectories sends the path query and parses the JSON list',
     () async {
-      expect(await FsRepository(base).subdirectories('/tmp'), ['/tmp/b', '/tmp/a']);
+      expect(await FsRepository(base).subdirectories('/tmp'), [
+        '/tmp/b',
+        '/tmp/a',
+      ]);
       expect(directoryQueries, ['/tmp']);
     },
   );
 
-  test('subdirectories maps the bridge 404 to FsRepositoryError(404)', () async {
-    final client = FsRepository(base);
-    try {
-      await client.subdirectories('/tmp/missing');
-      fail('expected FsRepositoryError');
-    } on FsRepositoryError catch (e) {
-      expect(e.statusCode, HttpStatus.notFound);
-    }
-  });
+  test(
+    'subdirectories maps the bridge 404 to FsRepositoryError(404)',
+    () async {
+      final client = FsRepository(base);
+      try {
+        await client.subdirectories('/tmp/missing');
+        fail('expected FsRepositoryError');
+      } on FsRepositoryError catch (e) {
+        expect(e.statusCode, HttpStatus.notFound);
+      }
+    },
+  );
 
-  test('subdirectories maps the bridge 400 to FsRepositoryError(400)', () async {
-    final client = FsRepository(base);
-    try {
-      await client.subdirectories('/tmp/bad');
-      fail('expected FsRepositoryError');
-    } on FsRepositoryError catch (e) {
-      expect(e.statusCode, HttpStatus.badRequest);
-    }
-  });
+  test(
+    'subdirectories maps the bridge 400 to FsRepositoryError(400)',
+    () async {
+      final client = FsRepository(base);
+      try {
+        await client.subdirectories('/tmp/bad');
+        fail('expected FsRepositoryError');
+      } on FsRepositoryError catch (e) {
+        expect(e.statusCode, HttpStatus.badRequest);
+      }
+    },
+  );
 
   test('createDirectory POSTs the path and expects 201', () async {
     await FsRepository(base).createDirectory('/tmp/new');

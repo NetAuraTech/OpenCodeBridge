@@ -432,15 +432,13 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
     final repository = ref.watch(tunnelProvider);
     final base = repository?.base;
     if (_base != base) {
-      WidgetsBinding.instance.addPostFrameCallback(
-        (_) {
-          if (!mounted) return;
-          // Re-read in case the base moved again before the callback ran;
-          // only re-point if it still differs from where we last pointed.
-          final current = ref.read(tunnelProvider);
-          if (_base != current?.base) _init(current);
-        },
-      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        // Re-read in case the base moved again before the callback ran;
+        // only re-point if it still differs from where we last pointed.
+        final current = ref.read(tunnelProvider);
+        if (_base != current?.base) _init(current);
+      });
     }
     if (repository == null) {
       return Padding(

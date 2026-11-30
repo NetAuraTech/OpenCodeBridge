@@ -10,8 +10,8 @@ import '../../client/events_client.dart';
 import '../../notify/deep_link.dart';
 import '../../settings/settings_repository.dart';
 import '../ui/connection_indicator.dart';
+import '../../docker/presentation/docker_tab.dart';
 import '../../ui/deep_link_target.dart';
-import '../../ui/docker_tab.dart';
 import '../../ui/orbs_tab.dart';
 import '../../ui/sessions_tab.dart';
 import '../../settings/presentation/settings_tab.dart';
@@ -248,12 +248,7 @@ class _HomeShellState extends State<HomeShell> {
               if (mounted) setState(() => _orbHighlight = null);
             },
           ),
-          DockerTab(
-            apiBase: _apiBase,
-            auth: widget.auth,
-            access: widget.access,
-            deepLinks: widget.deepLinks,
-          ),
+          DockerTab(deepLinks: widget.deepLinks),
           SettingsTab(
             mode: widget.mode,
             localBridgeUri: widget.localBridgeUri,

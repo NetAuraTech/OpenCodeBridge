@@ -25,10 +25,7 @@ import '../model/tunnel_setup.dart';
 /// the constructor-injection fake the tests used maps one-to-one onto an
 /// override of the provider.
 class TunnelSetupWizardDialog extends ConsumerStatefulWidget {
-  const TunnelSetupWizardDialog({
-    super.key,
-    this.initialHostname,
-  });
+  const TunnelSetupWizardDialog({super.key, this.initialHostname});
 
   /// The hostname to prefill, when the app-owned config already carries
   /// one.
@@ -42,9 +39,8 @@ class TunnelSetupWizardDialog extends ConsumerStatefulWidget {
     String? initialHostname,
   }) => showDialog<TunnelReport>(
     context: context,
-    builder: (context) => TunnelSetupWizardDialog(
-      initialHostname: initialHostname,
-    ),
+    builder: (context) =>
+        TunnelSetupWizardDialog(initialHostname: initialHostname),
   );
 
   @override
@@ -150,11 +146,7 @@ class _TunnelSetupWizardDialogState
     });
     var done = false;
     try {
-      final report = await repository.setup(
-        name,
-        hostname,
-        credentialsSource,
-      );
+      final report = await repository.setup(name, hostname, credentialsSource);
       done = true;
       if (!mounted) return;
       Navigator.of(context).pop(report);
@@ -352,9 +344,7 @@ class _TunnelSetupWizardDialogState
                           ? const SizedBox(
                               width: 14,
                               height: 14,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                              ),
+                              child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : const Text('Save & recheck'),
                     ),

@@ -14,6 +14,8 @@ import '../net/authenticated_http.dart';
 import '../net/connection_monitor.dart';
 import '../../notify/deep_link.dart';
 import '../../notify/notification_service.dart';
+import '../../docker/docker_providers.dart';
+import '../../docker/docker_repository.dart';
 import '../../fs/fs_providers.dart';
 import '../../fs/fs_repository.dart';
 import '../../tunnel/tunnel_providers.dart';
@@ -107,19 +109,28 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
 
   /// (Re)seeds the app-level bridge data-layer providers from the
   /// repositories the root builds at the current bridge base (ADR-0011): the
-  /// filesystem (issue #54's "New project" picker) and the tunnel (issue
-  /// #22's status / recheck / start / login / assisted setup) are read
-  /// through their providers, not threaded down the shell's callback chain.
-  /// `null` base (no bridge, or the tunnel URL cleared) clears each binding
-  /// so no consumer points at a stale base.
+  /// filesystem (issue #54's "New project" picker), the tunnel (issue #22's
+  /// status / recheck / start / login / assisted setup), and docker (issue
+  /// #21's container list / actions / logs / compose) are read through their
+  /// providers, not threaded down the shell's callback chain. `null` base (no
+  /// bridge, or the tunnel URL cleared) clears each binding so no consumer
+  /// points at a stale base.
   void _seedBridgeProviders() {
     final base = _bridgeBase;
-    final repository =
-        base == null ? null : TunnelRepository(base, auth: _authHeader);
-    _container.read(fsProvider.notifier).bind(
-      base == null ? null : FsRepository(base, auth: _authHeader),
-    );
-    _container.read(tunnelProvider.notifier).bind(repository);
+    final auth = _authHeader;
+    if (base != null) {
+      _container
+          .read(dockerProvider.notifier)
+          .bind(DockerRepository(base, auth: auth));
+      _container.read(fsProvider.notifier).bind(FsRepository(base, auth: auth));
+      _container
+          .read(tunnelProvider.notifier)
+          .bind(TunnelRepository(base, auth: auth));
+    } else {
+      _container.read(dockerProvider.notifier).bind(null);
+      _container.read(fsProvider.notifier).bind(null);
+      _container.read(tunnelProvider.notifier).bind(null);
+    }
   }
 
   @override

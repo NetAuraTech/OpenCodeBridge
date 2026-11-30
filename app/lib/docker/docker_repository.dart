@@ -7,19 +7,32 @@ import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
 import 'package:opencodebridge/core/net/sse.dart';
 
-/// The app-side client of the bridge's docker endpoints (issue #21). The
+/// The app-side data layer of the bridge's docker endpoints (issue #21). The
 /// app talks only to the bridge (ADR-0001): in server mode that is
 /// loopback, in client mode the same API behind the tunnel (issue #23:
 /// every request carries `Authorization: Bearer` from [auth], refreshed
 /// on `401` — see [bridgeRequest]).
-class DockerClient {
-  DockerClient(this._base, {this._auth});
+///
+/// The plain data layer behind the [dockerProvider] (ADR-0011): it knows how
+/// to talk to the bridge, nothing about how it is provided or how long it
+/// lives. The Docker tab's presentation reads it through the provider.
+class DockerRepository {
+  DockerRepository(this._base, {this._auth});
 
   /// The bridge's base URI, e.g. `http://127.0.0.1:48201/`.
   final Uri _base;
 
   /// The Access login's header provider (issue #23); `null` in server mode.
   final AuthHeaderProvider? _auth;
+
+  /// The base URI the repository points at. Exposed so the docker tab can
+  /// build (and re-point) its own event stream when the base moves.
+  Uri get base => _base;
+
+  /// The Access header provider, or `null` in server mode. Exposed so the
+  /// docker tab can build its own event stream with the same header (issue
+  /// #23) the repository's requests carry.
+  AuthHeaderProvider? get auth => _auth;
 
   /// Every container on the host: name, image, state, uptime (issue #21).
   Future<List<DockerContainer>> list() async {
@@ -32,15 +45,15 @@ class DockerClient {
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.ok) {
-        throw DockerClientError(response.statusCode, body);
+        throw DockerRepositoryError(response.statusCode, body);
       }
       final decoded = jsonDecode(body);
       final list = decoded is List ? decoded : const <Object?>[];
       return [for (final item in list) DockerContainer.fromJson(item)];
-    } on DockerClientError {
+    } on DockerRepositoryError {
       rethrow;
     } catch (error) {
-      throw DockerClientError(0, '$error');
+      throw DockerRepositoryError(0, '$error');
     }
   }
 
@@ -57,15 +70,15 @@ class DockerClient {
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.ok) {
-        throw DockerClientError(response.statusCode, body);
+        throw DockerRepositoryError(response.statusCode, body);
       }
       final decoded = jsonDecode(body);
       final list = decoded is List ? decoded : const <Object?>[];
       return [for (final item in list) ComposeProject.fromJson(item)];
-    } on DockerClientError {
+    } on DockerRepositoryError {
       rethrow;
     } catch (error) {
-      throw DockerClientError(0, '$error');
+      throw DockerRepositoryError(0, '$error');
     }
   }
 
@@ -89,12 +102,12 @@ class DockerClient {
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.ok) {
-        throw DockerClientError(response.statusCode, body);
+        throw DockerRepositoryError(response.statusCode, body);
       }
-    } on DockerClientError {
+    } on DockerRepositoryError {
       rethrow;
     } catch (error) {
-      throw DockerClientError(0, '$error');
+      throw DockerRepositoryError(0, '$error');
     }
   }
 
@@ -114,20 +127,20 @@ class DockerClient {
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.ok) {
-        throw DockerClientError(response.statusCode, body);
+        throw DockerRepositoryError(response.statusCode, body);
       }
-    } on DockerClientError {
+    } on DockerRepositoryError {
       rethrow;
     } catch (error) {
-      throw DockerClientError(0, '$error');
+      throw DockerRepositoryError(0, '$error');
     }
   }
 
   /// The container's log lines, one per event, from the bridge's SSE log
   /// stream (issue #21). With [follow] the stream stays open on the
-  /// container's new output; keyword filtering is this client's caller's
+  /// container's new output; keyword filtering is this repository's caller's
   /// job (the bridge never filters). The stream errors with a
-  /// [DockerClientError] when the bridge rejects the request (unknown
+  /// [DockerRepositoryError] when the bridge rejects the request (unknown
   /// container, docker unreachable) or the bridge goes away mid-stream.
   Stream<String> logs(String name, {bool follow = true}) async* {
     try {
@@ -142,29 +155,29 @@ class DockerClient {
       );
       if (response.statusCode != HttpStatus.ok) {
         final body = await response.transform(const Utf8Decoder()).join();
-        throw DockerClientError(response.statusCode, body);
+        throw DockerRepositoryError(response.statusCode, body);
       }
       await for (final line in sseDataLines(
         response.transform(const Utf8Decoder()),
       )) {
         yield line;
       }
-    } on DockerClientError {
+    } on DockerRepositoryError {
       rethrow;
     } catch (error) {
-      throw DockerClientError(0, '$error');
+      throw DockerRepositoryError(0, '$error');
     }
   }
 }
 
 /// A failure of a bridge docker endpoint, carrying the bridge's status
 /// (0 when the bridge could not be reached at all).
-class DockerClientError implements Exception {
-  const DockerClientError(this.statusCode, this.message);
+class DockerRepositoryError implements Exception {
+  const DockerRepositoryError(this.statusCode, this.message);
 
   final int statusCode;
   final String message;
 
   @override
-  String toString() => 'DockerClientError($statusCode: $message)';
+  String toString() => 'DockerRepositoryError($statusCode: $message)';
 }
