@@ -102,10 +102,10 @@ A home-list refresh is **not** one hop. It is **two**:
 1. **app → bridge** (loopback) — the path in question.
 2. **bridge → opencode service** — a **separate process** (ADR-0008: the host
    opencode service is the app's *second app-owned child*; the bridge talks to it
-   over loopback HTTP with Basic auth). The bridge's `SessionsBackend.list()`
+   over loopback HTTP with Basic auth). The bridge's `SessionsRepository.list()`
    fans out to the service per refresh:
 
-   `app/lib/bridge/sessions/backend.dart:166`:
+   `app/lib/bridge/sessions/sessions_repository.dart:166`:
    ```dart
    Future<List<Session>> list() async {
      final sessions = await service.listSessions();     // 1 service call
@@ -136,7 +136,7 @@ touch.** The seam optimizes hop 1 (the cheap, constant one) and leaves hop 2
 In server mode the app and the bridge run in the **same Dart process**
 (`app/lib/app.dart:118` — `BridgeServer.start(...)` is called directly by the app
 and the clients are then pointed at `bridge.healthUri` on loopback). A seam lets
-the app's domain services call the bridge's Dart API (`SessionsBackend.list()`,
+the app's domain services call the bridge's Dart API (`SessionsRepository.list()`,
 the `EventHub`/`OpencodeEventService` stream) directly, with no HTTP.
 
 **Disappears (the app↔bridge hop only):**
@@ -353,7 +353,7 @@ for before a seam.
   `app/lib/sse/sse.dart:14`.
 - The expensive hop (bridge → separate opencode-service process, per-session fan-out) —
   `docs/adr/0008-opencode-service-as-second-app-owned-child.md`;
-  `app/lib/bridge/sessions/backend.dart:166`;
+  `app/lib/bridge/sessions/sessions_repository.dart:166`;
   `app/lib/bridge/sessions/session_row.dart:136`;
   `app/lib/bridge/sessions/opencode_http_service.dart:1339,1362`.
 - App traffic profile (5s health poll; coalesced event-driven reload; page reads) —

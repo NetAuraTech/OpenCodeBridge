@@ -32,7 +32,7 @@ import 'events/llama_speed_feed.dart';
 import 'events/opencode_http_event_service.dart';
 import 'events/turn_tracker.dart';
 import 'health.dart';
-import 'sessions/backend.dart';
+import 'sessions/sessions_repository.dart';
 import 'sessions/composite_service.dart';
 import 'core/opencode/opencode_cli.dart';
 import 'core/opencode/opencode_http_service.dart';
@@ -143,8 +143,8 @@ class BridgeServer {
   static const String orbExportPath = '/api/orb/export';
 
   // The structured view's `/` command menu, global commands (issue #46).
-  // Each reads the shared service directly through the sessions backend's
-  // seam (the [SessionsBackend.service]); the service is the single source
+  // Each reads the shared service directly through the sessions repository's
+  // seam (the [SessionsRepository.service]); the service is the single source
   // of truth, so the effect is reflected live in any attached TUI.
 
   /// The account's usage limits (the service's
@@ -187,10 +187,10 @@ class BridgeServer {
   /// parameter, or the scaffold default).
   final HealthReport Function() _health;
 
-  /// The sessions backend (spec section 5); `null` when this machine has no
+  /// The sessions repository (spec section 5); `null` when this machine has no
   /// shared opencode service, in which case the sessions endpoints report
   /// `opencode_unavailable`.
-  final SessionsBackend? _sessions;
+  final SessionsRepository? _sessions;
 
   /// The host filesystem seam the "New project" file-picker browses (issue
   /// #54, the Linux adapter of ADR-0002's per-OS seam).
@@ -225,7 +225,7 @@ class BridgeServer {
   /// The spawn surface's task service (issue #99, spec §8.2/§8.3): the
   /// wake-or-create + dispatch + wait + completion injection behind the
   /// global `orb_spawn`/`orb_wait` tools; `null` when this machine has no
-  /// orbs service or the sessions backend has not resolved yet, in which
+  /// orbs service or the sessions repository has not resolved yet, in which
   /// case the spawn endpoints report `opencode_unavailable` (issue #211:
   /// the re-arm sets it the moment the backend resolves, so a persisted
   /// `running` task is re-watched and its completion is not lost).
@@ -334,7 +334,7 @@ class BridgeServer {
   /// request; the scaffold default reports the bridge as up and the
   /// opencode service and Docker as not configured yet.
   /// [sessions], when provided, serves the sessions endpoints (tests);
-  /// the default builds a [SessionsBackend] over the shared opencode
+  /// the default builds a [SessionsRepository] over the shared opencode
   /// service.
   /// [fs], when provided, is the host filesystem seam the "New project"
   /// file-picker browses (issue #54, tests); the default is the Linux
@@ -387,7 +387,7 @@ class BridgeServer {
     String host = loopbackHost,
     int port = defaultPort,
     HealthReport Function()? health,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
     FsService? fs,
     EventHub? events,
     LlamaSpeedFeed? speedFeed,
@@ -450,7 +450,7 @@ class BridgeServer {
     // getter — the caller-provided [sessions] up front, the built default
     // once [backend] is assigned (the resolver runs only on the HTTP
     // surface, after [start] returns).
-    SessionsBackend? orbBackend;
+    SessionsRepository? orbBackend;
     final orbService =
         orbs ??
         await BridgeServer._defaultOrbs(
@@ -462,7 +462,7 @@ class BridgeServer {
         );
     // The live-orb-upstreams module (issue #274, wired once here — the
     // bridge's orb↔composite seam, issue #278): every consumer takes this
-    // one instance — the sessions backend, the event hub, the task service,
+    // one instance — the sessions repository, the event hub, the task service,
     // and the backend-resolution re-arm. With no orbs service (a machine
     // without orbs) the module degrades to an empty list and a `null`
     // password — the host-only answer, exactly what the per-consumer
@@ -628,7 +628,7 @@ class BridgeServer {
     // **per the row's repo**. Its startup reconciliation (T6) reads
     // liveness — the AFK-attributed orbs in flight (the task service's
     // persisted fact — the host total, any repo's AFK orb keeps a row live)
-    // + the row's repo's AFK session's active state (the sessions backend,
+    // + the row's repo's AFK session's active state (the sessions repository,
     // per repo) — through this closure; not the service inbox. Built only
     // when there is an event hub (no SSE surface otherwise).
     final afkRuns = eventHub == null
@@ -688,7 +688,7 @@ class BridgeServer {
     // runs after the bridge exists and before the port is listened on.
     bridge._routes = bridge._buildRoutes();
     // The spawn surface's task service (issue #99): the host default wires the
-    // orb lifecycle service, the composite sessions backend, and — the
+    // orb lifecycle service, the composite sessions repository, and — the
     // bridge's **live** notify, read at push time — the push service the
     // completion fallback pushes through (issue #212, #260). The task service
     // holds no mutable notify field (issue #260, acceptance #3): its fallback
@@ -753,7 +753,7 @@ class BridgeServer {
       );
     }
     // The completion watcher's re-arm (issue #211, defect #1): when the host
-    // sessions backend did not resolve at start (no readable opencode
+    // sessions repository did not resolve at start (no readable opencode
     // descriptor), the task service was not built and a persisted `running`
     // task would not be watched — the orb auto-wakes and finishes its turn
     // with no one to detect the completion. The backend (the host service)
@@ -821,7 +821,7 @@ class BridgeServer {
   /// disarm must not strand the in-flight runs' directories, spec #407).
   static Future<Map<String, String>> _afkRepoDirectories(
     Set<String> repos,
-    SessionsBackend? backend,
+    SessionsRepository? backend,
   ) async {
     if (backend == null || repos.isEmpty) return const {};
     final List<OpencodeProject> projects;
@@ -850,7 +850,7 @@ class BridgeServer {
   /// fact — the creating task's caller session held against the store's
   /// disarming-stable AFK session ids, the attribution set) plus **the
   /// repo's AFK session's active state** (the repo's stored id in the
-  /// sessions backend's active set). The run service's startup
+  /// sessions repository's active set). The run service's startup
   /// reconciliation ORs the two ([AfkLiveness.any]); a `dispatched` run is
   /// live while either holds, non-live + no narration + no PR is lost.
   ///
@@ -868,7 +868,7 @@ class BridgeServer {
   static Future<AfkLiveness> _afkLiveness(
     AfkComponent afk,
     OrbTaskService? tasks,
-    SessionsBackend? backend,
+    SessionsRepository? backend,
     String repo,
   ) async {
     // The AFK session ids (the store's disarming-stable set, spec #407 T5:
@@ -920,7 +920,7 @@ class BridgeServer {
   /// not done), in which case the device-token endpoint reports
   /// `notify_unconfigured`.
   static Future<(NotifyService?, PushDispatcher?)> _defaultNotify(
-    SessionsBackend? backend,
+    SessionsRepository? backend,
     EventHub? hub, {
     String? path,
     Future<FcmSender> Function(FirebaseServiceAccount)? senderFactory,
@@ -1122,7 +1122,7 @@ class BridgeServer {
   }
 
   /// The completion watcher's re-arm (issue #211, defect #1): when the host
-  /// sessions backend did not resolve at start (no readable opencode
+  /// sessions repository did not resolve at start (no readable opencode
   /// descriptor), the task service was not built and a persisted `running`
   /// task would not be watched — the orb auto-wakes and finishes its turn
   /// with no one to detect the completion. The backend (the host service)
@@ -1184,7 +1184,7 @@ class BridgeServer {
     _tasksArmTimer = Timer(pace, probe);
   }
 
-  /// The default sessions backend: the aggregate [CompositeOpencodeService]
+  /// The default sessions repository: the aggregate [CompositeOpencodeService]
   /// (issue #95, spec §7.2) over the real shared opencode service and every
   /// running orb (reached through the live-orb-upstreams module, issue
   /// #278). Returns `null` when this machine has no shared opencode service
@@ -1192,13 +1192,13 @@ class BridgeServer {
   /// case the sessions endpoints report `opencode_unavailable`. The
   /// [orderStore] is injected at construction (issue #271): the default
   /// backend is complete at construction, the store never re-pointed after.
-  static Future<SessionsBackend?> _defaultSessions(
+  static Future<SessionsRepository?> _defaultSessions(
     OrbUpstreamSource upstreams,
     SessionOrderStore orderStore,
   ) async {
     try {
       final host = await OpencodeHttpService.fromHost();
-      return SessionsBackend(
+      return SessionsRepository(
         service: CompositeOpencodeService(host: host, upstreams: upstreams),
         orderStore: orderStore,
       );
@@ -1294,7 +1294,7 @@ class BridgeServer {
   static Future<OrbService?> _defaultOrbs(
     OrbImageBuilder? builder,
     EventPublisher? emit,
-    SessionsBackend? Function()? projectBackend,
+    SessionsRepository? Function()? projectBackend,
   ) async {
     final cli = DockerRepository.hostCli();
     final gitBinary = findHostGit();
@@ -1971,7 +1971,7 @@ class BridgeServer {
 
   static Future<void> _listSessions(
     HttpRequest request,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
   ) async {
     final response = request.response;
     if (sessions == null) {
@@ -1991,11 +1991,11 @@ class BridgeServer {
 
   /// The project list (spec section 5, fill-in †): the picker's rows,
   /// id + display name + canonical directory. Read directly on the seam
-  /// (the backend's [SessionsBackend.service]) — the backend keeps only its
+  /// (the backend's [SessionsRepository.service]) — the backend keeps only its
   /// deep core.
   static Future<void> _listProjects(
     HttpRequest request,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
   ) async {
     final response = request.response;
     if (sessions == null) {
@@ -2023,7 +2023,7 @@ class BridgeServer {
   static Future<void> _detail(
     HttpRequest request,
     String id,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
   ) async {
     final response = request.response;
     if (sessions == null) {
@@ -2048,7 +2048,7 @@ class BridgeServer {
   static Future<void> _messages(
     HttpRequest request,
     String id,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
   ) async {
     final response = request.response;
     if (sessions == null) {
@@ -2073,7 +2073,7 @@ class BridgeServer {
   static Future<void> _messagesPage(
     HttpRequest request,
     String id,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
   ) async {
     final response = request.response;
     if (sessions == null) {
@@ -2109,7 +2109,7 @@ class BridgeServer {
   static Future<void> _prompt(
     HttpRequest request,
     String id,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
   ) async {
     final response = request.response;
     if (sessions == null) {
@@ -2161,7 +2161,7 @@ class BridgeServer {
   static Future<void> _permissions(
     HttpRequest request,
     String id,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
   ) async {
     final response = request.response;
     if (sessions == null) {
@@ -2185,7 +2185,7 @@ class BridgeServer {
     HttpRequest request,
     String id,
     String requestID,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
   ) async {
     final response = request.response;
     if (sessions == null) {
@@ -2224,7 +2224,7 @@ class BridgeServer {
   static Future<void> _questions(
     HttpRequest request,
     String id,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
   ) async {
     final response = request.response;
     if (sessions == null) {
@@ -2249,7 +2249,7 @@ class BridgeServer {
     HttpRequest request,
     String id,
     String questionID,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
   ) async {
     final response = request.response;
     if (sessions == null) {
@@ -2279,7 +2279,7 @@ class BridgeServer {
     HttpRequest request,
     String id,
     String questionID,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
   ) async {
     final response = request.response;
     if (sessions == null) {
@@ -2338,8 +2338,8 @@ class BridgeServer {
   /// re-parses it). Unknown session is n/a; a service failure is a 502.
   static Future<void> _commandPayload(
     HttpRequest request,
-    SessionsBackend? sessions,
-    Future<String> Function(SessionsBackend) call,
+    SessionsRepository? sessions,
+    Future<String> Function(SessionsRepository) call,
   ) async {
     final response = request.response;
     if (sessions == null) {
@@ -2360,7 +2360,7 @@ class BridgeServer {
   /// `POST /api/location/reload`.
   static Future<void> _commandReload(
     HttpRequest request,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
   ) async {
     final response = request.response;
     if (sessions == null) {
@@ -2395,7 +2395,7 @@ class BridgeServer {
   static Future<void> _commandConnect(
     HttpRequest request,
     String integrationId,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
   ) async {
     final response = request.response;
     if (sessions == null) {
@@ -2430,7 +2430,7 @@ class BridgeServer {
   /// `sessionID` query. A missing id is a 400; a service failure is a 502.
   static Future<void> _commandWorktrees(
     HttpRequest request,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
   ) async {
     final response = request.response;
     if (sessions == null) {
@@ -2482,7 +2482,7 @@ class BridgeServer {
 
   /// The structured view's `/` command menu, per-session commands (issue
   /// #46): each reads the shared-service command endpoint directly through
-  /// the backend's seam (the [SessionsBackend.service]). The service is the
+  /// the backend's seam (the [SessionsRepository.service]). The service is the
   /// single source of truth, so the effect is reflected live in any attached
   /// TUI. Unknown session is a 404; a service failure is a 502 (the
   /// [_serviceError] mapping).
@@ -2490,7 +2490,7 @@ class BridgeServer {
     HttpRequest request,
     String id,
     String sub,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
     SessionLifecycle? lifecycle,
   ) async {
     final response = request.response;
@@ -2738,7 +2738,7 @@ class BridgeServer {
   /// missing on this host is a 404; a service failure is a 502.
   static Future<void> _createSession(
     HttpRequest request,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
   ) async {
     final response = request.response;
     if (sessions == null) {
@@ -2790,7 +2790,7 @@ class BridgeServer {
   static Future<void> _deleteSession(
     HttpRequest request,
     String id,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
     EventHub? events,
   ) async {
     final response = request.response;
@@ -2801,7 +2801,7 @@ class BridgeServer {
     try {
       // The service deletion and the persistence-record removal in one
       // action (spec section 5, endpoint 4): the service read straight off
-      // the seam (the backend's [SessionsBackend.service]).
+      // the seam (the backend's [SessionsRepository.service]).
       await sessions.service.deleteSession(id);
       // Bridge-native `session.closed` (spec §8): every connected app drops the
       // session from its list. Emitted after the delete succeeds.
@@ -2836,7 +2836,7 @@ class BridgeServer {
   static Future<void> _handleSessionOrder(
     HttpRequest request,
     String id,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
     EventHub? events,
   ) async {
     final response = request.response;
@@ -2876,7 +2876,7 @@ class BridgeServer {
   /// `session.order.changed`, answer 204.
   static Future<void> _orderWrite(
     HttpResponse response,
-    SessionsBackend sessions,
+    SessionsRepository sessions,
     EventHub? events,
     String id,
     num? position,
@@ -2942,7 +2942,7 @@ class BridgeServer {
   /// carries the ephemeral-URL descriptor.
   static Future<void> _handleOrbCreate(
     HttpRequest request,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
     OrbService? orbs,
   ) async {
     final response = request.response;
@@ -3485,7 +3485,7 @@ class BridgeServer {
   static Future<void> _handleMoveToOrb(
     HttpRequest request,
     String session,
-    SessionsBackend? sessions,
+    SessionsRepository? sessions,
     OrbService? orbs,
   ) async {
     final response = request.response;

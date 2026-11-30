@@ -2,7 +2,7 @@ import 'dart:async';
 
 import '../events/bridge_event.dart';
 import '../events/event_publisher.dart';
-import '../sessions/backend.dart';
+import '../sessions/sessions_repository.dart';
 import 'afk_component.dart';
 import 'afk_rules.dart' as afk_rules;
 import 'afk_run_state.dart';
@@ -73,7 +73,7 @@ class AfkLiveness {
   });
 
   /// A liveness with neither fact (no AFK session armed, or a bridge without
-  /// a task service / sessions backend): every run is non-live.
+  /// a task service / sessions repository): every run is non-live.
   const AfkLiveness.none() : this(afkOrbsInFlight: 0, sessionActive: false);
 
   /// The number of AFK-attributed orbs in flight (running a task) — the
@@ -120,11 +120,11 @@ class CompositeAfkSessions implements AfkSessionPort {
   /// The AFK subsystem (the stored per-repo session ids).
   final AfkComponent component;
 
-  /// The composite sessions backend (host + running orbs; the AFK session
+  /// The composite sessions repository (host + running orbs; the AFK session
   /// is host-only, so its operations resolve to the host); `null` on a
   /// machine with no shared opencode service (no host to place the AFK
   /// session on — the operations degrade to "not available").
-  final SessionsBackend? backend;
+  final SessionsRepository? backend;
 
   @override
   Future<String?> sessionId(String repo) async => component.sessionIdFor(repo);
@@ -323,7 +323,7 @@ class AfkRunService {
   /// total** across all repos, an AFK-attributed orb from any repo keeps
   /// every row live — and the run's repo's AFK session's active state
   /// (per-repo fact). Injected as a closure the bridge wires (it owns the
-  /// task service + sessions backend the facts are read from). A run is
+  /// task service + sessions repository the facts are read from). A run is
   /// live while either holds; the reconciliation ORs them via
   /// [AfkLiveness.any]. Injected, faked in the tests.
   final Future<AfkLiveness> Function(String repo) liveness;

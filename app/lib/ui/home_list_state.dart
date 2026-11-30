@@ -513,7 +513,7 @@ class HomeListState {
   /// two current indices (the stable tie-breaker), and a [positionOf] lookup
   /// for a row's pin position, it answers which comes first. No module state,
   /// no widget: it is the app's cached-list analogue of the bridge's
-  /// `SessionsBackend.homeListOrder` (pinned-first, position ascending for
+  /// `SessionsRepository.homeListOrder` (pinned-first, position ascending for
   /// the pinned block, newest-created for the rest), modelled on it and
   /// deliberately **different** where the app's cache needs to stay stable
   /// across an in-place re-sort. [positionOf] is injected (the bridge injects
@@ -538,7 +538,7 @@ class HomeListState {
   ///      rows keep their CURRENT relative order (index tie-breaker).
   ///
   /// That last rule is the app-specific one. Unlike the bridge's
-  /// `SessionsBackend.homeListOrder` — which treats an unknown position as
+  /// `SessionsRepository.homeListOrder` — which treats an unknown position as
   /// *unpinned* (correct for the store's own read, where a missing position
   /// *is* "not pinned") — the app treats a *pinned* row with an unknown
   /// position as *keeping its place*: the cached list has no position for a

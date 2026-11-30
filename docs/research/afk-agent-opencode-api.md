@@ -208,8 +208,8 @@ Four independent signals; the bridge already runs one of them for orb sessions.
    live* (full stream captured for a skill run).
 
 **The pattern to reuse** (already in the bridge for orb sessions):
-`SessionsBackend.detailWithActive(id)` folds a detail read with the live active set into
-one result (`app/lib/bridge/sessions/backend.dart:247`; `app/lib/bridge/sessions/session_row.dart:107`).
+`SessionsRepository.detailWithActive(id)` folds a detail read with the live active set into
+one result (`app/lib/bridge/sessions/sessions_repository.dart:247`; `app/lib/bridge/sessions/session_row.dart:107`).
 `OrbTaskService._check` (`app/lib/bridge/orb/orb_task_service.dart:989`) settles on:
 `outcome != null` → that outcome; else `outcome == null` **and** not active for a full
 `settleIdleWindow` **and** no pending permission → `succeeded`

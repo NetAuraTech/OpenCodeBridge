@@ -11,7 +11,7 @@ import 'package:opencodebridge/bridge/bridge_server.dart';
 import 'package:opencodebridge/bridge/health.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_task_service.dart';
-import 'package:opencodebridge/bridge/sessions/backend.dart';
+import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
@@ -106,7 +106,7 @@ class _FakeOpencode extends OpencodeService {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class _FakeBackend extends SessionsBackend {
+class _FakeBackend extends SessionsRepository {
   _FakeBackend(this.opencode)
     : super(service: opencode, orderStore: _InMemoryOrderStore());
 
@@ -1119,7 +1119,7 @@ void main() {
   });
 }
 
-/// An in-memory [SessionOrderStore] for the scripted [SessionsBackend]
+/// An in-memory [SessionOrderStore] for the scripted [SessionsRepository]
 /// (issue #271: the store is required at construction). It keeps the
 /// positions in memory, never the app-owned file, so a test's store does not
 /// leak onto the host.
