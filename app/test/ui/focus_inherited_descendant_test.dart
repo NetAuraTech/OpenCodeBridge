@@ -79,6 +79,7 @@
 
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
@@ -90,7 +91,8 @@ import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
-import 'package:opencodebridge/settings/app_settings.dart';
+import 'package:opencodebridge/settings/settings_providers.dart';
+import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:opencodebridge/core/app/home_shell.dart';
 import 'package:opencodebridge/ui/structured_view.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -150,16 +152,19 @@ Future<void> _focusPrompt(WidgetTester tester) async {
 /// probe always fails (the "no bridge" state the shell tests use).
 Future<void> _pumpShell(WidgetTester tester) async {
   SharedPreferences.setMockInitialValues({});
-  final settings = await AppSettings.load();
+  final settings = await SettingsRepository.load();
   final monitor = ConnectionMonitor(probe: (Uri uri) async => false);
   monitor.connect(() => Uri.parse('http://127.0.0.1:1/api/health'));
   addTearDown(monitor.dispose);
   await tester.pumpWidget(
-    MaterialApp(
-      home: HomeShell(
-        monitor: monitor,
-        settings: settings,
-        mode: AppMode.client,
+    ProviderScope(
+      overrides: [appSettingsProvider.overrideWithValue(settings)],
+      child: MaterialApp(
+        home: HomeShell(
+          monitor: monitor,
+          settings: settings,
+          mode: AppMode.client,
+        ),
       ),
     ),
   );

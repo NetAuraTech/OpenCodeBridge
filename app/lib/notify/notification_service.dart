@@ -8,7 +8,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../core/net/authenticated_http.dart';
 import '../client/notify_client.dart';
-import '../settings/app_settings.dart';
+import '../settings/settings_repository.dart';
 import 'deep_link.dart';
 import 'firebase_project.dart';
 import 'notify_kind.dart';
@@ -51,7 +51,7 @@ class NotificationService {
     );
   }
 
-  final AppSettings _settings;
+  final SettingsRepository _settings;
 
   /// The bridge's base URI (loopback in server mode).
   final Uri _bridgeBase;

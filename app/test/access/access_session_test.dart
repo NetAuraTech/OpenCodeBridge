@@ -2,9 +2,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/access/access_session.dart';
-import 'package:opencodebridge/access/oauth_client.dart';
-import 'package:opencodebridge/access/token_store.dart';
+import 'package:opencodebridge/access/access_service.dart';
+import 'package:opencodebridge/access/model/oauth.dart';
+import 'package:opencodebridge/access/model/token.dart';
+import 'package:opencodebridge/access/access_token_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -126,7 +127,7 @@ void main() {
   );
 
   test('restore: no persisted record stays logged out', () async {
-    final session = AccessSession(
+    final session = AccessService(
       tunnelBase: () => base,
       store: store,
       openBrowser: fakeBrowser,
@@ -137,7 +138,7 @@ void main() {
 
   test('restore: an unexpired record logs in without a browser', () async {
     store.save(base.host, record(age: const Duration(seconds: 30)));
-    final session = AccessSession(
+    final session = AccessService(
       tunnelBase: () => base,
       store: store,
       openBrowser: fakeBrowser,
@@ -152,7 +153,7 @@ void main() {
       base.host,
       record(refreshToken: null, age: const Duration(minutes: 16)),
     );
-    final session = AccessSession(
+    final session = AccessService(
       tunnelBase: () => base,
       store: store,
       openBrowser: fakeBrowser,
@@ -166,7 +167,7 @@ void main() {
     'restore: an expired record with a refresh token stays logged in',
     () async {
       store.save(base.host, record(age: const Duration(minutes: 16)));
-      final session = AccessSession(
+      final session = AccessService(
         tunnelBase: () => base,
         store: store,
         openBrowser: fakeBrowser,
@@ -179,7 +180,7 @@ void main() {
   test(
     'connect: the full browser flow logs in and persists the record',
     () async {
-      final session = AccessSession(
+      final session = AccessService(
         tunnelBase: () => base,
         store: store,
         openBrowser: fakeBrowser,
@@ -209,7 +210,7 @@ void main() {
 
   test('connect: a mismatched state rejects the redirect', () async {
     browserStateSuffix = '-tampered';
-    final session = AccessSession(
+    final session = AccessService(
       tunnelBase: () => base,
       store: store,
       openBrowser: fakeBrowser,
@@ -229,7 +230,7 @@ void main() {
       base.host,
       record(age: const Duration(minutes: 14, seconds: 35)),
     );
-    final session = AccessSession(
+    final session = AccessService(
       tunnelBase: () => base,
       store: store,
       openBrowser: fakeBrowser,
@@ -241,7 +242,7 @@ void main() {
 
   test('a 401 (forceRefresh) refreshes even an unexpired token', () async {
     store.save(base.host, record(age: const Duration(seconds: 30)));
-    final session = AccessSession(
+    final session = AccessService(
       tunnelBase: () => base,
       store: store,
       openBrowser: fakeBrowser,
@@ -255,7 +256,7 @@ void main() {
 
   test('an ended grant session logs out and drops the record', () async {
     store.save(base.host, record(refreshToken: 'refresh-dead'));
-    final session = AccessSession(
+    final session = AccessService(
       tunnelBase: () => base,
       store: store,
       openBrowser: fakeBrowser,
@@ -268,7 +269,7 @@ void main() {
 
   test('logout drops the record and logs out', () async {
     store.save(base.host, record(age: const Duration(seconds: 30)));
-    final session = AccessSession(
+    final session = AccessService(
       tunnelBase: () => base,
       store: store,
       openBrowser: fakeBrowser,
@@ -281,7 +282,7 @@ void main() {
   });
 
   test('listeners see the connect transitions', () async {
-    final session = AccessSession(
+    final session = AccessService(
       tunnelBase: () => base,
       store: store,
       openBrowser: fakeBrowser,
@@ -296,7 +297,7 @@ void main() {
     'connect reads the tunnel base at call time, not construction',
     () async {
       var current = Uri.parse('http://127.0.0.1:1/'); // a dead endpoint
-      final session = AccessSession(
+      final session = AccessService(
         tunnelBase: () => current,
         store: store,
         openBrowser: fakeBrowser,

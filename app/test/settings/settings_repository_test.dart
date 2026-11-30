@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/afk/model/afk_settings.dart' as afk;
-import 'package:opencodebridge/settings/app_settings.dart';
+import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -12,7 +12,7 @@ void main() {
     'defaults: no mode yet, no tunnel url, no push enabled, sounds on',
     () async {
       SharedPreferences.setMockInitialValues({});
-      final settings = await AppSettings.load();
+      final settings = await SettingsRepository.load();
       expect(settings.lastMode, isNull);
       expect(settings.tunnelUrl, '');
       expect(settings.notifyPermissionAsked, isFalse);
@@ -30,18 +30,18 @@ void main() {
   test('the AFK run push toggle (spec #376, T5) defaults off and persists, '
       'distinct from the arming toggle', () async {
     SharedPreferences.setMockInitialValues({});
-    final settings = await AppSettings.load();
+    final settings = await SettingsRepository.load();
     expect(settings.notifyAfkRun, isFalse);
 
     settings.notifyAfkRun = true;
-    final reloaded = await AppSettings.load();
+    final reloaded = await SettingsRepository.load();
     expect(reloaded.notifyAfkRun, isTrue);
 
     // Armed-but-silenced is legitimate: the arming and the push are
     // independent.
     reloaded.afkArmedRepos = {'NetAuraTech/OpenCodeBridge'};
     reloaded.notifyAfkRun = false;
-    final again = await AppSettings.load();
+    final again = await SettingsRepository.load();
     expect(again.afkArmedRepos, {'NetAuraTech/OpenCodeBridge'});
     expect(again.notifyAfkRun, isFalse);
   });
@@ -50,85 +50,87 @@ void main() {
     'the desktop sound toggle defaults on and persists (issue #246)',
     () async {
       SharedPreferences.setMockInitialValues({});
-      final settings = await AppSettings.load();
+      final settings = await SettingsRepository.load();
       expect(settings.soundEvents, isTrue);
 
       settings.soundEvents = false;
-      expect((await AppSettings.load()).soundEvents, isFalse);
+      expect((await SettingsRepository.load()).soundEvents, isFalse);
 
-      (await AppSettings.load()).soundEvents = true;
-      expect((await AppSettings.load()).soundEvents, isTrue);
+      (await SettingsRepository.load()).soundEvents = true;
+      expect((await SettingsRepository.load()).soundEvents, isTrue);
     },
   );
 
   test('persists the last mode for the next launch', () async {
     SharedPreferences.setMockInitialValues({});
-    final settings = await AppSettings.load();
+    final settings = await SettingsRepository.load();
     settings.lastMode = AppMode.client;
 
-    final reloaded = await AppSettings.load();
+    final reloaded = await SettingsRepository.load();
     expect(reloaded.lastMode, AppMode.client);
   });
 
   test('clears the last mode when set to null', () async {
-    SharedPreferences.setMockInitialValues({AppSettings.keyLastMode: 'client'});
-    final settings = await AppSettings.load();
+    SharedPreferences.setMockInitialValues({
+      SettingsRepository.keyLastMode: 'client',
+    });
+    final settings = await SettingsRepository.load();
     settings.lastMode = null;
 
-    final reloaded = await AppSettings.load();
+    final reloaded = await SettingsRepository.load();
     expect(reloaded.lastMode, isNull);
   });
 
   test('persists the tunnel url', () async {
     SharedPreferences.setMockInitialValues({});
-    final settings = await AppSettings.load();
+    final settings = await SettingsRepository.load();
     settings.tunnelUrl = 'https://bridge.example.com';
 
-    final reloaded = await AppSettings.load();
+    final reloaded = await SettingsRepository.load();
     expect(reloaded.tunnelUrl, 'https://bridge.example.com');
   });
 
   test('persists the three notification toggles independently', () async {
     SharedPreferences.setMockInitialValues({});
-    final settings = await AppSettings.load();
+    final settings = await SettingsRepository.load();
     settings.notifyPermissionAsked = true;
     settings.notifyTurnEnded = true;
 
-    final reloaded = await AppSettings.load();
+    final reloaded = await SettingsRepository.load();
     expect(reloaded.notifyPermissionAsked, isTrue);
     expect(reloaded.notifyTurnEnded, isTrue);
     expect(reloaded.notifyDockerContainer, isFalse);
 
     reloaded.notifyDockerContainer = true;
-    expect((await AppSettings.load()).notifyDockerContainer, isTrue);
+    expect((await SettingsRepository.load()).notifyDockerContainer, isTrue);
   });
 
   test(
     'theme mode defaults to light (the app was light until the choice existed)',
     () async {
       SharedPreferences.setMockInitialValues({});
-      final settings = await AppSettings.load();
+      final settings = await SettingsRepository.load();
       expect(settings.themeMode, ThemeMode.light);
     },
   );
 
   test('persists the theme mode for the next launch', () async {
     SharedPreferences.setMockInitialValues({});
-    final settings = await AppSettings.load();
+    final settings = await SettingsRepository.load();
     settings.themeMode = ThemeMode.dark;
 
-    final reloaded = await AppSettings.load();
+    final reloaded = await SettingsRepository.load();
     expect(reloaded.themeMode, ThemeMode.dark);
 
     reloaded.themeMode = ThemeMode.system;
-    expect((await AppSettings.load()).themeMode, ThemeMode.system);
+    expect((await SettingsRepository.load()).themeMode, ThemeMode.system);
   });
 
   group('AFK agent settings (spec #407, T1: per-repo arming)', () {
     test('defaults: no armed repos, cap 5, model empty (a fresh install is '
         'inert)', () async {
       SharedPreferences.setMockInitialValues({});
-      final settings = await AppSettings.load();
+      final settings = await SettingsRepository.load();
       expect(settings.afkArmedRepos, isEmpty);
       expect(settings.afkParallelOrbs, 5);
       expect(settings.afkModel, '');
@@ -139,12 +141,12 @@ void main() {
       'each AFK setting persists across an app restart (round-trip)',
       () async {
         SharedPreferences.setMockInitialValues({});
-        final settings = await AppSettings.load();
+        final settings = await SettingsRepository.load();
         settings.afkArmedRepos = {'NetAuraTech/OpenCodeBridge', 'o/other'};
         settings.afkParallelOrbs = 7;
         settings.afkModel = 'zhipu/glm-4.7';
 
-        final reloaded = await AppSettings.load();
+        final reloaded = await SettingsRepository.load();
         expect(reloaded.afkArmedRepos, {
           'NetAuraTech/OpenCodeBridge',
           'o/other',
@@ -158,7 +160,7 @@ void main() {
       'the armed repos persist as a JSON list under afk.armedRepos',
       () async {
         SharedPreferences.setMockInitialValues({});
-        (await AppSettings.load()).afkArmedRepos = {'a/r', 'b/s'};
+        (await SettingsRepository.load()).afkArmedRepos = {'a/r', 'b/s'};
         final prefs = await SharedPreferences.getInstance();
         expect(prefs.getString('afk.armedRepos'), jsonEncode(['a/r', 'b/s']));
       },
@@ -168,7 +170,7 @@ void main() {
       'a corrupt afk.armedRepos degrades to the empty set (never a throw)',
       () async {
         SharedPreferences.setMockInitialValues({'afk.armedRepos': 'not json'});
-        expect((await AppSettings.load()).afkArmedRepos, isEmpty);
+        expect((await SettingsRepository.load()).afkArmedRepos, isEmpty);
       },
     );
 
@@ -178,27 +180,27 @@ void main() {
         SharedPreferences.setMockInitialValues({
           'afk.armedRepos': jsonEncode([1, 2, 3]),
         });
-        expect((await AppSettings.load()).afkArmedRepos, isEmpty);
+        expect((await SettingsRepository.load()).afkArmedRepos, isEmpty);
       },
     );
 
     test('the cap persists at its bounds (1 and 10)', () async {
       SharedPreferences.setMockInitialValues({});
-      (await AppSettings.load()).afkParallelOrbs = 1;
-      expect((await AppSettings.load()).afkParallelOrbs, 1);
+      (await SettingsRepository.load()).afkParallelOrbs = 1;
+      expect((await SettingsRepository.load()).afkParallelOrbs, 1);
 
-      (await AppSettings.load()).afkParallelOrbs = 10;
-      expect((await AppSettings.load()).afkParallelOrbs, 10);
+      (await SettingsRepository.load()).afkParallelOrbs = 10;
+      expect((await SettingsRepository.load()).afkParallelOrbs, 10);
     });
 
     test(
       'a stored cap outside the bounds degrades to the default (5)',
       () async {
         SharedPreferences.setMockInitialValues({'afk.parallelOrbs': 0});
-        expect((await AppSettings.load()).afkParallelOrbs, 5);
+        expect((await SettingsRepository.load()).afkParallelOrbs, 5);
 
         SharedPreferences.setMockInitialValues({'afk.parallelOrbs': 11});
-        expect((await AppSettings.load()).afkParallelOrbs, 5);
+        expect((await SettingsRepository.load()).afkParallelOrbs, 5);
       },
     );
 
@@ -206,14 +208,14 @@ void main() {
       'a blank model is stored as empty (inherit the service default)',
       () async {
         SharedPreferences.setMockInitialValues({});
-        (await AppSettings.load()).afkModel = '   ';
-        expect((await AppSettings.load()).afkModel, '');
+        (await SettingsRepository.load()).afkModel = '   ';
+        expect((await SettingsRepository.load()).afkModel, '');
       },
     );
 
     test('the afk value composes the bridge settings', () async {
       SharedPreferences.setMockInitialValues({});
-      final settings = await AppSettings.load();
+      final settings = await SettingsRepository.load();
       settings.afkArmedRepos = {'a/r'};
       settings.afkParallelOrbs = 3;
       settings.afkModel = 'a/b#v';
@@ -230,19 +232,19 @@ void main() {
 
   test('sessions sidebar starts expanded (issue #132)', () async {
     SharedPreferences.setMockInitialValues({});
-    final settings = await AppSettings.load();
+    final settings = await SettingsRepository.load();
     expect(settings.sessionsSidebarCollapsed, isFalse);
   });
 
   test('persists the collapsed sessions sidebar for the next launch', () async {
     SharedPreferences.setMockInitialValues({});
-    final settings = await AppSettings.load();
+    final settings = await SettingsRepository.load();
     settings.sessionsSidebarCollapsed = true;
 
-    final reloaded = await AppSettings.load();
+    final reloaded = await SettingsRepository.load();
     expect(reloaded.sessionsSidebarCollapsed, isTrue);
 
     reloaded.sessionsSidebarCollapsed = false;
-    expect((await AppSettings.load()).sessionsSidebarCollapsed, isFalse);
+    expect((await SettingsRepository.load()).sessionsSidebarCollapsed, isFalse);
   });
 }

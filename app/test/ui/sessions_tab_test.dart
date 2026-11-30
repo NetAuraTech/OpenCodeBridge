@@ -3,8 +3,9 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/access/access_session.dart';
-import 'package:opencodebridge/access/token_store.dart';
+import 'package:opencodebridge/access/access_service.dart';
+import 'package:opencodebridge/access/model/token.dart';
+import 'package:opencodebridge/access/access_token_store.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
@@ -20,7 +21,7 @@ import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/notify/deep_link.dart';
-import 'package:opencodebridge/settings/app_settings.dart';
+import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:opencodebridge/ui/deep_link_target.dart';
 import 'package:opencodebridge/ui/sessions_tab.dart';
 import 'package:opencodebridge/ui/structured_view.dart';
@@ -467,13 +468,13 @@ Future<_FakeSessionsClient> _pumpTab(
   List<Session> rows = const [],
   List<Project> projects = const [],
   _FakeEventsSource? events,
-  AccessSession? access,
+  AccessService? access,
   _FakeFsClient? fs,
   _FakeOrbsClient? orbs,
   ValueChanged<String>? onOrbChipTapped,
   DeepLinkTarget? deepLinks,
   FutureOr<void> Function()? onOpenSettings,
-  AppSettings? settings,
+  SettingsRepository? settings,
   AppMode? mode,
   VoidCallback? onAfkChanged,
   Future<String?> Function(Directory)? repoIdentity,
@@ -519,7 +520,7 @@ Future<_FakeSessionsClient> _pumpTabNarrow(
   _FakeFsClient? fs,
   _FakeOrbsClient? orbs,
   DeepLinkTarget? deepLinks,
-  AppSettings? settings,
+  SettingsRepository? settings,
 }) async {
   final client = _FakeSessionsClient(rows: List<Session>.of(rows));
   tester.view.physicalSize = surfaceSize;
@@ -1119,7 +1120,7 @@ void main() {
       ) async {
         SharedPreferences.setMockInitialValues({});
         final store = await AccessTokenStore.load();
-        final access = AccessSession(
+        final access = AccessService(
           tunnelBase: () => Uri.parse('https://tunnel.test/'),
           store: store,
         );
@@ -1344,7 +1345,7 @@ void main() {
 
       testWidgets('the collapsed state survives a restart', (tester) async {
         SharedPreferences.setMockInitialValues({});
-        final settings = await AppSettings.load();
+        final settings = await SettingsRepository.load();
         await _pumpTab(tester, rows: [_one], settings: settings);
         expect(
           find.byKey(const ValueKey('sessions-list-pane')),
@@ -1521,7 +1522,7 @@ void main() {
         'setting (it is transient)',
         (tester) async {
           SharedPreferences.setMockInitialValues({});
-          final settings = await AppSettings.load();
+          final settings = await SettingsRepository.load();
           tester.view.physicalSize = const Size(390, 844);
           tester.view.devicePixelRatio = 1.0;
           addTearDown(tester.view.reset);
@@ -3382,9 +3383,9 @@ void main() {
       Finder armToggle(String projectId) =>
           find.byKey(ValueKey('afk-arm-$projectId'));
 
-      Future<AppSettings> freshSettings() async {
+      Future<SettingsRepository> freshSettings() async {
         SharedPreferences.setMockInitialValues({});
-        return AppSettings.load();
+        return SettingsRepository.load();
       }
 
       // The fake identity read: `o/a` for the `app`/`app-alt` checkouts

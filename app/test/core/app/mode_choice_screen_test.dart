@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
-import 'package:opencodebridge/settings/app_settings.dart';
+import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:opencodebridge/core/app/mode_choice_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -15,7 +15,7 @@ void main() {
       tester,
     ) async {
       SharedPreferences.setMockInitialValues({});
-      final settings = await AppSettings.load();
+      final settings = await SettingsRepository.load();
       await tester.pumpWidget(
         MaterialApp(
           home: ModeChoiceScreen(settings: settings, onSelected: (m) {}),
@@ -26,9 +26,9 @@ void main() {
 
     testWidgets('preselects the persisted mode', (tester) async {
       SharedPreferences.setMockInitialValues(const {
-        AppSettings.keyLastMode: 'client',
+        SettingsRepository.keyLastMode: 'client',
       });
-      final settings = await AppSettings.load();
+      final settings = await SettingsRepository.load();
       await tester.pumpWidget(
         MaterialApp(
           home: ModeChoiceScreen(settings: settings, onSelected: (m) {}),
@@ -41,7 +41,7 @@ void main() {
       tester,
     ) async {
       SharedPreferences.setMockInitialValues({});
-      final settings = await AppSettings.load();
+      final settings = await SettingsRepository.load();
       AppMode? reported;
       await tester.pumpWidget(
         MaterialApp(
@@ -60,14 +60,14 @@ void main() {
 
       expect(reported, AppMode.client);
       expect(settings.lastMode, AppMode.client);
-      expect((await AppSettings.load()).lastMode, AppMode.client);
+      expect((await SettingsRepository.load()).lastMode, AppMode.client);
     });
 
     testWidgets('shows the server start error and keeps the screen', (
       tester,
     ) async {
       SharedPreferences.setMockInitialValues({});
-      final settings = await AppSettings.load();
+      final settings = await SettingsRepository.load();
       AppMode? reported;
       await tester.pumpWidget(
         MaterialApp(

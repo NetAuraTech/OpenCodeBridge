@@ -4,8 +4,10 @@ import 'dart:math';
 
 import 'browser_opener.dart';
 import 'loopback_server.dart';
-import 'oauth_client.dart';
-import 'token_store.dart';
+import 'access_repository.dart';
+import 'access_token_store.dart';
+import 'model/oauth.dart';
+import 'model/token.dart';
 
 /// The user's Access login state for one tunnel host (issue #23; shown in
 /// Settings as connect / logged-in / logged-out).
@@ -17,7 +19,7 @@ const Duration _loginTimeout = Duration(minutes: 5);
 
 /// The Cloudflare Access login session for one tunnel host (issue #23):
 /// orchestrates discovery + dynamic registration + the browser login
-/// ([OAuthLoopbackServer] + [AccessOAuthClient]) and the silent refresh of
+/// ([OAuthLoopbackServer] + [AccessOAuthRepository]) and the silent refresh of
 /// the opaque token pair until the grant session ends, persisted in
 /// [AccessTokenStore] so a restart within the grant session does not force
 /// a re-login.
@@ -27,8 +29,8 @@ const Duration _loginTimeout = Duration(minutes: 5);
 /// `Authorization: Bearer` header, refreshing proactively or on demand
 /// (`forceRefresh`, i.e. after a `401`), and logging out when the grant
 /// session ends.
-class AccessSession {
-  AccessSession({
+class AccessService {
+  AccessService({
     required this._tunnelBase,
     required this._store,
     BrowserOpener? openBrowser,
@@ -91,7 +93,7 @@ class AccessSession {
     final loopback = await OAuthLoopbackServer.start();
     // The tunnel base is read now, not at construction: the URL in Settings
     // is live (the user may have just typed it).
-    final client = AccessOAuthClient(_tunnelBase());
+    final client = AccessOAuthRepository(_tunnelBase());
     try {
       final clientId = await client.registerClient(
         loopback.redirectUri.toString(),
@@ -166,7 +168,7 @@ class AccessSession {
     final pending = Completer<String?>();
     _refreshInFlight = pending;
     try {
-      final tokens = await AccessOAuthClient(_tunnelBase())
+      final tokens = await AccessOAuthRepository(_tunnelBase())
           .refresh(clientId, refreshToken);
       _store.save(
         tunnelHost,
@@ -197,7 +199,7 @@ class AccessSession {
   }
 
   /// [AccessTokens] view over the persisted record, for the
-  /// [`isExpired`](oauth_client.dart) check.
+  /// [`isExpired`](access_repository.dart) check.
   static AccessTokens _tokensOf(AccessLoginRecord record) {
     final epoch = DateTime.fromMillisecondsSinceEpoch(0);
     return AccessTokens(

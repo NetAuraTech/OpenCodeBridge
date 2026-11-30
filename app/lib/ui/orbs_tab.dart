@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../access/access_session.dart';
+import '../access/access_service.dart';
 import '../bridge/events/bridge_event.dart';
 import '../orbs/model/orb_state_machine.dart';
 import '../core/net/authenticated_http.dart';
@@ -82,7 +82,7 @@ class OrbsTab extends StatefulWidget {
   /// The tunnel's Access login (issue #23, client mode); `null` in server
   /// mode or without a tunnel URL. The tab re-fetches when the login
   /// completes (issue #41).
-  final AccessSession? access;
+  final AccessService? access;
 
   /// The one-shot highlight (the session → orb navigation, spec §9.2): the
   /// orb id whose card to highlight, arriving when the user taps an orb chip

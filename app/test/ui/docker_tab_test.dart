@@ -2,8 +2,9 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/access/access_session.dart';
-import 'package:opencodebridge/access/token_store.dart';
+import 'package:opencodebridge/access/access_service.dart';
+import 'package:opencodebridge/access/model/token.dart';
+import 'package:opencodebridge/access/access_token_store.dart';
 import 'package:opencodebridge/client/docker_client.dart';
 import 'package:opencodebridge/client/events_client.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
@@ -131,7 +132,7 @@ Future<(_FakeDockerClient, _FakeEventsSource)> _pumpTab(
   WidgetTester tester, {
   List<DockerContainer> rows = const [],
   List<ComposeProject> composeProjects = const [],
-  AccessSession? access,
+  AccessService? access,
 }) async {
   final client = _FakeDockerClient(
     rows: List.of(rows),
@@ -646,7 +647,7 @@ void main() {
       ) async {
         SharedPreferences.setMockInitialValues({});
         final store = await AccessTokenStore.load();
-        final access = AccessSession(
+        final access = AccessService(
           tunnelBase: () => Uri.parse('https://tunnel.test/'),
           store: store,
         );

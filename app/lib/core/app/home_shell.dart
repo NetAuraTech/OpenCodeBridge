@@ -2,19 +2,19 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../../access/access_session.dart';
+import '../../access/access_service.dart';
 import 'app_mode.dart';
 import '../net/authenticated_http.dart';
 import '../net/connection_monitor.dart';
 import '../../client/events_client.dart';
 import '../../notify/deep_link.dart';
-import '../../settings/app_settings.dart';
+import '../../settings/settings_repository.dart';
 import '../ui/connection_indicator.dart';
 import '../../ui/deep_link_target.dart';
 import '../../ui/docker_tab.dart';
 import '../../ui/orbs_tab.dart';
 import '../../ui/sessions_tab.dart';
-import '../../ui/settings_tab.dart';
+import '../../settings/presentation/settings_tab.dart';
 
 /// The 4-tab information architecture (spec: section 13, section 9):
 /// Sessions (default), Orbs, Docker, Settings — with the discreet connection
@@ -40,7 +40,7 @@ class HomeShell extends StatefulWidget {
   });
 
   final ConnectionMonitor monitor;
-  final AppSettings settings;
+  final SettingsRepository settings;
   final AppMode mode;
 
   /// Present in server mode: where the embedded bridge listens.
@@ -55,7 +55,7 @@ class HomeShell extends StatefulWidget {
 
   /// The tunnel's Access login (issue #23, client mode) for the Settings
   /// tab; `null` in server mode or without a tunnel URL.
-  final AccessSession? access;
+  final AccessService? access;
 
   /// The one-shot deep-link target (issues #24, #287): the tapped
   /// notification's link (who to open), owned by this model, which the app
@@ -255,12 +255,9 @@ class _HomeShellState extends State<HomeShell> {
             deepLinks: widget.deepLinks,
           ),
           SettingsTab(
-            settings: widget.settings,
             mode: widget.mode,
             localBridgeUri: widget.localBridgeUri,
             onTunnelUrlCommitted: widget.onTunnelUrlCommitted,
-            access: widget.access,
-            auth: widget.auth,
             onNotifyToggled: widget.onNotifyToggled,
             onPushProjectCommitted: widget.onPushProjectCommitted,
             onServiceAccountCommitted: widget.onServiceAccountCommitted,

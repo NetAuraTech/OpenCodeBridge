@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../access/access_session.dart';
+import '../access/access_service.dart';
 import '../bridge/events/bridge_event.dart';
 import '../core/net/authenticated_http.dart';
 import '../client/docker_client.dart';
@@ -44,7 +44,7 @@ class DockerTab extends StatefulWidget {
   /// brings the app to the foreground before the token exchange finishes, so
   /// the foreground re-fetch hits a `401` and the finishing login is what
   /// carries the token (issue #41).
-  final AccessSession? access;
+  final AccessService? access;
 
   /// The source of the bridge's unified event stream (spec §8) the tab and
   /// its detail listen to. Defaults to a real [EventsClient] at [apiBase]
