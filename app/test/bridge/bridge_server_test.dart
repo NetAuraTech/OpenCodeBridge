@@ -7,19 +7,20 @@ import 'package:opencodebridge/bridge/afk/afk_component.dart';
 import 'package:opencodebridge/afk/model/afk_settings.dart';
 import 'package:opencodebridge/bridge/afk/afk_store.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
-import 'package:opencodebridge/bridge/docker/docker_backend.dart';
+import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/bridge/events/event_hub.dart';
+import 'package:opencodebridge/bridge/events/event_publisher.dart';
 import 'package:opencodebridge/bridge/events/opencode_event_service.dart';
 import 'package:opencodebridge/bridge/fs/fs_service.dart';
 import 'package:opencodebridge/bridge/health.dart';
 import 'package:opencodebridge/bridge/notify/fcm_sender.dart';
 import 'package:opencodebridge/notify/model/firebase_service_account.dart';
 import 'package:opencodebridge/bridge/notify/notify_service.dart';
-import 'package:opencodebridge/bridge/sessions/backend.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_service.dart';
+import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_service_boot.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_service_boot.dart';
 import 'package:opencodebridge/bridge/sessions/paths.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_binary.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_config.dart';
@@ -328,7 +329,7 @@ void main() {
       service = _FakeService();
       server = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         ),
@@ -462,7 +463,7 @@ void main() {
       );
       server = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         ),
@@ -884,7 +885,7 @@ void main() {
       service = _FakeService(detail: detail, questions: questions);
       server = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         ),
@@ -1088,7 +1089,7 @@ void main() {
       service = _FakeService(detail: detail);
       server = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         ),
@@ -1346,7 +1347,7 @@ void main() {
       final hub = EventHub(service: upstream);
       final server = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         ),
@@ -1544,7 +1545,7 @@ void main() {
       expect(jsonDecode(body), {'error': 'not_found'});
     });
 
-    test('POST .../cancel is 503 without a sessions backend', () async {
+    test('POST .../cancel is 503 without a sessions repository', () async {
       if (_hostHasServiceDescriptor()) return;
       final bare = await BridgeServer.start(port: 0);
       try {
@@ -1817,7 +1818,7 @@ void main() {
       file = File('${dir.path}/session-order.json');
       server = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: SessionOrderStore(file: file),
         ),
@@ -2089,7 +2090,7 @@ void main() {
         // there, and the home list reads it back in the pinned block.
         final restarted = await BridgeServer.start(
           port: 0,
-          sessions: SessionsBackend(
+          sessions: SessionsRepository(
             service: service,
             orderStore: SessionOrderStore(file: file),
           ),
@@ -2164,7 +2165,7 @@ void main() {
       // new store instance, as a restart makes.
       final restarted = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: SessionOrderStore(file: file),
         ),
@@ -2292,7 +2293,7 @@ void main() {
           : null;
       final bare = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: SessionOrderStore(file: markerFile),
         ),
@@ -2344,7 +2345,7 @@ void main() {
       service = _FakeService();
       server = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         ),
@@ -2507,12 +2508,12 @@ void main() {
     late BridgeServer server;
     late Uri base;
     late _FakeService service;
-    late SessionsBackend backend;
+    late SessionsRepository backend;
     late EventHub hub;
 
     setUp(() async {
       service = _FakeService();
-      backend = SessionsBackend(
+      backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -2545,7 +2546,7 @@ void main() {
       expect(jsonDecode(body), {'error': 'opencode_unreachable'});
     });
 
-    test('GET /api/projects is 503 without a sessions backend', () async {
+    test('GET /api/projects is 503 without a sessions repository', () async {
       if (_hostHasServiceDescriptor()) return;
       final bare = await BridgeServer.start(port: 0);
       try {
@@ -2615,13 +2616,13 @@ void main() {
     late BridgeServer server;
     late Uri base;
     late _FakeService service;
-    late SessionsBackend backend;
+    late SessionsRepository backend;
     late EventHub hub;
     late Directory dir;
 
     setUp(() async {
       service = _FakeService();
-      backend = SessionsBackend(
+      backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -3159,7 +3160,7 @@ void main() {
       fake = _FakeDockerBridge();
       server = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: _FakeService(
             overrideProjects: [
               OpencodeProject(id: 'p1', name: 'proj-one', canonical: repo.path),
@@ -3256,7 +3257,7 @@ void main() {
         if (_hostHasDockerCli()) return;
         final noDocker = await BridgeServer.start(
           port: 0,
-          sessions: SessionsBackend(
+          sessions: SessionsRepository(
             service: _FakeService(overrideProjects: const []),
             orderStore: _InMemoryOrderStore(),
           ),
@@ -3279,7 +3280,7 @@ void main() {
       () async {
         final empty = await BridgeServer.start(
           port: 0,
-          sessions: SessionsBackend(
+          sessions: SessionsRepository(
             service: _FakeService(overrideProjects: const []),
             orderStore: _InMemoryOrderStore(),
           ),
@@ -3384,7 +3385,7 @@ void main() {
       notify = NotifyService(sender: _NotifyFakeSender());
       server = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: _FakeService(),
           orderStore: _InMemoryOrderStore(),
         ),
@@ -3468,7 +3469,7 @@ void main() {
         // its own).
         final unconfigured = await BridgeServer.start(
           port: 0,
-          sessions: SessionsBackend(
+          sessions: SessionsRepository(
             service: _FakeService(),
             orderStore: _InMemoryOrderStore(),
           ),
@@ -3514,7 +3515,7 @@ void main() {
       () async {
         final server = await BridgeServer.start(
           port: 0,
-          sessions: SessionsBackend(
+          sessions: SessionsRepository(
             service: _FakeService(),
             orderStore: _InMemoryOrderStore(),
           ),
@@ -3554,7 +3555,7 @@ void main() {
         FirebaseServiceAccount.install(kAccountJson, path: accountPath);
         final server = await BridgeServer.start(
           port: 0,
-          sessions: SessionsBackend(
+          sessions: SessionsRepository(
             service: _FakeService(),
             orderStore: _InMemoryOrderStore(),
           ),
@@ -3633,7 +3634,7 @@ void main() {
       sender = _NotifyFakeSender();
       server = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: SessionOrderStore(
             file: File('${dir.path}/session-order.json'),
@@ -3751,7 +3752,7 @@ void main() {
       afk = AfkComponent(backend: null, store: afkStore);
       server = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: SessionOrderStore(
             file: File('${dir.path}/session-order.json'),
@@ -4015,7 +4016,7 @@ void main() {
       dir = await Directory.systemTemp.createTemp('oc-afk-handoff');
       store = AfkStore(file: File('${dir.path}/afk.json'));
       service = _AfkHandoffService(dir.path);
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -4084,7 +4085,7 @@ void main() {
       service = _AfkHandoffService(dir.path);
       service.present.add('ses_persisted');
       await store.setSessionId('o/r', 'ses_persisted');
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -4324,7 +4325,7 @@ final String kAccountJson = jsonEncode({
 });
 
 /// An in-memory [SessionOrderStore] for tests that construct a
-/// [SessionsBackend] but never touch the order store (issue #271: the store
+/// [SessionsRepository] but never touch the order store (issue #271: the store
 /// is required at construction). It keeps the positions in memory, never the
 /// app-owned file, so a test's store does not leak onto the host.
 class _InMemoryOrderStore implements SessionOrderStore {
@@ -5048,17 +5049,17 @@ Future<(int, String)> _postRaw(Uri base, String path, String body) async {
 }
 
 /// On a host that publishes a shared opencode service descriptor the bridge
-/// default builds a real sessions backend, so the 503 path is not
+/// default builds a real sessions repository, so the 503 path is not
 /// observable there.
 /// On a host that publishes a shared opencode service descriptor the bridge
-/// default builds a real sessions backend, so the 503 path is not
+/// default builds a real sessions repository, so the 503 path is not
 /// observable there: the test marks itself skipped and returns true.
 bool _hostHasServiceDescriptor() {
   if (File('${homeDirectory()}/.local/state/opencode/service.json')
       .existsSync()) {
     markTestSkipped(
       'the host publishes a shared opencode service descriptor, so the '
-      'bridge default builds a real sessions backend',
+      'bridge default builds a real sessions repository',
     );
     return true;
   }
@@ -5154,12 +5155,16 @@ class _FakeFsService implements FsService {
   }
 }
 
-/// A scripted docker backend for the route tests: the run seam is scripted,
+/// A scripted docker repository for the route tests: the run seam is scripted,
 /// and the spawn seam hands out a controllable child per command (`events`
 /// gets the event-watch child, `logs` gets the log-stream child).
 class _FakeDockerBridge {
   _FakeDockerBridge({void Function(String)? emit}) {
-    _backend = DockerBackend(run: _run, spawn: _spawn, emit: emit);
+    _backend = DockerRepository(
+      run: _run,
+      spawn: _spawn,
+      emit: emit == null ? null : FunctionEventPublisher(emit),
+    );
   }
 
   final List<List<String>> runArgs = [];
@@ -5174,9 +5179,9 @@ class _FakeDockerBridge {
   final List<DockerCliResult> runResults = [];
   final StreamController<String> eventsLines = StreamController<String>();
   final StreamController<String> logsLines = StreamController<String>();
-  late final DockerBackend _backend;
+  late final DockerRepository _backend;
 
-  DockerBackend get backend => _backend;
+  DockerRepository get backend => _backend;
 
   Future<DockerCliResult> _run(
     List<String> argv, {
@@ -5272,13 +5277,13 @@ class _LogsTap {
 }
 
 /// On a host with the docker CLI on PATH the bridge default builds a real
-/// docker backend, so the 503 path is not observable there: the test marks
+/// docker repository, so the 503 path is not observable there: the test marks
 /// itself skipped and returns true.
 bool _hostHasDockerCli() {
   if (findHostDocker() != null) {
     markTestSkipped(
       'the host has a docker CLI on PATH, so the bridge default builds a '
-      'real docker backend',
+      'real docker repository',
     );
     return true;
   }

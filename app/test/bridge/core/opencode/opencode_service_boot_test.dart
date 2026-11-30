@@ -3,10 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_binary.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_cli.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_http_service.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_service_boot.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_binary.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_cli.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_http_service.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_service_boot.dart';
 import 'package:opencodebridge/bridge/tunnel/port_holder.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_supervisor.dart';
 

@@ -8,7 +8,7 @@ import 'package:opencodebridge/access/model/token.dart';
 import 'package:opencodebridge/access/access_token_store.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
-import 'package:opencodebridge/bridge/sessions/backend.dart';
+import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/client/events_client.dart';
 import 'package:opencodebridge/client/fs_client.dart';
 import 'package:opencodebridge/client/orbs_client.dart';
@@ -128,7 +128,7 @@ class _FakeSessionsClient extends SessionsClient {
   /// when its rows come from a real read (the store's contents are what the
   /// read's pinned block encodes); a successful `setOrder` writes (or
   /// clears) its entry. A `list` read reflects it, like the real bridge's
-  /// `SessionsBackend.list` — which derives each row's `pinned` fact from
+  /// `SessionsRepository.list` — which derives each row's `pinned` fact from
   /// the store.
   final Map<String, num> store;
 
@@ -185,7 +185,7 @@ class _FakeSessionsClient extends SessionsClient {
     //
     // The home-list read (issue #237/238) is the real bridge's, not a copy:
     // each row's `pinned` fact is derived from the order store like
-    // `SessionsBackend.list` derives it (a row is pinned when its flag is set
+    // `SessionsRepository.list` derives it (a row is pinned when its flag is set
     // or the store holds a position for it), the rows are sorted with the
     // bridge's own comparator, and the result goes out the wire contract
     // (each row's `toJson`) and back through the client's real
@@ -198,7 +198,7 @@ class _FakeSessionsClient extends SessionsClient {
         row.copyWith(pinned: row.pinned || store.containsKey(row.id)),
     ];
     pinned.sort(
-      (a, b) => SessionsBackend.homeListOrder(a, b, (id) => store[id]),
+      (a, b) => SessionsRepository.homeListOrder(a, b, (id) => store[id]),
     );
     return decodeSessionList([for (final row in pinned) row.toJson()]);
   }

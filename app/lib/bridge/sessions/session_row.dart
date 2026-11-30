@@ -1,6 +1,6 @@
 import '../../sessions/model/session.dart';
 import '../../sessions/model/session_detail.dart';
-import 'opencode_service.dart';
+import '../core/opencode/opencode_service.dart';
 
 /// One home-list row, the single composition of a session's per-row flags.
 ///
@@ -27,7 +27,7 @@ import 'opencode_service.dart';
 ///
 /// W7b (issue #289): the row concept composes facts no single module fetched
 /// together, so the composition used to be implicit and scattered — one
-/// private `_row` in [SessionsBackend], a hand-built `Session` in the orb's
+/// private `_row` in [SessionsRepository], a hand-built `Session` in the orb's
 /// create, and the detail read folding `active` + `canCancel` on its own.
 /// This module is the one place that composes the five per-row flags into a
 /// [Session] row: each fact keeps its degradation posture, but the postures
@@ -43,7 +43,7 @@ import 'opencode_service.dart';
 /// and the row model — never the orb side).
 ///
 /// The composer is constructed with the seam it fetches the per-row facts
-/// from: [SessionsBackend] passes the aggregate service, the orb's create
+/// from: [SessionsRepository] passes the aggregate service, the orb's create
 /// passes the orb's service (its row's facts come from that one service).
 /// [composerFor] builds the per-caller instance.
 class SessionRowComposer {
@@ -145,7 +145,7 @@ class SessionRowComposer {
 
   /// The row's **pinned** fact (issue #237): `true` while [positions] holds a
   /// position for [id]. The store's failure → empty-map degradation is the
-  /// caller's ([SessionsBackend.list]); the composer just reads the set, so a
+  /// caller's ([SessionsRepository.list]); the composer just reads the set, so a
   /// store that could not be read reads every row unpinned.
   static bool pinnedOf(Map<String, num> positions, String id) =>
       positions.containsKey(id);

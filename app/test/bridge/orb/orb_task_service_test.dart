@@ -8,15 +8,15 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/afk/afk_spawn_gate.dart';
-import 'package:opencodebridge/bridge/docker/docker_backend.dart';
+import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/notify/fcm_sender.dart';
 import 'package:opencodebridge/bridge/notify/notify_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_task.dart';
 import 'package:opencodebridge/bridge/orb/orb_task_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_upstreams.dart';
-import 'package:opencodebridge/bridge/sessions/backend.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_service.dart';
+import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
 import 'package:opencodebridge/sessions/model/command.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
@@ -98,7 +98,7 @@ SessionDetail _detail(String id, {String? outcome}) => SessionDetail(
   outcome: outcome,
 );
 
-/// The scripted [OpencodeService] the [SessionsBackend] fake delegates the
+/// The scripted [OpencodeService] the [SessionsRepository] fake delegates the
 /// per-session operations to (the same seam style as the endpoint tests).
 class _FakeOpencode extends OpencodeService {
   ModelRef? currentModelResult;
@@ -175,9 +175,9 @@ class _FakeOpencode extends OpencodeService {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-/// The scripted [SessionsBackend]: the home-list rows and everything the fake
+/// The scripted [SessionsRepository]: the home-list rows and everything the fake
 /// opencode service scripts.
-class _FakeBackend extends SessionsBackend {
+class _FakeBackend extends SessionsRepository {
   _FakeBackend(this.opencode)
     : super(service: opencode, orderStore: _InMemoryOrderStore());
 
@@ -2887,7 +2887,7 @@ void main() {
   });
 }
 
-/// An in-memory [SessionOrderStore] for the scripted [SessionsBackend]
+/// An in-memory [SessionOrderStore] for the scripted [SessionsRepository]
 /// (issue #271: the store is required at construction). It keeps the
 /// positions in memory, never the app-owned file, so a test's store does not
 /// leak onto the host.

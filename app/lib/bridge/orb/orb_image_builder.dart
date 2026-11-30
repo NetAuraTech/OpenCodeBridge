@@ -1,5 +1,6 @@
-import '../docker/docker_backend.dart';
+import '../docker/docker_repository.dart';
 import '../events/bridge_event.dart';
+import '../events/event_publisher.dart';
 import 'orb_build_context.dart';
 
 /// The bridge-side builder of the orb shared base image (spec §5.3, issue
@@ -29,7 +30,7 @@ class OrbImageBuilder {
   /// Where the build-log events go (the event hub's `emit`); `null` when
   /// this machine has no event hub, in which case the build output is only
   /// drained.
-  final void Function(String)? emit;
+  final EventPublisher? emit;
 
   /// The expected image tag for what is on disk right now: `orb:<hash>`
   /// (spec §5.3).
@@ -74,7 +75,7 @@ class OrbImageBuilder {
     void line(String l) {
       final emitter = emit;
       if (emitter == null) return;
-      emitter(
+      emitter.emit(
         bridgeEvent(
           type: BridgeEventType.orbImageBuild,
           data: {'tag': tag, 'line': l},

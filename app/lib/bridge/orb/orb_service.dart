@@ -5,17 +5,18 @@ import 'dart:math';
 
 import '../../orbs/model/orb.dart';
 import '../../sessions/model/session.dart';
-import '../docker/docker_backend.dart';
+import '../docker/docker_repository.dart';
 import '../events/bridge_event.dart';
-import '../sessions/opencode_cli.dart';
-import '../sessions/opencode_http_service.dart';
-import '../sessions/opencode_service.dart';
+import '../events/event_publisher.dart';
+import '../core/opencode/opencode_cli.dart';
+import '../core/opencode/opencode_http_service.dart';
+import '../core/opencode/opencode_service.dart';
 import '../sessions/session_row.dart';
 import '../../sessions/model/command.dart';
 import 'orb_image_builder.dart';
 import 'orb_record_composition.dart';
 import '../../orbs/model/orb_state_machine.dart';
-import 'orb_upstreams.dart';
+import '../events/orb_upstream_source.dart';
 
 /// The result of one short git CLI invocation.
 class GitCliResult {
@@ -59,7 +60,7 @@ String? findHostGit({String? path}) {
   return null;
 }
 
-/// The host git CLI's [GitRunner] seam (like [DockerBackend.hostCli] is for
+/// The host git CLI's [GitRunner] seam (like [DockerRepository.hostCli] is for
 /// docker): the same host invocation the default [OrbService] uses.
 GitRunner hostGitRunner(String binary) =>
     (argv, {workingDirectory}) =>
@@ -476,7 +477,7 @@ class OrbService {
   /// Where the boot-log events go (the event hub's `emit`); `null` when
   /// this machine has no event hub, in which case the boot output is only
   /// drained.
-  final void Function(String)? emit;
+  final EventPublisher? emit;
 
   /// The host's docker-bridge address for `--add-host=host.docker.internal`
   /// (spec §8.5); the default reads the default route's gateway.
@@ -3409,7 +3410,7 @@ class OrbService {
     await markers.markGhAuthFailed(id, reason);
     final emitter = emit;
     if (emitter != null) {
-      emitter(
+      emitter.emit(
         bridgeEvent(
           type: BridgeEventType.orbBoot,
           data: {'id': id, 'line': '[orb] gh auth: $reason'},
@@ -3495,7 +3496,7 @@ class OrbService {
       if (tail.length > OrbService.maxTailLines) tail.removeAt(0);
       final emitter = emit;
       if (emitter != null) {
-        emitter(
+        emitter.emit(
           bridgeEvent(
             type: BridgeEventType.orbBoot,
             data: {'id': id, 'line': l},
@@ -3737,7 +3738,7 @@ class OrbService {
 
   /// A sync failure as a boot-log warning (the OrbService's own line, not a
   /// container log line — the event shape `orb.boot` already carries).
-  void _bootWarn(String id, String message) => emit?.call(
+  void _bootWarn(String id, String message) => emit?.emit(
     bridgeEvent(
       type: BridgeEventType.orbBoot,
       data: {'id': id, 'line': '[orb] credential sync: $message'},

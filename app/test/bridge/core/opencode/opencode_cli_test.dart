@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_cli.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_cli.dart';
 
 void main() {
   late Directory tmp;

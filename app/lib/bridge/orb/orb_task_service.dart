@@ -13,11 +13,12 @@ import '../../notify/notify_kind.dart';
 import '../afk/afk_spawn_gate.dart';
 import '../notify/delivery_policy.dart';
 import '../notify/notify_service.dart';
-import '../sessions/backend.dart';
-import '../sessions/opencode_service.dart';
+import '../sessions/sessions_repository.dart';
+import '../core/opencode/opencode_service.dart';
 import 'orb_embedded.dart';
 import 'orb_service.dart';
 import '../../orbs/model/orb_state_machine.dart';
+import '../events/orb_upstream_source.dart';
 import 'orb_task.dart';
 import 'orb_upstreams.dart';
 
@@ -157,12 +158,12 @@ class OrbTaskService {
   /// itself.
   final OrbUpstreamSource upstreams;
 
-  /// The composite sessions backend (host and orb sessions alike, spec
-  /// §7.2): the home-list composition ([SessionsBackend.list], the completion
-  /// check's [SessionsBackend.detailWithActive]) is its; the raw operations
+  /// The composite sessions repository (host and orb sessions alike, spec
+  /// §7.2): the home-list composition ([SessionsRepository.list], the completion
+  /// check's [SessionsRepository.detailWithActive]) is its; the raw operations
   /// (the project lookup, the model read/set, the task prompt, the completion
-  /// injection) are read through its [SessionsBackend.service] seam.
-  final SessionsBackend sessions;
+  /// injection) are read through its [SessionsRepository.service] seam.
+  final SessionsRepository sessions;
 
   /// The tasks file (`~/.config/opencodebridge/tasks.json`).
   final File file;

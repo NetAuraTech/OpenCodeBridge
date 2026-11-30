@@ -3,7 +3,7 @@ import '../../afk/model/afk_settings.dart';
 import 'afk_spawn_gate.dart';
 import 'afk_store.dart';
 import '../../afk/model/repo_identity.dart';
-import '../sessions/backend.dart';
+import '../sessions/sessions_repository.dart';
 
 /// The bridge's AFK subsystem (spec #407, reshaped from #376, T3): the
 /// per-repo arming (the set of armed repo identities), the parallel-orbs
@@ -27,7 +27,7 @@ import '../sessions/backend.dart';
 /// by the spawn gate and the failure-push deep-link like any other.
 ///
 /// The component rides the composite session service through the backend's
-/// [SessionsBackend.service] (the seam already faked in the bridge's session
+/// [SessionsRepository.service] (the seam already faked in the bridge's session
 /// tests), and persists the per-repo AFK session ids in the bridge's state
 /// area ([AfkStore], the app-owned-file pattern).
 ///
@@ -39,19 +39,20 @@ import '../sessions/backend.dart';
 /// resolved at bridge startup — arming happens later).
 class AfkComponent {
   AfkComponent({
-    required SessionsBackend? backend,
+    required SessionsRepository? backend,
     AfkStore? store,
-    Future<String> Function(SessionsBackend backend, String repo)? directoryOf,
+    Future<String> Function(SessionsRepository backend, String repo)?
+    directoryOf,
   }) : store = store ?? AfkStore(),
        _directoryOf = directoryOf ?? _defaultDirectoryOf {
     _backend = backend;
   }
 
-  /// The bridge's sessions backend (the composite service); `null` on a
+  /// The bridge's sessions repository (the composite service); `null` on a
   /// machine with no shared opencode service, in which case the AFK sessions
   /// cannot be created (there is no host to create them on). Set once at
   /// construction.
-  SessionsBackend? _backend;
+  SessionsRepository? _backend;
 
   /// The per-repo session managers (spec #407, T3): one [AfkSessionManager]
   /// per repo the component has ensured a session for, keyed by the repo
@@ -70,7 +71,7 @@ class AfkComponent {
   /// one identity and one session, and the session lands in the first of
   /// them). The default resolution is injected as a provider so the tests
   /// can fake the checkout lookup.
-  final Future<String> Function(SessionsBackend backend, String repo)
+  final Future<String> Function(SessionsRepository backend, String repo)
   _directoryOf;
 
   /// The live AFK settings (the app's persisted values, handed in at startup
@@ -184,7 +185,7 @@ class AfkComponent {
   /// (the bridge's poller degrades its own to an empty map; this site does
   /// not — the caller handles a failed create-or-reuse as "not ready").
   static Future<String> _defaultDirectoryOf(
-    SessionsBackend backend,
+    SessionsRepository backend,
     String repo,
   ) async {
     final projects = await backend.service.projects();

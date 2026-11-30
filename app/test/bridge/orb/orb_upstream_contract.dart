@@ -41,8 +41,9 @@
 // the one module's derivation, scenario by scenario.
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/bridge/docker/docker_backend.dart';
+import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/orb/orb_upstreams.dart';
+import 'package:opencodebridge/bridge/events/orb_upstream_source.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
 
 /// The ephemeral url every in-gate record in the scenarios carries (spec

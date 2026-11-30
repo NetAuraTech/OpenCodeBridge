@@ -5,6 +5,8 @@ import 'dart:io';
 import '../../docker/model/compose_project.dart';
 import '../../docker/model/container.dart';
 import '../events/bridge_event.dart';
+import '../events/event_publisher.dart';
+import 'docker_repository_contract.dart';
 
 /// The result of one short docker CLI invocation (the list and the
 /// start/stop/restart actions).
@@ -110,25 +112,32 @@ class DockerLogStream {
   Future<void> close() => _process.kill();
 }
 
-/// The bridge's Docker backend (issue #21): it shells out to the host docker
+/// The bridge's Docker repository (issue #21): it shells out to the host docker
 /// CLI and exposes the
 /// container list, the name-addressed start/stop/restart actions, the
 /// container's log stream, and the host event watch that re-emits
 /// `docker.container.stopped` (clean exit) and `docker.container.crashed`
 /// (non-zero exit) onto the unified event stream (spec §8).
-class DockerBackend {
-  DockerBackend({
+///
+/// The data-access layer of the docker domain (v1.0.0, ticket #455,
+/// ADR-0010): the concrete behind the narrow [DockerRepositoryContract] the
+/// sibling domains depend on (the composition root injects this one); its
+/// container-level methods are the contract's. The docker CLI's run/spawn
+/// seams and their host defaults ([hostCli]) stay the component-level way to
+/// shell out with the CLI on its own.
+class DockerRepository implements DockerRepositoryContract {
+  DockerRepository({
     required DockerRunner run,
     required DockerSpawner spawn,
-    void Function(String)? emit,
+    EventPublisher? emit,
     this.reconnectDelay = const Duration(milliseconds: 200),
   }) {
     _run = run;
     _spawn = spawn;
     _emit = emit;
     if (emit != null) {
-      // The event watch is the backend's single upstream subscription, like
-      // the event hub's opencode one: it runs for the backend's lifetime.
+      // The event watch is the repository's single upstream subscription, like
+      // the event hub's opencode one: it runs for the repository's lifetime.
       unawaited(_watchLoop());
     }
   }
@@ -138,7 +147,7 @@ class DockerBackend {
 
   /// Where the watched container events go (the event hub's [emit]); `null`
   /// when this machine has no event hub, in which case there is no watch.
-  late final void Function(String)? _emit;
+  late final EventPublisher? _emit;
 
   /// How long to wait before re-subscribing the event watch after the
   /// daemon drops it.
@@ -147,17 +156,17 @@ class DockerBackend {
   bool _closed = false;
   DockerProcess? _watchProcess;
 
-  /// The host backend: the docker CLI resolved on this host's PATH, the
+  /// The host repository: the docker CLI resolved on this host's PATH, the
   /// events watched through `docker events` when [emit] is given. Returns
   /// `null` when the host has no docker CLI, in which case the docker
   /// endpoints report `docker_unavailable`.
-  static Future<DockerBackend?> host({
-    void Function(String)? emit,
+  static Future<DockerRepository?> host({
+    EventPublisher? emit,
     String? path,
   }) async {
     final binary = findHostDocker(path: path);
     if (binary == null) return null;
-    return DockerBackend(
+    return DockerRepository(
       run: (argv, {workingDirectory}) =>
           _hostRun(binary, argv, workingDirectory: workingDirectory),
       spawn: (argv, {workingDirectory}) =>
@@ -167,7 +176,7 @@ class DockerBackend {
   }
 
   /// The host docker CLI's [DockerRunner]/[DockerSpawner] seams (issue #92):
-  /// the same host invocations [DockerBackend.host] uses, for the components
+  /// the same host invocations [DockerRepository.host] uses, for the components
   /// that shell out to the docker CLI on their own (the orb image builder).
   /// `null` when this host has no docker CLI.
   static ({DockerRunner run, DockerSpawner spawn})? hostCli({String? path}) {
@@ -194,6 +203,7 @@ class DockerBackend {
 
   /// Every container on the host (issue #21): name, image, state, uptime, in
   /// the docker CLI's order (newest first).
+  @override
   Future<List<DockerContainer>> list() async {
     final result = await _run(const ['ps', '-a', '--format', '{{json .}}']);
     if (result.exitCode != 0) {
@@ -203,12 +213,15 @@ class DockerBackend {
   }
 
   /// Start the container named [name] (issue #21).
+  @override
   Future<void> start(String name) => _act(['start', name], name);
 
   /// Stop the container named [name] (issue #21).
+  @override
   Future<void> stop(String name) => _act(['stop', name], name);
 
   /// Restart the container named [name] (issue #21).
+  @override
   Future<void> restart(String name) => _act(['restart', name], name);
 
   /// The container's log lines, one per line (issue #21). With [follow] the
@@ -216,6 +229,7 @@ class DockerBackend {
   /// it, the stream ends after the existing log. The CLI's errors (unknown
   /// container, daemon down) surface as [DockerNotFoundError] /
   /// [DockerUnavailableError] before the first line.
+  @override
   Future<DockerLogStream> logs(String name, {required bool follow}) async {
     // The preflight is what makes the unknown-container / daemon-down errors
     // a proper 404 / 502 rather than a silently empty stream: `docker logs`
@@ -254,10 +268,11 @@ class DockerBackend {
   /// services (`docker compose config --services`) merged with their live
   /// state (`docker compose ps --all --format json`). Directories without a
   /// compose file are skipped; the result is in [dirs] order.
+  @override
   Future<List<ComposeProject>> composeProjects(List<String> dirs) async {
     final projects = <ComposeProject>[];
     for (final dir in dirs) {
-      final composeFile = DockerBackend.findComposeFile(dir);
+      final composeFile = DockerRepository.findComposeFile(dir);
       if (composeFile == null) continue;
       final config = await _run([
         'compose',
@@ -295,16 +310,18 @@ class DockerBackend {
 
   /// Start (creating if needed) the compose services [services] in the
   /// project [dir] (`docker compose up -d`); `null` starts the whole project.
+  @override
   Future<void> composeUp(String dir, {List<String>? services}) =>
       _composeAct(dir, ['compose', 'up', '-d', ...?services]);
 
   /// Stop the compose services [services] in the project [dir] (keeping their
   /// containers, `docker compose stop`); `null` stops the whole project.
+  @override
   Future<void> composeStop(String dir, {List<String>? services}) =>
       _composeAct(dir, ['compose', 'stop', ...?services]);
 
   Future<void> _composeAct(String dir, List<String> argv) async {
-    if (DockerBackend.findComposeFile(dir) == null) {
+    if (DockerRepository.findComposeFile(dir) == null) {
       throw ComposeNotFoundError(dir);
     }
     final result = await _run(argv, workingDirectory: dir);
@@ -376,14 +393,14 @@ class DockerBackend {
     if (name is! String || name.isEmpty) return;
     final exitCode = _intValue(attributes['exitCode']) ?? 0;
     if (exitCode == 0) {
-      emit(
+      emit.emit(
         bridgeEvent(
           type: BridgeEventType.dockerContainerStopped,
           data: {'name': name},
         ),
       );
     } else {
-      emit(
+      emit.emit(
         bridgeEvent(
           type: BridgeEventType.dockerContainerCrashed,
           data: {'name': name, 'exitCode': exitCode},

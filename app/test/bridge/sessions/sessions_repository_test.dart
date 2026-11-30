@@ -2,8 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/bridge/sessions/backend.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_service.dart';
+import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
 import 'package:opencodebridge/sessions/model/command.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
@@ -13,7 +13,7 @@ import 'package:opencodebridge/sessions/model/session_detail.dart';
 
 /// A scripted [OpencodeService] for the backend tests: only the operations
 /// the backend's deep core calls (the row composition, the create
-/// composition, the detail fold, and [SessionsBackend.exists]' light probe,
+/// composition, the detail fold, and [SessionsRepository.exists]' light probe,
 /// issue #272 — recorded in [probedIds] / [listSessionsCalls] for the cost
 /// assertions). The raw operations are the seam's own — their endpoint
 /// behavior is covered by the bridge's route tests
@@ -217,14 +217,14 @@ const sArchived = OpencodeSession(
 );
 
 void main() {
-  group('SessionsBackend.list', () {
+  group('SessionsRepository.list', () {
     test('merges active and project name; newest first', () async {
       final service = FakeOpencodeService(
         sessions: [s1, s2, s3],
         names: {'p1': 'proj-one', 'p2': 'proj-two'},
         active: {'ses_3'},
       );
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -255,7 +255,7 @@ void main() {
         names: {'p1': 'proj-one'},
         active: const {},
       );
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -276,7 +276,7 @@ void main() {
         names: const {}, // no name for p1 -> falls back to the id
         active: const {},
       );
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -301,7 +301,7 @@ void main() {
           'ses_1': [permission],
         },
       );
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -332,7 +332,7 @@ void main() {
           'ses_2': [form],
         },
       );
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -345,7 +345,7 @@ void main() {
 
     test('waiting false when nothing is pending', () async {
       final service = FakeOpencodeService(sessions: [s1, s2]);
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -371,7 +371,7 @@ void main() {
           'ses_3': const [],
         },
       );
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -401,7 +401,7 @@ void main() {
           'ses_3': [permission],
         },
       );
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -417,7 +417,7 @@ void main() {
   // store keys on the session id, so the home list reads pinned-first —
   // the pinned block position ascending, then the unpinned newest-created.
 
-  group('SessionsBackend.list ordering (issue #237)', () {
+  group('SessionsRepository.list ordering (issue #237)', () {
     late Directory dir;
     late File file;
 
@@ -440,7 +440,7 @@ void main() {
           sessions: [s1, s2, s3],
           names: {'p1': 'proj-one', 'p2': 'proj-two'},
         );
-        final backend = SessionsBackend(service: service, orderStore: store);
+        final backend = SessionsRepository(service: service, orderStore: store);
 
         final rows = await backend.list();
 
@@ -458,7 +458,7 @@ void main() {
       () async {
         final store = SessionOrderStore(file: file);
         await store.set('ses_1', 0);
-        final backend = SessionsBackend(
+        final backend = SessionsRepository(
           service: FakeOpencodeService(
             sessions: [s1, s2, s3],
             names: {'p1': 'proj-one', 'p2': 'proj-two'},
@@ -482,7 +482,7 @@ void main() {
           location: '/one',
           orb: 'orb_7',
         );
-        rows = await SessionsBackend(
+        rows = await SessionsRepository(
           service: FakeOpencodeService(
             sessions: [moved, s2, s3],
             names: {'p1': 'proj-one', 'p2': 'proj-two'},
@@ -503,7 +503,7 @@ void main() {
       // The "orphan": a position for a session absent from this read (a
       // degraded pass, a waking orb, the boot window) — not deleted.
       await store.set('ses_gone', 0);
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: FakeOpencodeService(sessions: [s1, s2], names: const {}),
         orderStore: store,
       );
@@ -520,7 +520,7 @@ void main() {
       // position ascending (ses_gone at 0 before ses_1 at 1).
       // A later read that sees the session again: it reappears in the
       // pinned block, position ascending (ses_gone at 0 before ses_1 at 1).
-      final rowsVisible = await SessionsBackend(
+      final rowsVisible = await SessionsRepository(
         service: FakeOpencodeService(
           sessions: [
             s1,
@@ -550,7 +550,7 @@ void main() {
       // app-owned file carries a pin.
       await SessionOrderStore(file: file).set('ses_1', 0);
       final service = FakeOpencodeService(sessions: [s1, s2], names: const {});
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: service,
         orderStore: _ThrowingOrderStore(),
       );
@@ -569,7 +569,7 @@ void main() {
       // ...nor into later reads: a subsequent read over the store whose
       // file is intact still pins (a fresh store reads the same
       // app-owned file).
-      final laterRows = await SessionsBackend(
+      final laterRows = await SessionsRepository(
         service: FakeOpencodeService(sessions: [s1, s2], names: const {}),
         orderStore: SessionOrderStore(file: file),
       ).list();
@@ -585,7 +585,7 @@ void main() {
           sessions: [s1, s2],
           names: const {},
         );
-        final backend = SessionsBackend(
+        final backend = SessionsRepository(
           service: service,
           orderStore: _ReadThenFailOrderStore(positions: {'ses_1': 0}),
         );
@@ -607,7 +607,7 @@ void main() {
       // different store sees none of the writes.
       final store = SessionOrderStore(file: file);
       final other = SessionOrderStore(file: File('${dir.path}/other.json'));
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: FakeOpencodeService(sessions: [s1, s2]),
         orderStore: store,
       );
@@ -678,7 +678,7 @@ void main() {
       ];
 
       rows.sort(
-        (a, b) => SessionsBackend.homeListOrder(a, b, (id) => position[id]),
+        (a, b) => SessionsRepository.homeListOrder(a, b, (id) => position[id]),
       );
 
       expect(rows.map((r) => r.id).toList(), ['e', 'b', 'a', 'c', 'd']);
@@ -712,7 +712,7 @@ void main() {
         ),
       ];
 
-      rows.sort((a, b) => SessionsBackend.homeListOrder(a, b, (id) => null));
+      rows.sort((a, b) => SessionsRepository.homeListOrder(a, b, (id) => null));
 
       expect(rows.map((r) => r.id).toList(), ['b', 'c', 'a']);
     });
@@ -725,7 +725,7 @@ void main() {
   // The store's reads are scripted (a counted load that serves a different
   // map on a second call) so a second derivation would show.
 
-  group('SessionsBackend.list store tie (issue #273)', () {
+  group('SessionsRepository.list store tie (issue #273)', () {
     test('one store read per list read, and the pinned rows are exactly the '
         'rows the comparator sorted into the pinned block', () async {
       // The store's read serves the first script's map; a second load
@@ -735,7 +735,7 @@ void main() {
         {'ses_3': 0, 'ses_1': 1},
         {'ses_2': 0},
       ]);
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: FakeOpencodeService(
           sessions: [s1, s2, s3],
           names: {'p1': 'proj-one', 'p2': 'proj-two'},
@@ -764,7 +764,7 @@ void main() {
       );
       final reSorted = [...rows]
         ..sort(
-          (a, b) => SessionsBackend.homeListOrder(a, b, (id) => served[id]),
+          (a, b) => SessionsRepository.homeListOrder(a, b, (id) => served[id]),
         );
       expect(
         reSorted.map((r) => r.id).toList(),
@@ -776,7 +776,7 @@ void main() {
     });
   });
 
-  group('SessionsBackend.create', () {
+  group('SessionsRepository.create', () {
     test('creates on the service and returns the row', () async {
       final created = const OpencodeSession(
         id: 'ses_new',
@@ -790,7 +790,7 @@ void main() {
         names: {'p1': 'proj-one'},
         createdSession: created,
       );
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -855,7 +855,7 @@ void main() {
             ),
           },
         );
-        final backend = SessionsBackend(
+        final backend = SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         );
@@ -911,7 +911,7 @@ void main() {
             ),
           },
         );
-        final backend = SessionsBackend(
+        final backend = SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         );
@@ -967,7 +967,7 @@ void main() {
           ),
         },
       );
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -979,7 +979,7 @@ void main() {
     });
   });
 
-  group('SessionsBackend.createInDirectory', () {
+  group('SessionsRepository.createInDirectory', () {
     late Directory dir;
 
     setUp(() async {
@@ -1003,7 +1003,7 @@ void main() {
         names: const {}, // no name for p_dir -> falls back to the id
         createdInDirectory: created,
       );
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -1034,7 +1034,7 @@ void main() {
           location: '/never',
         ),
       );
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -1096,7 +1096,7 @@ void main() {
             ),
           },
         );
-        final backend = SessionsBackend(
+        final backend = SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         );
@@ -1111,11 +1111,11 @@ void main() {
     );
   });
 
-  group('SessionsBackend.exists (issue #272: the light probe)', () {
+  group('SessionsRepository.exists (issue #272: the light probe)', () {
     test('true while the service has the session, false once gone — and the '
         'probe, not the paginated list, is the check', () async {
       final service = FakeOpencodeService(sessions: [s1]);
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -1134,7 +1134,7 @@ void main() {
       '(issue #234: the seam is faithful — archived rows are still listed)',
       () async {
         final service = FakeOpencodeService(sessions: [s1, sArchived]);
-        final backend = SessionsBackend(
+        final backend = SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         );
@@ -1150,7 +1150,7 @@ void main() {
           sessions: [s1],
           probeError: const OpencodeServiceError(0, 'service down'),
         );
-        final backend = SessionsBackend(
+        final backend = SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         );
@@ -1169,7 +1169,7 @@ void main() {
     );
   });
 
-  group('SessionsBackend.detailWithActive', () {
+  group('SessionsRepository.detailWithActive', () {
     const detail = SessionDetail(
       id: 'ses_1',
       title: 'one',
@@ -1187,7 +1187,7 @@ void main() {
 
     test('folds the live Active fact onto the detail', () async {
       final service = FakeOpencodeService(detail: detail, active: {'ses_1'});
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -1203,7 +1203,7 @@ void main() {
 
     test('an idle session folds active false', () async {
       final service = FakeOpencodeService(detail: detail, active: const {});
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -1216,7 +1216,7 @@ void main() {
 
     test('the detail error passes through', () async {
       final service = FakeOpencodeService();
-      final backend = SessionsBackend(
+      final backend = SessionsRepository(
         service: service,
         orderStore: _InMemoryOrderStore(),
       );
@@ -1251,7 +1251,7 @@ class _ThrowingOrderStore implements SessionOrderStore {
 }
 
 /// An in-memory [SessionOrderStore] for tests that construct a
-/// [SessionsBackend] but never touch the order store (issue #271: the store
+/// [SessionsRepository] but never touch the order store (issue #271: the store
 /// is required at construction). It keeps the positions in memory, never the
 /// app-owned file, so a test's store does not leak onto the host.
 class _InMemoryOrderStore implements SessionOrderStore {
