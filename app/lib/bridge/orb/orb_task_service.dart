@@ -12,7 +12,7 @@ import '../../notify/deep_link.dart';
 import '../../notify/notify_kind.dart';
 import '../afk/afk_spawn_gate.dart';
 import '../notify/delivery_policy.dart';
-import '../notify/notify_service.dart';
+import '../notify/notify_service_contract.dart';
 import '../sessions/sessions_repository_contract.dart';
 import '../core/opencode/opencode_service.dart';
 import 'orb_embedded.dart';
@@ -119,6 +119,39 @@ class _PushVerdict {
 /// - **Persistence**: every task lives in one JSON file (the tasks file,
 ///   next to the bridge's other app-owned state), rewritten on every change.
 ///   A restarted bridge resumes watching the tasks that were still running.
+///
+/// **Outbound dependencies (v1.0.0, ticket #460, ADR-0010)** — every outgoing
+/// edge of the orb domain is a sibling's contract or a pure data type, never
+/// a sibling's implementation:
+///
+/// - **sessions** → the [SessionsRepositoryContract] (ticket #458) — done in
+///   that phase; the composition root wires the concrete repository.
+/// - **events** → the [OrbUpstreamSource] contract (ticket #456): this
+///   service *asks* the source for the per-orb verdict, and the orb domain's
+///   own [LiveOrbUpstreams] (`orb_upstreams.dart`) `implements` it — the
+///   composition root wires the one shared instance.
+/// - **docker** → function-typed seams only: the `DockerRunner` /
+///   `DockerSpawner` typedefs the image builder and the orb service take by
+///   injection (declared in the docker domain, consumed as function types —
+///   no `DockerRepository` value ever crosses this domain; the composition
+///   root's `DockerRepository.hostCli()` is the only production wiring that
+///   touches the implementation, which it may do). The typedefs' value types
+///   (`DockerCliResult`, `DockerProcess`) stay imported from the docker
+///   domain: they are data types — no behavior, no implementation surface.
+///   The `hostDockerHostIp` helper the seam map flagged as a "remaining
+///   docker import" was evaluated and found to live in the orb domain
+///   itself (`orb_service.dart` — the composition root reads it); there is
+///   no cross-domain helper import to move.
+/// - **notify** → the [NotifyServiceContract] (ticket #459): the push
+///   fallback's [notifyProvider] closure is typed on the contract (see its
+///   docs). `delivery_policy.dart` stays a shared value-type module (no
+///   notify implementation types, no behavior — pure plan/channel/outcome
+///   values the policy's own contract defines the semantics of).
+/// - **AFK** → the [AfkSpawnGate] value type only (see [afkGate]).
+///
+/// The route/handler/path surface (`orbSpawnPath` et al. and their handlers)
+/// is intentionally NOT part of this ticket: it moves to the orb domain's own
+/// `http/` module in #462 (P8a).
 class OrbTaskService {
   OrbTaskService({
     required this.orbs,
@@ -171,20 +204,29 @@ class OrbTaskService {
   /// The tasks file (`~/.config/opencodebridge/tasks.json`).
   final File file;
 
-  /// The push fallback's live [NotifyService], read at push time (issue #212,
-  /// #260): the out-of-band push a settled task sends when its caller cannot be
-  /// reached in-app. The bridge injects this [NotifyService? Function()]
-  /// closure at construction, so the task service holds **no mutable notify
-  /// field** for the bridge to re-point on a reload (issue #260, acceptance
-  /// #3). The closure reads the bridge's live notify at push time, so a settle
-  /// after a `reloadNotify` (the Settings service-account save) pushes through
-  /// the current sender; a closure that returns `null` (push not configured,
-  /// the default [_noNotify]) leaves the in-app retry to stand alone.
-  final NotifyService? Function() notifyProvider;
+  /// The push fallback's live [NotifyServiceContract], read at push time
+  /// (issue #212, #260): the out-of-band push a settled task sends when its
+  /// caller cannot be reached in-app. The bridge injects this
+  /// [NotifyServiceContract? Function()] closure at construction, so the task
+  /// service holds **no mutable notify field** for the bridge to re-point on a
+  /// reload (issue #260, acceptance #3). The closure reads the bridge's live
+  /// notify at push time, so a settle after a `reloadNotify` (the Settings
+  /// service-account save) pushes through the current sender; a closure that
+  /// returns `null` (push not configured, the default [_noNotify]) leaves the
+  /// in-app retry to stand alone.
+  ///
+  /// The seam is typed on the notify domain's **contract** (v1.0.0, ticket
+  /// #459, ADR-0010 — the domain-based rearchitecture), not the
+  /// `NotifyService` implementation: the push fallback dispatches its
+  /// "Orb X done" push through [NotifyServiceContract.send], and nothing else
+  /// of the notify surface is a sibling's business. The composition root
+  /// keeps wiring the concrete (`() => _notify`) — the concrete implements
+  /// the contract, and the closure's re-read-on-push behavior is unchanged.
+  final NotifyServiceContract? Function() notifyProvider;
 
   /// The default [notifyProvider]: push is not configured, so the closure
   /// returns `null` and the in-app retry owns the delivery alone.
-  static NotifyService? _noNotify() => null;
+  static NotifyServiceContract? _noNotify() => null;
 
   /// The AFK spawn-boundary gate (issue #379, reshaped to the set by spec
   /// #407 T5): a closure the bridge wires to the AFK subsystem. It is read
@@ -195,6 +237,13 @@ class OrbTaskService {
   /// applies, so a library consumer that does not wire the AFK subsystem,
   /// or a disarmed bridge, caps nothing). The default [_noAfkGate] leaves
   /// the cap disengaged.
+  ///
+  /// The seam is already a data-type seam (v1.0.0, ticket #460,
+  /// ADR-0010): the orb domain imports ONLY this file — the [AfkSpawnGate]
+  /// value type (session ids + cap + [AfkSpawnGate.isAfk]) — and no AFK
+  /// implementation (component, run service) ever crosses into it; the
+  /// closure the composition root wires (`() => afkComponent.spawnGate()`)
+  /// is the AFK domain's own read. No switch was needed in this phase.
   final AfkSpawnGate? Function() afkGate;
 
   /// The default [afkGate]: the AFK subsystem is not wired, so the cap never
@@ -254,7 +303,44 @@ class OrbTaskService {
   /// When each running task's session was first read missing (404).
   final Map<String, DateTime> _missingSince = {};
 
-  /// The live task records, newest first.
+  /// The retention policy's recency bound (approved behavior change #2,
+  /// ticket #449's resolution finding #3, ticket #460): how many **settled**
+  /// records per project the task log keeps beyond the liveness buckets (the
+  /// running/owed records and the live orbs' creating-task edges — those are
+  /// kept regardless of age). Public so the bound can be observed (and the
+  /// retention's tests can size their fixtures against it): it is a policy
+  /// fact, fixed in #449 — 50, because the AFK `recentTasks` tool reads only
+  /// `tasks.slice(0, 5)` per project/caller and the `recentProject` fallback
+  /// walks only not-done records, so a settled record past the window is
+  /// read by no one.
+  static const int recentSettledPerProject = 50;
+
+  /// The live task records, newest first — **bounded by the retention
+  /// policy** (approved behavior change #2, ticket #449's resolution finding
+  /// #3, ticket #460): every record the bridge keeps is either still owed
+  /// work, still a spawn-tree edge of a live orb, or among the project's
+  /// [recentSettledPerProject] most recent settled records. Everything else
+  /// is pruned from the heap and from `tasks.json` on [_persist] — a
+  /// long-lived bridge no longer grows its task log with its lifetime.
+  ///
+  /// The consumers this bound keeps exactly right (verified in #449, not
+  /// re-verified here — no consumer reads the pruned tail):
+  ///
+  /// - the **completion watcher** operates on the running/owed surface
+  ///   ([_owesWork]) — every record it can ever act on is kept by the
+  ///   running/owed bucket;
+  /// - the **spawn tree** ([_creatingTask] / [canControl]) walks the
+  ///   `createdOrb` edges — every edge of a still-alive orb is kept by the
+  ///   live-orb-edge bucket, so a pruned record can never break a tree walk;
+  /// - the **AFK agent tool** (`recentTasks`) slices the five most recent
+  ///   per project/caller from the HTTP read — five is far under
+  ///   [recentSettledPerProject];
+  /// - the **`/api/orb/tasks` read** serves at most 50 per request, the
+  ///   `recentProject` fallback walks only not-done records (the
+  ///   running/owed bucket), and the AFK liveness read
+  ///   ([_afkOrbsInFlight]) needs only the creating-task edges (the
+  ///   live-orb-edge bucket) and their running tasks (the running/owed
+  ///   bucket).
   final List<OrbTask> _tasks = [];
 
   /// Per-project spawn serialization: two concurrent spawns of one project
@@ -433,6 +519,12 @@ class OrbTaskService {
       seed,
       branch: branch,
     );
+    if (created) {
+      // The retention's liveness fact: this spawn just created the orb —
+      // the spawn's own list read predates the create, so the id is added
+      // here (its edge record is the spawn tree's edge into the new orb).
+      _knownAliveOrbs?.add(record.id);
+    }
 
     // The orb's busy-orb refusal (issue #351): the target orb already runs a
     // task, and this dispatch is not its idempotent retry (checked above).
@@ -668,7 +760,7 @@ class OrbTaskService {
   /// project's single orb) minus the create; the ambiguous and the error
   /// cases are left to [_targetOrCreateOrb] to answer.
   Future<String?> _existingTargetOrbId(String projectId, String? orb) async {
-    final rows = await orbs.list();
+    final rows = await _listOrbs();
     final inProject = [
       for (final row in rows)
         if (row.project == projectId && !OrbState.parse(row.state).isOrphan)
@@ -773,7 +865,7 @@ class OrbTaskService {
     String? seed, {
     String? branch,
   }) async {
-    final rows = await orbs.list();
+    final rows = await _listOrbs();
     final inProject = [
       for (final row in rows)
         if (row.project == projectId && !OrbState.parse(row.state).isOrphan)
@@ -897,7 +989,7 @@ class OrbTaskService {
     );
     if (base == null) {
       final names = [
-        for (final row in await orbs.list())
+        for (final row in await _listOrbs())
           if (row.project == projectId && !OrbState.parse(row.state).isOrphan)
             row.name,
       ];
@@ -971,7 +1063,7 @@ class OrbTaskService {
           if (row.id != callerSession) continue;
           final orbId = row.orb;
           if (orbId == null) return row.project.id;
-          for (final orb in await orbs.list()) {
+          for (final orb in await _listOrbs()) {
             if (orb.id == orbId) return orb.project;
           }
           throw const OrbSpawnProjectError();
@@ -1024,7 +1116,7 @@ class OrbTaskService {
     } on OrbSpawnProjectError {
       projectId = null; // No project context: resolve globally.
     }
-    final rows = await orbs.list();
+    final rows = await _listOrbs();
     final named = [
       for (final row in rows)
         if (!OrbState.parse(row.state).isOrphan &&
@@ -1144,6 +1236,77 @@ class OrbTaskService {
 
   /// The tasks the watcher still owes, for the loop's stop condition.
   List<OrbTask> _owed() => _tasks.where(_owesWork).toList();
+
+  /// The retention policy (approved behavior change #2, ticket #449's
+  /// resolution finding #3): prune the settled records no kept consumer can
+  /// read, in place on [_tasks].
+  ///
+  /// **Kept** (regardless of age):
+  ///
+  /// - (a) every task that is running or still delivery-owed — the
+  ///   completion watcher's surface ([_owesWork]);
+  /// - (b) the `createdOrb` record of every orb that is still alive — the
+  ///   spawn-tree edges [_creatingTask] walks (an agent's control rights over
+  ///   its orbs must not evaporate with the record's age). "Alive" means
+  ///   present in the orb domain's list (any state — a stopped orb can be
+  ///   woken, its edge is still walked); only an orb absent from the list
+  ///   (deleted) retires its edge; and
+  ///
+  /// - (c) the [recentSettledPerProject] most recent **settled** records per
+  ///   project — the recency the agent-facing reads (`recentTasks` slices
+  ///   five, the HTTP read serves at most 50) ever reach.
+  ///
+  /// **Pruned**: the rest — settled, not owed, not a live orb's edge, and
+  /// outside the project's recency window. Nothing here is best-effort:
+  /// pruned records are gone from the heap and (through the [_persist] that
+  /// applies this) from `tasks.json` alike, and a restart loads the pruned
+  /// set (the file is the single source — it carries no more than the heap
+  /// does).
+  ///
+  /// The verified consumer facts that make the prune safe (fixed in #449,
+  /// cited here rather than re-verified against the app): no consumer reads
+  /// the unbounded tail — the AFK agent tool slices the five most recent per
+  /// project/caller, the completion watcher operates only on running/owed,
+  /// and the `recentProject` fallback walks only not-done records.
+  ///
+  /// The liveness fact the creating-task-edge bucket reads is
+  /// [_knownAliveOrbs], refreshed by [_listOrbs] (every orb-list read this
+  /// service makes) and by the spawn's create (whose list read predates the
+  /// creation). When it has not been established yet (docker down, no read),
+  /// the bucket keeps **every** edge: the liveness fact is unknown, so the
+  /// prunable set shrinks, never grows, on a degraded fact.
+  void _pruneTasks() {
+    final alive = _knownAliveOrbs;
+    // The keep predicate, shared by the keep-set and the window's skip: a
+    // record is kept when it is still owed work (bucket a) or it is the
+    // creating-task edge of an orb the liveness fact says is still alive
+    // (bucket b; unknown liveness keeps every edge).
+    bool keep(OrbTask task) {
+      if (_owesWork(task)) return true;
+      if (!task.createdOrb) return false;
+      return alive == null || alive.contains(task.orb);
+    }
+
+    final kept = <OrbTask>{
+      for (final task in _tasks)
+        if (keep(task)) task,
+    };
+    final settledByProject = <String, int>{};
+    // _tasks is newest first, so a plain pass counts each project's window
+    // from its newest record down. A kept record (owed, or a live-orb edge)
+    // does not count against its project's window (bucket c bounds the
+    // settled, non-kept records).
+    for (final task in _tasks) {
+      if (keep(task)) continue;
+      final project = task.project;
+      final count = settledByProject[project] ?? 0;
+      if (count < recentSettledPerProject) {
+        kept.add(task);
+        settledByProject[project] = count + 1;
+      }
+    }
+    _tasks.removeWhere((task) => !kept.contains(task));
+  }
 
   Future<void> _watch() async {
     while (!_closed && _owed().isNotEmpty) {
@@ -1468,7 +1631,7 @@ class OrbTaskService {
   /// read or the orb is not in it): the push-failed badge is read off it.
   Future<OrbRecord?> _orbRow(OrbTask target) async {
     try {
-      for (final row in await orbs.list()) {
+      for (final row in await _listOrbs()) {
         if (row.id == target.orb) return row;
       }
     } catch (_) {
@@ -1482,7 +1645,7 @@ class OrbTaskService {
   /// cannot answer.
   Future<String?> _prUrl(OrbTask target) async {
     try {
-      final rows = await orbs.list(includePr: true);
+      final rows = await _listOrbs(includePr: true);
       for (final row in rows) {
         if (row.id == target.orb) return row.pr?.url;
       }
@@ -1666,6 +1829,11 @@ class OrbTaskService {
   }
 
   void _persist() {
+    // The retention policy (behavior change #2) applies on every persist:
+    // the pruned settled tail is dropped from the heap and from the file at
+    // the same moment, so the tasks file never carries what the heap does not
+    // hold anymore.
+    _pruneTasks();
     try {
       file.parent.createSync(recursive: true);
       file.writeAsStringSync(
@@ -1677,6 +1845,42 @@ class OrbTaskService {
     }
   }
 
+  /// The ids the orb domain says are alive (every `orbs.list` call goes
+  /// through [_listOrbs], and a creation adds its orb's id in the spawn
+  /// path): the liveness fact the retention's creating-task-edge bucket
+  /// reads off. Replaced — never unioned — by each successful list read, so
+  /// a deleted orb drops out on the next read (its edge becomes prunable),
+  /// and a freshly created orb's id is added by the creation itself (the
+  /// list read of the spawn that created it predates the creation).
+  /// `null` until the first successful read — then every edge is kept: the
+  /// liveness fact is unknown, so the prunable set shrinks, never grows.
+  ///
+  /// "Alive" means "in the list" (any state, orphan included): an orb that
+  /// exists (even stopped, even orphaned) still owns its spawn-tree edge —
+  /// a stopped orb can be woken, its agent's control rights survive its
+  /// stops — only a deleted one (gone from the list) retires its edge.
+  Set<String>? _knownAliveOrbs;
+
+  /// The orb list, refreshed for the retention's liveness read: a successful
+  /// read replaces [_knownAliveOrbs] with the list's ids (the list is the
+  /// truth of which orbs exist); a failed read keeps the last good fact,
+  /// which can only linger an edge (keep the record of an orb that has since
+  /// died), never prune a live one.
+  Future<List<OrbRecord>> _listOrbs({bool includePr = false}) async {
+    final rows = await orbs.list(includePr: includePr);
+    _knownAliveOrbs = {for (final row in rows) row.id};
+    return rows;
+  }
+
+  /// Loads the persisted task log.
+  ///
+  /// The file carries exactly what the heap holds (the retention policy is
+  /// applied on every [_persist], so it never outlives the heap's bound): a
+  /// restarted bridge loads the pruned set, resumes the running/owed tasks,
+  /// and re-walks the still-alive orbs' spawn-tree edges from the records
+  /// the prune kept — a record that was pruned while running the previous
+  /// process is simply gone, by design (the retention's verified consumer
+  /// facts: no consumer reads it).
   void _load() {
     try {
       if (!file.existsSync()) return;
