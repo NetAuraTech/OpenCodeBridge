@@ -1,19 +1,22 @@
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:opencodebridge/access/access_providers.dart';
 import 'package:opencodebridge/access/access_service.dart';
 import 'package:opencodebridge/access/model/token.dart';
 import 'package:opencodebridge/access/access_token_store.dart';
-import 'package:opencodebridge/client/docker_client.dart';
+import 'package:opencodebridge/docker/docker_providers.dart';
+import 'package:opencodebridge/docker/docker_repository.dart';
 import 'package:opencodebridge/client/events_client.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
-import 'package:opencodebridge/ui/docker_tab.dart';
+import 'package:opencodebridge/docker/presentation/docker_tab.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// A scripted [DockerClient] for the tab tests.
-class _FakeDockerClient extends DockerClient {
+/// A scripted [DockerRepository] for the tab tests.
+class _FakeDockerClient extends DockerRepository {
   _FakeDockerClient({this.rows = const [], this.composeProjects = const []})
     : super(Uri.parse('http://bridge.test/'));
 
@@ -139,20 +142,32 @@ Future<(_FakeDockerClient, _FakeEventsSource)> _pumpTab(
     composeProjects: List.of(composeProjects),
   );
   final events = _FakeEventsSource();
+  await _pumpDockerTab(tester, client: client, events: events, access: access);
+  return (client, events);
+}
+
+/// Pumps the Docker tab under a [ProviderScope] that overrides the two
+/// providers the tab now reads (ADR-0011): the docker repository (the tab's
+/// data layer) and the access session (the login the tab re-fetches on, issue
+/// #41). The constructor-injection fakes map one-to-one onto these overrides.
+Future<void> _pumpDockerTab(
+  WidgetTester tester, {
+  DockerRepository? client,
+  EventSource? events,
+  AccessService? access,
+}) async {
   await tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
-        body: DockerTab(
-          apiBase: Uri.parse('http://bridge.test/'),
-          client: client,
-          events: events,
-          access: access,
-        ),
+    ProviderScope(
+      overrides: [
+        dockerProvider.overrideWithValue(client),
+        accessSessionProvider.overrideWithValue(access),
+      ],
+      child: MaterialApp(
+        home: Scaffold(body: DockerTab(events: events)),
       ),
     ),
   );
   await tester.pump();
-  return (client, events);
 }
 
 const _web = DockerContainer(
@@ -206,19 +221,12 @@ void main() {
         tester,
       ) async {
         final client = _FakeDockerClient();
-        client.listError = const DockerClientError(0, 'refused');
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: DockerTab(
-                apiBase: Uri.parse('http://bridge.test/'),
-                client: client,
-                events: _FakeEventsSource(),
-              ),
-            ),
-          ),
+        client.listError = const DockerRepositoryError(0, 'refused');
+        await _pumpDockerTab(
+          tester,
+          client: client,
+          events: _FakeEventsSource(),
         );
-        await tester.pump();
 
         expect(find.text('Cannot reach the bridge.'), findsOneWidget);
 
@@ -231,10 +239,7 @@ void main() {
       });
 
       testWidgets('without a bridge, points at Settings', (tester) async {
-        await tester.pumpWidget(
-          const MaterialApp(home: Scaffold(body: DockerTab(apiBase: null))),
-        );
-        await tester.pump();
+        await _pumpDockerTab(tester, client: null);
         expect(
           find.text('No bridge configured. Set the tunnel URL in Settings.'),
           findsOneWidget,
@@ -310,7 +315,7 @@ void main() {
         tester,
       ) async {
         final (client, _) = await _pumpTab(tester, rows: [_web]);
-        client.actionError = const DockerClientError(404, 'gone');
+        client.actionError = const DockerRepositoryError(404, 'gone');
 
         await tester.tap(find.byKey(const ValueKey('container-web')));
         await tester.pumpAndSettle();
@@ -602,19 +607,12 @@ void main() {
 
       testWidgets('a compose load failure shows the error', (tester) async {
         final client = _FakeDockerClient();
-        client.composeError = const DockerClientError(502, 'oops');
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: DockerTab(
-                apiBase: Uri.parse('http://bridge.test/'),
-                client: client,
-                events: _FakeEventsSource(),
-              ),
-            ),
-          ),
+        client.composeError = const DockerRepositoryError(502, 'oops');
+        await _pumpDockerTab(
+          tester,
+          client: client,
+          events: _FakeEventsSource(),
         );
-        await tester.pump();
 
         expect(
           find.text('The bridge could not list compose projects (status 502).'),

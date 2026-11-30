@@ -1,11 +1,13 @@
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../client/tunnel_client.dart';
-import '../tunnel/model/tunnel_report.dart';
-import '../tunnel/model/tunnel_setup.dart';
+import '../tunnel_providers.dart';
+import '../tunnel_repository.dart';
+import '../model/tunnel_report.dart';
+import '../model/tunnel_setup.dart';
 
 /// The assisted tunnel setup wizard (issue #34, ADR-0003): collects the
 /// tunnel name, the public hostname, and the credentials JSON paste
@@ -16,40 +18,38 @@ import '../tunnel/model/tunnel_setup.dart';
 /// success. The two manual dashboard steps (the DNS route, the Access
 /// application) are displayed with their exact values, a copy action, and
 /// a dashboard deep link.
-class TunnelSetupWizardDialog extends StatefulWidget {
-  const TunnelSetupWizardDialog({
-    super.key,
-    required this.client,
-    this.initialHostname,
-  });
-
-  /// The client for the bridge's tunnel API.
-  final TunnelClient client;
+///
+/// Now the tunnel domain's presentation: the wizard reads the bridge's
+/// tunnel repository from the app-level kept-alive [tunnelProvider]
+/// (ADR-0011) instead of receiving a `TunnelClient` down the callback chain —
+/// the constructor-injection fake the tests used maps one-to-one onto an
+/// override of the provider.
+class TunnelSetupWizardDialog extends ConsumerStatefulWidget {
+  const TunnelSetupWizardDialog({super.key, this.initialHostname});
 
   /// The hostname to prefill, when the app-owned config already carries
   /// one.
   final String? initialHostname;
 
   /// Shows the wizard; completes with the bridge's fresh report on
-  /// success, `null` when cancelled.
+  /// success, `null` when cancelled. The wizard reads its repository from
+  /// the app-level [tunnelProvider].
   static Future<TunnelReport?> show(
     BuildContext context, {
-    required TunnelClient client,
     String? initialHostname,
   }) => showDialog<TunnelReport>(
     context: context,
-    builder: (context) => TunnelSetupWizardDialog(
-      client: client,
-      initialHostname: initialHostname,
-    ),
+    builder: (context) =>
+        TunnelSetupWizardDialog(initialHostname: initialHostname),
   );
 
   @override
-  State<TunnelSetupWizardDialog> createState() =>
+  ConsumerState<TunnelSetupWizardDialog> createState() =>
       _TunnelSetupWizardDialogState();
 }
 
-class _TunnelSetupWizardDialogState extends State<TunnelSetupWizardDialog> {
+class _TunnelSetupWizardDialogState
+    extends ConsumerState<TunnelSetupWizardDialog> {
   late final TextEditingController _tunnelName = TextEditingController();
   late final TextEditingController _hostname = TextEditingController(
     text: widget.initialHostname ?? '',
@@ -73,6 +73,11 @@ class _TunnelSetupWizardDialogState extends State<TunnelSetupWizardDialog> {
   void _onEdit() {
     if (mounted) setState(() {});
   }
+
+  /// The bridge's tunnel repository, from the app-level kept-alive provider
+  /// (ADR-0011): `null` when the section opened the wizard without one
+  /// (defensively — the section only opens it when it has a repository).
+  TunnelRepository? get _repository => ref.read(tunnelProvider);
 
   @override
   void initState() {
@@ -119,6 +124,8 @@ class _TunnelSetupWizardDialogState extends State<TunnelSetupWizardDialog> {
   /// creates the tunnel itself (the Cloudflare login is required).
   Future<void> _submit() async {
     if (_busy) return;
+    final repository = _repository;
+    if (repository == null) return;
     String name;
     String hostname;
     String? credentialsSource;
@@ -139,15 +146,11 @@ class _TunnelSetupWizardDialogState extends State<TunnelSetupWizardDialog> {
     });
     var done = false;
     try {
-      final report = await widget.client.setup(
-        name,
-        hostname,
-        credentialsSource,
-      );
+      final report = await repository.setup(name, hostname, credentialsSource);
       done = true;
       if (!mounted) return;
       Navigator.of(context).pop(report);
-    } on TunnelClientError catch (e) {
+    } on TunnelRepositoryError catch (e) {
       if (!mounted) return;
       setState(() => _error = _bridgeError(e));
     } catch (_) {
@@ -163,15 +166,17 @@ class _TunnelSetupWizardDialogState extends State<TunnelSetupWizardDialog> {
   /// browser on Cloudflare's consent page.
   Future<void> _login() async {
     if (_busy || _loggingIn) return;
+    final repository = _repository;
+    if (repository == null) return;
     setState(() {
       _loggingIn = true;
       _error = null;
     });
     try {
-      await widget.client.login();
+      await repository.login();
       if (!mounted) return;
       setState(() => _loggedIn = true);
-    } on TunnelClientError catch (e) {
+    } on TunnelRepositoryError catch (e) {
       if (!mounted) return;
       setState(() => _error = _bridgeError(e));
     } finally {
@@ -181,7 +186,7 @@ class _TunnelSetupWizardDialogState extends State<TunnelSetupWizardDialog> {
 
   /// The bridge's explanation of a failed setup, when its error body
   /// carries one (the 400 `details`).
-  String _bridgeError(TunnelClientError e) {
+  String _bridgeError(TunnelRepositoryError e) {
     try {
       final decoded = jsonDecode(e.message);
       if (decoded is Map<String, Object?>) {

@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../client/fs_client.dart';
+import '../fs/fs_repository.dart';
 import '../client/sessions_client.dart';
 import '../sessions/model/session.dart';
 
@@ -20,7 +20,7 @@ class NewProjectDialog extends StatefulWidget {
   const NewProjectDialog({super.key, required this.fs, required this.onCreate});
 
   /// The bridge filesystem API the picker browses.
-  final FsClient fs;
+  final FsRepository fs;
 
   /// Creates the session at the directory the picker is on; the dialog pops
   /// with the created [session]. When it throws (a [SessionsClientError] or
@@ -94,7 +94,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
           : await fs.subdirectories(path);
       if (!mounted) return;
       setState(() => _entries = entries);
-    } on FsClientError catch (e) {
+    } on FsRepositoryError catch (e) {
       if (!mounted) return;
       setState(
         () => _error = e.statusCode == 0
@@ -147,7 +147,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
       if (!mounted) return;
       _closeFolderEntry();
       await _load();
-    } on FsClientError catch (e) {
+    } on FsRepositoryError catch (e) {
       if (!mounted) return;
       _snackBar(
         e.statusCode == 409

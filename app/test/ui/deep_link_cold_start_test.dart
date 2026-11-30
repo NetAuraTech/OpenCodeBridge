@@ -1,9 +1,11 @@
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/client/docker_client.dart';
 import 'package:opencodebridge/client/events_client.dart';
+import 'package:opencodebridge/docker/docker_providers.dart';
+import 'package:opencodebridge/docker/docker_repository.dart';
 import 'package:opencodebridge/client/sessions_client.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
@@ -15,8 +17,8 @@ import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/notify/deep_link.dart';
 import 'package:opencodebridge/ui/deep_link_target.dart';
-import 'package:opencodebridge/ui/docker_tab.dart';
 import 'package:opencodebridge/ui/sessions_tab.dart';
+import 'package:opencodebridge/docker/presentation/docker_tab.dart';
 
 /// The scripted bridge API for the cold-start tests (issue #24).
 final _bridge = Uri.parse('http://bridge.test/');
@@ -77,7 +79,7 @@ class _FakeSessionsClient extends SessionsClient {
   Future<void> dismissQuestion(String id, String formID) async {}
 }
 
-class _FakeDockerClient extends DockerClient {
+class _FakeDockerClient extends DockerRepository {
   _FakeDockerClient() : super(_bridge);
 
   @override
@@ -178,11 +180,12 @@ class _ShellState extends State<_Shell> {
           events: _sessionEvents,
           deepLinks: _target,
         ),
-        DockerTab(
-          apiBase: _bridge,
-          client: _docker,
-          events: _dockerEvents,
-          deepLinks: _target,
+        // The Docker tab now reads its repository from the app-level provider
+        // (ADR-0011): the scripted fake maps onto the override (the access
+        // provider stays unseeded — server-less, no login).
+        ProviderScope(
+          overrides: [dockerProvider.overrideWithValue(_docker)],
+          child: DockerTab(events: _dockerEvents, deepLinks: _target),
         ),
       ],
     ),
