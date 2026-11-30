@@ -8,7 +8,7 @@ import '../net/authenticated_http.dart';
 import '../net/connection_monitor.dart';
 import '../../client/events_client.dart';
 import '../../notify/deep_link.dart';
-import '../../settings/app_settings.dart';
+import '../../settings/settings_repository.dart';
 import '../ui/connection_indicator.dart';
 import '../../ui/deep_link_target.dart';
 import '../../ui/docker_tab.dart';
@@ -40,7 +40,7 @@ class HomeShell extends StatefulWidget {
   });
 
   final ConnectionMonitor monitor;
-  final AppSettings settings;
+  final SettingsRepository settings;
   final AppMode mode;
 
   /// Present in server mode: where the embedded bridge listens.

@@ -14,8 +14,8 @@ import '../afk/model/afk_settings.dart';
 /// push-event toggles (which become live with the push ticket), and the
 /// AFK agent's settings (spec #407, T1: the per-repo arming set, the
 /// parallel-orbs cap, and the model).
-class AppSettings {
-  AppSettings._(this._prefs);
+class SettingsRepository {
+  SettingsRepository._(this._prefs);
 
   /// Preference key for the last launch mode. Exposed so tests can seed it.
   static const String keyLastMode = 'app.lastMode';
@@ -35,9 +35,9 @@ class AppSettings {
   final SharedPreferences _prefs;
 
   /// Loads settings from the platform [SharedPreferences] store.
-  static Future<AppSettings> load() async {
+  static Future<SettingsRepository> load() async {
     final prefs = await SharedPreferences.getInstance();
-    return AppSettings._(prefs);
+    return SettingsRepository._(prefs);
   }
 
   /// The mode selected at the previous desktop launch, for preselection.

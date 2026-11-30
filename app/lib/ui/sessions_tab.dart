@@ -16,7 +16,7 @@ import '../client/sessions_client.dart';
 import '../orbs/model/orb.dart';
 import '../orbs/model/project.dart';
 import '../sessions/model/session.dart';
-import '../settings/app_settings.dart';
+import '../settings/settings_repository.dart';
 import 'deep_link_target.dart';
 import 'home_list_state.dart';
 import 'new_project_dialog.dart';
@@ -135,7 +135,7 @@ class SessionsTab extends StatefulWidget {
   /// The app's settings (issue #49): the structured view's `/themes`
   /// command reads and persists the theme choice from here. `null` leaves
   /// `/themes` a note that it is unavailable.
-  final AppSettings? settings;
+  final SettingsRepository? settings;
 
   /// Re-themes the whole app live from the persisted choice (issue #49);
   /// the structured view's `/themes` command calls it after the choice is

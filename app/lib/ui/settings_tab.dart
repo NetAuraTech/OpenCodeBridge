@@ -9,7 +9,7 @@ import '../client/tunnel_client.dart';
 import '../tunnel/model/tunnel_report.dart';
 import '../notify/firebase_project.dart';
 import '../afk/model/afk_settings.dart';
-import '../settings/app_settings.dart';
+import '../settings/settings_repository.dart';
 import '../core/app/tunnel_url.dart';
 import 'tunnel_setup_wizard.dart';
 
@@ -37,7 +37,7 @@ class SettingsTab extends StatefulWidget {
     this.onAfkChanged,
   });
 
-  final AppSettings settings;
+  final SettingsRepository settings;
   final AppMode mode;
 
   /// Present in server mode: where the embedded bridge listens.
@@ -730,7 +730,7 @@ class _FirebaseProjectSection extends StatefulWidget {
     required this.onCommitted,
   });
 
-  final AppSettings settings;
+  final SettingsRepository settings;
   final VoidCallback? onCommitted;
 
   @override
@@ -947,7 +947,7 @@ class _ServiceAccountSectionState extends State<_ServiceAccountSection> {
 class _ThemeSection extends StatefulWidget {
   const _ThemeSection({required this.settings, required this.onChanged});
 
-  final AppSettings settings;
+  final SettingsRepository settings;
 
   /// Re-themes the whole app live after the choice is persisted (issue
   /// #49); `null` leaves the choice persisted but unapplied until a relaunch.
@@ -1004,7 +1004,7 @@ class _SectionLabel extends StatelessWidget {
 /// 1–10, default 5) and the model (free text `provider/model[#variant]`;
 /// empty = no pin = the service's default). Server mode only — the AFK system
 /// runs on the host that owns the bridge. Every change persists to
-/// [AppSettings] and calls [onChanged] so the app hands the updated values to
+/// [SettingsRepository] and calls [onChanged] so the app hands the updated values to
 /// the in-process bridge (the next spawn reads the new cap; the next session
 /// creation the new model).
 ///
@@ -1015,7 +1015,7 @@ class _SectionLabel extends StatelessWidget {
 class _AfkSection extends StatefulWidget {
   const _AfkSection({required this.settings, this.onChanged});
 
-  final AppSettings settings;
+  final SettingsRepository settings;
 
   /// Called on every AFK setting change so the app can notify the in-process
   /// bridge; `null` in client mode.

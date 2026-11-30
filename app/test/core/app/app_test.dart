@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/core/app/app.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
-import 'package:opencodebridge/settings/app_settings.dart';
+import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -35,7 +35,7 @@ void main() {
         expect(find.text('Settings'), findsWidgets);
 
         // The mode is persisted for the next launch.
-        expect((await AppSettings.load()).lastMode, AppMode.client);
+        expect((await SettingsRepository.load()).lastMode, AppMode.client);
 
         debugDefaultTargetPlatformOverride = null;
       },
@@ -141,7 +141,7 @@ void main() {
           Brightness.dark,
         );
         // ...and the choice is persisted for the next launch.
-        expect((await AppSettings.load()).themeMode, ThemeMode.dark);
+        expect((await SettingsRepository.load()).themeMode, ThemeMode.dark);
 
         debugDefaultTargetPlatformOverride = null;
       },
@@ -153,7 +153,7 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.linux;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       SharedPreferences.setMockInitialValues({
-        AppSettings.keyThemeMode: 'system',
+        SettingsRepository.keyThemeMode: 'system',
       });
       addTearDown(
         () => tester.platformDispatcher.clearPlatformBrightnessTestValue(),

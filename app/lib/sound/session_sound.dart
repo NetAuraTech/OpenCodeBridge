@@ -116,7 +116,7 @@ class SessionSoundMapper {
 /// Desktop only: the platform gate ([defaultTargetPlatform] is not Android)
 /// is read per event, so an Android device never plays any of these sounds —
 /// FCM push (`lib/notify/notification_service.dart`) already covers those
-/// moments there. The user's toggle ([AppSettings.soundEvents]) is read per
+/// moments there. The user's toggle ([SettingsRepository.soundEvents]) is read per
 /// event too, so a live change from Settings takes effect immediately.
 class SessionSoundService {
   SessionSoundService({

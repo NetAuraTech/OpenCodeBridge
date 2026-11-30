@@ -10,7 +10,7 @@ import 'package:opencodebridge/core/app/app_info.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/client/tunnel_client.dart';
 import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
-import 'package:opencodebridge/settings/app_settings.dart';
+import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:opencodebridge/ui/settings_tab.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -106,7 +106,7 @@ FocusNode focusNodeOf(WidgetTester tester, Key key) => tester
     .focusNode;
 
 void main() {
-  Future<AppSettings> pumpSettings(
+  Future<SettingsRepository> pumpSettings(
     WidgetTester tester, {
     AppMode mode = AppMode.client,
     Uri? localBridgeUri,
@@ -119,7 +119,7 @@ void main() {
     String? serviceAccountPath,
     VoidCallback? onAfkChanged,
   }) async {
-    final settings = await AppSettings.load();
+    final settings = await SettingsRepository.load();
     if (tunnelUrl != null) settings.tunnelUrl = tunnelUrl;
     await tester.pumpWidget(
       MaterialApp(
@@ -178,7 +178,7 @@ void main() {
       await tester.enterText(field, 'https://bridge.example.com');
       expect(settings.tunnelUrl, 'https://bridge.example.com');
       expect(
-        (await AppSettings.load()).tunnelUrl,
+        (await SettingsRepository.load()).tunnelUrl,
         'https://bridge.example.com',
       );
     });
@@ -262,7 +262,7 @@ void main() {
       await tester.pump();
       expect(settings.soundEvents, isFalse);
       expect(
-        (await AppSettings.load()).soundEvents,
+        (await SettingsRepository.load()).soundEvents,
         isFalse,
       ); // Persisted across launches.
 
@@ -370,7 +370,10 @@ void main() {
         await tester.pump();
         expect(settings.notifyAfkRun, isTrue);
         expect(toggles, 1); // Re-registers the device's push.
-        expect((await AppSettings.load()).notifyAfkRun, isTrue); // Persisted.
+        expect(
+          (await SettingsRepository.load()).notifyAfkRun,
+          isTrue,
+        ); // Persisted.
 
         // Armed-but-silenced is legitimate: the AFK arming (the per-repo
         // set) is a separate setting; toggling the push does not touch it.
@@ -1140,7 +1143,7 @@ void main() {
 
       expect(settings.afkParallelOrbs, 7);
       expect(changes, 1);
-      expect((await AppSettings.load()).afkParallelOrbs, 7);
+      expect((await SettingsRepository.load()).afkParallelOrbs, 7);
     });
 
     testWidgets('the cap rejects an out-of-bounds value and saves nothing', (
@@ -1194,7 +1197,7 @@ void main() {
 
       expect(settings.afkModel, 'zhipu/glm-4.7');
       expect(changes, 1);
-      expect((await AppSettings.load()).afkModel, 'zhipu/glm-4.7');
+      expect((await SettingsRepository.load()).afkModel, 'zhipu/glm-4.7');
     });
 
     testWidgets('the model rejects a malformed value and saves nothing', (
@@ -1250,7 +1253,7 @@ void main() {
 
         expect(settings.afkModel, 'zhipu/glm-4.7');
         expect(changes, 1);
-        expect((await AppSettings.load()).afkModel, 'zhipu/glm-4.7');
+        expect((await SettingsRepository.load()).afkModel, 'zhipu/glm-4.7');
       },
     );
 
@@ -1276,7 +1279,7 @@ void main() {
 
       expect(settings.afkModel, '');
       expect(changes, 1);
-      expect((await AppSettings.load()).afkModel, '');
+      expect((await SettingsRepository.load()).afkModel, '');
     });
 
     testWidgets(
@@ -1313,7 +1316,7 @@ void main() {
 
         expect(settings.afkParallelOrbs, 7);
         expect(changes, 1);
-        expect((await AppSettings.load()).afkParallelOrbs, 7);
+        expect((await SettingsRepository.load()).afkParallelOrbs, 7);
       },
     );
   });

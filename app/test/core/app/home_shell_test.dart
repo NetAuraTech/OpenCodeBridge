@@ -7,7 +7,7 @@ import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/core/net/connection_monitor.dart';
 import 'package:opencodebridge/notify/deep_link.dart';
 import 'package:opencodebridge/notify/notification_service.dart';
-import 'package:opencodebridge/settings/app_settings.dart';
+import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:opencodebridge/ui/deep_link_target.dart';
 import 'package:opencodebridge/core/app/home_shell.dart';
 import 'package:opencodebridge/ui/orbs_tab.dart';
@@ -58,7 +58,7 @@ void main() {
   group('HomeShell', () {
     testWidgets('shows the 4-tab IA with Sessions default', (tester) async {
       SharedPreferences.setMockInitialValues({});
-      final settings = await AppSettings.load();
+      final settings = await SettingsRepository.load();
       final monitor = ConnectionMonitor(probe: (Uri uri) async => false);
       monitor.connect(() => Uri.parse('http://127.0.0.1:1/api/health'));
 
@@ -141,7 +141,7 @@ void main() {
       // holds across remounts: the shell re-reads the model on the mount
       // and re-attaches to it — a re-attach can never throw.
       SharedPreferences.setMockInitialValues({});
-      final settings = await AppSettings.load();
+      final settings = await SettingsRepository.load();
       final monitor = ConnectionMonitor(probe: (Uri uri) async => false);
       monitor.connect(() => Uri.parse('http://127.0.0.1:1/api/health'));
       // A real service (no `start()`, so no FCM / no timers) whose tapped
@@ -191,7 +191,7 @@ void main() {
       // target's tab-switching owner) hands the URL to the injected opener
       // and clears the one-shot so a later identical link is a new event.
       SharedPreferences.setMockInitialValues({});
-      final settings = await AppSettings.load();
+      final settings = await SettingsRepository.load();
       final monitor = ConnectionMonitor(probe: (Uri uri) async => false);
       monitor.connect(() => Uri.parse('http://127.0.0.1:1/api/health'));
       final deepLinks = DeepLinkTarget();
@@ -232,7 +232,7 @@ void main() {
       // No external opener wired (a build path without one): the external
       // target is still consumed, but the open is a no-op.
       SharedPreferences.setMockInitialValues({});
-      final settings = await AppSettings.load();
+      final settings = await SettingsRepository.load();
       final monitor = ConnectionMonitor(probe: (Uri uri) async => false);
       monitor.connect(() => Uri.parse('http://127.0.0.1:1/api/health'));
       final deepLinks = DeepLinkTarget();
@@ -267,7 +267,7 @@ void main() {
       // model (landing on the right tab) and the model still carries the
       // target for its tab to open on its next load.
       SharedPreferences.setMockInitialValues({});
-      final settings = await AppSettings.load();
+      final settings = await SettingsRepository.load();
       final monitor = ConnectionMonitor(probe: (Uri uri) async => false);
       monitor.connect(() => Uri.parse('http://127.0.0.1:1/api/health'));
       final notifications = NotificationService(

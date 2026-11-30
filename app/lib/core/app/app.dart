@@ -11,7 +11,7 @@ import '../../bridge/bridge_server.dart';
 import '../net/connection_monitor.dart';
 import '../../notify/deep_link.dart';
 import '../../notify/notification_service.dart';
-import '../../settings/app_settings.dart';
+import '../../settings/settings_repository.dart';
 import '../../sound/session_sound.dart';
 import 'tunnel_url.dart';
 import '../../ui/deep_link_target.dart';
@@ -36,7 +36,7 @@ class OpenCodeBridgeApp extends StatefulWidget {
 class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     with WidgetsBindingObserver {
   final ConnectionMonitor _monitor = ConnectionMonitor();
-  AppSettings? _settings;
+  SettingsRepository? _settings;
   AppMode? _mode;
   BridgeServer? _bridge;
   String? _serverError;
@@ -82,7 +82,7 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   }
 
   Future<void> _boot() async {
-    final settings = await AppSettings.load();
+    final settings = await SettingsRepository.load();
     if (!mounted) return;
     // The desktop session sounds (issue #246): the toggle is read from the
     // live settings on every event, so a change in Settings applies at once.
@@ -97,7 +97,7 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     _enter(_settings!, mode);
   }
 
-  Future<void> _enter(AppSettings settings, AppMode mode) async {
+  Future<void> _enter(SettingsRepository settings, AppMode mode) async {
     // A re-entry makes a new client session: detach from the previous one.
     _access?.removeListener(_onAccessState);
     if (mode == AppMode.server) {
@@ -193,7 +193,7 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   /// (issue #24): a fresh [NotificationService] per call, so a Firebase
   /// project saved in Settings re-initializes the flow. The flow is a no-op
   /// off Android (no FCM) and until the project is pasted.
-  void _startNotifications(AppSettings settings, AccessService session) {
+  void _startNotifications(SettingsRepository settings, AccessService session) {
     final old = _notifications;
     _notifications = null;
     unawaited(old?.stop());
