@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/client/fs_client.dart';
+import 'package:opencodebridge/fs/fs_repository.dart';
 
 void main() {
   late HttpServer server;
@@ -69,16 +69,16 @@ void main() {
   });
 
   test('drives parses the JSON list of absolute paths', () async {
-    expect(await FsClient(base).drives(), ['/mnt/data', '/']);
+    expect(await FsRepository(base).drives(), ['/mnt/data', '/']);
   });
 
-  test('drives maps a non-200 to FsClientError with the status', () async {
+  test('drives maps a non-200 to FsRepositoryError with the status', () async {
     failDrives = true;
-    final client = FsClient(base);
+    final client = FsRepository(base);
     try {
       await client.drives();
-      fail('expected FsClientError');
-    } on FsClientError catch (e) {
+      fail('expected FsRepositoryError');
+    } on FsRepositoryError catch (e) {
       expect(e.statusCode, HttpStatus.badGateway);
     }
   });
@@ -86,53 +86,53 @@ void main() {
   test(
     'subdirectories sends the path query and parses the JSON list',
     () async {
-      expect(await FsClient(base).subdirectories('/tmp'), ['/tmp/b', '/tmp/a']);
+      expect(await FsRepository(base).subdirectories('/tmp'), ['/tmp/b', '/tmp/a']);
       expect(directoryQueries, ['/tmp']);
     },
   );
 
-  test('subdirectories maps the bridge 404 to FsClientError(404)', () async {
-    final client = FsClient(base);
+  test('subdirectories maps the bridge 404 to FsRepositoryError(404)', () async {
+    final client = FsRepository(base);
     try {
       await client.subdirectories('/tmp/missing');
-      fail('expected FsClientError');
-    } on FsClientError catch (e) {
+      fail('expected FsRepositoryError');
+    } on FsRepositoryError catch (e) {
       expect(e.statusCode, HttpStatus.notFound);
     }
   });
 
-  test('subdirectories maps the bridge 400 to FsClientError(400)', () async {
-    final client = FsClient(base);
+  test('subdirectories maps the bridge 400 to FsRepositoryError(400)', () async {
+    final client = FsRepository(base);
     try {
       await client.subdirectories('/tmp/bad');
-      fail('expected FsClientError');
-    } on FsClientError catch (e) {
+      fail('expected FsRepositoryError');
+    } on FsRepositoryError catch (e) {
       expect(e.statusCode, HttpStatus.badRequest);
     }
   });
 
   test('createDirectory POSTs the path and expects 201', () async {
-    await FsClient(base).createDirectory('/tmp/new');
+    await FsRepository(base).createDirectory('/tmp/new');
     expect(createdPaths, ['/tmp/new']);
   });
 
-  test('createDirectory maps a bridge 409 to FsClientError(409)', () async {
+  test('createDirectory maps a bridge 409 to FsRepositoryError(409)', () async {
     failCreate = true;
-    final client = FsClient(base);
+    final client = FsRepository(base);
     try {
       await client.createDirectory('/tmp/new');
-      fail('expected FsClientError');
-    } on FsClientError catch (e) {
+      fail('expected FsRepositoryError');
+    } on FsRepositoryError catch (e) {
       expect(e.statusCode, HttpStatus.conflict);
     }
   });
 
-  test('an unreachable bridge is FsClientError(0)', () async {
-    final unreachable = FsClient(Uri.parse('http://127.0.0.1:1/'));
+  test('an unreachable bridge is FsRepositoryError(0)', () async {
+    final unreachable = FsRepository(Uri.parse('http://127.0.0.1:1/'));
     try {
       await unreachable.drives();
-      fail('expected FsClientError');
-    } on FsClientError catch (e) {
+      fail('expected FsRepositoryError');
+    } on FsRepositoryError catch (e) {
       expect(e.statusCode, 0);
     }
   });

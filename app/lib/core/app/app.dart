@@ -10,9 +10,12 @@ import '../../access/browser_opener.dart';
 import '../../access/access_token_store.dart';
 import 'app_mode.dart';
 import '../../bridge/bridge_server.dart';
+import '../net/authenticated_http.dart';
 import '../net/connection_monitor.dart';
 import '../../notify/deep_link.dart';
 import '../../notify/notification_service.dart';
+import '../../fs/fs_providers.dart';
+import '../../fs/fs_repository.dart';
 import '../../settings/settings_providers.dart';
 import '../../settings/settings_repository.dart';
 import '../../sound/session_sound.dart';
@@ -74,6 +77,43 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
 
   /// The desktop host: server or client at every launch.
   bool get _showsModeChoice => defaultTargetPlatform == TargetPlatform.linux;
+
+  /// Where the bridge's API lives for the client repositories: loopback in
+  /// server mode, the tunnel URL from Settings in client mode, or `null` when
+  /// the client mode has no tunnel URL yet (the repositories stay unbound).
+  Uri? get _bridgeBase {
+    if (_mode == AppMode.server) {
+      return _bridge?.healthUri.replace(path: '/');
+    }
+    if (_mode == AppMode.client) {
+      final url = _settings?.tunnelUrl.trim() ?? '';
+      if (url.isNotEmpty) return parseTunnelUrl(url);
+    }
+    return null;
+  }
+
+  /// The Access login's header provider for the client repositories; `null`
+  /// in server mode (the loopback needs no Authorization header). The
+  /// provider re-reads the token on every request, so a repository seeded
+  /// before the login completes still authenticates once it does.
+  AuthHeaderProvider? get _authHeader {
+    if (_mode != AppMode.client) return null;
+    final access = _access;
+    if (access == null) return null;
+    return access.authorizationHeader;
+  }
+
+  /// (Re)seeds the app-level [fsProvider] from the repository the root builds
+  /// at the current bridge base (issue #54, ADR-0011): the "New project"
+  /// picker's filesystem is read through the provider, not threaded down the
+  /// shell's callback chain. `null` base (no bridge, or the tunnel URL
+  /// cleared) clears the binding so no consumer points at a stale base.
+  void _seedFs() {
+    final base = _bridgeBase;
+    _container
+        .read(fsProvider.notifier)
+        .bind(base == null ? null : FsRepository(base, auth: _authHeader));
+  }
 
   @override
   void initState() {
@@ -201,6 +241,9 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
         _startNotifications(settings, session);
       }
     }
+    // The bridge repositories follow the entry: server mode points at
+    // loopback, client mode at the tunnel URL (or stays unbound without one).
+    _seedFs();
     if (mounted) setState(() {});
   }
 

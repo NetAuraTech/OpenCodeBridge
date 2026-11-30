@@ -10,7 +10,7 @@ import '../afk/model/repo_identity.dart';
 import '../orbs/model/orb_state_machine.dart';
 import '../core/net/authenticated_http.dart';
 import '../client/events_client.dart';
-import '../client/fs_client.dart';
+import '../fs/fs_repository.dart';
 import '../client/orbs_client.dart';
 import '../client/sessions_client.dart';
 import '../orbs/model/orb.dart';
@@ -100,9 +100,10 @@ class SessionsTab extends StatefulWidget {
   /// [SessionsClient] at [apiBase]; tests inject a fake.
   final SessionsClient? client;
 
-  /// The client for the bridge's filesystem API (issue #54's "New project"
-  /// picker). Defaults to a real [FsClient] at [apiBase]; tests inject a fake.
-  final FsClient? fs;
+  /// The repository for the bridge's filesystem API (issue #54's "New
+  /// project" picker). Defaults to a real [FsRepository] at [apiBase]; tests
+  /// inject a fake.
+  final FsRepository? fs;
 
   /// The client for the bridge's orb API (spec §9.2: the rows' orb chips).
   /// Defaults to a real [OrbsClient] at [apiBase]; tests inject a fake. The
@@ -185,7 +186,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
 
   /// The bridge's filesystem API (issue #54's "New project" picker), `null`
   /// when there is no bridge to browse.
-  FsClient? _fs;
+  FsRepository? _fs;
 
   /// The bridge's orb API (spec §9.2: the rows' orb chips), `null` when
   /// there is no bridge to look up orb names against.
@@ -298,7 +299,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
     final base = widget.apiBase;
     if (base != null) {
       _client = widget.client ?? SessionsClient(base, auth: widget.auth);
-      _fs = widget.fs ?? FsClient(base, auth: widget.auth);
+      _fs = widget.fs ?? FsRepository(base, auth: widget.auth);
       _orbs = widget.orbs ?? OrbsClient(base, auth: widget.auth);
       _setupEvents(base);
       widget.access?.addListener(_onAccessState);
@@ -350,7 +351,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
     if (widget.apiBase != oldWidget.apiBase && widget.apiBase != null) {
       _client =
           widget.client ?? SessionsClient(widget.apiBase!, auth: widget.auth);
-      _fs = widget.fs ?? FsClient(widget.apiBase!, auth: widget.auth);
+      _fs = widget.fs ?? FsRepository(widget.apiBase!, auth: widget.auth);
       _orbs = widget.orbs ?? OrbsClient(widget.apiBase!, auth: widget.auth);
       _setupEvents(widget.apiBase!);
       _load();

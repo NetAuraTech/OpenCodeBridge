@@ -10,7 +10,7 @@ import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/client/events_client.dart';
-import 'package:opencodebridge/client/fs_client.dart';
+import 'package:opencodebridge/fs/fs_repository.dart';
 import 'package:opencodebridge/client/orbs_client.dart';
 import 'package:opencodebridge/client/sessions_client.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
@@ -385,8 +385,8 @@ class _FakeSessionsClient extends SessionsClient {
   Future<void> dismissQuestion(String id, String formID) async {}
 }
 
-/// A scripted [FsClient] for the tab tests (no real bridge).
-class _FakeFsClient extends FsClient {
+/// A scripted [FsRepository] for the tab tests (no real bridge).
+class _FakeFsClient extends FsRepository {
   _FakeFsClient({
     this.drivesResult = const [],
     this.subdirectoriesResult = const {},
