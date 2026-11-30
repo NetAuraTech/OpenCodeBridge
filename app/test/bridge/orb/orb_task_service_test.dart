@@ -52,11 +52,12 @@ final _callerRow = Session(
 OrbRecord _runningOrb({
   String id = 'a1b2c3',
   String name = 'worker',
+  String project = 'prj_1',
   OrbPr? pr,
 }) => OrbRecord(
   id: id,
   name: name,
-  project: 'prj_1',
+  project: project,
   branch: 'orb/$id',
   state: 'running',
   created: '2026-01-01T00:00:00.000Z',
@@ -2889,6 +2890,264 @@ void main() {
       },
     );
   });
+
+  group(
+    'the bounded task log (behavior change #2, ticket #449 finding #3)',
+    () {
+      const N = OrbTaskService.recentSettledPerProject;
+
+      /// The planted records of one test's tasks.json (file order = the
+      /// service's own order, newest first): the records the policy's persist
+      /// then applies to.
+      void plantFile(List<OrbTask> tasks) {
+        tasksFile.writeAsStringSync(
+          jsonEncode([for (final task in tasks) task.toJson()]),
+        );
+      }
+
+      /// One settled record (the prune candidates): [id], created [created]
+      /// (epoch millis — a larger value is a newer record), on orb [orb] of
+      /// project [project].
+      OrbTask settled(
+        String id,
+        int created, {
+        String orb = 'a1b2c3',
+        String project = 'prj_1',
+        bool createdOrb = false,
+        bool deliveryOwed = false,
+        String status = 'succeeded',
+        String? callerSession,
+      }) => OrbTask(
+        id: id,
+        orb: orb,
+        project: project,
+        orbName: 'worker',
+        branch: 'orb/$orb',
+        session: 'ses_$id',
+        createdOrb: createdOrb,
+        task: 'the work of $id',
+        created: created,
+        status: status,
+        summary: 'done',
+        // A running record is not done (its completion is `null`): the
+        // running/owed bucket reads the terminal fields, not the status word.
+        completed: status == 'running' ? null : created + 1000,
+        deliveryOwed: deliveryOwed,
+        // An owed record owes its in-app injection to a caller.
+        callerSession: callerSession ?? (deliveryOwed ? 'ses_caller' : null),
+      );
+
+      /// Force one persist through a fresh dispatch (the policy's application
+      /// point): a plain dispatch on the scripted running orb — the same
+      /// seams as [scriptDispatch], with the injection failing for the caller
+      /// (a dead calling session), so a planted still-owed record stays owed
+      /// through the test (the push fallback is not configured).
+      Future<OrbTaskService> persistViaSpawn() async {
+        backend.opencode.failingPrompts.add('ses_caller');
+        orbs.listResult = [_runningOrb()];
+        scriptDispatch();
+        final fresh = newService();
+        await fresh.spawn(
+          task: 'the persistence trigger',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+        return fresh;
+      }
+
+      test(
+        'running and delivery-owed tasks are kept regardless of age, and the '
+        'old settled tail is pruned from the heap and tasks.json',
+        () async {
+          // Sixty settled prj_1 records (t000 newest) plus one old record the
+          // liveness buckets must keep: settled but still delivery-owed (the
+          // watcher's surface, [_owesWork] — the in-app retry keeps it alive).
+          plantFile([
+            for (var i = 0; i < 60; i++)
+              settled('t${i.toString().padLeft(3, '0')}', 1000000 - i * 1000),
+            settled('old_owed', 1, deliveryOwed: true),
+          ]);
+          final service = await persistViaSpawn();
+          final kept = {for (final task in service.tasks) task.id};
+
+          // Bucket (a): the old owed record stays, with its facts intact —
+          expect(kept, contains('old_owed'));
+          expect(service.task('old_owed')!.deliveryOwed, isTrue);
+
+          // Bucket (c): the N most recent settled prj_1 records stay...
+          expect(
+            kept,
+            containsAll(<String>[
+              for (var i = 0; i < N; i++) 't${i.toString().padLeft(3, '0')}',
+            ]),
+          );
+          // ...and the rest of the settled tail is gone from the heap —
+          expect(
+            kept,
+            isNot(
+              containsAll(<String>[
+                for (var i = N; i < 60; i++) 't${i.toString().padLeft(3, '0')}',
+              ]),
+            ),
+          );
+          // and gone from tasks.json too (heap and disk carry the same bound —
+          // the pruned tail is in neither).
+          final json = (jsonDecode(tasksFile.readAsStringSync()) as List)
+              .cast<Map<String, Object?>>()
+              .map((row) => row['id'] as String)
+              .toList();
+          expect(
+            json,
+            isNot(
+              containsAll(<String>[
+                for (var i = N; i < 60; i++) 't${i.toString().padLeft(3, '0')}',
+              ]),
+            ),
+          );
+          expect(json, contains('old_owed'));
+          expect(json.length, service.tasks.length);
+        },
+      );
+
+      test(
+        'the createdOrb record of a still-alive orb is kept past the recency '
+        'window, and the same edge of a gone orb is pruned',
+        () async {
+          // Both the spawn orb and the edge's orb are live (the liveness fact
+          // the policy reads — the edge's record alone would keep edgeOrb
+          // alive; deadOrb is in no list at all). The edge's orb lives in
+          // another project: the liveness read is over the whole list, while
+          // the spawn's single-orb targeting stays unambiguous. Set before the
+          // service is built: its startup read (the resume pass) caches the
+          // list for the retention's liveness read before the spawn's persist
+          // applies the policy.
+          orbs.listResult = [
+            _runningOrb(),
+            _runningOrb(id: 'edgeOrb', name: 'edge', project: 'prj_edge'),
+          ];
+          plantFile([
+            // Fifty-one settled prj_edge records (e000 newest) put both edges
+            // outside the project's recency window: only the edge bucket can
+            // keep them.
+            for (var i = 0; i < 51; i++)
+              settled(
+                'e${i.toString().padLeft(3, '0')}',
+                900000 - i * 1000,
+                project: 'prj_edge',
+              ),
+            // The edge of a still-alive orb (kept — the spawn tree walks it).
+            settled(
+              'edge_alive',
+              2,
+              orb: 'edgeOrb',
+              project: 'prj_edge',
+              createdOrb: true,
+              callerSession: 'ses_caller',
+            ),
+            // The edge of a gone orb (pruned — no bucket keeps it).
+            settled(
+              'edge_dead',
+              1,
+              orb: 'deadOrb',
+              project: 'prj_edge',
+              createdOrb: true,
+            ),
+          ]);
+          backend.opencode.failingPrompts.add('ses_caller');
+          scriptDispatch();
+          final service = newService();
+          await service.spawn(
+            task: 'the persistence trigger',
+            wait: false,
+            callerSession: 'ses_caller',
+          );
+          final kept = {for (final task in service.tasks) task.id};
+
+          // The live orb's edge survives the window (its project's 51 settled
+          // records put it outside the 50 most recent — only the edge bucket
+          // keeps it), and the spawn tree still resolves it.
+          expect(kept, contains('edge_alive'));
+          expect(
+            await service.canControl(
+              callerSession: 'ses_caller',
+              orbId: 'edgeOrb',
+            ),
+            isTrue,
+          );
+          // The edge of a gone orb is in no bucket: pruned, heap and disk.
+          expect(kept, isNot(contains('edge_dead')));
+          final json = (jsonDecode(tasksFile.readAsStringSync()) as List)
+              .cast<Map<String, Object?>>()
+              .map((row) => row['id'] as String)
+              .toList();
+          expect(json, isNot(contains('edge_dead')));
+          // The window itself still bounds the project's settled records.
+          expect(kept, contains('e000'));
+          expect(kept, isNot(contains('e050')));
+        },
+      );
+
+      test(
+        'a long-running task is kept by age alone (running records are exempt '
+        'from the per-project window)',
+        () async {
+          // The runner orb lives in another project: the liveness read is over
+          // the whole list, while the spawn's single-orb targeting stays
+          // unambiguous. Set before the service is built: its startup read (the
+          // resume pass) caches the list's ids for the retention's liveness
+          // read before the spawn's persist applies the policy.
+          orbs.listResult = [
+            _runningOrb(),
+            _runningOrb(id: 'runner', name: 'runner', project: 'prj_2'),
+          ];
+          plantFile([
+            // Sixty settled prj_1 records plus an old task still running on a
+            // live second orb (its own recency is far past the window).
+            for (var i = 0; i < 60; i++)
+              settled('t${i.toString().padLeft(3, '0')}', 1000000 - i * 1000),
+            settled('old_running', 1, orb: 'runner', status: 'running'),
+          ]);
+          backend.opencode.failingPrompts.add('ses_caller');
+          scriptDispatch();
+          final service = newService();
+          await service.spawn(
+            task: 'the persistence trigger',
+            wait: false,
+            callerSession: 'ses_caller',
+          );
+          final kept = {for (final task in service.tasks) task.id};
+
+          // Bucket (a): running is kept regardless of age and of its project's
+          // settled tail — and the completion watcher still owes it (the
+          // record's session is never scripted to settle, so it stays running
+          // through the test).
+          expect(kept, contains('old_running'));
+          expect(service.task('old_running')!.status, 'running');
+          // The settled tail of the same project is pruned around it.
+          expect(kept, contains('t000'));
+          expect(kept, isNot(contains('t059')));
+        },
+      );
+
+      test('the bound survives a restart: a fresh service over the pruned file '
+          'holds the pruned set', () async {
+        plantFile([
+          for (var i = 0; i < 60; i++)
+            settled('t${i.toString().padLeft(3, '0')}', 1000000 - i * 1000),
+        ]);
+        final first = await persistViaSpawn();
+
+        // The bridge restarts over the same file: the tail the persist
+        // pruned is not reloaded (the file carries no more than the heap
+        // does), and the bound is what the new service serves.
+        final restarted = newService();
+        expect(restarted.task('t059'), isNull);
+        expect(restarted.task('t050'), isNull);
+        expect(restarted.task('t049')!.status, 'succeeded');
+        expect(restarted.tasks.length, first.tasks.length);
+      });
+    },
+  );
 }
 
 /// An in-memory [SessionOrderStore] for the scripted [SessionsRepository]
