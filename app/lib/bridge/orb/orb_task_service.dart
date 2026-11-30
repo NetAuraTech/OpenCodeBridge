@@ -12,7 +12,7 @@ import '../../notify/deep_link.dart';
 import '../../notify/notify_kind.dart';
 import '../afk/afk_spawn_gate.dart';
 import '../notify/delivery_policy.dart';
-import '../notify/notify_service.dart';
+import '../notify/notify_service_contract.dart';
 import '../sessions/sessions_repository_contract.dart';
 import '../core/opencode/opencode_service.dart';
 import 'orb_embedded.dart';
@@ -119,6 +119,31 @@ class _PushVerdict {
 /// - **Persistence**: every task lives in one JSON file (the tasks file,
 ///   next to the bridge's other app-owned state), rewritten on every change.
 ///   A restarted bridge resumes watching the tasks that were still running.
+///
+/// **Outbound dependencies (v1.0.0, ticket #460, ADR-0010)** — every outgoing
+/// edge of the orb domain is a sibling's contract or a pure data type, never
+/// a sibling's implementation:
+///
+/// - **sessions** → the [SessionsRepositoryContract] (ticket #458) — done in
+///   that phase; the composition root wires the concrete repository.
+/// - **events** → the [OrbUpstreamSource] contract (ticket #456): this
+///   service *asks* the source for the per-orb verdict, and the orb domain's
+///   own [LiveOrbUpstreams] (`orb_upstreams.dart`) `implements` it — the
+///   composition root wires the one shared instance.
+/// - **docker** → function-typed seams only: the `DockerRunner` /
+///   `DockerSpawner` typedefs the image builder and the orb service take by
+///   injection (declared in the docker domain, consumed as function types —
+///   no `DockerRepository` value ever crosses this domain).
+/// - **notify** → the [NotifyServiceContract] (ticket #459): the push
+///   fallback's [notifyProvider] closure is typed on the contract (see its
+///   docs). `delivery_policy.dart` stays a shared value-type module (no
+///   notify implementation types, no behavior — pure plan/channel/outcome
+///   values the policy's own contract defines the semantics of).
+/// - **AFK** → the [AfkSpawnGate] value type only (see [afkGate]).
+///
+/// The route/handler/path surface (`orbSpawnPath` et al. and their handlers)
+/// is intentionally NOT part of this ticket: it moves to the orb domain's own
+/// `http/` module in #462 (P8a).
 class OrbTaskService {
   OrbTaskService({
     required this.orbs,
@@ -171,20 +196,29 @@ class OrbTaskService {
   /// The tasks file (`~/.config/opencodebridge/tasks.json`).
   final File file;
 
-  /// The push fallback's live [NotifyService], read at push time (issue #212,
-  /// #260): the out-of-band push a settled task sends when its caller cannot be
-  /// reached in-app. The bridge injects this [NotifyService? Function()]
-  /// closure at construction, so the task service holds **no mutable notify
-  /// field** for the bridge to re-point on a reload (issue #260, acceptance
-  /// #3). The closure reads the bridge's live notify at push time, so a settle
-  /// after a `reloadNotify` (the Settings service-account save) pushes through
-  /// the current sender; a closure that returns `null` (push not configured,
-  /// the default [_noNotify]) leaves the in-app retry to stand alone.
-  final NotifyService? Function() notifyProvider;
+  /// The push fallback's live [NotifyServiceContract], read at push time
+  /// (issue #212, #260): the out-of-band push a settled task sends when its
+  /// caller cannot be reached in-app. The bridge injects this
+  /// [NotifyServiceContract? Function()] closure at construction, so the task
+  /// service holds **no mutable notify field** for the bridge to re-point on a
+  /// reload (issue #260, acceptance #3). The closure reads the bridge's live
+  /// notify at push time, so a settle after a `reloadNotify` (the Settings
+  /// service-account save) pushes through the current sender; a closure that
+  /// returns `null` (push not configured, the default [_noNotify]) leaves the
+  /// in-app retry to stand alone.
+  ///
+  /// The seam is typed on the notify domain's **contract** (v1.0.0, ticket
+  /// #459, ADR-0010 — the domain-based rearchitecture), not the
+  /// `NotifyService` implementation: the push fallback dispatches its
+  /// "Orb X done" push through [NotifyServiceContract.send], and nothing else
+  /// of the notify surface is a sibling's business. The composition root
+  /// keeps wiring the concrete (`() => _notify`) — the concrete implements
+  /// the contract, and the closure's re-read-on-push behavior is unchanged.
+  final NotifyServiceContract? Function() notifyProvider;
 
   /// The default [notifyProvider]: push is not configured, so the closure
   /// returns `null` and the in-app retry owns the delivery alone.
-  static NotifyService? _noNotify() => null;
+  static NotifyServiceContract? _noNotify() => null;
 
   /// The AFK spawn-boundary gate (issue #379, reshaped to the set by spec
   /// #407 T5): a closure the bridge wires to the AFK subsystem. It is read
@@ -195,6 +229,13 @@ class OrbTaskService {
   /// applies, so a library consumer that does not wire the AFK subsystem,
   /// or a disarmed bridge, caps nothing). The default [_noAfkGate] leaves
   /// the cap disengaged.
+  ///
+  /// The seam is already a data-type seam (v1.0.0, ticket #460,
+  /// ADR-0010): the orb domain imports ONLY this file — the [AfkSpawnGate]
+  /// value type (session ids + cap + [AfkSpawnGate.isAfk]) — and no AFK
+  /// implementation (component, run service) ever crosses into it; the
+  /// closure the composition root wires (`() => afkComponent.spawnGate()`)
+  /// is the AFK domain's own read. No switch was needed in this phase.
   final AfkSpawnGate? Function() afkGate;
 
   /// The default [afkGate]: the AFK subsystem is not wired, so the cap never

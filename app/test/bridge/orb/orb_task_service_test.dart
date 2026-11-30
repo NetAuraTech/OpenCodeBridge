@@ -11,6 +11,7 @@ import 'package:opencodebridge/bridge/afk/afk_spawn_gate.dart';
 import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/notify/fcm_sender.dart';
 import 'package:opencodebridge/bridge/notify/notify_service.dart';
+import 'package:opencodebridge/bridge/notify/notify_service_contract.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_task.dart';
 import 'package:opencodebridge/bridge/orb/orb_task_service.dart';
@@ -352,11 +353,14 @@ class _Push {
 
 /// The settle path's push-fallback holder (issue #260's closure seam): the
 /// task service holds no mutable notify field, so its fallback closure reads
-/// this box's live [NotifyService] at push time. `null` (the default) = push
-/// not configured (the in-app retry stands alone); set by [wirePush].
+/// this box's live [NotifyServiceContract] at push time (ticket #460's seam
+/// switch: the closure is typed on the notify domain's contract, not the
+/// [NotifyService] implementation — the concrete it holds implements it).
+/// `null` (the default) = push not configured (the in-app retry stands
+/// alone); set by [wirePush].
 class _NotifyHolder {
-  NotifyService? service;
-  NotifyService? provider() => service;
+  NotifyServiceContract? service;
+  NotifyServiceContract? provider() => service;
 }
 
 void main() {
