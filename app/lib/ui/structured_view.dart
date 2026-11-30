@@ -21,7 +21,7 @@ import '../sessions/model/question.dart';
 import '../sessions/model/session_detail.dart';
 import '../sessions/model/turn_active.dart';
 import '../sessions/model/turn_stats.dart';
-import '../settings/app_settings.dart';
+import '../settings/settings_repository.dart';
 import 'clipboard_image.dart';
 import 'diff_view.dart';
 import 'permission_banner.dart';
@@ -419,7 +419,7 @@ class StructuredSessionPanel extends StatefulWidget {
   /// The app's settings (issue #49): `/themes` reads and persists the theme
   /// choice from here. `null` leaves `/themes` a note that it is
   /// unavailable.
-  final AppSettings? settings;
+  final SettingsRepository? settings;
 
   /// Re-themes the whole app live after `/themes` persists the choice
   /// (issue #49); `null` leaves the choice persisted but unapplied until a
@@ -499,7 +499,7 @@ class StructuredSessionScreen extends StatelessWidget {
 
   /// The app's settings (issue #49): `/themes` reads and persists the theme
   /// choice from here.
-  final AppSettings? settings;
+  final SettingsRepository? settings;
 
   /// Re-themes the whole app live after `/themes` persists the choice
   /// (issue #49).

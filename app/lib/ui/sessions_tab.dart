@@ -4,7 +4,7 @@ import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../access/access_session.dart';
+import '../access/access_service.dart';
 import '../core/app/app_mode.dart';
 import '../afk/model/repo_identity.dart';
 import '../orbs/model/orb_state_machine.dart';
@@ -16,7 +16,7 @@ import '../client/sessions_client.dart';
 import '../orbs/model/orb.dart';
 import '../orbs/model/project.dart';
 import '../sessions/model/session.dart';
-import '../settings/app_settings.dart';
+import '../settings/settings_repository.dart';
 import 'deep_link_target.dart';
 import 'home_list_state.dart';
 import 'new_project_dialog.dart';
@@ -90,7 +90,7 @@ class SessionsTab extends StatefulWidget {
   /// brings the app to the foreground before the token exchange finishes, so
   /// the foreground re-fetch hits a `401` and the finishing login is what
   /// carries the token (issue #41).
-  final AccessSession? access;
+  final AccessService? access;
 
   /// Where the bridge's sessions API lives. `null` when this client has no
   /// bridge to point at (client mode without a tunnel URL yet).
@@ -135,7 +135,7 @@ class SessionsTab extends StatefulWidget {
   /// The app's settings (issue #49): the structured view's `/themes`
   /// command reads and persists the theme choice from here. `null` leaves
   /// `/themes` a note that it is unavailable.
-  final AppSettings? settings;
+  final SettingsRepository? settings;
 
   /// Re-themes the whole app live from the persisted choice (issue #49);
   /// the structured view's `/themes` command calls it after the choice is

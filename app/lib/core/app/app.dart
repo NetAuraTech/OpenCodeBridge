@@ -1,17 +1,20 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../access/access_session.dart';
+import '../../access/access_providers.dart';
+import '../../access/access_service.dart';
 import '../../access/browser_opener.dart';
-import '../../access/token_store.dart';
+import '../../access/access_token_store.dart';
 import 'app_mode.dart';
 import '../../bridge/bridge_server.dart';
 import '../net/connection_monitor.dart';
 import '../../notify/deep_link.dart';
 import '../../notify/notification_service.dart';
-import '../../settings/app_settings.dart';
+import '../../settings/settings_providers.dart';
+import '../../settings/settings_repository.dart';
 import '../../sound/session_sound.dart';
 import 'tunnel_url.dart';
 import '../../ui/deep_link_target.dart';
@@ -36,12 +39,20 @@ class OpenCodeBridgeApp extends StatefulWidget {
 class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     with WidgetsBindingObserver {
   final ConnectionMonitor _monitor = ConnectionMonitor();
-  AppSettings? _settings;
+  SettingsRepository? _settings;
   AppMode? _mode;
   BridgeServer? _bridge;
   String? _serverError;
-  AccessSession? _access;
+  AccessService? _access;
   NotificationService? _notifications;
+
+  /// The app-level Riverpod container (ADR-0011): the kept-alive home of the
+  /// settings and the access session, which the presentation reads through
+  /// its providers. The root owns it for the app's life (created here,
+  /// disposed in [dispose]), and seeds its providers from the objects it
+  /// builds imperatively during the boot — the root's collapse to providers
+  /// is a later phase.
+  late final ProviderContainer _container = ProviderContainer();
 
   /// The one-shot deep-link target (issues #24, #287), held by the app
   /// across shell remounts: the shell mounts and disposes freely (a
@@ -82,11 +93,14 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   }
 
   Future<void> _boot() async {
-    final settings = await AppSettings.load();
+    final settings = await SettingsRepository.load();
     if (!mounted) return;
     // The desktop session sounds (issue #246): the toggle is read from the
     // live settings on every event, so a change in Settings applies at once.
     _sounds = SessionSoundService.live(() => settings.soundEvents);
+    // Seed the app-level settings provider (ADR-0011): the presentation
+    // reads it from here instead of the shell threading the object down.
+    _container.read(appSettingsProvider.notifier).bind(settings);
     setState(() => _settings = settings);
     if (!_showsModeChoice) {
       await _enter(settings, AppMode.client);
@@ -97,9 +111,12 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     _enter(_settings!, mode);
   }
 
-  Future<void> _enter(AppSettings settings, AppMode mode) async {
-    // A re-entry makes a new client session: detach from the previous one.
+  Future<void> _enter(SettingsRepository settings, AppMode mode) async {
+    // A re-entry makes a new client session: detach from the previous one,
+    // and clear the access provider until this entry establishes a session
+    // (server mode, or a client with no tunnel URL yet).
     _access?.removeListener(_onAccessState);
+    _container.read(accessSessionProvider.notifier).bind(null);
     if (mode == AppMode.server) {
       try {
         // The bridge is the tunnel's supervisor (ADR-0002): it starts the
@@ -153,11 +170,16 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
         // The session and the monitor read the tunnel URL live: the Settings
         // field writes it on every keystroke, so the login and the health
         // probe follow the URL before it is committed.
-        final session = AccessSession(
+        final session = AccessService(
           tunnelBase: () => parseTunnelUrl(settings.tunnelUrl),
           store: await AccessTokenStore.load(),
         );
         _access = session;
+        // Seed the app-level access provider (ADR-0011): the presentation
+        // reads the session from here. The root keeps its own reprobe
+        // listener on the session (issue #41) — the provider only owns the
+        // session's app-level lifetime.
+        _container.read(accessSessionProvider.notifier).bind(session);
         _monitor.setAuth(session.authorizationHeader);
         _monitor.connect(
           () =>
@@ -193,7 +215,7 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   /// (issue #24): a fresh [NotificationService] per call, so a Firebase
   /// project saved in Settings re-initializes the flow. The flow is a no-op
   /// off Android (no FCM) and until the project is pasted.
-  void _startNotifications(AppSettings settings, AccessSession session) {
+  void _startNotifications(SettingsRepository settings, AccessService session) {
     final old = _notifications;
     _notifications = null;
     unawaited(old?.stop());
@@ -260,55 +282,58 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     }
     return _materialApp(
       settings.themeMode,
-      HomeShell(
-        monitor: _monitor,
-        settings: settings,
-        mode: mode,
-        localBridgeUri: _bridge?.healthUri,
-        onTunnelUrlCommitted: () => _enter(settings, AppMode.client),
-        auth: _mode == AppMode.client ? _access?.authorizationHeader : null,
-        access: _mode == AppMode.client ? _access : null,
-        deepLinks: _deepLinkTarget,
-        // An AFK run's PR push deep-links to the PR's GitHub URL (spec #376,
-        // T5): open it in the external browser — the device's browser on
-        // Android, the desktop's default opener elsewhere. The opener is
-        // built at tap time (external links are rare) so no platform channel
-        // is touched at build.
-        onExternalOpen: (url) => defaultBrowserOpener()(url),
-        onNotifyToggled: () {
-          unawaited(_notifications?.reregister());
-        },
-        onPushProjectCommitted: () {
-          final settings = _settings;
-          final access = _access;
-          if (settings == null || access == null) return;
-          _startNotifications(settings, access);
-        },
-        onServiceAccountCommitted: () {
-          // The Settings save already wrote the file; the running bridge
-          // picks it up without a restart (issue #24).
-          unawaited(_bridge?.reloadNotify());
-        },
-        onAfkChanged: () {
-          // The AFK setting already persisted in the Settings tab; hand the
-          // fresh values to the in-process bridge (spec #376, T1) — no
-          // restart. The next orb spawn reads the new cap, the next AFK
-          // session creation the new model, and a toggle-on (re-)ensures the
-          // session (create or reuse the one the service still has).
-          final settings = _settings;
-          if (settings == null) return;
-          unawaited(_bridge?.updateAfKSettings(settings.afk));
-        },
-        onThemeModeChanged: () {
-          // The choice is already persisted by whoever changed it (the
-          // Settings tab or the structured view's /themes); the rebuild
-          // re-themes from the same settings (issue #49).
-          if (mounted) setState(() {});
-        },
-        // The desktop session sounds (issue #246): the app-level listener
-        // subscribes to the Sessions tab's event stream — the same stream,
-        // so the sounds play on any tab and in an unfocused window alike.
-        onEventSource: (source) => unawaited(_sounds?.attach(source)),
+      UncontrolledProviderScope(
+        container: _container,
+        child: HomeShell(
+          monitor: _monitor,
+          settings: settings,
+          mode: mode,
+          localBridgeUri: _bridge?.healthUri,
+          onTunnelUrlCommitted: () => _enter(settings, AppMode.client),
+          auth: _mode == AppMode.client ? _access?.authorizationHeader : null,
+          access: _mode == AppMode.client ? _access : null,
+          deepLinks: _deepLinkTarget,
+          // An AFK run's PR push deep-links to the PR's GitHub URL (spec #376,
+          // T5): open it in the external browser — the device's browser on
+          // Android, the desktop's default opener elsewhere. The opener is
+          // built at tap time (external links are rare) so no platform channel
+          // is touched at build.
+          onExternalOpen: (url) => defaultBrowserOpener()(url),
+          onNotifyToggled: () {
+            unawaited(_notifications?.reregister());
+          },
+          onPushProjectCommitted: () {
+            final settings = _settings;
+            final access = _access;
+            if (settings == null || access == null) return;
+            _startNotifications(settings, access);
+          },
+          onServiceAccountCommitted: () {
+            // The Settings save already wrote the file; the running bridge
+            // picks it up without a restart (issue #24).
+            unawaited(_bridge?.reloadNotify());
+          },
+          onAfkChanged: () {
+            // The AFK setting already persisted in the Settings tab; hand the
+            // fresh values to the in-process bridge (spec #376, T1) — no
+            // restart. The next orb spawn reads the new cap, the next AFK
+            // session creation the new model, and a toggle-on (re-)ensures the
+            // session (create or reuse the one the service still has).
+            final settings = _settings;
+            if (settings == null) return;
+            unawaited(_bridge?.updateAfKSettings(settings.afk));
+          },
+          onThemeModeChanged: () {
+            // The choice is already persisted by whoever changed it (the
+            // Settings tab or the structured view's /themes); the rebuild
+            // re-themes from the same settings (issue #49).
+            if (mounted) setState(() {});
+          },
+          // The desktop session sounds (issue #246): the app-level listener
+          // subscribes to the Sessions tab's event stream — the same stream,
+          // so the sounds play on any tab and in an unfocused window alike.
+          onEventSource: (source) => unawaited(_sounds?.attach(source)),
+        ),
       ),
     );
   }
@@ -317,6 +342,9 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _monitor.dispose();
+    // The app-level providers go with the app (their kept-alive state is
+    // dropped with the container).
+    _container.dispose();
     unawaited(_sounds?.detach());
     _clearDeepLinkTarget();
     unawaited(_notifications?.stop());

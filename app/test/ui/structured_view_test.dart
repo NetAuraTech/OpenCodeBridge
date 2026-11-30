@@ -16,7 +16,7 @@ import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
-import 'package:opencodebridge/settings/app_settings.dart';
+import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:opencodebridge/ui/structured_view.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -761,7 +761,7 @@ class _ThemedRoot extends StatefulWidget {
   });
 
   final SessionsClient client;
-  final AppSettings settings;
+  final SettingsRepository settings;
   final Stream<BridgeEvent> events;
   final VoidCallback onThemeModeChanged;
 
@@ -4965,7 +4965,7 @@ void main() {
       tester,
     ) async {
       SharedPreferences.setMockInitialValues({});
-      final settings = await AppSettings.load();
+      final settings = await SettingsRepository.load();
       var themeChanges = 0;
       final client = _FakeClient(details: const [_detail0]);
       final events = StreamController<BridgeEvent>.broadcast();

@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'app_mode.dart';
-import '../../settings/app_settings.dart';
+import '../../settings/settings_repository.dart';
 
 /// The desktop launch mode choice (spec: section 3, section 13).
 ///
@@ -15,7 +15,7 @@ class ModeChoiceScreen extends StatefulWidget {
     this.error,
   });
 
-  final AppSettings settings;
+  final SettingsRepository settings;
 
   /// Called with the chosen mode when the user presses Start.
   final ValueChanged<AppMode> onSelected;
