@@ -138,7 +138,7 @@ contract — it stays in the events domain in #456.)
 | `client/fs_client.dart` | `lib/fs/` (repository, service, model) | #465 |
 | `client/orbs_client.dart` + `ui/orbs_tab.dart` | `lib/orbs/` (repository, service, model, presentation, tab-scoped providers) | #466 |
 | `client/sessions_client.dart` + `ui/sessions_tab.dart` + `ui/home_list_state.dart` + `home_shell.dart` list part | `lib/sessions/` (list half: tab + home-list, tab-scoped providers) | #467 |
-| `ui/structured_view.dart` (5.7k lines) + its panels (diff_view, question_panel, permission_banner, tool_card_content, prompt_menu, slash_commands) | `lib/sessions/presentation/` decomposed (message list, tool cards, cost/turn footer, permissions/questions panels) + per-view autoDispose provider + **bounded history window** (behavior change #3) | #468 |
+| `ui/structured_view.dart` (5.7k lines) + its panels (diff_view, question_panel, permission_banner, tool_card_content, prompt_menu, slash_commands, **process_ports.dart** — the view's /exit + /debug injection ports) | `lib/sessions/presentation/` decomposed (message list, tool cards, cost/turn footer, permissions/questions panels) + per-view autoDispose provider + **bounded history window** (behavior change #3) | #468 |
 | `client/events_client.dart` + `client/events_decode.dart` | `lib/sessions/` (the single SSE connection belongs to the sessions domain — app-level keepAlive provider) | #467/#468 |
 | `client/notify_client.dart` + `notify/**` | `lib/notify/` | #465 or #469 (see ticket) |
 | `sound/session_sound.dart` | `lib/sound/` (app-level keepAlive provider) | #469 |
