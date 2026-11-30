@@ -5,15 +5,14 @@ import '../../access/access_providers.dart';
 import '../../access/access_service.dart';
 import '../../access/presentation/access_section.dart';
 import '../../afk/model/afk_settings.dart';
-import '../../client/tunnel_client.dart';
 import '../../core/app/app_info.dart';
 import '../../core/app/app_mode.dart';
-import '../../core/app/tunnel_url.dart';
-import '../../core/net/authenticated_http.dart';
 import '../../notify/firebase_project.dart';
 import '../../notify/model/firebase_service_account.dart';
 import '../../tunnel/model/tunnel_report.dart';
-import '../../ui/tunnel_setup_wizard.dart';
+import '../../tunnel/presentation/tunnel_setup_wizard.dart';
+import '../../tunnel/tunnel_providers.dart';
+import '../../tunnel/tunnel_repository.dart';
 import '../settings_providers.dart';
 import '../settings_repository.dart';
 
@@ -38,7 +37,6 @@ class SettingsTab extends ConsumerStatefulWidget {
     required this.mode,
     this.localBridgeUri,
     this.onTunnelUrlCommitted,
-    this.tunnelClient,
     this.onNotifyToggled,
     this.onPushProjectCommitted,
     this.onServiceAccountCommitted,
@@ -55,10 +53,6 @@ class SettingsTab extends ConsumerStatefulWidget {
   /// Called when the user commits the tunnel URL (submit or focus loss), so
   /// the app can re-point its connection at the new bridge.
   final VoidCallback? onTunnelUrlCommitted;
-
-  /// The client for the bridge's tunnel API; the default builds a real
-  /// [TunnelClient] at the bridge (tests inject a fake).
-  final TunnelClient? tunnelClient;
 
   /// Called on every push-toggle change (issue #24), so the app can
   /// re-register this device with the toggles as they are now.
@@ -117,27 +111,12 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
     super.dispose();
   }
 
-  /// Where the tunnel section's bridge API lives: loopback in server mode,
-  /// the tunnel URL in client mode, or `null` when there is no bridge to
-  /// point at.
-  Uri? get _tunnelApiBase {
-    if (widget.mode == AppMode.server) {
-      return widget.localBridgeUri?.replace(path: '/');
-    }
-    final tunnel = ref.read(appSettingsProvider)?.tunnelUrl.trim() ?? '';
-    return tunnel.isEmpty ? null : parseTunnelUrl(tunnel);
-  }
-
   @override
   Widget build(BuildContext context) {
     // The tab's persisted settings, read live from the app-level kept-alive
     // provider (ADR-0011) — not threaded down the shell's callback chain.
     // `null` only while the app root is still loading them.
     final settings = ref.watch(appSettingsProvider);
-    // The tunnel's Access login, from its own app-level provider: the login
-    // section reads it directly, and the tunnel section derives its header
-    // provider from the same session.
-    final access = ref.watch(accessSessionProvider);
     if (settings == null) {
       return const Padding(
         padding: EdgeInsets.all(16),
@@ -188,13 +167,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
           const SizedBox(height: 8),
         ],
         const _SectionLabel('Tunnel'),
-        _TunnelSection(
-          apiBase: _tunnelApiBase,
-          client: widget.tunnelClient,
-          serverMode: widget.mode == AppMode.server,
-          auth: access?.authorizationHeader,
-          access: access,
-        ),
+        _TunnelSection(serverMode: widget.mode == AppMode.server),
         const SizedBox(height: 8),
         const _SectionLabel('Notifications'),
         SwitchListTile(
@@ -276,43 +249,31 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
 /// manual-start actions. The status is fetched when the tab is built and
 /// after every action (the bridge has no tunnel events, so this does not
 /// poll).
-class _TunnelSection extends StatefulWidget {
-  const _TunnelSection({
-    required this.apiBase,
-    this.client,
-    required this.serverMode,
-    this.auth,
-    this.access,
-  });
-
-  /// Where the bridge's tunnel API lives; `null` when this client has no
-  /// bridge to point at.
-  final Uri? apiBase;
-
-  /// The client for the bridge's tunnel API; the default builds a real
-  /// [TunnelClient] at [apiBase].
-  final TunnelClient? client;
-
-  /// The Access login's header provider (issue #23, client mode).
-  final AuthHeaderProvider? auth;
-
-  /// The tunnel's Access login (issue #23, client mode); `null` in server
-  /// mode. The status re-fetches when the login completes: the browser
-  /// bounce brought the app to the foreground before the token exchange
-  /// finished, so the status fetched before the token saw a `401`
-  /// (issue #41).
-  final AccessService? access;
+///
+/// Now the tunnel domain's presentation: it reads the bridge's tunnel
+/// repository from the app-level kept-alive [tunnelProvider] (ADR-0011)
+/// instead of receiving a `TunnelClient` down the callback chain, and the
+/// Access login it re-fetches on (issue #41) from the app-level
+/// [accessSessionProvider]. The constructor-injection fakes the tests used
+/// map one-to-one onto overrides of those providers.
+class _TunnelSection extends ConsumerStatefulWidget {
+  const _TunnelSection({required this.serverMode});
 
   /// Server mode: offers the assisted-setup wizard (issue #34), a
   /// server-mode feature (client mode only connects to the hostname).
   final bool serverMode;
 
   @override
-  State<_TunnelSection> createState() => _TunnelSectionState();
+  ConsumerState<_TunnelSection> createState() => _TunnelSectionState();
 }
 
-class _TunnelSectionState extends State<_TunnelSection> {
-  TunnelClient? _client;
+class _TunnelSectionState extends ConsumerState<_TunnelSection> {
+  /// The base the section last pointed at; re-initialising the section's
+  /// state when the bridge's base moves (the tunnel URL committed, or a
+  /// re-entry). Comparing against the repository's base (not the repository
+  /// identity) keeps the section from re-loading on every fresh instance the
+  /// app root seeds at the same base.
+  Uri? _base;
 
   /// The fetched report, `null` until the first successful load.
   TunnelReport? _report;
@@ -330,26 +291,29 @@ class _TunnelSectionState extends State<_TunnelSection> {
   /// True while the manual start is in flight (its button shows progress).
   bool _starting = false;
 
+  /// The Access session this section's listener is attached to (issue #41);
+  /// `null` in server mode or until the app seeds one.
+  AccessService? _accessListener;
+
   @override
   void initState() {
     super.initState();
-    _init(widget.apiBase);
-    widget.access?.addListener(_onAccessState);
-  }
-
-  @override
-  void didUpdateWidget(covariant _TunnelSection oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.access != oldWidget.access) {
-      oldWidget.access?.removeListener(_onAccessState);
-      widget.access?.addListener(_onAccessState);
+    // The section's initial state: the repository is read from the provider
+    // (the app root seeds it before the shell — and this tab — is built);
+    // `null` reads as "no bridge". The access listener is attached here too,
+    // so a login finishing while the section is mounted re-fetches the status
+    // (issue #41).
+    final access = ref.read(accessSessionProvider);
+    if (access != null) {
+      access.addListener(_onAccessState);
+      _accessListener = access;
     }
-    if (widget.apiBase != oldWidget.apiBase) _init(widget.apiBase);
+    _init(ref.read(tunnelProvider));
   }
 
   @override
   void dispose() {
-    widget.access?.removeListener(_onAccessState);
+    _accessListener?.removeListener(_onAccessState);
     super.dispose();
   }
 
@@ -359,31 +323,30 @@ class _TunnelSectionState extends State<_TunnelSection> {
     if (state == AccessLoginState.loggedIn) _load();
   }
 
-  void _init(Uri? base) {
-    _client = base == null
-        ? null
-        : (widget.client ?? TunnelClient(base, auth: widget.auth));
+  void _init(TunnelRepository? repository) {
+    final base = repository?.base;
+    _base = base;
     _report = null;
     _error = null;
-    _loading = _client != null;
+    _loading = repository != null;
     _load();
   }
 
   Future<void> _load() async {
-    final client = _client;
-    if (client == null) return;
+    final repository = ref.read(tunnelProvider);
+    if (repository == null) return;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final report = await client.report();
+      final report = await repository.report();
       if (!mounted) return;
       setState(() {
         _report = report;
         _loading = false;
       });
-    } on TunnelClientError catch (e) {
+    } on TunnelRepositoryError catch (e) {
       if (!mounted) return;
       setState(() {
         _error = e.statusCode == 0
@@ -404,18 +367,20 @@ class _TunnelSectionState extends State<_TunnelSection> {
   /// Runs the recheck (the precondition pass) or the manual start, then
   /// takes the bridge's fresh report; a failed action re-fetches instead.
   Future<void> _act(bool start) async {
-    final client = _client;
-    if (client == null || _checking || _starting) return;
+    final repository = ref.read(tunnelProvider);
+    if (repository == null || _checking || _starting) return;
     if (start) {
       setState(() => _starting = true);
     } else {
       setState(() => _checking = true);
     }
     try {
-      final report = start ? await client.start() : await client.check();
+      final report = start
+          ? await repository.start()
+          : await repository.check();
       if (!mounted) return;
       setState(() => _report = report);
-    } on TunnelClientError catch (e) {
+    } on TunnelRepositoryError catch (e) {
       if (!mounted) return;
       _snackBar(
         'Could not ${start ? 'start' : 'recheck'} the tunnel '
@@ -437,13 +402,12 @@ class _TunnelSectionState extends State<_TunnelSection> {
   }
 
   /// Opens the assisted-setup wizard (issue #34, server mode only); on
-  /// success takes the bridge's fresh report.
+  /// success takes the bridge's fresh report. The wizard reads the same
+  /// [tunnelProvider] this section does.
   Future<void> _openSetup() async {
-    final client = _client;
-    if (client == null) return;
+    if (ref.read(tunnelProvider) == null) return;
     final report = await TunnelSetupWizardDialog.show(
       context,
-      client: client,
       initialHostname: _report?.hostname,
     );
     if (report != null) {
@@ -459,7 +423,26 @@ class _TunnelSectionState extends State<_TunnelSection> {
 
   @override
   Widget build(BuildContext context) {
-    if (_client == null) {
+    // The bridge's tunnel repository, from the app-level kept-alive provider
+    // (ADR-0011): `null` when there is no bridge to point at. Watching it
+    // also re-points the section when a re-entry moves the base (a new tunnel
+    // URL, a new server bridge) — deferred out of the build phase, since the
+    // re-initialisation below calls [setState]. Re-seeding at the same base
+    // (the root re-enters) keeps the current report.
+    final repository = ref.watch(tunnelProvider);
+    final base = repository?.base;
+    if (_base != base) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) {
+          if (!mounted) return;
+          // Re-read in case the base moved again before the callback ran;
+          // only re-point if it still differs from where we last pointed.
+          final current = ref.read(tunnelProvider);
+          if (_base != current?.base) _init(current);
+        },
+      );
+    }
+    if (repository == null) {
       return Padding(
         padding: const EdgeInsets.all(16),
         child: Text('No bridge configured.'),

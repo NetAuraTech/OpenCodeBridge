@@ -5,13 +5,18 @@ import 'package:opencodebridge/core/net/authenticated_http.dart';
 import 'package:opencodebridge/core/net/client_pool.dart';
 import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 
-/// The app-side client of the bridge's tunnel endpoints (issue #22). The
+/// The app-side data layer of the bridge's tunnel endpoints (issue #22). The
 /// app talks only to the bridge (ADR-0001): in server mode that is
 /// loopback, in client mode the same API behind the tunnel (issue #23:
 /// every request carries `Authorization: Bearer` from [auth], refreshed
 /// on `401` — see [bridgeRequest]).
-class TunnelClient {
-  TunnelClient(this._base, {this._auth});
+///
+/// The plain data layer behind the [tunnelProvider] (ADR-0011): it knows how
+/// to talk to the bridge, nothing about how it is provided or how long it
+/// lives. The tunnel section of the Settings tab and the assisted-setup
+/// wizard read it through the provider.
+class TunnelRepository {
+  TunnelRepository(this._base, {this._auth});
 
   /// The bridge's base URI, e.g. `http://127.0.0.1:48201/`.
   final Uri _base;
@@ -19,17 +24,23 @@ class TunnelClient {
   /// The Access login's header provider (issue #23); `null` in server mode.
   final AuthHeaderProvider? _auth;
 
+  /// The base URI the repository points at. Exposed so a consumer (the
+  /// Settings tab's tunnel section) can re-point when the base moves without
+  /// re-initialising on every fresh instance the app root seeds at the same
+  /// base.
+  Uri get base => _base;
+
   /// The current tunnel status: the cloudflared child's liveness plus its
   /// registered edge connections, and the setup steps still missing.
   Future<TunnelReport> report() async {
-    final body = await TunnelClient._get(_base, 'api/tunnel', _auth);
+    final body = await TunnelRepository._get(_base, 'api/tunnel', _auth);
     return TunnelReport.fromJson(jsonDecode(body));
   }
 
   /// Re-runs the precondition pass on the bridge (the guided-setup recheck)
   /// and returns the fresh tunnel report.
   Future<TunnelReport> check() async {
-    final body = await TunnelClient._post(
+    final body = await TunnelRepository._post(
       _base,
       'api/tunnel/check',
       auth: _auth,
@@ -40,7 +51,7 @@ class TunnelClient {
   /// The manual tunnel start, for after the guided setup or a capped
   /// auto-respawn. The bridge answers with the fresh tunnel report.
   Future<TunnelReport> start() async {
-    final body = await TunnelClient._post(
+    final body = await TunnelRepository._post(
       _base,
       'api/tunnel/start',
       auth: _auth,
@@ -51,10 +62,10 @@ class TunnelClient {
   /// The app-driven Cloudflare login (issue #37, ADR-0003): the bridge runs
   /// the app-managed `cloudflared tunnel login`, which opens the default
   /// browser on Cloudflare's consent page and stores the session in the
-  /// user's own `~/.cloudflared/`. [TunnelClientError] when the login
+  /// user's own `~/.cloudflared/`. [TunnelRepositoryError] when the login
   /// fails or times out.
   Future<void> login() async {
-    await TunnelClient._post(_base, 'api/tunnel/login', auth: _auth);
+    await TunnelRepository._post(_base, 'api/tunnel/login', auth: _auth);
   }
 
   /// The assisted setup (issue #34, ADR-0003): the bridge, the sole file
@@ -72,7 +83,7 @@ class TunnelClient {
   ]) async {
     final payload = <String, Object?>{'tunnel': tunnel, 'hostname': hostname};
     if (credentials != null) payload['credentials'] = credentials;
-    final body = await TunnelClient._post(
+    final body = await TunnelRepository._post(
       _base,
       'api/tunnel/setup',
       body: jsonEncode(payload),
@@ -95,13 +106,13 @@ class TunnelClient {
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.ok) {
-        throw TunnelClientError(response.statusCode, body);
+        throw TunnelRepositoryError(response.statusCode, body);
       }
       return body;
-    } on TunnelClientError {
+    } on TunnelRepositoryError {
       rethrow;
     } catch (error) {
-      throw TunnelClientError(0, '$error');
+      throw TunnelRepositoryError(0, '$error');
     }
   }
 
@@ -122,25 +133,25 @@ class TunnelClient {
       );
       final raw = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.ok) {
-        throw TunnelClientError(response.statusCode, raw);
+        throw TunnelRepositoryError(response.statusCode, raw);
       }
       return raw;
-    } on TunnelClientError {
+    } on TunnelRepositoryError {
       rethrow;
     } catch (error) {
-      throw TunnelClientError(0, '$error');
+      throw TunnelRepositoryError(0, '$error');
     }
   }
 }
 
 /// A failure of a bridge tunnel endpoint, carrying the bridge's status
 /// (0 when the bridge could not be reached at all).
-class TunnelClientError implements Exception {
-  const TunnelClientError(this.statusCode, this.message);
+class TunnelRepositoryError implements Exception {
+  const TunnelRepositoryError(this.statusCode, this.message);
 
   final int statusCode;
   final String message;
 
   @override
-  String toString() => 'TunnelClientError($statusCode: $message)';
+  String toString() => 'TunnelRepositoryError($statusCode: $message)';
 }

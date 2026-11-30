@@ -10,15 +10,16 @@ import 'package:opencodebridge/notify/model/firebase_service_account.dart';
 import 'package:opencodebridge/access/access_token_store.dart';
 import 'package:opencodebridge/core/app/app_info.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
-import 'package:opencodebridge/client/tunnel_client.dart';
+import 'package:opencodebridge/tunnel/tunnel_providers.dart';
+import 'package:opencodebridge/tunnel/tunnel_repository.dart';
 import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 import 'package:opencodebridge/settings/settings_providers.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:opencodebridge/settings/presentation/settings_tab.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// A scripted [TunnelClient] for the tab tests.
-class FakeTunnelClient extends TunnelClient {
+/// A scripted [TunnelRepository] for the tab tests.
+class FakeTunnelClient extends TunnelRepository {
   FakeTunnelClient() : super(Uri.parse('http://bridge.test/'));
 
   TunnelReport? reportValue;
@@ -124,23 +125,25 @@ void main() {
   }) async {
     final settings = await SettingsRepository.load();
     if (tunnelUrl != null) settings.tunnelUrl = tunnelUrl;
-    // The tab now reads its two domain inputs from the app-level kept-alive
+    // The tab now reads its domain inputs from the app-level kept-alive
     // providers (ADR-0011) rather than receiving them as constructor args:
     // the constructor-injection fakes map one-to-one onto these overrides.
-    // The access override is `null` when no session is injected, matching the
-    // provider's own default (the tab then shows the "set a tunnel URL" hint).
+    // The access and tunnel overrides are `null` when nothing is injected,
+    // matching the providers' own defaults (no session / no bridge: the tab
+    // shows the "set a tunnel URL" hint and "No bridge configured."
+    // respectively).
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           appSettingsProvider.overrideWithValue(settings),
           accessSessionProvider.overrideWithValue(access),
+          tunnelProvider.overrideWithValue(tunnelClient),
         ],
         child: MaterialApp(
           home: Scaffold(
             body: SettingsTab(
               mode: mode,
               localBridgeUri: localBridgeUri,
-              tunnelClient: tunnelClient ?? FakeTunnelClient(),
               onNotifyToggled: onNotifyToggled,
               onPushProjectCommitted: onPushProjectCommitted,
               onServiceAccountCommitted: onServiceAccountCommitted,
@@ -759,7 +762,7 @@ void main() {
     testWidgets('an unreachable bridge offers a retry', (tester) async {
       SharedPreferences.setMockInitialValues({});
       final tunnel = FakeTunnelClient()
-        ..reportError = const TunnelClientError(0, 'refused');
+        ..reportError = const TunnelRepositoryError(0, 'refused');
       await pumpSettings(
         tester,
         mode: AppMode.server,
@@ -781,8 +784,11 @@ void main() {
       tester,
     ) async {
       SharedPreferences.setMockInitialValues({});
-      final tunnel = FakeTunnelClient()..reportValue = _kUpReport;
-      await pumpSettings(tester, mode: AppMode.client, tunnelClient: tunnel);
+      // No tunnel URL: the app seeds no tunnel repository (the provider is
+      // the gate in the ADR-0011 world), so the section is pointed nowhere.
+      // The (absent) repository must not be called.
+      final tunnel = FakeTunnelClient();
+      await pumpSettings(tester, mode: AppMode.client, tunnelClient: null);
 
       expect(find.text('No bridge configured.'), findsOneWidget);
       expect(tunnel.actions, isEmpty);
@@ -793,7 +799,7 @@ void main() {
     ) async {
       SharedPreferences.setMockInitialValues({});
       final tunnel = FakeTunnelClient()
-        ..reportError = const TunnelClientError(401, 'unauthorized');
+        ..reportError = const TunnelRepositoryError(401, 'unauthorized');
       final store = await AccessTokenStore.load();
       final access = AccessService(
         tunnelBase: () => Uri.parse('https://tunnel.test/'),
@@ -1069,7 +1075,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('tunnel-setup')));
       await tester.pump();
 
-      tunnel.reportError = const TunnelClientError(
+      tunnel.reportError = const TunnelRepositoryError(
         400,
         '{"error":"invalid_body","details":"the credentials carry no API key or token"}',
       );

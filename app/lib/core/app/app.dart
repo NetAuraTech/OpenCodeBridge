@@ -16,6 +16,8 @@ import '../../notify/deep_link.dart';
 import '../../notify/notification_service.dart';
 import '../../fs/fs_providers.dart';
 import '../../fs/fs_repository.dart';
+import '../../tunnel/tunnel_providers.dart';
+import '../../tunnel/tunnel_repository.dart';
 import '../../settings/settings_providers.dart';
 import '../../settings/settings_repository.dart';
 import '../../sound/session_sound.dart';
@@ -103,16 +105,21 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     return access.authorizationHeader;
   }
 
-  /// (Re)seeds the app-level [fsProvider] from the repository the root builds
-  /// at the current bridge base (issue #54, ADR-0011): the "New project"
-  /// picker's filesystem is read through the provider, not threaded down the
-  /// shell's callback chain. `null` base (no bridge, or the tunnel URL
-  /// cleared) clears the binding so no consumer points at a stale base.
-  void _seedFs() {
+  /// (Re)seeds the app-level bridge data-layer providers from the
+  /// repositories the root builds at the current bridge base (ADR-0011): the
+  /// filesystem (issue #54's "New project" picker) and the tunnel (issue
+  /// #22's status / recheck / start / login / assisted setup) are read
+  /// through their providers, not threaded down the shell's callback chain.
+  /// `null` base (no bridge, or the tunnel URL cleared) clears each binding
+  /// so no consumer points at a stale base.
+  void _seedBridgeProviders() {
     final base = _bridgeBase;
-    _container
-        .read(fsProvider.notifier)
-        .bind(base == null ? null : FsRepository(base, auth: _authHeader));
+    final repository =
+        base == null ? null : TunnelRepository(base, auth: _authHeader);
+    _container.read(fsProvider.notifier).bind(
+      base == null ? null : FsRepository(base, auth: _authHeader),
+    );
+    _container.read(tunnelProvider.notifier).bind(repository);
   }
 
   @override
@@ -243,7 +250,7 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     }
     // The bridge repositories follow the entry: server mode points at
     // loopback, client mode at the tunnel URL (or stays unbound without one).
-    _seedFs();
+    _seedBridgeProviders();
     if (mounted) setState(() {});
   }
 

@@ -2,13 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/client/tunnel_client.dart';
+import 'package:opencodebridge/tunnel/tunnel_repository.dart';
 
 void main() {
-  group('TunnelClient', () {
+  group('TunnelRepository', () {
     late HttpServer server;
     late Uri base;
-    late TunnelClient client;
+    late TunnelRepository client;
     late Map<String, Object?> reportBody;
     late List<String> paths;
     late List<String> bodies;
@@ -32,7 +32,7 @@ void main() {
       };
       server = await HttpServer.bind('127.0.0.1', 0);
       base = Uri.parse('http://127.0.0.1:${server.port}');
-      client = TunnelClient(base);
+      client = TunnelRepository(base);
       server.listen((request) async {
         final response = request.response;
         bodies.add(await utf8.decodeStream(request));
@@ -98,29 +98,29 @@ void main() {
     });
 
     test(
-      'a non-200 answer is a TunnelClientError with the bridge status',
+      'a non-200 answer is a TunnelRepositoryError with the bridge status',
       () async {
         notFound = {'error': 'tunnel_not_configured'};
 
         try {
           await client.start();
-          fail('expected a TunnelClientError');
-        } on TunnelClientError catch (e) {
+          fail('expected a TunnelRepositoryError');
+        } on TunnelRepositoryError catch (e) {
           expect(e.statusCode, 404);
         }
       },
     );
 
     test(
-      'an unreachable bridge is a TunnelClientError with status 0',
+      'an unreachable bridge is a TunnelRepositoryError with status 0',
       () async {
         final port = server.port;
         await server.close(force: true);
 
         try {
           await client.report();
-          fail('expected a TunnelClientError');
-        } on TunnelClientError catch (e) {
+          fail('expected a TunnelRepositoryError');
+        } on TunnelRepositoryError catch (e) {
           expect(e.statusCode, 0);
         }
         expect(port, isNonZero);
