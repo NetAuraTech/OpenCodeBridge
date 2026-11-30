@@ -136,12 +136,12 @@ class _PushVerdict {
 ///   no `DockerRepository` value ever crosses this domain; the composition
 ///   root's `DockerRepository.hostCli()` is the only production wiring that
 ///   touches the implementation, which it may do). The typedefs' value types
-///   (`DockerCliResult`, `DockerProcess`) and the pure
-///   [hostDockerHostIp] helper (`orb_service.dart`) stay imported from the
-///   docker domain: they are data types and a pure function — no behavior,
-///   no implementation surface — so they stay as a cross-domain
-///   pure-helper import (evaluated in this ticket, moved only if a later
-///   phase's AC requires it).
+///   (`DockerCliResult`, `DockerProcess`) stay imported from the docker
+///   domain: they are data types — no behavior, no implementation surface.
+///   The `hostDockerHostIp` helper the seam map flagged as a "remaining
+///   docker import" was evaluated and found to live in the orb domain
+///   itself (`orb_service.dart` — the composition root reads it); there is
+///   no cross-domain helper import to move.
 /// - **notify** → the [NotifyServiceContract] (ticket #459): the push
 ///   fallback's [notifyProvider] closure is typed on the contract (see its
 ///   docs). `delivery_policy.dart` stays a shared value-type module (no
