@@ -14,7 +14,7 @@ import '../../ui/deep_link_target.dart';
 import '../../ui/docker_tab.dart';
 import '../../ui/orbs_tab.dart';
 import '../../ui/sessions_tab.dart';
-import '../../ui/settings_tab.dart';
+import '../../settings/presentation/settings_tab.dart';
 
 /// The 4-tab information architecture (spec: section 13, section 9):
 /// Sessions (default), Orbs, Docker, Settings — with the discreet connection
@@ -255,12 +255,9 @@ class _HomeShellState extends State<HomeShell> {
             deepLinks: widget.deepLinks,
           ),
           SettingsTab(
-            settings: widget.settings,
             mode: widget.mode,
             localBridgeUri: widget.localBridgeUri,
             onTunnelUrlCommitted: widget.onTunnelUrlCommitted,
-            access: widget.access,
-            auth: widget.auth,
             onNotifyToggled: widget.onNotifyToggled,
             onPushProjectCommitted: widget.onPushProjectCommitted,
             onServiceAccountCommitted: widget.onServiceAccountCommitted,

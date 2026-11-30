@@ -9,24 +9,20 @@ part of 'access_providers.dart';
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
 /// The app-level, kept-alive home of the Cloudflare Access login (issue #23,
-/// ADR-0011): the plain [AccessService] (the use case — it keeps its
-/// hand-rolled listener surface, which the three non-settings tabs consume by
-/// constructor in this phase) lives for the app's life, **seeded by the app
-/// root** once a client entry has a tunnel URL (the root keeps its imperative
-/// orchestration of the boot in this phase).
+/// ADR-0011): the plain [AccessService] (the use case) lives for the app's
+/// life, **seeded by the app root** once a client entry has a tunnel URL.
 ///
-/// The provider's state is the [AccessService] itself (or `null` in server
-/// mode / without a tunnel URL), so the Settings presentation reads it with
-/// `ref.watch(accessSessionProvider)` — the access login is no longer threaded
-/// to it down the shell's callback chain as a hand-rolled listener object.
-///
-/// It **replaces the hand-rolled app-level listener** (ADR-0011): the
-/// "reprobe the connection monitor now that the token is in hand" callback
-/// (issue #41) the app root used to hold on the session via
-/// `session.addListener(...)` and never removed is now attached by the
-/// provider and removed by `ref.onDispose` when the kept-alive provider goes
-/// away (a re-entry, or the container tearing down at app exit) — so the
-/// app-level login listener can no longer outlive the app (ADR-0011/0012).
+/// The root keeps its imperative orchestration of the boot in this phase, and
+/// keeps its own app-level "reprobe on login" listener on the session (issue
+/// #41) — the root's collapse to providers is a later phase. This provider
+/// only owns the session's app-level lifetime and is the seam the presentation
+/// reads it through: the access login is no longer threaded to the Settings
+/// tab down the shell's callback chain as a hand-rolled field. Its state is
+/// the [AccessService] itself (or `null` in server mode / without a tunnel
+/// URL), so the tab reads it with `ref.watch(accessSessionProvider)`; the
+/// `ref.onDispose` drops the reference when the kept-alive provider goes away
+/// (the container tearing down at app exit) — the [AccessService] holds no
+/// platform resources of its own, so there is no teardown to perform.
 ///
 /// A test's constructor-injection fake maps one-to-one onto an override:
 /// `accessSessionProvider.overrideWithValue(fake)`.
@@ -35,48 +31,40 @@ part of 'access_providers.dart';
 final accessSessionProvider = AccessSessionProvider._();
 
 /// The app-level, kept-alive home of the Cloudflare Access login (issue #23,
-/// ADR-0011): the plain [AccessService] (the use case — it keeps its
-/// hand-rolled listener surface, which the three non-settings tabs consume by
-/// constructor in this phase) lives for the app's life, **seeded by the app
-/// root** once a client entry has a tunnel URL (the root keeps its imperative
-/// orchestration of the boot in this phase).
+/// ADR-0011): the plain [AccessService] (the use case) lives for the app's
+/// life, **seeded by the app root** once a client entry has a tunnel URL.
 ///
-/// The provider's state is the [AccessService] itself (or `null` in server
-/// mode / without a tunnel URL), so the Settings presentation reads it with
-/// `ref.watch(accessSessionProvider)` — the access login is no longer threaded
-/// to it down the shell's callback chain as a hand-rolled listener object.
-///
-/// It **replaces the hand-rolled app-level listener** (ADR-0011): the
-/// "reprobe the connection monitor now that the token is in hand" callback
-/// (issue #41) the app root used to hold on the session via
-/// `session.addListener(...)` and never removed is now attached by the
-/// provider and removed by `ref.onDispose` when the kept-alive provider goes
-/// away (a re-entry, or the container tearing down at app exit) — so the
-/// app-level login listener can no longer outlive the app (ADR-0011/0012).
+/// The root keeps its imperative orchestration of the boot in this phase, and
+/// keeps its own app-level "reprobe on login" listener on the session (issue
+/// #41) — the root's collapse to providers is a later phase. This provider
+/// only owns the session's app-level lifetime and is the seam the presentation
+/// reads it through: the access login is no longer threaded to the Settings
+/// tab down the shell's callback chain as a hand-rolled field. Its state is
+/// the [AccessService] itself (or `null` in server mode / without a tunnel
+/// URL), so the tab reads it with `ref.watch(accessSessionProvider)`; the
+/// `ref.onDispose` drops the reference when the kept-alive provider goes away
+/// (the container tearing down at app exit) — the [AccessService] holds no
+/// platform resources of its own, so there is no teardown to perform.
 ///
 /// A test's constructor-injection fake maps one-to-one onto an override:
 /// `accessSessionProvider.overrideWithValue(fake)`.
 final class AccessSessionProvider
     extends $NotifierProvider<AccessSession, AccessService?> {
   /// The app-level, kept-alive home of the Cloudflare Access login (issue #23,
-  /// ADR-0011): the plain [AccessService] (the use case — it keeps its
-  /// hand-rolled listener surface, which the three non-settings tabs consume by
-  /// constructor in this phase) lives for the app's life, **seeded by the app
-  /// root** once a client entry has a tunnel URL (the root keeps its imperative
-  /// orchestration of the boot in this phase).
+  /// ADR-0011): the plain [AccessService] (the use case) lives for the app's
+  /// life, **seeded by the app root** once a client entry has a tunnel URL.
   ///
-  /// The provider's state is the [AccessService] itself (or `null` in server
-  /// mode / without a tunnel URL), so the Settings presentation reads it with
-  /// `ref.watch(accessSessionProvider)` — the access login is no longer threaded
-  /// to it down the shell's callback chain as a hand-rolled listener object.
-  ///
-  /// It **replaces the hand-rolled app-level listener** (ADR-0011): the
-  /// "reprobe the connection monitor now that the token is in hand" callback
-  /// (issue #41) the app root used to hold on the session via
-  /// `session.addListener(...)` and never removed is now attached by the
-  /// provider and removed by `ref.onDispose` when the kept-alive provider goes
-  /// away (a re-entry, or the container tearing down at app exit) — so the
-  /// app-level login listener can no longer outlive the app (ADR-0011/0012).
+  /// The root keeps its imperative orchestration of the boot in this phase, and
+  /// keeps its own app-level "reprobe on login" listener on the session (issue
+  /// #41) — the root's collapse to providers is a later phase. This provider
+  /// only owns the session's app-level lifetime and is the seam the presentation
+  /// reads it through: the access login is no longer threaded to the Settings
+  /// tab down the shell's callback chain as a hand-rolled field. Its state is
+  /// the [AccessService] itself (or `null` in server mode / without a tunnel
+  /// URL), so the tab reads it with `ref.watch(accessSessionProvider)`; the
+  /// `ref.onDispose` drops the reference when the kept-alive provider goes away
+  /// (the container tearing down at app exit) — the [AccessService] holds no
+  /// platform resources of its own, so there is no teardown to perform.
   ///
   /// A test's constructor-injection fake maps one-to-one onto an override:
   /// `accessSessionProvider.overrideWithValue(fake)`.
@@ -107,27 +95,23 @@ final class AccessSessionProvider
   }
 }
 
-String _$accessSessionHash() => r'1d0521db5467dab70ef55b1bb5773dd707671663';
+String _$accessSessionHash() => r'd5fa249fc586ffeea6deba2e3277ef6815e5783c';
 
 /// The app-level, kept-alive home of the Cloudflare Access login (issue #23,
-/// ADR-0011): the plain [AccessService] (the use case — it keeps its
-/// hand-rolled listener surface, which the three non-settings tabs consume by
-/// constructor in this phase) lives for the app's life, **seeded by the app
-/// root** once a client entry has a tunnel URL (the root keeps its imperative
-/// orchestration of the boot in this phase).
+/// ADR-0011): the plain [AccessService] (the use case) lives for the app's
+/// life, **seeded by the app root** once a client entry has a tunnel URL.
 ///
-/// The provider's state is the [AccessService] itself (or `null` in server
-/// mode / without a tunnel URL), so the Settings presentation reads it with
-/// `ref.watch(accessSessionProvider)` — the access login is no longer threaded
-/// to it down the shell's callback chain as a hand-rolled listener object.
-///
-/// It **replaces the hand-rolled app-level listener** (ADR-0011): the
-/// "reprobe the connection monitor now that the token is in hand" callback
-/// (issue #41) the app root used to hold on the session via
-/// `session.addListener(...)` and never removed is now attached by the
-/// provider and removed by `ref.onDispose` when the kept-alive provider goes
-/// away (a re-entry, or the container tearing down at app exit) — so the
-/// app-level login listener can no longer outlive the app (ADR-0011/0012).
+/// The root keeps its imperative orchestration of the boot in this phase, and
+/// keeps its own app-level "reprobe on login" listener on the session (issue
+/// #41) — the root's collapse to providers is a later phase. This provider
+/// only owns the session's app-level lifetime and is the seam the presentation
+/// reads it through: the access login is no longer threaded to the Settings
+/// tab down the shell's callback chain as a hand-rolled field. Its state is
+/// the [AccessService] itself (or `null` in server mode / without a tunnel
+/// URL), so the tab reads it with `ref.watch(accessSessionProvider)`; the
+/// `ref.onDispose` drops the reference when the kept-alive provider goes away
+/// (the container tearing down at app exit) — the [AccessService] holds no
+/// platform resources of its own, so there is no teardown to perform.
 ///
 /// A test's constructor-injection fake maps one-to-one onto an override:
 /// `accessSessionProvider.overrideWithValue(fake)`.

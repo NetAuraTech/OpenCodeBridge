@@ -1,17 +1,20 @@
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/access/access_service.dart';
 import 'package:opencodebridge/access/model/token.dart';
+import 'package:opencodebridge/access/access_providers.dart';
 import 'package:opencodebridge/notify/model/firebase_service_account.dart';
 import 'package:opencodebridge/access/access_token_store.dart';
 import 'package:opencodebridge/core/app/app_info.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/client/tunnel_client.dart';
 import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
+import 'package:opencodebridge/settings/settings_providers.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
-import 'package:opencodebridge/ui/settings_tab.dart';
+import 'package:opencodebridge/settings/presentation/settings_tab.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// A scripted [TunnelClient] for the tab tests.
@@ -121,20 +124,29 @@ void main() {
   }) async {
     final settings = await SettingsRepository.load();
     if (tunnelUrl != null) settings.tunnelUrl = tunnelUrl;
+    // The tab now reads its two domain inputs from the app-level kept-alive
+    // providers (ADR-0011) rather than receiving them as constructor args:
+    // the constructor-injection fakes map one-to-one onto these overrides.
+    // The access override is `null` when no session is injected, matching the
+    // provider's own default (the tab then shows the "set a tunnel URL" hint).
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: SettingsTab(
-            settings: settings,
-            mode: mode,
-            localBridgeUri: localBridgeUri,
-            tunnelClient: tunnelClient ?? FakeTunnelClient(),
-            access: access,
-            onNotifyToggled: onNotifyToggled,
-            onPushProjectCommitted: onPushProjectCommitted,
-            onServiceAccountCommitted: onServiceAccountCommitted,
-            serviceAccountPath: serviceAccountPath,
-            onAfkChanged: onAfkChanged,
+      ProviderScope(
+        overrides: [
+          appSettingsProvider.overrideWithValue(settings),
+          accessSessionProvider.overrideWithValue(access),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: SettingsTab(
+              mode: mode,
+              localBridgeUri: localBridgeUri,
+              tunnelClient: tunnelClient ?? FakeTunnelClient(),
+              onNotifyToggled: onNotifyToggled,
+              onPushProjectCommitted: onPushProjectCommitted,
+              onServiceAccountCommitted: onServiceAccountCommitted,
+              serviceAccountPath: serviceAccountPath,
+              onAfkChanged: onAfkChanged,
+            ),
           ),
         ),
       ),

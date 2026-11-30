@@ -1,34 +1,44 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../access/access_service.dart';
-import '../core/app/app_info.dart';
-import '../core/app/app_mode.dart';
-import '../notify/model/firebase_service_account.dart';
-import '../core/net/authenticated_http.dart';
-import '../client/tunnel_client.dart';
-import '../tunnel/model/tunnel_report.dart';
-import '../notify/firebase_project.dart';
-import '../afk/model/afk_settings.dart';
-import '../settings/settings_repository.dart';
-import '../core/app/tunnel_url.dart';
-import 'tunnel_setup_wizard.dart';
+import '../../access/access_providers.dart';
+import '../../access/access_service.dart';
+import '../../access/presentation/access_section.dart';
+import '../../afk/model/afk_settings.dart';
+import '../../client/tunnel_client.dart';
+import '../../core/app/app_info.dart';
+import '../../core/app/app_mode.dart';
+import '../../core/app/tunnel_url.dart';
+import '../../core/net/authenticated_http.dart';
+import '../../notify/firebase_project.dart';
+import '../../notify/model/firebase_service_account.dart';
+import '../../tunnel/model/tunnel_report.dart';
+import '../../ui/tunnel_setup_wizard.dart';
+import '../settings_providers.dart';
+import '../settings_repository.dart';
 
-/// The Settings tab (spec: section 13): the theme choice (issue #49:
-/// Light, Dark, or System), host connection (client mode: the tunnel URL),
-/// the Access login (issue #23), the tunnel status (issue #22), the push
-/// setup (issue #24: the Firebase project pasted once, and the three
-/// per-event toggles), the desktop session-sound toggle (issue #246), and
-/// the app version.
-class SettingsTab extends StatefulWidget {
+/// The Settings tab (spec: section 13), now the settings domain's
+/// presentation: the theme choice (issue #49: Light, Dark, or System), host
+/// connection (client mode: the tunnel URL), the Access login (issue #23,
+/// read from the app-level [accessSessionProvider]), the tunnel status
+/// (issue #22), the push setup (issue #24: the Firebase project pasted once,
+/// and the three per-event toggles), the desktop session-sound toggle
+/// (issue #246), and the app version.
+///
+/// Both of its domain inputs come from the app-level kept-alive providers
+/// (ADR-0011) instead of being threaded down the shell's callback chain: the
+/// persisted settings from [appSettingsProvider], the tunnel's Access login
+/// from [accessSessionProvider]. The tunnel section still needs the Access
+/// login's header provider for its authenticated requests — it derives that
+/// from the same session ([AccessService.authorizationHeader]) rather than
+/// receiving a second, separately threaded copy.
+class SettingsTab extends ConsumerStatefulWidget {
   const SettingsTab({
     super.key,
-    required this.settings,
     required this.mode,
     this.localBridgeUri,
     this.onTunnelUrlCommitted,
     this.tunnelClient,
-    this.access,
-    this.auth,
     this.onNotifyToggled,
     this.onPushProjectCommitted,
     this.onServiceAccountCommitted,
@@ -37,15 +47,10 @@ class SettingsTab extends StatefulWidget {
     this.onAfkChanged,
   });
 
-  final SettingsRepository settings;
   final AppMode mode;
 
   /// Present in server mode: where the embedded bridge listens.
   final Uri? localBridgeUri;
-
-  /// The Cloudflare Access login for the tunnel (issue #23, client mode);
-  /// `null` when there is no tunnel URL yet.
-  final AccessService? access;
 
   /// Called when the user commits the tunnel URL (submit or focus loss), so
   /// the app can re-point its connection at the new bridge.
@@ -54,10 +59,6 @@ class SettingsTab extends StatefulWidget {
   /// The client for the bridge's tunnel API; the default builds a real
   /// [TunnelClient] at the bridge (tests inject a fake).
   final TunnelClient? tunnelClient;
-
-  /// The Access login's header provider (issue #23, client mode); `null` in
-  /// server mode.
-  final AuthHeaderProvider? auth;
 
   /// Called on every push-toggle change (issue #24), so the app can
   /// re-register this device with the toggles as they are now.
@@ -87,13 +88,28 @@ class SettingsTab extends StatefulWidget {
   final VoidCallback? onAfkChanged;
 
   @override
-  State<SettingsTab> createState() => _SettingsTabState();
+  ConsumerState<SettingsTab> createState() => _SettingsTabState();
 }
 
-class _SettingsTabState extends State<SettingsTab> {
-  late final TextEditingController _urlController = TextEditingController(
-    text: widget.settings.tunnelUrl,
-  );
+/// The Settings tab reads its persisted settings from the app-level kept-alive
+/// [appSettingsProvider] (ADR-0011) instead of receiving them down the shell's
+/// callback chain: `ref.watch` re-reads the repository live, so a change made
+/// in the tab (the tunnel URL, the toggles, the theme) is what the next build
+/// shows. `null` until the app root seeds it (the settings still loading).
+class _SettingsTabState extends ConsumerState<SettingsTab> {
+  late final TextEditingController _urlController;
+
+  @override
+  void initState() {
+    super.initState();
+    // Seed the controller's initial text from the app-level settings provider
+    // (ADR-0011): read once at mount. The provider is seeded by the app root
+    // before the shell (and this tab) is built; an unseeded provider reads
+    // as null, which the client-mode field then fills in on the first edit.
+    _urlController = TextEditingController(
+      text: ref.read(appSettingsProvider)?.tunnelUrl ?? '',
+    );
+  }
 
   @override
   void dispose() {
@@ -108,137 +124,150 @@ class _SettingsTabState extends State<SettingsTab> {
     if (widget.mode == AppMode.server) {
       return widget.localBridgeUri?.replace(path: '/');
     }
-    final tunnel = widget.settings.tunnelUrl.trim();
+    final tunnel = ref.read(appSettingsProvider)?.tunnelUrl.trim() ?? '';
     return tunnel.isEmpty ? null : parseTunnelUrl(tunnel);
   }
 
   @override
-  Widget build(BuildContext context) => ListView(
-    padding: const EdgeInsets.all(8),
-    children: [
-      const _SectionLabel('Theme'),
-      _ThemeSection(
-        settings: widget.settings,
-        onChanged: widget.onThemeModeChanged,
-      ),
-      const SizedBox(height: 8),
-      const _SectionLabel('Host connection'),
-      if (widget.mode == AppMode.client)
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: TextField(
-            controller: _urlController,
-            key: const ValueKey('tunnel-url-field'),
-            decoration: const InputDecoration(
-              labelText: 'Tunnel URL',
-              hintText: 'https://bridge.example.com',
+  Widget build(BuildContext context) {
+    // The tab's persisted settings, read live from the app-level kept-alive
+    // provider (ADR-0011) — not threaded down the shell's callback chain.
+    // `null` only while the app root is still loading them.
+    final settings = ref.watch(appSettingsProvider);
+    // The tunnel's Access login, from its own app-level provider: the login
+    // section reads it directly, and the tunnel section derives its header
+    // provider from the same session.
+    final access = ref.watch(accessSessionProvider);
+    if (settings == null) {
+      return const Padding(
+        padding: EdgeInsets.all(16),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.all(8),
+      children: [
+        const _SectionLabel('Theme'),
+        _ThemeSection(settings: settings, onChanged: widget.onThemeModeChanged),
+        const SizedBox(height: 8),
+        const _SectionLabel('Host connection'),
+        if (widget.mode == AppMode.client)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: TextField(
+              controller: _urlController,
+              key: const ValueKey('tunnel-url-field'),
+              decoration: const InputDecoration(
+                labelText: 'Tunnel URL',
+                hintText: 'https://bridge.example.com',
+              ),
+              onChanged: (value) => settings.tunnelUrl = value.trim(),
+              onSubmitted: (_) => widget.onTunnelUrlCommitted?.call(),
+              onEditingComplete: () => widget.onTunnelUrlCommitted?.call(),
             ),
-            onChanged: (value) => widget.settings.tunnelUrl = value.trim(),
-            onSubmitted: (_) => widget.onTunnelUrlCommitted?.call(),
-            onEditingComplete: () => widget.onTunnelUrlCommitted?.call(),
+          )
+        else
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text('Local bridge: ${widget.localBridgeUri}'),
           ),
-        )
-      else
+        const SizedBox(height: 8),
+        // The AFK agent (spec #376, T1): a server-mode-only section (the AFK
+        // system runs on the host that owns the bridge; client mode has no
+        // bridge to arm it on). It sits after "Host connection" and holds the
+        // arming toggle (default off), the parallel-orbs cap (1–10, default 5),
+        // and the model (free text; empty = inherit the service's default).
+        if (widget.mode == AppMode.server) ...[
+          const _SectionLabel('AFK agent'),
+          _AfkSection(settings: settings, onChanged: widget.onAfkChanged),
+          const SizedBox(height: 8),
+        ],
+        if (widget.mode == AppMode.client) ...[
+          const _SectionLabel('Access login'),
+          const AccessSection(),
+          const SizedBox(height: 8),
+        ],
+        const _SectionLabel('Tunnel'),
+        _TunnelSection(
+          apiBase: _tunnelApiBase,
+          client: widget.tunnelClient,
+          serverMode: widget.mode == AppMode.server,
+          auth: access?.authorizationHeader,
+          access: access,
+        ),
+        const SizedBox(height: 8),
+        const _SectionLabel('Notifications'),
+        SwitchListTile(
+          key: const ValueKey('notify-permission-asked'),
+          title: const Text('Permission requested'),
+          value: settings.notifyPermissionAsked,
+          onChanged: (value) {
+            setState(() => settings.notifyPermissionAsked = value);
+            widget.onNotifyToggled?.call();
+          },
+        ),
+        SwitchListTile(
+          key: const ValueKey('notify-turn-ended'),
+          title: const Text('Turn ended'),
+          value: settings.notifyTurnEnded,
+          onChanged: (value) {
+            setState(() => settings.notifyTurnEnded = value);
+            widget.onNotifyToggled?.call();
+          },
+        ),
+        SwitchListTile(
+          key: const ValueKey('notify-docker-container'),
+          title: const Text('Docker container stopped or crashed'),
+          value: settings.notifyDockerContainer,
+          onChanged: (value) {
+            setState(() => settings.notifyDockerContainer = value);
+            widget.onNotifyToggled?.call();
+          },
+        ),
+        // The AFK run's own push toggle (spec #376, T5): its two "look now"
+        // moments (PR opened, terminal failure), high priority. Distinct from
+        // the AFK arming toggle (the AFK agent section) — armed-but-silenced
+        // is a legitimate state.
+        SwitchListTile(
+          key: const ValueKey('notify-afk-run'),
+          title: const Text('AFK run: PR opened or failed'),
+          value: settings.notifyAfkRun,
+          onChanged: (value) {
+            setState(() => settings.notifyAfkRun = value);
+            widget.onNotifyToggled?.call();
+          },
+        ),
+        // The desktop session-sound toggle (issue #246): on by default. It is
+        // in the Notifications family like the push toggles above it, but it
+        // drives the local sounds only — the change needs no push
+        // re-registration (the sound service reads the setting live).
+        SwitchListTile(
+          key: const ValueKey('sound-events'),
+          title: const Text('Sound on session events (desktop)'),
+          value: settings.soundEvents,
+          onChanged: (value) {
+            setState(() => settings.soundEvents = value);
+          },
+        ),
+        if (widget.mode == AppMode.client)
+          _FirebaseProjectSection(
+            settings: settings,
+            onCommitted: widget.onPushProjectCommitted,
+          )
+        else
+          _ServiceAccountSection(
+            onCommitted: widget.onServiceAccountCommitted,
+            path: widget.serviceAccountPath,
+          ),
+        const SizedBox(height: 8),
+        const _SectionLabel('About'),
         Padding(
           padding: const EdgeInsets.all(16),
-          child: Text('Local bridge: ${widget.localBridgeUri}'),
+          child: Text('OpenCodeBridge $kAppVersion'),
         ),
-      const SizedBox(height: 8),
-      // The AFK agent (spec #376, T1): a server-mode-only section (the AFK
-      // system runs on the host that owns the bridge; client mode has no
-      // bridge to arm it on). It sits after "Host connection" and holds the
-      // arming toggle (default off), the parallel-orbs cap (1–10, default 5),
-      // and the model (free text; empty = inherit the service's default).
-      if (widget.mode == AppMode.server) ...[
-        const _SectionLabel('AFK agent'),
-        _AfkSection(settings: widget.settings, onChanged: widget.onAfkChanged),
-        const SizedBox(height: 8),
       ],
-      if (widget.mode == AppMode.client) ...[
-        const _SectionLabel('Access login'),
-        _AccessSection(session: widget.access),
-        const SizedBox(height: 8),
-      ],
-      const _SectionLabel('Tunnel'),
-      _TunnelSection(
-        apiBase: _tunnelApiBase,
-        client: widget.tunnelClient,
-        serverMode: widget.mode == AppMode.server,
-        auth: widget.auth,
-        access: widget.access,
-      ),
-      const SizedBox(height: 8),
-      const _SectionLabel('Notifications'),
-      SwitchListTile(
-        key: const ValueKey('notify-permission-asked'),
-        title: const Text('Permission requested'),
-        value: widget.settings.notifyPermissionAsked,
-        onChanged: (value) {
-          setState(() => widget.settings.notifyPermissionAsked = value);
-          widget.onNotifyToggled?.call();
-        },
-      ),
-      SwitchListTile(
-        key: const ValueKey('notify-turn-ended'),
-        title: const Text('Turn ended'),
-        value: widget.settings.notifyTurnEnded,
-        onChanged: (value) {
-          setState(() => widget.settings.notifyTurnEnded = value);
-          widget.onNotifyToggled?.call();
-        },
-      ),
-      SwitchListTile(
-        key: const ValueKey('notify-docker-container'),
-        title: const Text('Docker container stopped or crashed'),
-        value: widget.settings.notifyDockerContainer,
-        onChanged: (value) {
-          setState(() => widget.settings.notifyDockerContainer = value);
-          widget.onNotifyToggled?.call();
-        },
-      ),
-      // The AFK run's own push toggle (spec #376, T5): its two "look now"
-      // moments (PR opened, terminal failure), high priority. Distinct from
-      // the AFK arming toggle (the AFK agent section) — armed-but-silenced
-      // is a legitimate state.
-      SwitchListTile(
-        key: const ValueKey('notify-afk-run'),
-        title: const Text('AFK run: PR opened or failed'),
-        value: widget.settings.notifyAfkRun,
-        onChanged: (value) {
-          setState(() => widget.settings.notifyAfkRun = value);
-          widget.onNotifyToggled?.call();
-        },
-      ),
-      // The desktop session-sound toggle (issue #246): on by default. It is
-      // in the Notifications family like the push toggles above it, but it
-      // drives the local sounds only — the change needs no push
-      // re-registration (the sound service reads the setting live).
-      SwitchListTile(
-        key: const ValueKey('sound-events'),
-        title: const Text('Sound on session events (desktop)'),
-        value: widget.settings.soundEvents,
-        onChanged: (value) {
-          setState(() => widget.settings.soundEvents = value);
-        },
-      ),
-      if (widget.mode == AppMode.client)
-        _FirebaseProjectSection(
-          settings: widget.settings,
-          onCommitted: widget.onPushProjectCommitted,
-        )
-      else
-        _ServiceAccountSection(
-          onCommitted: widget.onServiceAccountCommitted,
-          path: widget.serviceAccountPath,
-        ),
-      const SizedBox(height: 8),
-      const _SectionLabel('About'),
-      Padding(
-        padding: const EdgeInsets.all(16),
-        child: Text('OpenCodeBridge $kAppVersion'),
-      ),
-    ],
-  );
+    );
+  }
 }
 
 /// The tunnel section (issue #22): the tunnel health from the bridge
@@ -564,153 +593,6 @@ class _TunnelSectionState extends State<_TunnelSection> {
                   ),
                 ],
               ],
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-/// The Cloudflare Access login state (issue #23): the tunnel's Managed
-/// OAuth — connect (the browser IdP login), logged-in, logged-out, and the
-/// actions to move between them.
-class _AccessSection extends StatefulWidget {
-  const _AccessSection({this.session});
-
-  /// The tunnel's Access login; `null` when there is no tunnel URL yet.
-  final AccessService? session;
-
-  @override
-  State<_AccessSection> createState() => _AccessSectionState();
-}
-
-class _AccessSectionState extends State<_AccessSection> {
-  AccessLoginState? _state;
-
-  /// True while connect or logout is in flight (its button shows progress).
-  bool _acting = false;
-
-  /// The last connect failure, if any.
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _state = widget.session?.state;
-    widget.session?.addListener(_onChange);
-  }
-
-  @override
-  void didUpdateWidget(covariant _AccessSection oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.session != oldWidget.session) {
-      oldWidget.session?.removeListener(_onChange);
-      _state = widget.session?.state;
-      _error = null;
-      widget.session?.addListener(_onChange);
-    }
-  }
-
-  @override
-  void dispose() {
-    widget.session?.removeListener(_onChange);
-    super.dispose();
-  }
-
-  void _onChange(AccessLoginState state) {
-    if (mounted) setState(() => _state = state);
-  }
-
-  Future<void> _connect() async {
-    final session = widget.session;
-    if (session == null || _acting) return;
-    setState(() {
-      _acting = true;
-      _error = null;
-    });
-    try {
-      await session.connect();
-    } catch (error) {
-      if (mounted) setState(() => _error = '$error');
-    } finally {
-      if (mounted) setState(() => _acting = false);
-    }
-  }
-
-  Future<void> _logout() async {
-    final session = widget.session;
-    if (session == null || _acting) return;
-    setState(() => _acting = true);
-    try {
-      await session.logout();
-    } finally {
-      if (mounted) setState(() => _acting = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final session = widget.session;
-    if (session == null) {
-      return Padding(
-        padding: const EdgeInsets.all(16),
-        child: Text(
-          'Set a tunnel URL to log in to the tunnel\'s Access.',
-          style: TextStyle(color: Theme.of(context).colorScheme.outline),
-        ),
-      );
-    }
-    final state = _state;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  state == AccessLoginState.connecting
-                      ? 'Waiting for the browser login…'
-                      : state == AccessLoginState.loggedIn
-                      ? 'Logged in.'
-                      : 'Not logged in.',
-                  key: const ValueKey('access-state'),
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-              ),
-              if (state == AccessLoginState.loggedIn)
-                OutlinedButton(
-                  key: const ValueKey('access-logout'),
-                  onPressed: _acting ? null : _logout,
-                  child: const Text('Log out'),
-                )
-              else
-                OutlinedButton(
-                  key: const ValueKey('access-connect'),
-                  onPressed: _acting || state == AccessLoginState.connecting
-                      ? null
-                      : _connect,
-                  child: _acting
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Text('Connect'),
-                ),
-            ],
-          ),
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(
-                _error!,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.error,
-                ),
-              ),
             ),
         ],
       ),

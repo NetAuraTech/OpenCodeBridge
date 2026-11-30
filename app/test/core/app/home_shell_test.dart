@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/core/net/connection_monitor.dart';
 import 'package:opencodebridge/notify/deep_link.dart';
 import 'package:opencodebridge/notify/notification_service.dart';
+import 'package:opencodebridge/settings/settings_providers.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:opencodebridge/ui/deep_link_target.dart';
 import 'package:opencodebridge/core/app/home_shell.dart';
@@ -63,11 +65,14 @@ void main() {
       monitor.connect(() => Uri.parse('http://127.0.0.1:1/api/health'));
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: HomeShell(
-            monitor: monitor,
-            settings: settings,
-            mode: AppMode.client,
+        ProviderScope(
+          overrides: [appSettingsProvider.overrideWithValue(settings)],
+          child: MaterialApp(
+            home: HomeShell(
+              monitor: monitor,
+              settings: settings,
+              mode: AppMode.client,
+            ),
           ),
         ),
       );
@@ -152,15 +157,18 @@ void main() {
       );
       final deepLinks = DeepLinkTarget();
 
-      Widget pumpShell() => MaterialApp(
-        home: _FeedWiring(
-          service: notifications,
-          target: deepLinks,
-          child: HomeShell(
-            monitor: monitor,
-            settings: settings,
-            mode: AppMode.client,
-            deepLinks: deepLinks,
+      Widget pumpShell() => ProviderScope(
+        overrides: [appSettingsProvider.overrideWithValue(settings)],
+        child: MaterialApp(
+          home: _FeedWiring(
+            service: notifications,
+            target: deepLinks,
+            child: HomeShell(
+              monitor: monitor,
+              settings: settings,
+              mode: AppMode.client,
+              deepLinks: deepLinks,
+            ),
           ),
         ),
       );
@@ -198,13 +206,16 @@ void main() {
       final opened = <Uri>[];
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: HomeShell(
-            monitor: monitor,
-            settings: settings,
-            mode: AppMode.client,
-            deepLinks: deepLinks,
-            onExternalOpen: (url) async => opened.add(url),
+        ProviderScope(
+          overrides: [appSettingsProvider.overrideWithValue(settings)],
+          child: MaterialApp(
+            home: HomeShell(
+              monitor: monitor,
+              settings: settings,
+              mode: AppMode.client,
+              deepLinks: deepLinks,
+              onExternalOpen: (url) async => opened.add(url),
+            ),
           ),
         ),
       );
@@ -238,12 +249,15 @@ void main() {
       final deepLinks = DeepLinkTarget();
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: HomeShell(
-            monitor: monitor,
-            settings: settings,
-            mode: AppMode.client,
-            deepLinks: deepLinks,
+        ProviderScope(
+          overrides: [appSettingsProvider.overrideWithValue(settings)],
+          child: MaterialApp(
+            home: HomeShell(
+              monitor: monitor,
+              settings: settings,
+              mode: AppMode.client,
+              deepLinks: deepLinks,
+            ),
           ),
         ),
       );
@@ -276,15 +290,18 @@ void main() {
       );
       final deepLinks = DeepLinkTarget();
 
-      Widget pumpShell() => MaterialApp(
-        home: _FeedWiring(
-          service: notifications,
-          target: deepLinks,
-          child: HomeShell(
-            monitor: monitor,
-            settings: settings,
-            mode: AppMode.client,
-            deepLinks: deepLinks,
+      Widget pumpShell() => ProviderScope(
+        overrides: [appSettingsProvider.overrideWithValue(settings)],
+        child: MaterialApp(
+          home: _FeedWiring(
+            service: notifications,
+            target: deepLinks,
+            child: HomeShell(
+              monitor: monitor,
+              settings: settings,
+              mode: AppMode.client,
+              deepLinks: deepLinks,
+            ),
           ),
         ),
       );
