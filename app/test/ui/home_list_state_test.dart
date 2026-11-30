@@ -814,7 +814,7 @@ void main() {
         '(the app-specific rule, not the bridge\'s)', () {
       // The app-specific rule: when EITHER row's position is unknown, the
       // rows keep their CURRENT relative order (the index tie-breaker). This
-      // is the difference from the bridge's `SessionsBackend.homeListOrder`,
+      // is the difference from the bridge's `SessionsRepository.homeListOrder`,
       // which treats an unknown position as *unpinned* and would sort the
       // known-position row first (here, created 100 < 300, so the bridge
       // would put ses_known first in *both* directions). The app does not:

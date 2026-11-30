@@ -7,7 +7,7 @@ import 'package:opencodebridge/bridge/bridge_server.dart';
 import 'package:opencodebridge/bridge/events/event_hub.dart';
 import 'package:opencodebridge/bridge/events/opencode_event_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_upstreams.dart';
-import 'package:opencodebridge/bridge/sessions/backend.dart';
+import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/bridge/sessions/composite_service.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
@@ -73,7 +73,7 @@ void main() {
     hub = EventHub(service: events);
     server = await BridgeServer.start(
       port: 0,
-      sessions: SessionsBackend(
+      sessions: SessionsRepository(
         service: composite,
         orderStore: _InMemoryOrderStore(),
       ),
@@ -213,9 +213,9 @@ void main() {
       },
     );
 
-    test('503 when the bridge has no sessions backend', () async {
+    test('503 when the bridge has no sessions repository', () async {
       // Skip on a host that publishes a shared opencode service descriptor:
-      // the bridge default then builds a real sessions backend, so a bare
+      // the bridge default then builds a real sessions repository, so a bare
       // start is not backend-less (the 503 path is unreachable there).
       if (_hostHasServiceDescriptor()) return;
       final bare = await BridgeServer.start(port: 0);
@@ -408,7 +408,7 @@ class _FakeEventUpstream implements OpencodeEventService {
 }
 
 /// True on a host that publishes a shared opencode service descriptor, where
-/// the bridge's default builds a real sessions backend (so a bare start is
+/// the bridge's default builds a real sessions repository (so a bare start is
 /// not the backend-less 503 case). Mirrors the guard in
 /// `bridge_server_test.dart`.
 bool _hostHasServiceDescriptor() {
@@ -416,7 +416,7 @@ bool _hostHasServiceDescriptor() {
       .existsSync()) {
     markTestSkipped(
       'the host publishes a shared opencode service descriptor, so the '
-      'bridge default builds a real sessions backend',
+      'bridge default builds a real sessions repository',
     );
     return true;
   }
@@ -466,7 +466,7 @@ Future<void> _until(
 }
 
 /// An in-memory [SessionOrderStore] for tests that construct a
-/// [SessionsBackend] but never touch the order store (issue #271: the store
+/// [SessionsRepository] but never touch the order store (issue #271: the store
 /// is required at construction). It keeps the positions in memory, never the
 /// app-owned file, so a test's store does not leak onto the host.
 class _InMemoryOrderStore implements SessionOrderStore {

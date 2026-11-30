@@ -7,13 +7,13 @@ import '../core/opencode/opencode_service.dart';
 import 'order_store.dart';
 import 'session_row.dart';
 
-/// The bridge's sessions backend (spec §5 endpoints 1 & 4, §6): it owns the
+/// The bridge's sessions repository (spec §5 endpoints 1 & 4, §6): it owns the
 /// [OpencodeService] seam and composes it into the home-list rows.
 ///
 /// Its interface is its deep core only — every method composes. The raw
 /// operations of the seam (the detail read, the messages, the prompt, the
 /// command menu, …) are not re-exposed here: the HTTP routes and the orb task
-/// service read them directly through the backend's [service].
+/// service read them directly through the repository's [service].
 ///
 /// - [list] merges the service session list and the service's active list,
 ///   pinned-first (issue #237: the pinned block position ascending, then the
@@ -27,8 +27,8 @@ import 'session_row.dart';
 ///   display order). They are the order store's one write path: the order
 ///   route (issue #237) writes through them — never through the store it
 ///   holds — so "how a pin is persisted" has one home (issue #271).
-class SessionsBackend {
-  SessionsBackend({required this.service, required this.orderStore})
+class SessionsRepository {
+  SessionsRepository({required this.service, required this.orderStore})
     : composer = SessionRowComposer.composerFor(service);
 
   final OpencodeService service;
@@ -36,13 +36,13 @@ class SessionsBackend {
   /// The single home-list row composition (W7b, issue #289): builds each row's
   /// five per-row flags (active, waiting, pinned, archived, canCancel) and
   /// holds each fact's degradation posture as a one-per-fact method.
-  /// Constructed once over the backend's [service], so the list/create reads
+  /// Constructed once over the repository's [service], so the list/create reads
   /// and the detail read all compose through the same instance.
   final SessionRowComposer composer;
 
   /// The bridge's order store (issue #237): the persisted `sessionID ->
   /// position` map behind the home list's pinned-first sort. Injected at
-  /// construction (issue #271) — the backend is complete at construction,
+  /// construction (issue #271) — the repository is complete at construction,
   /// and the bridge's start no longer re-points a field on it. The list read
   /// falls back to the plain newest-created order only on a store failure.
   final SessionOrderStore orderStore;
