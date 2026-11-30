@@ -13,7 +13,7 @@ import '../../notify/notify_kind.dart';
 import '../afk/afk_spawn_gate.dart';
 import '../notify/delivery_policy.dart';
 import '../notify/notify_service.dart';
-import '../sessions/sessions_repository.dart';
+import '../sessions/sessions_repository_contract.dart';
 import '../core/opencode/opencode_service.dart';
 import 'orb_embedded.dart';
 import 'orb_service.dart';
@@ -158,12 +158,15 @@ class OrbTaskService {
   /// itself.
   final OrbUpstreamSource upstreams;
 
-  /// The composite sessions repository (host and orb sessions alike, spec
-  /// §7.2): the home-list composition ([SessionsRepository.list], the completion
-  /// check's [SessionsRepository.detailWithActive]) is its; the raw operations
-  /// (the project lookup, the model read/set, the task prompt, the completion
-  /// injection) are read through its [SessionsRepository.service] seam.
-  final SessionsRepository sessions;
+  /// The sessions backend (host and orb sessions alike, spec §7.2) — the
+  /// domain's narrow [SessionsRepositoryContract] (ticket #458, ADR-0010),
+  /// not the [SessionsRepository] implementation the composition root wires
+  /// in: the home-list composition ([SessionsRepositoryContract.list], the
+  /// completion check's [SessionsRepositoryContract.detailWithActive]) is
+  /// its; the raw operations (the project lookup, the model read/set, the
+  /// task prompt, the completion injection) are read through its
+  /// [SessionsRepositoryContract.service] seam.
+  final SessionsRepositoryContract sessions;
 
   /// The tasks file (`~/.config/opencodebridge/tasks.json`).
   final File file;
