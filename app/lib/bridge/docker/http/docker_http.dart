@@ -16,7 +16,7 @@ import '../../../docker/model/container.dart';
 import '../../core/http/router.dart';
 import '../../core/opencode/opencode_service.dart';
 import '../../events/event_hub.dart';
-import '../../sessions/sessions_repository.dart';
+import '../../sessions/sessions_repository_contract.dart';
 import '../docker_repository.dart';
 import '../docker_repository_contract.dart';
 
@@ -34,12 +34,13 @@ const String dockerComposePath = '/api/docker/compose';
 /// action, and the compose action, in dispatch order. Built over the domain's
 /// live components — the [DockerRepositoryContract] (the narrow contract the
 /// composition root wires the concrete into, `null` when this machine has no
-/// docker CLI) and the sessions repository's project list the compose scan
-/// walks — so a wiring change is visible to a running bridge without
+/// docker CLI) and the sessions backend's project list the compose scan walks
+/// (the [SessionsRepositoryContract] the composition root wires the concrete
+/// into) — so a wiring change is visible to a running bridge without
 /// re-building the table.
 RouteTable dockerRouteTable(
   DockerRepositoryContract? docker,
-  SessionsRepository? sessions,
+  SessionsRepositoryContract? sessions,
   Duration dockerLogKeepAlive,
 ) => RouteTable([
   RouteEntry.fixed(
@@ -165,7 +166,7 @@ Future<void> _handleDockerAction(
 /// file that cannot be read is a 502.
 Future<void> _listComposeProjects(
   HttpRequest request,
-  SessionsRepository? sessions,
+  SessionsRepositoryContract? sessions,
   DockerRepositoryContract? docker,
 ) async {
   final response = request.response;

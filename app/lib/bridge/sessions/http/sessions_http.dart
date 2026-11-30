@@ -14,7 +14,7 @@ import '../../core/http/router.dart';
 import '../../core/opencode/opencode_service.dart';
 import '../../docker/docker_repository.dart';
 import '../../events/bridge_event.dart';
-import '../../events/event_hub.dart';
+import '../../events/event_publisher.dart';
 import '../../fs/fs_service.dart';
 import '../../orb/orb_image_builder.dart';
 import '../../orb/orb_service.dart';
@@ -71,17 +71,20 @@ const String pluginsPath = '/api/plugins';
 /// catch-all), in dispatch order. Built over the domain's live components —
 /// the [SessionsRepository] (`null` when this machine has no shared opencode
 /// service, in which case the endpoints report `opencode_unavailable`), the
-/// unified [EventHub] (the delete and order routes emit their bridge-native
-/// events onto it), the orbs service (the move-to-orb route), and the
-/// [SessionLifecycle] (the cancel command's outcome decision) — so a wiring
-/// change is visible to a running bridge without re-building the table.
+/// events domain's [EventPublisher] contract (ticket #458, ADR-0010: the
+/// delete and order routes emit their bridge-native events onto it — the
+/// composition root wires the unified event hub in, the sessions domain
+/// publishes, it never reaches the hub's implementation), the orbs service
+/// (the move-to-orb route), and the [SessionLifecycle] (the cancel command's
+/// outcome decision) — so a wiring change is visible to a running bridge
+/// without re-building the table.
 ///
 /// The command catch-all (the per-session command menu, which answers every
 /// method) is the table's last entry, so it stays the dispatch order's final
 /// fallthrough — the invariant the route shape test pins.
 RouteTable sessionsRouteTable(
   SessionsRepository? sessions,
-  EventHub? events,
+  EventPublisher? events,
   OrbService? orbs,
   SessionLifecycle? lifecycle,
 ) => RouteTable([
@@ -1097,7 +1100,7 @@ Future<void> _deleteSession(
   HttpRequest request,
   String id,
   SessionsRepository? sessions,
-  EventHub? events,
+  EventPublisher? events,
 ) async {
   final response = request.response;
   if (sessions == null) {
@@ -1140,7 +1143,7 @@ Future<void> _handleSessionOrder(
   HttpRequest request,
   String id,
   SessionsRepository? sessions,
-  EventHub? events,
+  EventPublisher? events,
 ) async {
   final response = request.response;
   if (sessions == null) {
@@ -1180,7 +1183,7 @@ Future<(bool, num?)> _orderBody(HttpRequest request) async {
 Future<void> _orderWrite(
   HttpResponse response,
   SessionsRepository sessions,
-  EventHub? events,
+  EventPublisher? events,
   String id,
   num? position,
 ) async {

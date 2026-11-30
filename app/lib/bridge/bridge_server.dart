@@ -22,8 +22,8 @@ import 'fs/http/fs_http.dart';
 import 'fs/linux_fs_service.dart';
 import 'notify/fcm_http_v1_sender.dart';
 import 'notify/fcm_sender.dart';
+import 'notify/http/notify_http.dart';
 import '../notify/model/firebase_service_account.dart';
-import '../notify/notify_kind.dart';
 import 'notify/notify_service.dart';
 import 'notify/push_dispatcher.dart';
 import 'events/llama_speed_feed.dart';
@@ -93,10 +93,6 @@ class BridgeServer {
   static const String loopbackHost = '127.0.0.1';
 
   static const String healthPath = '/api/health';
-
-  /// The push registration (issue #24): the app's FCM device token plus the
-  /// events its Settings toggles have enabled.
-  static const String deviceTokenPath = '/api/notify/device-token';
 
   /// The explicit shared-base-image rebuild (spec §5.3, §9.5; issue #92):
   /// always rebuilds the image for the expected tag, the build logs streaming
@@ -1432,14 +1428,13 @@ class BridgeServer {
       // lives in the events domain's HTTP module (v1.0.0, ticket #456): the
       // table is spliced here in place, so the dispatch order is unchanged.
       ...eventsRouteTable(events).entries,
-      // The push registration (issue #24), before the session matchers (a
-      // bare list path would otherwise read as a session id to them). The
-      // live [_notify] is read per request (the Settings-save reload).
-      RouteEntry.fixed(
-        'POST',
-        BridgeServer.deviceTokenPath,
-        (request) => BridgeServer._deviceToken(request, _notify),
-      ),
+      // The notify domain's routes (issue #24): the push registration,
+      // before the session matchers (a bare list path would otherwise read
+      // as a session id to them). The routes live in the notify domain's
+      // HTTP module (v1.0.0, ticket #459): the table is spliced here in
+      // place, so the dispatch order is unchanged. The live [_notify] is
+      // read per request (the Settings-save reload).
+      ...notifyRouteTable(() => _notify).entries,
       RouteEntry.fixed('GET', BridgeServer.healthPath, (request) async {
         final response = request.response;
         response.statusCode = HttpStatus.ok;
@@ -1547,46 +1542,6 @@ class BridgeServer {
       // spliced here in place, so the dispatch order is unchanged.
       ...sessionsRouteTable(sessions, events, orbs, lifecycle).entries,
     ]);
-  }
-
-  /// The push registration (issue #24): the app's FCM device token plus the
-  /// events its Settings toggles have enabled,
-  /// `{"token": "…", "events": ["permissionAsked", …]}`. Anything else is a
-  /// 400; a bridge without a notify service (the setup step not done) is a
-  /// 503.
-  static Future<void> _deviceToken(
-    HttpRequest request,
-    NotifyService? notify,
-  ) async {
-    final response = request.response;
-    if (notify == null) {
-      response.statusCode = HttpStatus.serviceUnavailable;
-      response.write(jsonEncode({'error': 'notify_unconfigured'}));
-      await response.close();
-      return;
-    }
-    Object? token;
-    Set<NotifyKind>? events;
-    try {
-      final raw = await utf8.decodeStream(request);
-      final decoded = jsonDecode(raw);
-      if (decoded is Map<String, Object?>) {
-        token = decoded['token'];
-        events = NotifyKind.parseEvents(decoded['events']);
-      }
-    } catch (_) {
-      // A malformed body (or a torn connection) is a 400.
-    }
-    if (token is! String || token.isEmpty || events == null) {
-      response.statusCode = HttpStatus.badRequest;
-      response.write(jsonEncode({'error': 'invalid_body'}));
-      await response.close();
-      return;
-    }
-    notify.registerDevice(token, events);
-    response.statusCode = HttpStatus.ok;
-    response.write(jsonEncode({}));
-    await response.close();
   }
 
   /// The request's JSON object body, or `null` when it is absent or not a
