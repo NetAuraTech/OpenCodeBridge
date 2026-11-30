@@ -6,6 +6,7 @@ import '../../sessions/model/session_detail.dart';
 import '../core/opencode/opencode_service.dart';
 import 'order_store.dart';
 import 'session_row.dart';
+import 'sessions_repository_contract.dart';
 
 /// The bridge's sessions repository (spec §5 endpoints 1 & 4, §6): it owns the
 /// [OpencodeService] seam and composes it into the home-list rows.
@@ -27,10 +28,11 @@ import 'session_row.dart';
 ///   display order). They are the order store's one write path: the order
 ///   route (issue #237) writes through them — never through the store it
 ///   holds — so "how a pin is persisted" has one home (issue #271).
-class SessionsRepository {
+class SessionsRepository implements SessionsRepositoryContract {
   SessionsRepository({required this.service, required this.orderStore})
     : composer = SessionRowComposer.composerFor(service);
 
+  @override
   final OpencodeService service;
 
   /// The single home-list row composition (W7b, issue #289): builds each row's
@@ -163,6 +165,7 @@ class SessionsRepository {
   /// cleanup — run on the write paths and on the observed deletion events,
   /// never on the read), so a load success can no longer be silently paired
   /// with a prune failure for that read (issue #272).
+  @override
   Future<List<Session>> list() async {
     final sessions = await service.listSessions();
     final names = await service.projectNames();
@@ -244,6 +247,7 @@ class SessionsRepository {
   /// (W7b, issue #289): [SessionRowComposer.detailWithActive] is the one place
   /// that detail's active + canCancel composition happens, over the same
   /// per-fact postures as the home-list rows.
+  @override
   Future<SessionDetail> detailWithActive(String id) async {
     final detail = await service.getDetail(id);
     return composer.detailWithActive(detail, id);

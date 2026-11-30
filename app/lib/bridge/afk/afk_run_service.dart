@@ -2,7 +2,7 @@ import 'dart:async';
 
 import '../events/bridge_event.dart';
 import '../events/event_publisher.dart';
-import '../sessions/sessions_repository.dart';
+import '../sessions/sessions_repository_contract.dart';
 import 'afk_component.dart';
 import 'afk_rules.dart' as afk_rules;
 import 'afk_run_state.dart';
@@ -120,11 +120,14 @@ class CompositeAfkSessions implements AfkSessionPort {
   /// The AFK subsystem (the stored per-repo session ids).
   final AfkComponent component;
 
-  /// The composite sessions repository (host + running orbs; the AFK session
-  /// is host-only, so its operations resolve to the host); `null` on a
-  /// machine with no shared opencode service (no host to place the AFK
-  /// session on — the operations degrade to "not available").
-  final SessionsRepository? backend;
+  /// The sessions backend (host + running orbs; the AFK session is host-only,
+  /// so its operations resolve to the host) — the domain's narrow
+  /// [SessionsRepositoryContract] (ticket #458, ADR-0010), not the concrete
+  /// the composition root wires in; the feed and the idle-wait ride its
+  /// [SessionsRepositoryContract.service] seam. `null` on a machine with no
+  /// shared opencode service (no host to place the AFK session on — the
+  /// operations degrade to "not available").
+  final SessionsRepositoryContract? backend;
 
   @override
   Future<String?> sessionId(String repo) async => component.sessionIdFor(repo);
