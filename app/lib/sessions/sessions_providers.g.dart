@@ -1,0 +1,253 @@
+// GENERATED CODE - DO NOT MODIFY BY HAND
+
+part of 'sessions_providers.dart';
+
+// **************************************************************************
+// RiverpodGenerator
+// **************************************************************************
+
+// GENERATED CODE - DO NOT MODIFY BY HAND
+// ignore_for_file: type=lint, type=warning
+/// The app-level, kept-alive home of the bridge's sessions data layer
+/// (issue #467, ADR-0011): the plain [SessionsRepository] (the home list, the
+/// per-session detail, the create/move/delete/archive/pin actions) lives for
+/// the app's life, **seeded by the app root** once there is a bridge to point
+/// at — the root's imperative boot builds the repository at the current base
+/// URI and Access header provider, and hands it in here.
+///
+/// **Replaces the hand-rolled sessions threading** (ADR-0011): the Sessions
+/// tab's repository is no longer a field passed down the shell's callback
+/// chain; it is the provider's state, and the tab's presentation reads it
+/// through `ref.watch(sessionsProvider)`. `null` until the root seeds it (no
+/// bridge, or the tunnel URL cleared); the `ref.onDispose` drops the reference
+/// when the kept-alive provider goes away (the container tearing down at app
+/// exit) — the [SessionsRepository] holds no resources of its own, so there is
+/// no teardown to perform.
+///
+/// A test's constructor-injection fake maps one-to-one onto an override:
+/// `sessionsProvider.overrideWithValue(fake)`.
+
+@ProviderFor(Sessions)
+final sessionsProvider = SessionsProvider._();
+
+/// The app-level, kept-alive home of the bridge's sessions data layer
+/// (issue #467, ADR-0011): the plain [SessionsRepository] (the home list, the
+/// per-session detail, the create/move/delete/archive/pin actions) lives for
+/// the app's life, **seeded by the app root** once there is a bridge to point
+/// at — the root's imperative boot builds the repository at the current base
+/// URI and Access header provider, and hands it in here.
+///
+/// **Replaces the hand-rolled sessions threading** (ADR-0011): the Sessions
+/// tab's repository is no longer a field passed down the shell's callback
+/// chain; it is the provider's state, and the tab's presentation reads it
+/// through `ref.watch(sessionsProvider)`. `null` until the root seeds it (no
+/// bridge, or the tunnel URL cleared); the `ref.onDispose` drops the reference
+/// when the kept-alive provider goes away (the container tearing down at app
+/// exit) — the [SessionsRepository] holds no resources of its own, so there is
+/// no teardown to perform.
+///
+/// A test's constructor-injection fake maps one-to-one onto an override:
+/// `sessionsProvider.overrideWithValue(fake)`.
+final class SessionsProvider
+    extends $NotifierProvider<Sessions, SessionsRepository?> {
+  /// The app-level, kept-alive home of the bridge's sessions data layer
+  /// (issue #467, ADR-0011): the plain [SessionsRepository] (the home list, the
+  /// per-session detail, the create/move/delete/archive/pin actions) lives for
+  /// the app's life, **seeded by the app root** once there is a bridge to point
+  /// at — the root's imperative boot builds the repository at the current base
+  /// URI and Access header provider, and hands it in here.
+  ///
+  /// **Replaces the hand-rolled sessions threading** (ADR-0011): the Sessions
+  /// tab's repository is no longer a field passed down the shell's callback
+  /// chain; it is the provider's state, and the tab's presentation reads it
+  /// through `ref.watch(sessionsProvider)`. `null` until the root seeds it (no
+  /// bridge, or the tunnel URL cleared); the `ref.onDispose` drops the reference
+  /// when the kept-alive provider goes away (the container tearing down at app
+  /// exit) — the [SessionsRepository] holds no resources of its own, so there is
+  /// no teardown to perform.
+  ///
+  /// A test's constructor-injection fake maps one-to-one onto an override:
+  /// `sessionsProvider.overrideWithValue(fake)`.
+  SessionsProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'sessionsProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$sessionsHash();
+
+  @$internal
+  @override
+  Sessions create() => Sessions();
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(SessionsRepository? value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<SessionsRepository?>(value),
+    );
+  }
+}
+
+String _$sessionsHash() => r'c4c295007ea5f83b4a712c54b4b9e9f812ba6af1';
+
+/// The app-level, kept-alive home of the bridge's sessions data layer
+/// (issue #467, ADR-0011): the plain [SessionsRepository] (the home list, the
+/// per-session detail, the create/move/delete/archive/pin actions) lives for
+/// the app's life, **seeded by the app root** once there is a bridge to point
+/// at — the root's imperative boot builds the repository at the current base
+/// URI and Access header provider, and hands it in here.
+///
+/// **Replaces the hand-rolled sessions threading** (ADR-0011): the Sessions
+/// tab's repository is no longer a field passed down the shell's callback
+/// chain; it is the provider's state, and the tab's presentation reads it
+/// through `ref.watch(sessionsProvider)`. `null` until the root seeds it (no
+/// bridge, or the tunnel URL cleared); the `ref.onDispose` drops the reference
+/// when the kept-alive provider goes away (the container tearing down at app
+/// exit) — the [SessionsRepository] holds no resources of its own, so there is
+/// no teardown to perform.
+///
+/// A test's constructor-injection fake maps one-to-one onto an override:
+/// `sessionsProvider.overrideWithValue(fake)`.
+
+abstract class _$Sessions extends $Notifier<SessionsRepository?> {
+  SessionsRepository? build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref = this.ref as $Ref<SessionsRepository?, SessionsRepository?>;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<SessionsRepository?, SessionsRepository?>,
+              SessionsRepository?,
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, build);
+  }
+}
+
+/// The app-level, kept-alive home of the bridge's **one shared SSE event
+/// source** (issue #467, ADR-0011): the single [EventsClient] (spec §8,
+/// endpoint 14) lives for the app's life, **seeded by the app root** once
+/// there is a bridge to point at, and every consumer — the Sessions tab, the
+/// home list, the Docker and Orbs tabs, and the desktop session sounds —
+/// listens to *this* stream: one SSE connection serves the whole app, never a
+/// per-tab connection.
+///
+/// The provider owns the connection's lifetime: [bind] connects the source it
+/// is handed ([EventSource.connect] is idempotent) and disconnects the
+/// previous one on a re-entry (a new base), so a re-entry never leaves a
+/// consumer pointed at a stale connection; the `ref.onDispose` disconnects the
+/// bound source when the container tears down at app exit.
+///
+/// A test's constructor-injection fake maps one-to-one onto an override:
+/// `eventsSourceProvider.overrideWithValue(fake)`.
+
+@ProviderFor(EventsSource)
+final eventsSourceProvider = EventsSourceProvider._();
+
+/// The app-level, kept-alive home of the bridge's **one shared SSE event
+/// source** (issue #467, ADR-0011): the single [EventsClient] (spec §8,
+/// endpoint 14) lives for the app's life, **seeded by the app root** once
+/// there is a bridge to point at, and every consumer — the Sessions tab, the
+/// home list, the Docker and Orbs tabs, and the desktop session sounds —
+/// listens to *this* stream: one SSE connection serves the whole app, never a
+/// per-tab connection.
+///
+/// The provider owns the connection's lifetime: [bind] connects the source it
+/// is handed ([EventSource.connect] is idempotent) and disconnects the
+/// previous one on a re-entry (a new base), so a re-entry never leaves a
+/// consumer pointed at a stale connection; the `ref.onDispose` disconnects the
+/// bound source when the container tears down at app exit.
+///
+/// A test's constructor-injection fake maps one-to-one onto an override:
+/// `eventsSourceProvider.overrideWithValue(fake)`.
+final class EventsSourceProvider
+    extends $NotifierProvider<EventsSource, EventSource?> {
+  /// The app-level, kept-alive home of the bridge's **one shared SSE event
+  /// source** (issue #467, ADR-0011): the single [EventsClient] (spec §8,
+  /// endpoint 14) lives for the app's life, **seeded by the app root** once
+  /// there is a bridge to point at, and every consumer — the Sessions tab, the
+  /// home list, the Docker and Orbs tabs, and the desktop session sounds —
+  /// listens to *this* stream: one SSE connection serves the whole app, never a
+  /// per-tab connection.
+  ///
+  /// The provider owns the connection's lifetime: [bind] connects the source it
+  /// is handed ([EventSource.connect] is idempotent) and disconnects the
+  /// previous one on a re-entry (a new base), so a re-entry never leaves a
+  /// consumer pointed at a stale connection; the `ref.onDispose` disconnects the
+  /// bound source when the container tears down at app exit.
+  ///
+  /// A test's constructor-injection fake maps one-to-one onto an override:
+  /// `eventsSourceProvider.overrideWithValue(fake)`.
+  EventsSourceProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'eventsSourceProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$eventsSourceHash();
+
+  @$internal
+  @override
+  EventsSource create() => EventsSource();
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(EventSource? value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<EventSource?>(value),
+    );
+  }
+}
+
+String _$eventsSourceHash() => r'd847093ac149032fccc8e14fbd73019622808b5a';
+
+/// The app-level, kept-alive home of the bridge's **one shared SSE event
+/// source** (issue #467, ADR-0011): the single [EventsClient] (spec §8,
+/// endpoint 14) lives for the app's life, **seeded by the app root** once
+/// there is a bridge to point at, and every consumer — the Sessions tab, the
+/// home list, the Docker and Orbs tabs, and the desktop session sounds —
+/// listens to *this* stream: one SSE connection serves the whole app, never a
+/// per-tab connection.
+///
+/// The provider owns the connection's lifetime: [bind] connects the source it
+/// is handed ([EventSource.connect] is idempotent) and disconnects the
+/// previous one on a re-entry (a new base), so a re-entry never leaves a
+/// consumer pointed at a stale connection; the `ref.onDispose` disconnects the
+/// bound source when the container tears down at app exit.
+///
+/// A test's constructor-injection fake maps one-to-one onto an override:
+/// `eventsSourceProvider.overrideWithValue(fake)`.
+
+abstract class _$EventsSource extends $Notifier<EventSource?> {
+  EventSource? build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref = this.ref as $Ref<EventSource?, EventSource?>;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<EventSource?, EventSource?>,
+              EventSource?,
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, build);
+  }
+}

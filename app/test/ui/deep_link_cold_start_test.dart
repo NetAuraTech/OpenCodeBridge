@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/docker/docker_providers.dart';
 import 'package:opencodebridge/docker/docker_repository.dart';
+import 'package:opencodebridge/sessions/sessions_providers.dart';
 import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
@@ -174,11 +175,15 @@ class _ShellState extends State<_Shell> {
     body: IndexedStack(
       index: _tab,
       children: [
-        SessionsTab(
-          apiBase: _bridge,
-          client: _sessions,
-          events: _sessionEvents,
-          deepLinks: _target,
+        // The Sessions tab now reads its repositories from the app-level
+        // providers (issue #467): the scripted fakes map onto the overrides
+        // (fs/orbs stay unseeded — these tests do not use them).
+        ProviderScope(
+          overrides: [
+            sessionsProvider.overrideWithValue(_sessions),
+            eventsSourceProvider.overrideWithValue(_sessionEvents),
+          ],
+          child: SessionsTab(deepLinks: _target),
         ),
         // The Docker tab now reads its repository from the app-level provider
         // (ADR-0011): the scripted fake maps onto the override (the access

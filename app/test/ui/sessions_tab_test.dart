@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:opencodebridge/access/access_providers.dart';
 import 'package:opencodebridge/access/access_service.dart';
 import 'package:opencodebridge/access/model/token.dart';
 import 'package:opencodebridge/access/access_token_store.dart';
@@ -11,8 +13,11 @@ import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/bridge/sessions/sessions_repository.dart'
     as bridge_sessions;
 import 'package:opencodebridge/sessions/events_client.dart';
+import 'package:opencodebridge/fs/fs_providers.dart';
 import 'package:opencodebridge/fs/fs_repository.dart';
+import 'package:opencodebridge/orbs/orbs_providers.dart';
 import 'package:opencodebridge/orbs/orbs_repository.dart';
+import 'package:opencodebridge/sessions/sessions_providers.dart';
 import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
@@ -22,6 +27,7 @@ import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/notify/deep_link.dart';
+import 'package:opencodebridge/settings/settings_providers.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:opencodebridge/ui/deep_link_target.dart';
 import 'package:opencodebridge/ui/sessions_tab.dart';
@@ -489,22 +495,28 @@ Future<_FakeSessionsRepository> _pumpTab(
     projectRows: List<Project>.of(projects),
   );
   await tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
-        body: SessionsTab(
-          apiBase: Uri.parse('http://bridge.test/'),
-          client: client,
-          fs: fs ?? _FakeFsClient(),
-          orbs: orbs ?? _FakeOrbsRepository(),
-          events: events ?? _FakeEventsSource(),
-          access: access,
-          onOrbChipTapped: onOrbChipTapped,
-          deepLinks: deepLinks,
-          onOpenSettings: onOpenSettings,
-          settings: settings,
-          mode: mode,
-          onAfkChanged: onAfkChanged,
-          repoIdentity: repoIdentity,
+    ProviderScope(
+      // The tab reads its data layer from the app-level kept-alive providers
+      // (issue #467); the constructor-injection fakes map one-to-one onto
+      // overrides of those providers.
+      overrides: [
+        sessionsProvider.overrideWithValue(client),
+        eventsSourceProvider.overrideWithValue(events ?? _FakeEventsSource()),
+        fsProvider.overrideWithValue(fs ?? _FakeFsClient()),
+        orbsProvider.overrideWithValue(orbs ?? _FakeOrbsRepository()),
+        appSettingsProvider.overrideWithValue(settings),
+        accessSessionProvider.overrideWithValue(access),
+      ],
+      child: MaterialApp(
+        home: Scaffold(
+          body: SessionsTab(
+            onOrbChipTapped: onOrbChipTapped,
+            deepLinks: deepLinks,
+            onOpenSettings: onOpenSettings,
+            mode: mode,
+            onAfkChanged: onAfkChanged,
+            repoIdentity: repoIdentity,
+          ),
         ),
       ),
     ),
@@ -531,17 +543,16 @@ Future<_FakeSessionsRepository> _pumpTabNarrow(
   tester.view.physicalSize = surfaceSize;
   tester.view.devicePixelRatio = 1.0;
   await tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
-        body: SessionsTab(
-          apiBase: Uri.parse('http://bridge.test/'),
-          client: client,
-          fs: fs ?? _FakeFsClient(),
-          orbs: orbs ?? _FakeOrbsRepository(),
-          events: events ?? _FakeEventsSource(),
-          deepLinks: deepLinks,
-          settings: settings,
-        ),
+    ProviderScope(
+      overrides: [
+        sessionsProvider.overrideWithValue(client),
+        eventsSourceProvider.overrideWithValue(events ?? _FakeEventsSource()),
+        fsProvider.overrideWithValue(fs ?? _FakeFsClient()),
+        orbsProvider.overrideWithValue(orbs ?? _FakeOrbsRepository()),
+        appSettingsProvider.overrideWithValue(settings),
+      ],
+      child: MaterialApp(
+        home: Scaffold(body: SessionsTab(deepLinks: deepLinks)),
       ),
     ),
   );
@@ -1058,14 +1069,12 @@ void main() {
         final client = _FakeSessionsRepository(rows: const []);
         client.listError = const SessionsRepositoryError(0, 'refused');
         await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: SessionsTab(
-                apiBase: Uri.parse('http://bridge.test/'),
-                client: client,
-                events: _FakeEventsSource(),
-              ),
-            ),
+          ProviderScope(
+            overrides: [
+              sessionsProvider.overrideWithValue(client),
+              eventsSourceProvider.overrideWithValue(_FakeEventsSource()),
+            ],
+            child: const MaterialApp(home: Scaffold(body: SessionsTab())),
           ),
         );
         await tester.pump();
@@ -1087,8 +1096,12 @@ void main() {
       });
 
       testWidgets('without a bridge, points at Settings', (tester) async {
+        // No sessions override: the provider is unseeded, so the tab has no
+        // repository to point at.
         await tester.pumpWidget(
-          const MaterialApp(home: Scaffold(body: SessionsTab(apiBase: null))),
+          const ProviderScope(
+            child: MaterialApp(home: Scaffold(body: SessionsTab())),
+          ),
         );
         await tester.pump();
         expect(
@@ -1099,12 +1112,12 @@ void main() {
     });
 
     group('foreground return (issue #41)', () {
-      testWidgets('resumed re-connects events and re-fetches the list', (
-        tester,
-      ) async {
+      testWidgets('resumed re-fetches the list', (tester) async {
         final events = _FakeEventsSource();
         final client = await _pumpTab(tester, rows: [_one], events: events);
         expect(client.listCalls, 1);
+        // The shared stream's reconnection on resume is the app root's
+        // (issue #467); the tab only re-fetches, and there is no root here.
         expect(events.reconnectCalls, 0);
 
         // Android suspends the app and brings it back to the foreground.
@@ -1114,15 +1127,12 @@ void main() {
         );
         await tester.pump();
 
-        expect(events.reconnectCalls, 1);
         expect(client.listCalls, 2);
       });
     });
 
     group('access login completion (issue #41)', () {
-      testWidgets('the login finishing re-fetches the list and the events', (
-        tester,
-      ) async {
+      testWidgets('the login finishing re-fetches the list', (tester) async {
         SharedPreferences.setMockInitialValues({});
         final store = await AccessTokenStore.load();
         final access = AccessService(
@@ -1137,6 +1147,10 @@ void main() {
           access: access,
         );
         expect(client.listCalls, 1);
+        // The shared stream's reconnection with the fresh token is the app
+        // root's (issue #467); the tab only re-fetches, and there is no
+        // root here.
+        expect(events.reconnectCalls, 0);
 
         // The browser bounce brought the app to the foreground before the
         // token exchange finished (the resumed re-fetch saw a 401); the
@@ -1154,7 +1168,6 @@ void main() {
         await tester.pump();
 
         expect(client.listCalls, 2);
-        expect(events.reconnectCalls, 1);
       });
     });
 
@@ -1174,16 +1187,19 @@ void main() {
             if (target != null) m.apply(DeepLink.session(target));
             model = m;
             return tester.pumpWidget(
-              MaterialApp(
-                home: Scaffold(
-                  body: SessionsTab(
-                    key: const ValueKey('sessions-tab'),
-                    apiBase: Uri.parse('http://bridge.test/'),
-                    client: client,
-                    fs: fs,
-                    orbs: orbs,
-                    events: events,
-                    deepLinks: model,
+              ProviderScope(
+                overrides: [
+                  sessionsProvider.overrideWithValue(client),
+                  eventsSourceProvider.overrideWithValue(events),
+                  fsProvider.overrideWithValue(fs),
+                  orbsProvider.overrideWithValue(orbs),
+                ],
+                child: MaterialApp(
+                  home: Scaffold(
+                    body: SessionsTab(
+                      key: const ValueKey('sessions-tab'),
+                      deepLinks: model,
+                    ),
                   ),
                 ),
               ),
@@ -2195,16 +2211,19 @@ void main() {
               if (target != null) m.apply(DeepLink.session(target));
               model = m;
               return tester.pumpWidget(
-                MaterialApp(
-                  home: Scaffold(
-                    body: SessionsTab(
-                      key: const ValueKey('sessions-tab'),
-                      apiBase: Uri.parse('http://bridge.test/'),
-                      client: client,
-                      fs: _FakeFsClient(),
-                      orbs: _FakeOrbsRepository(),
-                      events: events,
-                      deepLinks: model,
+                ProviderScope(
+                  overrides: [
+                    sessionsProvider.overrideWithValue(client),
+                    eventsSourceProvider.overrideWithValue(events),
+                    fsProvider.overrideWithValue(_FakeFsClient()),
+                    orbsProvider.overrideWithValue(_FakeOrbsRepository()),
+                  ],
+                  child: MaterialApp(
+                    home: Scaffold(
+                      body: SessionsTab(
+                        key: const ValueKey('sessions-tab'),
+                        deepLinks: model,
+                      ),
                     ),
                   ),
                 ),
@@ -3187,16 +3206,14 @@ void main() {
           );
           client.store.addAll({'ses_1': 100, 'ses_2': 200});
           await tester.pumpWidget(
-            MaterialApp(
-              home: Scaffold(
-                body: SessionsTab(
-                  apiBase: Uri.parse('http://bridge.test/'),
-                  client: client,
-                  fs: _FakeFsClient(),
-                  orbs: _FakeOrbsRepository(),
-                  events: _FakeEventsSource(),
-                ),
-              ),
+            ProviderScope(
+              overrides: [
+                sessionsProvider.overrideWithValue(client),
+                eventsSourceProvider.overrideWithValue(_FakeEventsSource()),
+                fsProvider.overrideWithValue(_FakeFsClient()),
+                orbsProvider.overrideWithValue(_FakeOrbsRepository()),
+              ],
+              child: const MaterialApp(home: Scaffold(body: SessionsTab())),
             ),
           );
           await tester.pump();

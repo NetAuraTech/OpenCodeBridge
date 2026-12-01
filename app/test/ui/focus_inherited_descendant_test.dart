@@ -160,11 +160,7 @@ Future<void> _pumpShell(WidgetTester tester) async {
     ProviderScope(
       overrides: [appSettingsProvider.overrideWithValue(settings)],
       child: MaterialApp(
-        home: HomeShell(
-          monitor: monitor,
-          settings: settings,
-          mode: AppMode.client,
-        ),
+        home: HomeShell(monitor: monitor, mode: AppMode.client),
       ),
     ),
   );

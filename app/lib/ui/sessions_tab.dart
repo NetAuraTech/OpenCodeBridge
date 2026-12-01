@@ -2,20 +2,25 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../access/access_service.dart';
+import '../access/access_providers.dart';
 import '../core/app/app_mode.dart';
 import '../afk/model/repo_identity.dart';
 import '../orbs/model/orb_state_machine.dart';
-import '../core/net/authenticated_http.dart';
 import '../sessions/events_client.dart';
+import '../fs/fs_providers.dart';
 import '../fs/fs_repository.dart';
+import '../orbs/orbs_providers.dart';
 import '../orbs/orbs_repository.dart';
+import '../sessions/sessions_providers.dart';
 import '../sessions/sessions_repository.dart';
 import '../orbs/model/orb.dart';
 import '../orbs/model/project.dart';
 import '../sessions/model/session.dart';
+import '../settings/settings_providers.dart';
 import '../settings/settings_repository.dart';
 import 'deep_link_target.dart';
 import 'home_list_state.dart';
@@ -64,60 +69,28 @@ const Duration kDrawerSlideDuration = Duration(milliseconds: 200);
 /// through [onOrbChipTapped] so the Orbs tab can highlight the card (the
 /// session → orb navigation, spec §9.2). Host sessions (no orb) wear a muted
 /// "host" label. No per-orb subgroups, no filter banner.
-class SessionsTab extends StatefulWidget {
+///
+/// Riverpod (ADR-0011, issue #467): the tab reads the bridge's sessions
+/// repository from the app-level kept-alive [sessionsProvider] (replacing the
+/// hand-rolled `client` threading and the `apiBase` / `auth` / `access` /
+/// `settings` constructor params), the filesystem and orb APIs from
+/// [fsProvider] / [orbsProvider], the **one shared SSE source** from
+/// [eventsSourceProvider] (replacing the tab-owned [EventsClient] and the
+/// `onEventSource` threading — the app root owns the connection's lifetime,
+/// the foreground/access reconnection, and the desktop sounds' subscription),
+/// and the app settings from [appSettingsProvider]. The constructor-injection
+/// fakes the tests used map one-to-one onto overrides of those providers.
+class SessionsTab extends ConsumerStatefulWidget {
   const SessionsTab({
     super.key,
-    required this.apiBase,
-    this.client,
-    this.fs,
-    this.orbs,
-    this.events,
-    this.auth,
-    this.access,
     this.deepLinks,
     this.onOpenSettings,
-    this.settings,
     this.onThemeModeChanged,
     this.onOrbChipTapped,
-    this.onEventSource,
     this.mode,
     this.onAfkChanged,
     this.repoIdentity,
   });
-
-  /// The tunnel's Access login (issue #23, client mode); `null` in server
-  /// mode. The tab re-fetches when the login completes: the browser bounce
-  /// brings the app to the foreground before the token exchange finishes, so
-  /// the foreground re-fetch hits a `401` and the finishing login is what
-  /// carries the token (issue #41).
-  final AccessService? access;
-
-  /// Where the bridge's sessions API lives. `null` when this client has no
-  /// bridge to point at (client mode without a tunnel URL yet).
-  final Uri? apiBase;
-
-  /// The client for the bridge's sessions API. Defaults to a real
-  /// [SessionsRepository] at [apiBase]; tests inject a fake.
-  final SessionsRepository? client;
-
-  /// The repository for the bridge's filesystem API (issue #54's "New
-  /// project" picker). Defaults to a real [FsRepository] at [apiBase]; tests
-  /// inject a fake.
-  final FsRepository? fs;
-
-  /// The client for the bridge's orb API (spec §9.2: the rows' orb chips).
-  /// Defaults to a real [OrbsRepository] at [apiBase]; tests inject a fake. The
-  /// list is fetched without the PR enrichment (the badge is the Orbs tab's).
-  final OrbsRepository? orbs;
-
-  /// The Access login's header provider (issue #23, client mode); `null` in
-  /// server mode.
-  final AuthHeaderProvider? auth;
-
-  /// The source of the bridge's unified event stream (spec §8) the tab's
-  /// views listen to. Defaults to a real [EventsClient] at [apiBase] (owned
-  /// and disconnected by the tab); tests inject a scripted source.
-  final EventSource? events;
 
   /// The one-shot deep-link target (issues #24, #287): the model a tapped
   /// notification's link landed on — the session to open in the structured
@@ -133,11 +106,6 @@ class SessionsTab extends StatefulWidget {
   /// a note that it is unavailable.
   final FutureOr<void> Function()? onOpenSettings;
 
-  /// The app's settings (issue #49): the structured view's `/themes`
-  /// command reads and persists the theme choice from here. `null` leaves
-  /// `/themes` a note that it is unavailable.
-  final SettingsRepository? settings;
-
   /// Re-themes the whole app live from the persisted choice (issue #49);
   /// the structured view's `/themes` command calls it after the choice is
   /// persisted.
@@ -147,14 +115,6 @@ class SessionsTab extends StatefulWidget {
   /// the user taps an orb chip on a session row, so the caller (the shell)
   /// can switch to the Orbs tab and highlight that orb's card.
   final ValueChanged<String>? onOrbChipTapped;
-
-  /// Hands the tab's unified-event source to the caller (issue #246) so an
-  /// app-level listener (the desktop session sounds) can subscribe to the
-  /// *same* stream the tab uses — no second SSE connection. Called with the
-  /// [EventSource] when it is set up, and with `null` when it is torn down
-  /// (so a source that appears and disappears as the tunnel URL changes is
-  /// tracked). `null` leaves the source to the tab alone.
-  final void Function(EventSource? source)? onEventSource;
 
   /// The app's mode (spec #407, T6): the per-project AFK arm toggle is
   /// **server mode only** — the bridge (and the AFK system it runs) is local
@@ -178,19 +138,29 @@ class SessionsTab extends StatefulWidget {
   final Future<String?> Function(Directory directory)? repoIdentity;
 
   @override
-  State<SessionsTab> createState() => SessionsTabState();
+  ConsumerState<SessionsTab> createState() => _SessionsTabState();
 }
 
-class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
-  SessionsRepository? _client;
+class _SessionsTabState extends ConsumerState<SessionsTab>
+    with WidgetsBindingObserver {
+  /// The bridge's sessions API (issue #467): the app-level kept-alive
+  /// [sessionsProvider] — seeded by the app root at the current bridge base —
+  /// `null` when there is no bridge to talk to.
+  SessionsRepository? get _client => ref.read(sessionsProvider);
 
   /// The bridge's filesystem API (issue #54's "New project" picker), `null`
   /// when there is no bridge to browse.
-  FsRepository? _fs;
+  FsRepository? get _fs => ref.read(fsProvider);
 
   /// The bridge's orb API (spec §9.2: the rows' orb chips), `null` when
   /// there is no bridge to look up orb names against.
-  OrbsRepository? _orbs;
+  OrbsRepository? get _orbs => ref.read(orbsProvider);
+
+  /// The app's settings (issue #49, #132, #407): the app-level kept-alive
+  /// [appSettingsProvider], `null` until the root seeds it — in which case the
+  /// features that read it (the sidebar-collapse persistence, the AFK arm
+  /// toggle, the structured view's `/themes` command) are unavailable.
+  SettingsRepository? get _settings => ref.read(appSettingsProvider);
 
   /// The orb list (without PR enrichment) the chip names and state dots come
   /// from; `null` until it has loaded. A row whose orb is absent (deleted in
@@ -212,13 +182,15 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
   /// tab's lifetime rather than re-run on every list refresh).
   final Map<String, String?> _afkIdentitiesByDir = {};
 
-  /// The event stream source (spec §8) the tab's views listen to, `null`
-  /// when there is no bridge to listen on.
-  EventSource? _events;
+  /// The shared event stream source (spec §8, issue #467): the app-level
+  /// kept-alive [eventsSourceProvider] — the one SSE connection the whole app
+  /// listens to — `null` when there is no bridge to listen on. The provider
+  /// owns the connection's lifetime; the tab only subscribes.
+  EventSource? get _events => ref.read(eventsSourceProvider);
 
-  /// True when [_events] is this tab's own [EventsClient] (to disconnect in
-  /// [dispose]); a provided [EventSource] is owned by the caller.
-  bool _ownsEvents = false;
+  /// The Access session this tab's listener is attached to (issue #41);
+  /// `null` in server mode or until the app seeds one.
+  AccessService? _accessListener;
 
   /// The tab's own subscription to [_events] (spec §8): the session-level
   /// events that change *which rows exist* — a spawned/created session, a
@@ -294,15 +266,11 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    _sidebarCollapsed = widget.settings?.sessionsSidebarCollapsed ?? false;
+    _sidebarCollapsed = _settings?.sessionsSidebarCollapsed ?? false;
     WidgetsBinding.instance.addObserver(this);
-    final base = widget.apiBase;
-    if (base != null) {
-      _client = widget.client ?? SessionsRepository(base, auth: widget.auth);
-      _fs = widget.fs ?? FsRepository(base, auth: widget.auth);
-      _orbs = widget.orbs ?? OrbsRepository(base, auth: widget.auth);
-      _setupEvents(base);
-      widget.access?.addListener(_onAccessState);
+    _attachAccess(ref.read(accessSessionProvider));
+    _attachEvents(ref.read(eventsSourceProvider));
+    if (ref.read(sessionsProvider) != null) {
       unawaited(_load());
       // A target already on the model (a cold-start tap, issue #24, or a
       // remounted shell re-reading its stable owner, issue #287): the
@@ -321,42 +289,32 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
     if (state != AppLifecycleState.resumed || _client == null) return;
     // Android suspends the app (issue #41): on returning to the foreground,
     // go out again, so rows that changed while backgrounded (a session closed
-    // on the host, a turn ended) show up on return.
-    _reloadWithToken();
+    // on the host, a turn ended) show up on return. The shared event
+    // stream's reconnection on resume is the app root's (issue #41); the tab
+    // only re-fetches the list.
+    _load();
   }
 
   void _onAccessState(AccessLoginState state) {
     if (state != AccessLoginState.loggedIn) return;
     // The login finished (issue #41): the browser bounce brought the app to
     // the foreground before the token exchange finished, so the foreground
-    // re-fetch saw a `401`; now the token is in hand.
-    _reloadWithToken();
+    // re-fetch saw a `401`; now the token is in hand. (The event stream's
+    // reconnection with the new token is the app root's.)
+    _load();
   }
 
-  /// Re-connects the event stream with the current Access token and re-fetches
-  /// the list.
-  void _reloadWithToken() {
-    final events = _events;
-    if (events != null) unawaited(events.reconnect());
-    _load();
+  /// Attaches (or detaches) the Access session listener (issue #41): the
+  /// login finishing re-fetches the list with the fresh token.
+  void _attachAccess(AccessService? access) {
+    _accessListener?.removeListener(_onAccessState);
+    access?.addListener(_onAccessState);
+    _accessListener = access;
   }
 
   @override
   void didUpdateWidget(covariant SessionsTab oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.access != oldWidget.access) {
-      oldWidget.access?.removeListener(_onAccessState);
-      widget.access?.addListener(_onAccessState);
-    }
-    if (widget.apiBase != oldWidget.apiBase && widget.apiBase != null) {
-      _client =
-          widget.client ??
-          SessionsRepository(widget.apiBase!, auth: widget.auth);
-      _fs = widget.fs ?? FsRepository(widget.apiBase!, auth: widget.auth);
-      _orbs = widget.orbs ?? OrbsRepository(widget.apiBase!, auth: widget.auth);
-      _setupEvents(widget.apiBase!);
-      _load();
-    }
     // The deep-link target (issue #24) is read from the model (issue
     // #287): it arrives as a model change, which lands here as a widget
     // update during the build phase — open it after the frame so the open
@@ -395,43 +353,20 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    widget.access?.removeListener(_onAccessState);
-    _teardownEvents();
+    _accessListener?.removeListener(_onAccessState);
+    _eventsSub?.cancel();
     super.dispose();
   }
 
-  /// Sets up the event source (spec §8): the provided one, or a real
-  /// [EventsClient] at [base] owned (and disconnected) by the tab. The tab
-  /// also listens to it itself (the list follows the sessions, not just the
-  /// open view).
-  void _setupEvents(Uri base) {
-    _teardownEvents();
-    final provided = widget.events;
-    if (provided != null) {
-      _events = provided;
-    } else {
-      _events = EventsClient(base, auth: widget.auth);
-      _ownsEvents = true;
-    }
-    unawaited(_events!.connect());
-    _eventsSub = _events!.events.listen(_onBridgeEvent);
-    // The same stream, shared with the app-level listeners (issue #246's
-    // desktop sounds): one SSE connection serves every consumer.
-    widget.onEventSource?.call(_events);
-  }
-
-  /// Stops the event source, disconnecting it only when the tab owns it.
-  void _teardownEvents() {
+  /// Attaches (or detaches) the tab's own subscription to the shared event
+  /// source (spec §8): the same stream, shared with the app-level listeners
+  /// (issue #246's desktop sounds) — one SSE connection serves every
+  /// consumer, and the list follows the sessions, not just the open view.
+  /// The connection's lifetime is the app-level [eventsSourceProvider]'s,
+  /// not the tab's; this only (re)subscribes, which is legal mid-build.
+  void _attachEvents(EventSource? source) {
     _eventsSub?.cancel();
-    _eventsSub = null;
-    final source = _events;
-    if (source == null) return;
-    _events = null;
-    widget.onEventSource?.call(null);
-    if (_ownsEvents) {
-      _ownsEvents = false;
-      unawaited(source.disconnect());
-    }
+    _eventsSub = source?.events.listen(_onBridgeEvent);
   }
 
   /// The list's own reaction to the unified event stream (spec §8): the
@@ -650,7 +585,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
     // Server mode only: the bridge (and the AFK system it runs) is local to
     // this machine; in client mode there is nothing here to arm.
     if (widget.mode != AppMode.server) return null;
-    final settings = widget.settings;
+    final settings = _settings;
     if (settings == null) return null;
     final identity = await _afkIdentityOfProject(projectId);
     if (identity == null) return null; // Not armable.
@@ -667,7 +602,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
   /// and holds everything on disarm (T3) — the UI only persists the set and
   /// re-hands the settings. No-op when the group is not armable.
   Future<void> _toggleAfkArmed(String projectId, bool armed) async {
-    final settings = widget.settings;
+    final settings = _settings;
     if (settings == null) return;
     final identity = await _afkIdentityOfProject(projectId);
     if (identity == null) return; // Not armable.
@@ -843,8 +778,26 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final base = widget.apiBase;
-    if (base == null) {
+    // Re-attach the access listener if the app re-seeds the session (a new
+    // tunnel URL, issue #41); the provider's value is the live session.
+    final access = ref.watch(accessSessionProvider);
+    if (_accessListener != access) _attachAccess(access);
+    // The app root rebinds the providers when the bridge is (re)seeded
+    // (issue #41): once a repository appears, fetch the list — deferred out
+    // of the build, because [_load] starts with a synchronous setState; when
+    // the shared source (re)appears, (re)subscribe to it.
+    ref.listen<SessionsRepository?>(sessionsProvider, (previous, next) {
+      if (next != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) unawaited(_load());
+        });
+      }
+    });
+    ref.listen<EventSource?>(eventsSourceProvider, (previous, next) {
+      _attachEvents(next);
+    });
+    final client = _client;
+    if (client == null) {
       return const _CenteredMessage(
         text: 'No bridge configured. Set the tunnel URL in Settings.',
       );
@@ -999,7 +952,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
   /// detail pane carries through the collapse untouched.
   void _toggleSidebar() {
     setState(() => _sidebarCollapsed = !_sidebarCollapsed);
-    final settings = widget.settings;
+    final settings = _settings;
     if (settings != null) settings.sessionsSidebarCollapsed = _sidebarCollapsed;
   }
 
@@ -1106,7 +1059,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
       onOpenSettings: widget.onOpenSettings,
       onClose: _clearSelection,
       showCloseButton: showClose,
-      settings: widget.settings,
+      settings: _settings,
       onThemeModeChanged: widget.onThemeModeChanged,
     );
   }
