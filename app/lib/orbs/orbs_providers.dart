@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
-import '../client/sessions_client.dart';
+import '../sessions/sessions_repository.dart';
 import '../sessions/model/session.dart';
 import 'model/orb.dart';
 import 'orb_creation.dart';
@@ -90,7 +90,7 @@ class OrbsTabController extends _$OrbsTabController {
   /// The sessions API (the per-card session count, the wizard's project
   /// picker, the opened structured view), bound by the tab; `null` when there
   /// is no bridge to count against.
-  SessionsClient? _sessions;
+  SessionsRepository? _sessions;
 
   /// The create in flight (issue #96, #97): the wizard's sheet renders it, and
   /// the create's POST future is tracked against it, so closing the sheet
@@ -149,7 +149,7 @@ class OrbsTabController extends _$OrbsTabController {
   /// read through it. The repository itself is read from [orbsProvider]; only
   /// the sibling sessions client is bound here, so a re-entry that moves the
   /// base re-points it too.
-  void bindSessions(SessionsClient? sessions) {
+  void bindSessions(SessionsRepository? sessions) {
     _sessions = sessions;
   }
 

@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../fs/fs_repository.dart';
-import '../client/sessions_client.dart';
+import '../sessions/sessions_repository.dart';
 import '../sessions/model/session.dart';
 
 /// The "New project" file-picker dialog (issue #54): the host's drives at the
@@ -23,7 +23,7 @@ class NewProjectDialog extends StatefulWidget {
   final FsRepository fs;
 
   /// Creates the session at the directory the picker is on; the dialog pops
-  /// with the created [session]. When it throws (a [SessionsClientError] or
+  /// with the created [session]. When it throws (a [SessionsRepositoryError] or
   /// anything else), the dialog stays open with a failure message.
   final Future<Session> Function(String directory) onCreate;
 
@@ -179,7 +179,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
       final session = await widget.onCreate(path);
       if (!mounted) return;
       Navigator.of(context).pop(session);
-    } on SessionsClientError catch (e) {
+    } on SessionsRepositoryError catch (e) {
       if (!mounted) return;
       _snackBar(
         'Could not create the project '

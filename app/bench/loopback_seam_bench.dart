@@ -138,7 +138,7 @@ Map<String, Object?> mediumEventData(String ses, int seq) => {
   'tokens': {'output': 12, 'reasoning': 3},
 };
 
-// The app's real decoders (sessions_client.dart) — same logic, inlined here
+// The app's real decoders (sessions_repository.dart) — same logic, inlined here
 // so the bench stays free of the client's HTTP/HTTP-client dependencies.
 List<Session> decodeSessionList(Object? json) {
   final list = json is List ? json : const <Object?>[];
@@ -198,7 +198,7 @@ Future<Result> timeIt({
 // ---------------------------------------------------------------------------
 // A real loopback server, mirroring the bridge's JSON route shape
 // (a dart:io HttpServer on 127.0.0.1; the handler jsonEncodes the rows and the
-// client jsonDecodes them — exactly _listSessions / SessionsClient._request).
+// client jsonDecodes them — exactly _listSessions / SessionsRepository._request).
 // ---------------------------------------------------------------------------
 
 Future<HttpServer> startServer(
@@ -236,7 +236,7 @@ Future<HttpServer> startServer(
 }
 
 // The pre-#453 client pattern: a fresh HttpClient() per request, no
-// keep-alive, closed in finally (sessions_client.dart, before #453).
+// keep-alive, closed in finally (sessions_repository.dart, before #453).
 Future<String> freshGet(Uri uri) async {
   final client = HttpClient();
   try {

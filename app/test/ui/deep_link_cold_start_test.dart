@@ -3,10 +3,10 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/client/events_client.dart';
+import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/docker/docker_providers.dart';
 import 'package:opencodebridge/docker/docker_repository.dart';
-import 'package:opencodebridge/client/sessions_client.dart';
+import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
@@ -23,8 +23,8 @@ import 'package:opencodebridge/docker/presentation/docker_tab.dart';
 /// The scripted bridge API for the cold-start tests (issue #24).
 final _bridge = Uri.parse('http://bridge.test/');
 
-class _FakeSessionsClient extends SessionsClient {
-  _FakeSessionsClient() : super(_bridge);
+class _FakeSessionsRepository extends SessionsRepository {
+  _FakeSessionsRepository() : super(_bridge);
 
   @override
   Future<List<Session>> list() async => const [
@@ -133,7 +133,7 @@ class _Shell extends StatefulWidget {
 class _ShellState extends State<_Shell> {
   int _tab = 0;
 
-  final _FakeSessionsClient _sessions = _FakeSessionsClient();
+  final _FakeSessionsRepository _sessions = _FakeSessionsRepository();
 
   final _FakeDockerClient _docker = _FakeDockerClient();
 

@@ -9,10 +9,10 @@ import '../core/app/app_mode.dart';
 import '../afk/model/repo_identity.dart';
 import '../orbs/model/orb_state_machine.dart';
 import '../core/net/authenticated_http.dart';
-import '../client/events_client.dart';
+import '../sessions/events_client.dart';
 import '../fs/fs_repository.dart';
 import '../orbs/orbs_repository.dart';
-import '../client/sessions_client.dart';
+import '../sessions/sessions_repository.dart';
 import '../orbs/model/orb.dart';
 import '../orbs/model/project.dart';
 import '../sessions/model/session.dart';
@@ -97,8 +97,8 @@ class SessionsTab extends StatefulWidget {
   final Uri? apiBase;
 
   /// The client for the bridge's sessions API. Defaults to a real
-  /// [SessionsClient] at [apiBase]; tests inject a fake.
-  final SessionsClient? client;
+  /// [SessionsRepository] at [apiBase]; tests inject a fake.
+  final SessionsRepository? client;
 
   /// The repository for the bridge's filesystem API (issue #54's "New
   /// project" picker). Defaults to a real [FsRepository] at [apiBase]; tests
@@ -182,7 +182,7 @@ class SessionsTab extends StatefulWidget {
 }
 
 class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
-  SessionsClient? _client;
+  SessionsRepository? _client;
 
   /// The bridge's filesystem API (issue #54's "New project" picker), `null`
   /// when there is no bridge to browse.
@@ -298,7 +298,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     final base = widget.apiBase;
     if (base != null) {
-      _client = widget.client ?? SessionsClient(base, auth: widget.auth);
+      _client = widget.client ?? SessionsRepository(base, auth: widget.auth);
       _fs = widget.fs ?? FsRepository(base, auth: widget.auth);
       _orbs = widget.orbs ?? OrbsRepository(base, auth: widget.auth);
       _setupEvents(base);
@@ -350,7 +350,8 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
     }
     if (widget.apiBase != oldWidget.apiBase && widget.apiBase != null) {
       _client =
-          widget.client ?? SessionsClient(widget.apiBase!, auth: widget.auth);
+          widget.client ??
+          SessionsRepository(widget.apiBase!, auth: widget.auth);
       _fs = widget.fs ?? FsRepository(widget.apiBase!, auth: widget.auth);
       _orbs = widget.orbs ?? OrbsRepository(widget.apiBase!, auth: widget.auth);
       _setupEvents(widget.apiBase!);
@@ -486,7 +487,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
       if (current == null || current.waiting == waiting) return;
       _list.patchRow(id, waiting: waiting);
       setState(() {});
-    } on SessionsClientError {
+    } on SessionsRepositoryError {
       // Keep the last word on screen (the structured view does too).
     }
   }
@@ -533,7 +534,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
       // #24): the model kept it; open it now, from the fresh rows.
       _openDeepLink();
       unawaited(_loadRowSideFacts());
-    } on SessionsClientError catch (e) {
+    } on SessionsRepositoryError catch (e) {
       if (!mounted) return;
       if (quiet) return; // Keep the rows on screen: the next event retries.
       setState(() {
@@ -722,7 +723,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
       if (!mounted) return;
       await _load();
       await _openStructured(session);
-    } on SessionsClientError catch (e) {
+    } on SessionsRepositoryError catch (e) {
       if (!mounted) return;
       _snackBar(
         'Could not create the session '
@@ -793,7 +794,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
       if (!mounted) return;
       // Re-fetch so the list reflects the merged state after deletion.
       await _load();
-    } on SessionsClientError catch (e) {
+    } on SessionsRepositoryError catch (e) {
       if (!mounted) return;
       _snackBar(
         'Could not delete the session '
@@ -1128,7 +1129,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
       await client.moveToOrb(session.id, name);
       if (mounted) _snackBar('Session moved to the orb "$name".');
       unawaited(_load());
-    } on SessionsClientError catch (e) {
+    } on SessionsRepositoryError catch (e) {
       if (mounted) _snackBar('Could not move the session: ${e.message}');
     } catch (_) {
       if (mounted) _snackBar('Could not move the session.');
@@ -1176,7 +1177,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
     setState(() => _stoppingId = session.id);
     try {
       await client.cancel(session.id);
-    } on SessionsClientError catch (e) {
+    } on SessionsRepositoryError catch (e) {
       if (mounted) {
         _snackBar(
           'Could not stop the turn '
@@ -1213,7 +1214,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
     setState(() => _archivingId = session.id);
     try {
       await client.archive(session.id, archived);
-    } on SessionsClientError catch (e) {
+    } on SessionsRepositoryError catch (e) {
       if (!mounted) return;
       _snackBar(
         'Could not ${archived ? 'archive' : 'unarchive'} the session '
@@ -1264,7 +1265,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
       // the bridge's echo of it).
       final changed = _list.setOrder(session.id, position);
       if (changed) setState(() {});
-    } on SessionsClientError catch (e) {
+    } on SessionsRepositoryError catch (e) {
       if (!mounted) return;
       _snackBar(
         'Could not ${pinning ? 'pin' : 'unpin'} the session '

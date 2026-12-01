@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/client/sessions_client.dart';
+import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
@@ -9,7 +9,7 @@ import 'package:opencodebridge/ui/structured_view.dart';
 
 /// A client that loads one settled turn: a user prompt and an assistant
 /// reply carrying reasoning text, a plain body paragraph, and a table.
-class _MinimalClient extends SessionsClient {
+class _MinimalClient extends SessionsRepository {
   _MinimalClient() : super(Uri.parse('http://bridge.test/'));
 
   @override

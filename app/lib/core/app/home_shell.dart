@@ -6,7 +6,7 @@ import '../../access/access_service.dart';
 import 'app_mode.dart';
 import '../net/authenticated_http.dart';
 import '../net/connection_monitor.dart';
-import '../../client/events_client.dart';
+import '../../sessions/events_client.dart';
 import '../../notify/deep_link.dart';
 import '../../settings/settings_repository.dart';
 import '../ui/connection_indicator.dart';

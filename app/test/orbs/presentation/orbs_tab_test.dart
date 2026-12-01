@@ -4,10 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
-import 'package:opencodebridge/client/events_client.dart';
+import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/orbs/orbs_repository.dart';
 import 'package:opencodebridge/orbs/orbs_providers.dart';
-import 'package:opencodebridge/client/sessions_client.dart';
+import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
@@ -362,11 +362,13 @@ class _FakeOrbsRepository extends OrbsRepository {
   }
 }
 
-/// A scripted [SessionsClient] for the tab tests (no real bridge): the
+/// A scripted [SessionsRepository] for the tab tests (no real bridge): the
 /// per-card session count and the wizard's project picker.
-class _FakeSessionsClient extends SessionsClient {
-  _FakeSessionsClient({this.rows = const [], this.projectsResult = const []})
-    : super(Uri.parse('http://bridge.test/'));
+class _FakeSessionsRepository extends SessionsRepository {
+  _FakeSessionsRepository({
+    this.rows = const [],
+    this.projectsResult = const [],
+  }) : super(Uri.parse('http://bridge.test/'));
 
   final List<Session> rows;
   final List<Project> projectsResult;
@@ -395,22 +397,22 @@ class _FakeSessionsClient extends SessionsClient {
   // no real bridge is reached.
   @override
   Future<SessionDetail> getDetail(String id) async {
-    throw const SessionsClientError(502, 'not scripted');
+    throw const SessionsRepositoryError(502, 'not scripted');
   }
 
   @override
   Future<List<SessionMessage>> getMessages(String id) async {
-    throw const SessionsClientError(502, 'not scripted');
+    throw const SessionsRepositoryError(502, 'not scripted');
   }
 
   @override
   Future<List<PermissionRequest>> getPermissions(String id) async {
-    throw const SessionsClientError(502, 'not scripted');
+    throw const SessionsRepositoryError(502, 'not scripted');
   }
 
   @override
   Future<List<QuestionForm>> getQuestions(String id) async {
-    throw const SessionsClientError(502, 'not scripted');
+    throw const SessionsRepositoryError(502, 'not scripted');
   }
 }
 
@@ -453,7 +455,7 @@ class _FakeEventsSource implements EventSource {
 Future<
   ({
     _FakeOrbsRepository orbs,
-    _FakeSessionsClient sessions,
+    _FakeSessionsRepository sessions,
     _FakeEventsSource events,
   })
 >
@@ -470,7 +472,7 @@ _pumpTab(
 }) async {
   final orbsClient = _FakeOrbsRepository(orbs: List<OrbRecord>.of(orbs));
   orbsClient.listError = listError;
-  final sessionsClient = _FakeSessionsClient(
+  final sessionsClient = _FakeSessionsRepository(
     rows: List<Session>.of(sessionRows),
     projectsResult: List<Project>.of(projects),
   );
@@ -1547,7 +1549,10 @@ void main() {
         await _pumpTab(
           tester,
           projects: [_project],
-          projectsError: const SessionsClientError(503, 'docker_unavailable'),
+          projectsError: const SessionsRepositoryError(
+            503,
+            'docker_unavailable',
+          ),
         );
 
         await _openWizard(tester);
@@ -1570,7 +1575,7 @@ void main() {
         'a highlight update borders the card, reports consumption, and a tap clears it',
         (tester) async {
           final client = _FakeOrbsRepository(orbs: [_running]);
-          final sessions = _FakeSessionsClient();
+          final sessions = _FakeSessionsRepository();
           final events = _FakeEventsSource();
           final consumed = <int>[];
 

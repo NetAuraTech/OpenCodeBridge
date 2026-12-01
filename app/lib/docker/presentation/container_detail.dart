@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../bridge/events/bridge_event.dart';
-import '../../client/events_client.dart';
+import '../../sessions/events_client.dart';
 import '../docker_repository.dart';
 import '../model/container.dart';
 import 'log_view.dart';

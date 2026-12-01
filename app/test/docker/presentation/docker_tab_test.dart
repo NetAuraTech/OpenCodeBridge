@@ -9,7 +9,7 @@ import 'package:opencodebridge/access/model/token.dart';
 import 'package:opencodebridge/access/access_token_store.dart';
 import 'package:opencodebridge/docker/docker_providers.dart';
 import 'package:opencodebridge/docker/docker_repository.dart';
-import 'package:opencodebridge/client/events_client.dart';
+import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
 import 'package:opencodebridge/docker/presentation/docker_tab.dart';

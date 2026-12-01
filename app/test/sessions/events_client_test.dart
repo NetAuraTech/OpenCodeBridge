@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/client/events_client.dart';
+import 'package:opencodebridge/sessions/events_client.dart';
 
 void main() {
   late HttpServer server;

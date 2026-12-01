@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../access/access_providers.dart';
 import '../../access/access_service.dart';
 import '../../bridge/events/bridge_event.dart';
-import '../../client/events_client.dart';
+import '../../sessions/events_client.dart';
 import '../../ui/deep_link_target.dart';
 import '../docker_providers.dart';
 import '../docker_repository.dart';

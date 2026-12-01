@@ -6,8 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../access/access_providers.dart';
 import '../../access/access_service.dart';
 import '../../bridge/events/bridge_event.dart';
-import '../../client/events_client.dart';
-import '../../client/sessions_client.dart';
+import '../../sessions/events_client.dart';
+import '../../sessions/sessions_repository.dart';
 import '../../sessions/model/session.dart';
 import '../../ui/structured_view.dart';
 import '../orbs_providers.dart';
@@ -49,9 +49,9 @@ class OrbsTab extends ConsumerStatefulWidget {
   });
 
   /// The sessions API (the per-card session count, the wizard's project
-  /// picker, the opened structured view). Defaults to a real [SessionsClient]
+  /// picker, the opened structured view). Defaults to a real [SessionsRepository]
   /// at the repository's base; tests inject a fake.
-  final SessionsClient? sessions;
+  final SessionsRepository? sessions;
 
   /// The source of the bridge's unified event stream (spec §8) the tab listens
   /// to (the `orb.boot` stage lines). Defaults to a real [EventsClient] at the
@@ -75,7 +75,7 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
   /// The sessions API (the per-card session count, the wizard's project picker,
   /// the opened structured view), `null` when there is no bridge to count
   /// against.
-  SessionsClient? _sessions;
+  SessionsRepository? _sessions;
 
   /// The event stream source (spec §8), `null` when there is no bridge to
   /// listen on.
@@ -194,7 +194,7 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
   void _bindSessions(OrbsRepository? repo) {
     _sessions =
         widget.sessions ??
-        (repo == null ? null : SessionsClient(repo.base, auth: repo.auth));
+        (repo == null ? null : SessionsRepository(repo.base, auth: repo.auth));
     _controller.bindSessions(_sessions);
   }
 

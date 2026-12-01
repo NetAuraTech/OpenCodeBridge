@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../../client/sessions_client.dart';
+import '../../sessions/sessions_repository.dart';
 import '../../orbs/model/project.dart';
 import '../orb_creation.dart';
 
@@ -27,7 +27,7 @@ class NewOrbSheet extends StatefulWidget {
   final OrbCreation creation;
 
   /// The sessions API (the wizard's project picker, the bridge's project list).
-  final SessionsClient? sessions;
+  final SessionsRepository? sessions;
 
   /// Fires the create POST at the tab (which tracks it); the sheet only
   /// renders the result.

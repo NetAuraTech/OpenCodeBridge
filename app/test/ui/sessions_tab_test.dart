@@ -8,11 +8,12 @@ import 'package:opencodebridge/access/model/token.dart';
 import 'package:opencodebridge/access/access_token_store.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
-import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
-import 'package:opencodebridge/client/events_client.dart';
+import 'package:opencodebridge/bridge/sessions/sessions_repository.dart'
+    as bridge_sessions;
+import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/fs/fs_repository.dart';
 import 'package:opencodebridge/orbs/orbs_repository.dart';
-import 'package:opencodebridge/client/sessions_client.dart';
+import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
@@ -107,9 +108,9 @@ Session _orbSession() => Session(
   orb: 'orb_1',
 );
 
-/// A scripted [SessionsClient] for the tab tests.
-class _FakeSessionsClient extends SessionsClient {
-  _FakeSessionsClient({this.rows = const [], this.projectRows = const []})
+/// A scripted [SessionsRepository] for the tab tests.
+class _FakeSessionsRepository extends SessionsRepository {
+  _FakeSessionsRepository({this.rows = const [], this.projectRows = const []})
     : store = <String, num>{},
       super(Uri.parse('http://bridge.test/'));
 
@@ -198,7 +199,11 @@ class _FakeSessionsClient extends SessionsClient {
         row.copyWith(pinned: row.pinned || store.containsKey(row.id)),
     ];
     pinned.sort(
-      (a, b) => SessionsRepository.homeListOrder(a, b, (id) => store[id]),
+      (a, b) => bridge_sessions.SessionsRepository.homeListOrder(
+        a,
+        b,
+        (id) => store[id],
+      ),
     );
     return decodeSessionList([for (final row in pinned) row.toJson()]);
   }
@@ -463,7 +468,7 @@ class _FakeEventsSource implements EventSource {
   }
 }
 
-Future<_FakeSessionsClient> _pumpTab(
+Future<_FakeSessionsRepository> _pumpTab(
   WidgetTester tester, {
   List<Session> rows = const [],
   List<Project> projects = const [],
@@ -479,7 +484,7 @@ Future<_FakeSessionsClient> _pumpTab(
   VoidCallback? onAfkChanged,
   Future<String?> Function(Directory)? repoIdentity,
 }) async {
-  final client = _FakeSessionsClient(
+  final client = _FakeSessionsRepository(
     rows: List<Session>.of(rows),
     projectRows: List<Project>.of(projects),
   );
@@ -512,7 +517,7 @@ Future<_FakeSessionsClient> _pumpTab(
 /// responsive breakpoint, and returns the client. The surface is reset by the
 /// caller's `addTearDown(tester.view.reset)` — a bare `reset()` (no argument)
 /// is safe whether or not the surface was actually changed.
-Future<_FakeSessionsClient> _pumpTabNarrow(
+Future<_FakeSessionsRepository> _pumpTabNarrow(
   WidgetTester tester, {
   Size surfaceSize = const Size(390, 844),
   List<Session> rows = const [],
@@ -522,7 +527,7 @@ Future<_FakeSessionsClient> _pumpTabNarrow(
   DeepLinkTarget? deepLinks,
   SettingsRepository? settings,
 }) async {
-  final client = _FakeSessionsClient(rows: List<Session>.of(rows));
+  final client = _FakeSessionsRepository(rows: List<Session>.of(rows));
   tester.view.physicalSize = surfaceSize;
   tester.view.devicePixelRatio = 1.0;
   await tester.pumpWidget(
@@ -725,7 +730,7 @@ void main() {
       ) async {
         final fs = _FakeFsClient(drivesResult: const ['/proj']);
         final client = await _pumpTab(tester, fs: fs);
-        client.createDirectoryError = const SessionsClientError(
+        client.createDirectoryError = const SessionsRepositoryError(
           404,
           'no such directory',
         );
@@ -903,7 +908,7 @@ void main() {
         tester,
       ) async {
         final client = await _pumpTab(tester, rows: [_two, _one]);
-        client.deleteError = const SessionsClientError(500, 'boom');
+        client.deleteError = const SessionsRepositoryError(500, 'boom');
 
         await tester.tap(
           find.byKey(const ValueKey('menu-ses_1')),
@@ -1017,7 +1022,7 @@ void main() {
         tester,
       ) async {
         final client = await _pumpTab(tester, rows: [_one]);
-        client.moveError = const SessionsClientError(
+        client.moveError = const SessionsRepositoryError(
           502,
           'exit 1: import conflict',
         );
@@ -1050,8 +1055,8 @@ void main() {
       testWidgets('an unreachable bridge shows the error with a retry', (
         tester,
       ) async {
-        final client = _FakeSessionsClient(rows: const []);
-        client.listError = const SessionsClientError(0, 'refused');
+        final client = _FakeSessionsRepository(rows: const []);
+        client.listError = const SessionsRepositoryError(0, 'refused');
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
@@ -1157,7 +1162,7 @@ void main() {
       testWidgets(
         'a deep link selects the targeted session in the detail pane',
         (tester) async {
-          final client = _FakeSessionsClient(rows: [_one, _three]);
+          final client = _FakeSessionsRepository(rows: [_one, _three]);
           final fs = _FakeFsClient();
           final orbs = _FakeOrbsRepository();
           final events = _FakeEventsSource();
@@ -1972,7 +1977,7 @@ void main() {
 
           // The cancel fails (e.g. the service is down, a 502): the reason is
           // reported, the dot stays, and the Stop is offered again to retry.
-          client.cancelError = const SessionsClientError(
+          client.cancelError = const SessionsRepositoryError(
             502,
             'opencode_unreachable',
           );
@@ -2180,7 +2185,7 @@ void main() {
           {
             await tester.pumpWidget(const SizedBox());
             tester.view.reset();
-            final client = _FakeSessionsClient(rows: [_one, _three]);
+            final client = _FakeSessionsRepository(rows: [_one, _three]);
             final events = _FakeEventsSource();
             DeepLinkTarget? model;
             // The target arrives on the model (issue #287): the tab reads
@@ -2880,7 +2885,7 @@ void main() {
       ) async {
         final events = _FakeEventsSource();
         final client = await _pumpTab(tester, rows: [_one], events: events);
-        client.archiveError = const SessionsClientError(500, 'boom');
+        client.archiveError = const SessionsRepositoryError(500, 'boom');
 
         await tester.tap(
           find.byKey(const ValueKey('menu-ses_1')),
@@ -3172,7 +3177,7 @@ void main() {
           // ses_1 (position 100) and ses_2 (position 200) → ses_1 before
           // ses_2; the unpinned rows are by created descending: ses_4 (400),
           // ses_3 (200).
-          final client = _FakeSessionsClient(
+          final client = _FakeSessionsRepository(
             rows: [
               _one.copyWith(pinned: true), // pinned (position 100) — first
               _two.copyWith(pinned: true), // pinned (position 200) — second
@@ -3224,7 +3229,7 @@ void main() {
             events: events,
           );
           expect(client.listCalls, 1);
-          client.orderError = const SessionsClientError(404, 'not_found');
+          client.orderError = const SessionsRepositoryError(404, 'not_found');
 
           await tester.tap(find.byKey(const ValueKey('pin-ses_1')));
           await tester.pumpAndSettle();
@@ -3262,7 +3267,7 @@ void main() {
             rows: [_one.copyWith(pinned: true), _two], // pinned first
             events: events,
           );
-          client.orderError = const SessionsClientError(404, 'not_found');
+          client.orderError = const SessionsRepositoryError(404, 'not_found');
 
           await tester.tap(find.byKey(const ValueKey('pin-ses_1')));
           await tester.pumpAndSettle();

@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/client/sessions_client.dart';
+import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/sessions/model/command.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
@@ -31,7 +31,7 @@ void main() {
   late List<String> filesQueries;
   // The session order (issue #238): recorded `PATCH .../order` (id, body) pairs.
   late List<(String, String)> orderWrites;
-  late SessionsClient client;
+  late SessionsRepository client;
 
   var failList = false;
   var failDelete = false;
@@ -650,7 +650,7 @@ void main() {
       response.close();
     });
     base = Uri.parse('http://127.0.0.1:${server.port}/');
-    client = SessionsClient(base);
+    client = SessionsRepository(base);
   });
 
   tearDown(() async {
@@ -679,26 +679,29 @@ void main() {
     ]);
   });
 
-  test('list maps a non-200 to SessionsClientError with the status', () async {
-    failList = true;
-    try {
-      await client.list();
-      fail('expected SessionsClientError');
-    } on SessionsClientError catch (e) {
-      expect(e.statusCode, HttpStatus.badGateway);
-    }
-  });
+  test(
+    'list maps a non-200 to SessionsRepositoryError with the status',
+    () async {
+      failList = true;
+      try {
+        await client.list();
+        fail('expected SessionsRepositoryError');
+      } on SessionsRepositoryError catch (e) {
+        expect(e.statusCode, HttpStatus.badGateway);
+      }
+    },
+  );
 
   test('delete hits DELETE /api/sessions/{id} and accepts 204', () async {
     await client.delete('ses_2');
     expect(deletedPaths, ['ses_2']);
   });
 
-  test('delete maps the bridge 404 to SessionsClientError(404)', () async {
+  test('delete maps the bridge 404 to SessionsRepositoryError(404)', () async {
     try {
       await client.delete('ses_missing');
-      fail('expected SessionsClientError');
-    } on SessionsClientError catch (e) {
+      fail('expected SessionsRepositoryError');
+    } on SessionsRepositoryError catch (e) {
       expect(e.statusCode, HttpStatus.notFound);
     }
   });
@@ -718,23 +721,23 @@ void main() {
     ]);
   });
 
-  test('archive maps the bridge 404 to SessionsClientError(404)', () async {
+  test('archive maps the bridge 404 to SessionsRepositoryError(404)', () async {
     try {
       await client.archive('ses_missing', true);
-      fail('expected SessionsClientError');
-    } on SessionsClientError catch (e) {
+      fail('expected SessionsRepositoryError');
+    } on SessionsRepositoryError catch (e) {
       expect(e.statusCode, HttpStatus.notFound);
     }
   });
 
   test(
-    'archive maps a non-204 to SessionsClientError with the status',
+    'archive maps a non-204 to SessionsRepositoryError with the status',
     () async {
       failArchive = true;
       try {
         await client.archive('ses_1', true);
-        fail('expected SessionsClientError');
-      } on SessionsClientError catch (e) {
+        fail('expected SessionsRepositoryError');
+      } on SessionsRepositoryError catch (e) {
         expect(e.statusCode, HttpStatus.badGateway);
       }
     },
@@ -749,13 +752,13 @@ void main() {
   });
 
   test(
-    'projects maps a non-200 to SessionsClientError with the status',
+    'projects maps a non-200 to SessionsRepositoryError with the status',
     () async {
       failProjects = true;
       try {
         await client.projects();
-        fail('expected SessionsClientError');
-      } on SessionsClientError catch (e) {
+        fail('expected SessionsRepositoryError');
+      } on SessionsRepositoryError catch (e) {
         expect(e.statusCode, HttpStatus.badGateway);
       }
     },
@@ -782,11 +785,11 @@ void main() {
     },
   );
 
-  test('create maps the bridge 404 to SessionsClientError(404)', () async {
+  test('create maps the bridge 404 to SessionsRepositoryError(404)', () async {
     try {
       await client.create('p_missing');
-      fail('expected SessionsClientError');
-    } on SessionsClientError catch (e) {
+      fail('expected SessionsRepositoryError');
+    } on SessionsRepositoryError catch (e) {
       expect(e.statusCode, HttpStatus.notFound);
     }
   });
@@ -813,23 +816,23 @@ void main() {
   );
 
   test(
-    'createInDirectory maps the bridge 404 to SessionsClientError(404)',
+    'createInDirectory maps the bridge 404 to SessionsRepositoryError(404)',
     () async {
       try {
         await client.createInDirectory('/missing/dir');
-        fail('expected SessionsClientError');
-      } on SessionsClientError catch (e) {
+        fail('expected SessionsRepositoryError');
+      } on SessionsRepositoryError catch (e) {
         expect(e.statusCode, HttpStatus.notFound);
       }
     },
   );
 
-  test('an unreachable bridge is SessionsClientError(0)', () async {
-    final unreachable = SessionsClient(Uri.parse('http://127.0.0.1:1/'));
+  test('an unreachable bridge is SessionsRepositoryError(0)', () async {
+    final unreachable = SessionsRepository(Uri.parse('http://127.0.0.1:1/'));
     try {
       await unreachable.list();
-      fail('expected SessionsClientError');
-    } on SessionsClientError catch (e) {
+      fail('expected SessionsRepositoryError');
+    } on SessionsRepositoryError catch (e) {
       expect(e.statusCode, 0);
     }
   });
@@ -855,23 +858,26 @@ void main() {
     );
   });
 
-  test('getDetail maps the bridge 404 to SessionsClientError(404)', () async {
-    try {
-      await client.getDetail('ses_missing');
-      fail('expected SessionsClientError');
-    } on SessionsClientError catch (e) {
-      expect(e.statusCode, HttpStatus.notFound);
-    }
-  });
+  test(
+    'getDetail maps the bridge 404 to SessionsRepositoryError(404)',
+    () async {
+      try {
+        await client.getDetail('ses_missing');
+        fail('expected SessionsRepositoryError');
+      } on SessionsRepositoryError catch (e) {
+        expect(e.statusCode, HttpStatus.notFound);
+      }
+    },
+  );
 
   test(
-    'getDetail maps a non-200 to SessionsClientError with the status',
+    'getDetail maps a non-200 to SessionsRepositoryError with the status',
     () async {
       failDetail = true;
       try {
         await client.getDetail('ses_1');
-        fail('expected SessionsClientError');
-      } on SessionsClientError catch (e) {
+        fail('expected SessionsRepositoryError');
+      } on SessionsRepositoryError catch (e) {
         expect(e.statusCode, HttpStatus.badGateway);
       }
     },
@@ -901,14 +907,17 @@ void main() {
     );
   });
 
-  test('getMessages maps the bridge 404 to SessionsClientError(404)', () async {
-    try {
-      await client.getMessages('ses_missing');
-      fail('expected SessionsClientError');
-    } on SessionsClientError catch (e) {
-      expect(e.statusCode, HttpStatus.notFound);
-    }
-  });
+  test(
+    'getMessages maps the bridge 404 to SessionsRepositoryError(404)',
+    () async {
+      try {
+        await client.getMessages('ses_missing');
+        fail('expected SessionsRepositoryError');
+      } on SessionsRepositoryError catch (e) {
+        expect(e.statusCode, HttpStatus.notFound);
+      }
+    },
+  );
 
   test('prompt posts only the text and accepts 202', () async {
     await client.prompt('ses_1', 'keep going');
@@ -957,7 +966,7 @@ void main() {
   });
 
   test('prompt maps the bridge 502 for a rejected attachment to '
-      'SessionsClientError(502)', () async {
+      'SessionsRepositoryError(502)', () async {
     try {
       await client.prompt(
         'ses_1',
@@ -966,18 +975,18 @@ void main() {
           {'uri': 'file:///proj/one/missing.txt', 'name': 'missing.txt'},
         ],
       );
-      fail('expected SessionsClientError');
-    } on SessionsClientError catch (e) {
+      fail('expected SessionsRepositoryError');
+    } on SessionsRepositoryError catch (e) {
       expect(e.statusCode, HttpStatus.badGateway);
       expect(e.message, jsonEncode({'error': 'opencode_unreachable'}));
     }
   });
 
-  test('prompt maps the bridge 404 to SessionsClientError(404)', () async {
+  test('prompt maps the bridge 404 to SessionsRepositoryError(404)', () async {
     try {
       await client.prompt('ses_missing', 'keep going');
-      fail('expected SessionsClientError');
-    } on SessionsClientError catch (e) {
+      fail('expected SessionsRepositoryError');
+    } on SessionsRepositoryError catch (e) {
       expect(e.statusCode, HttpStatus.notFound);
     }
   });
@@ -990,12 +999,12 @@ void main() {
   });
 
   test(
-    'getPermissions maps the bridge 404 to SessionsClientError(404)',
+    'getPermissions maps the bridge 404 to SessionsRepositoryError(404)',
     () async {
       try {
         await client.getPermissions('ses_missing');
-        fail('expected SessionsClientError');
-      } on SessionsClientError catch (e) {
+        fail('expected SessionsRepositoryError');
+      } on SessionsRepositoryError catch (e) {
         expect(e.statusCode, HttpStatus.notFound);
       }
     },
@@ -1013,7 +1022,7 @@ void main() {
   });
 
   test(
-    'replyPermission maps an unknown request to SessionsClientError(404)',
+    'replyPermission maps an unknown request to SessionsRepositoryError(404)',
     () async {
       try {
         await client.replyPermission(
@@ -1021,8 +1030,8 @@ void main() {
           'req_missing',
           PermissionReply.once,
         );
-        fail('expected SessionsClientError');
-      } on SessionsClientError catch (e) {
+        fail('expected SessionsRepositoryError');
+      } on SessionsRepositoryError catch (e) {
         expect(e.statusCode, HttpStatus.notFound);
       }
     },
@@ -1043,12 +1052,12 @@ void main() {
     });
 
     test(
-      'runCommand maps the bridge 404 to SessionsClientError(404)',
+      'runCommand maps the bridge 404 to SessionsRepositoryError(404)',
       () async {
         try {
           await client.runCommand('ses_missing', 'deploy', 'prod');
-          fail('expected SessionsClientError');
-        } on SessionsClientError catch (e) {
+          fail('expected SessionsRepositoryError');
+        } on SessionsRepositoryError catch (e) {
           expect(e.statusCode, HttpStatus.notFound);
         }
       },
@@ -1087,17 +1096,20 @@ void main() {
       },
     );
 
-    test('setModel maps the bridge 404 to SessionsClientError(404)', () async {
-      try {
-        await client.setModel(
-          'ses_missing',
-          const ModelRef(id: 'm1', providerId: 'prov'),
-        );
-        fail('expected SessionsClientError');
-      } on SessionsClientError catch (e) {
-        expect(e.statusCode, HttpStatus.notFound);
-      }
-    });
+    test(
+      'setModel maps the bridge 404 to SessionsRepositoryError(404)',
+      () async {
+        try {
+          await client.setModel(
+            'ses_missing',
+            const ModelRef(id: 'm1', providerId: 'prov'),
+          );
+          fail('expected SessionsRepositoryError');
+        } on SessionsRepositoryError catch (e) {
+          expect(e.statusCode, HttpStatus.notFound);
+        }
+      },
+    );
 
     test('listAgents parses the agent registry', () async {
       expect(await client.listAgents('ses_1'), const [
@@ -1126,14 +1138,17 @@ void main() {
       expect(filesQueries, ['main']);
     });
 
-    test('findFiles maps the bridge 404 to SessionsClientError(404)', () async {
-      try {
-        await client.findFiles('ses_missing', 'main');
-        fail('expected SessionsClientError');
-      } on SessionsClientError catch (e) {
-        expect(e.statusCode, HttpStatus.notFound);
-      }
-    });
+    test(
+      'findFiles maps the bridge 404 to SessionsRepositoryError(404)',
+      () async {
+        try {
+          await client.findFiles('ses_missing', 'main');
+          fail('expected SessionsRepositoryError');
+        } on SessionsRepositoryError catch (e) {
+          expect(e.statusCode, HttpStatus.notFound);
+        }
+      },
+    );
 
     test('activateSkill accepts 204', () async {
       await client.activateSkill('ses_1', 'sk2');
@@ -1145,27 +1160,33 @@ void main() {
       await client.redo('ses_1');
     });
 
-    test('compact maps the bridge 404 to SessionsClientError(404)', () async {
-      try {
-        await client.compact('ses_missing');
-        fail('expected SessionsClientError');
-      } on SessionsClientError catch (e) {
-        expect(e.statusCode, HttpStatus.notFound);
-      }
-    });
+    test(
+      'compact maps the bridge 404 to SessionsRepositoryError(404)',
+      () async {
+        try {
+          await client.compact('ses_missing');
+          fail('expected SessionsRepositoryError');
+        } on SessionsRepositoryError catch (e) {
+          expect(e.statusCode, HttpStatus.notFound);
+        }
+      },
+    );
 
     test('cancel accepts 204', () async {
       await client.cancel('ses_1');
     });
 
-    test('cancel maps the bridge 404 to SessionsClientError(404)', () async {
-      try {
-        await client.cancel('ses_missing');
-        fail('expected SessionsClientError');
-      } on SessionsClientError catch (e) {
-        expect(e.statusCode, HttpStatus.notFound);
-      }
-    });
+    test(
+      'cancel maps the bridge 404 to SessionsRepositoryError(404)',
+      () async {
+        try {
+          await client.cancel('ses_missing');
+          fail('expected SessionsRepositoryError');
+        } on SessionsRepositoryError catch (e) {
+          expect(e.statusCode, HttpStatus.notFound);
+        }
+      },
+    );
 
     test('fork returns the forked session id', () async {
       expect(await client.fork('ses_1'), 'ses_forked');
@@ -1178,14 +1199,17 @@ void main() {
       ]);
     });
 
-    test('rename maps the bridge 404 to SessionsClientError(404)', () async {
-      try {
-        await client.rename('ses_missing', 'renamed');
-        fail('expected SessionsClientError');
-      } on SessionsClientError catch (e) {
-        expect(e.statusCode, HttpStatus.notFound);
-      }
-    });
+    test(
+      'rename maps the bridge 404 to SessionsRepositoryError(404)',
+      () async {
+        try {
+          await client.rename('ses_missing', 'renamed');
+          fail('expected SessionsRepositoryError');
+        } on SessionsRepositoryError catch (e) {
+          expect(e.statusCode, HttpStatus.notFound);
+        }
+      },
+    );
 
     test('move posts only the directory and accepts 204', () async {
       await client.move('ses_1', '/elsewhere');
@@ -1267,23 +1291,26 @@ void main() {
       ]);
     });
 
-    test('setOrder maps the bridge 404 to SessionsClientError(404)', () async {
-      try {
-        await client.setOrder('ses_missing', 5);
-        fail('expected SessionsClientError');
-      } on SessionsClientError catch (e) {
-        expect(e.statusCode, HttpStatus.notFound);
-      }
-    });
+    test(
+      'setOrder maps the bridge 404 to SessionsRepositoryError(404)',
+      () async {
+        try {
+          await client.setOrder('ses_missing', 5);
+          fail('expected SessionsRepositoryError');
+        } on SessionsRepositoryError catch (e) {
+          expect(e.statusCode, HttpStatus.notFound);
+        }
+      },
+    );
 
     test(
-      'setOrder maps a malformed body to SessionsClientError(400)',
+      'setOrder maps a malformed body to SessionsRepositoryError(400)',
       () async {
         failOrderBody = true;
         try {
           await client.setOrder('ses_1', 5);
-          fail('expected SessionsClientError');
-        } on SessionsClientError catch (e) {
+          fail('expected SessionsRepositoryError');
+        } on SessionsRepositoryError catch (e) {
           expect(e.statusCode, HttpStatus.badRequest);
         }
       },

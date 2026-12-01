@@ -9,8 +9,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_http_service.dart';
-import 'package:opencodebridge/client/events_client.dart';
-import 'package:opencodebridge/client/sessions_client.dart';
+import 'package:opencodebridge/sessions/events_client.dart';
+import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/sessions/model/command.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
@@ -154,8 +154,8 @@ final List<SessionMessage> _longHistory = [
   const SessionMessage(id: 'i-end', role: 'idle'),
 ];
 
-/// A scripted [SessionsClient] for the structured view tests.
-class _FakeClient extends SessionsClient {
+/// A scripted [SessionsRepository] for the structured view tests.
+class _FakeClient extends SessionsRepository {
   _FakeClient({
     this.details = const [],
     this.messages = const [],
@@ -495,9 +495,9 @@ class _FakeClient extends SessionsClient {
   }
 }
 
-/// A [SessionsClient] double returning different data per session id, for the
+/// A [SessionsRepository] double returning different data per session id, for the
 /// in-place session-switching test (issue #131).
-class _SessionSwitchClient extends SessionsClient {
+class _SessionSwitchClient extends SessionsRepository {
   _SessionSwitchClient() : super(Uri.parse('http://bridge.test/'));
 
   @override
@@ -541,7 +541,7 @@ class _SessionSwitchClient extends SessionsClient {
   Future<List<QuestionForm>> getQuestions(String id) async => const [];
 }
 
-/// A [SessionsClient] double serving a history newest-first in fixed pages
+/// A [SessionsRepository] double serving a history newest-first in fixed pages
 /// (issue #124's paged read): the view's bounded turn read and lazy older
 /// loads walk the real cursor chain, counting every fetch.
 class _PagedClient extends _FakeClient {
@@ -632,7 +632,7 @@ Future<List<SessionMessage>> _parseFixture(
   return parsed!;
 }
 
-/// A [SessionsClient] double whose current history is mutable (issue #156's
+/// A [SessionsRepository] double whose current history is mutable (issue #156's
 /// live-retry replay): every read (the initial load, the retry poll, and the
 /// turn-end normalize) returns [current]. Making it mutable — instead of a
 /// per-call list — keeps the tests robust to how many times the 1s retry poll
@@ -760,7 +760,7 @@ class _ThemedRoot extends StatefulWidget {
     required this.onThemeModeChanged,
   });
 
-  final SessionsClient client;
+  final SessionsRepository client;
   final SettingsRepository settings;
   final Stream<BridgeEvent> events;
   final VoidCallback onThemeModeChanged;
@@ -1165,7 +1165,7 @@ void main() {
         );
         // The service has no interrupt route: the bridge answers 502
         // opencode_unreachable for the cancel.
-        client.cancelError = const SessionsClientError(
+        client.cancelError = const SessionsRepositoryError(
           502,
           'opencode_unreachable',
         );
@@ -2152,7 +2152,7 @@ void main() {
     ) async {
       final client = _FakeClient(
         details: const [_detail0],
-        promptError: const SessionsClientError(502, 'opencode_unreachable'),
+        promptError: const SessionsRepositoryError(502, 'opencode_unreachable'),
       );
       await _pump(tester, client: client);
 
@@ -3947,7 +3947,7 @@ void main() {
           details: const [_detail0],
           messageLists: const [running, running, settled],
         );
-        client.cancelError = const SessionsClientError(404, 'not_found');
+        client.cancelError = const SessionsRepositoryError(404, 'not_found');
         final events = await _pump(
           tester,
           client: client,
@@ -4792,7 +4792,7 @@ void main() {
         commands: const [
           OpencodeCommand(name: 'deploy', description: 'ship it'),
         ],
-        runCommandError: const SessionsClientError(404, 'not found'),
+        runCommandError: const SessionsRepositoryError(404, 'not found'),
       );
       await _pump(tester, client: client);
 
@@ -5615,7 +5615,7 @@ void main() {
           SkillOption(id: 'a11y', name: 'A11y', description: 'Accessibility'),
         ], // ...the re-open's fetch succeeds.
       ];
-      client.skillError = SessionsClientError(500, 'skill registry');
+      client.skillError = SessionsRepositoryError(500, 'skill registry');
       await _pump(tester, client: client);
 
       // The first @ open: the fetch fails. The failure stays silent — no
@@ -5827,7 +5827,7 @@ void main() {
     ) async {
       final client = _FakeClient(
         details: const [_detail0],
-        promptError: const SessionsClientError(502, 'opencode_unreachable'),
+        promptError: const SessionsRepositoryError(502, 'opencode_unreachable'),
       );
       await _pump(tester, client: client);
       await tester.showKeyboard(find.byKey(_promptInput));
