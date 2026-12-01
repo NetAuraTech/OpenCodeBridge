@@ -11,23 +11,23 @@ import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 
-/// The app-side client of the bridge's sessions endpoints (spec section 5).
+/// The app-side repository of the bridge's sessions endpoints (spec section 5).
 /// The app talks only to the bridge (ADR-0001): in server mode that is
 /// loopback, in client mode the same API behind the tunnel (issue #23:
 /// every request carries `Authorization: Bearer` from [auth], refreshed
 /// on `401` — see [bridgeRequest]).
 ///
-/// The client is the transport and the wire contract, exercised endpoint by
+/// The repository is the transport and the wire contract, exercised endpoint by
 /// endpoint against a real `HttpServer` in
-/// `test/client/sessions_client_test.dart`. Every endpoint runs through the
+/// `test/sessions/sessions_repository_test.dart`. Every endpoint runs through the
 /// one private frame, [_request]: open an `HttpClient`, [bridgeRequest] (which
 /// owns the 401 refresh), status-check against the endpoint's accepted codes,
 /// decode with the endpoint's decode (the `decode*` top-level functions below
 /// — the same decode the tests exercise), close the client, and wrap any
-/// non-[SessionsClientError] failure as one with status 0. The class stays
+/// non-[SessionsRepositoryError] failure as one with status 0. The class stays
 /// concrete (the fakes subclass it); it absorbs no row-state logic.
-class SessionsClient {
-  SessionsClient(this._base, {this._auth});
+class SessionsRepository {
+  SessionsRepository(this._base, {this._auth});
 
   /// The bridge's base URI, e.g. `http://127.0.0.1:48201/`.
   final Uri _base;
@@ -41,12 +41,12 @@ class SessionsClient {
   /// or the decode: [decode] over the joined body.
   ///
   /// [expect] is the endpoint's accepted status codes; a status outside it
-  /// throws [SessionsClientError] with that status and the endpoint's
+  /// throws [SessionsRepositoryError] with that status and the endpoint's
   /// failure message — [failure] of the body text when the endpoint has one
   /// (its own message, or a message read from the body, as [moveToOrb]'s
   /// `_moveDetail` does), else the body text itself (the body-carrying
   /// endpoints' long-standing behavior, a `204` answer included). Any other
-  /// failure becomes a [SessionsClientError] with status 0. [body] is `null`
+  /// failure becomes a [SessionsRepositoryError] with status 0. [body] is `null`
   /// for no body; otherwise it is JSON-encoded with a json content type.
   Future<T?> _request<T>(
     String method,
@@ -68,16 +68,16 @@ class SessionsClient {
       );
       final text = await response.transform(const Utf8Decoder()).join();
       if (!expect.contains(response.statusCode)) {
-        throw SessionsClientError(
+        throw SessionsRepositoryError(
           response.statusCode,
           failure == null ? text : failure(text),
         );
       }
       return decode == null ? null : decode(jsonDecode(text));
-    } on SessionsClientError {
+    } on SessionsRepositoryError {
       rethrow;
     } catch (error) {
-      throw SessionsClientError(0, '$error');
+      throw SessionsRepositoryError(0, '$error');
     }
   }
 
@@ -125,7 +125,7 @@ class SessionsClient {
   /// `archived` fact. The row's flag flips on the `session.archived` /
   /// `session.unarchived` events the same route emits (issue #235), so the
   /// caller does not re-fetch. A failure surfaces as a
-  /// [SessionsClientError] (unknown session → 404, malformed body → 400).
+  /// [SessionsRepositoryError] (unknown session → 404, malformed body → 400).
   Future<void> archive(String id, bool archived) async {
     await _request<void>(
       'POST',
@@ -396,7 +396,7 @@ class SessionsClient {
 
   /// Cancel the session's running turn (issue #158): the bridge's
   /// `POST /api/sessions/{id}/cancel`, which interrupts the turn on the
-  /// owning service. A failure surfaces as a [SessionsClientError].
+  /// owning service. A failure surfaces as a [SessionsRepositoryError].
   Future<void> cancel(String id) => _postNoContent(id, 'cancel');
 
   /// Redo (the `/` menu's `/redo`).
@@ -418,7 +418,7 @@ class SessionsClient {
   /// pass-through. [position] is the pin position (a number — the pin time,
   /// epoch millis, for the pin-only first shape) or `null` to un-pin. The
   /// bridge answers `204`; an unknown session id is a `404`, a malformed body
-  /// a `400`, each surfaced as a [SessionsClientError]. The bridge also emits
+  /// a `400`, each surfaced as a [SessionsRepositoryError]. The bridge also emits
   /// the `session.order.changed` event on the unified stream, so every
   /// connected app re-sorts its row in place (no refetch here — the caller
   /// patches its own list from the write's outcome).
@@ -437,7 +437,7 @@ class SessionsClient {
   /// before the session's export/import/delete. The bridge blocks for the
   /// whole move (a boot included) and answers 204; the session id is
   /// preserved, so a re-run over an already-moved session is the
-  /// 409-idempotent success. A failure surfaces as a [SessionsClientError]
+  /// 409-idempotent success. A failure surfaces as a [SessionsRepositoryError]
   /// whose message carries the wire `details` (the named refusal, the
   /// failed boot's log tail, the failed move's detail) or its error code.
   Future<void> moveToOrb(String id, String orbName) async {
@@ -590,7 +590,7 @@ class SessionsClient {
 /// The home list's decode (spec section 5, endpoint 1): the bridge's session
 /// rows as the decoded JSON's list (a non-list decodes to no rows, each row
 /// through [Session.fromJson]). The shared decode of
-/// [SessionsClient.list] — the home-list tests exercise it directly.
+/// [SessionsRepository.list] — the home-list tests exercise it directly.
 List<Session> decodeSessionList(Object? json) {
   final list = json is List ? json : const <Object?>[];
   return [for (final item in list) Session.fromJson(item)];
@@ -680,7 +680,7 @@ List<String> decodeFileList(Object? json) {
 /// non-map is no payload at all.
 ModelRef? decodeCurrentModel(Object? json) {
   if (json is! Map<String, Object?>) {
-    throw const SessionsClientError(0, 'model returned no payload');
+    throw const SessionsRepositoryError(0, 'model returned no payload');
   }
   final model = json['model'];
   return model is Map<String, Object?> ? ModelRef.fromJson(model) : null;
@@ -692,7 +692,10 @@ String decodeForkedId(Object? json) {
   if (json is Map<String, Object?> && json['id'] is String) {
     return json['id'] as String;
   }
-  throw const SessionsClientError(HttpStatus.ok, 'fork returned no session id');
+  throw const SessionsRepositoryError(
+    HttpStatus.ok,
+    'fork returned no session id',
+  );
 }
 
 /// The side-question decode (the `/` menu's `/btw`): the generated text from
@@ -702,7 +705,7 @@ String decodeBtwText(Object? json) {
   if (json is Map<String, Object?> && json['text'] is String) {
     return json['text'] as String;
   }
-  throw const SessionsClientError(HttpStatus.ok, 'btw returned no text');
+  throw const SessionsRepositoryError(HttpStatus.ok, 'btw returned no text');
 }
 
 /// The "info" payload decode (the `/` menu's session and connect/pair
@@ -710,24 +713,24 @@ String decodeBtwText(Object? json) {
 /// command reports as-is. [sub] names the endpoint in the failure message.
 String decodePayload(String sub, Object? json) {
   if (json is String) return json;
-  throw SessionsClientError(0, '$sub returned no payload');
+  throw SessionsRepositoryError(0, '$sub returned no payload');
 }
 
 /// The global "info" payload decode: the bridge's global endpoints wrap the
 /// service's payload in a JSON string, so the decoded JSON must be a string.
 String decodeGlobalPayload(Object? json) {
   if (json is String) return json;
-  throw const SessionsClientError(0, 'payload returned no string');
+  throw const SessionsRepositoryError(0, 'payload returned no string');
 }
 
 /// A failure of a bridge sessions endpoint, carrying the bridge's status
 /// (0 when the bridge could not be reached at all).
-class SessionsClientError implements Exception {
-  const SessionsClientError(this.statusCode, this.message);
+class SessionsRepositoryError implements Exception {
+  const SessionsRepositoryError(this.statusCode, this.message);
 
   final int statusCode;
   final String message;
 
   @override
-  String toString() => 'SessionsClientError($statusCode: $message)';
+  String toString() => 'SessionsRepositoryError($statusCode: $message)';
 }

@@ -86,7 +86,7 @@ import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/sessions/model/event_frame.dart';
 import 'package:opencodebridge/sessions/model/opencode_event_types.dart';
 import 'package:opencodebridge/core/net/connection_monitor.dart';
-import 'package:opencodebridge/client/sessions_client.dart';
+import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
@@ -107,7 +107,7 @@ const _zero = TokenUsage(
 
 /// A closed session: one assistant message over a closing `idle` marker, so
 /// the panel shows a settled history and a live prompt bar.
-class _IdleClient extends SessionsClient {
+class _IdleClient extends SessionsRepository {
   _IdleClient() : super(Uri.parse('http://bridge.test/'));
 
   @override
@@ -160,11 +160,7 @@ Future<void> _pumpShell(WidgetTester tester) async {
     ProviderScope(
       overrides: [appSettingsProvider.overrideWithValue(settings)],
       child: MaterialApp(
-        home: HomeShell(
-          monitor: monitor,
-          settings: settings,
-          mode: AppMode.client,
-        ),
+        home: HomeShell(monitor: monitor, mode: AppMode.client),
       ),
     ),
   );

@@ -7,13 +7,14 @@ import 'package:opencodebridge/bridge/bridge_server.dart';
 import 'package:opencodebridge/bridge/events/event_hub.dart';
 import 'package:opencodebridge/bridge/events/opencode_event_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_upstreams.dart';
-import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
+import 'package:opencodebridge/bridge/sessions/sessions_repository.dart'
+    as bridge_sessions;
 import 'package:opencodebridge/bridge/sessions/composite_service.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
 import 'package:opencodebridge/bridge/sessions/paths.dart';
-import 'package:opencodebridge/client/events_client.dart';
-import 'package:opencodebridge/client/sessions_client.dart';
+import 'package:opencodebridge/sessions/events_client.dart';
+import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
@@ -21,7 +22,7 @@ import 'package:opencodebridge/sessions/model/session_detail.dart';
 /// Cancellation end to end (issue #165): the whole cancel path exercised
 /// against a scripted service and a scripted event stream, host and orb
 /// sessions alike. The app talks only to the bridge, so "end to end" is the
-/// app's real clients — [SessionsClient] over the bridge's HTTP cancel/detail
+/// app's real clients — [SessionsRepository] over the bridge's HTTP cancel/detail
 /// routes and [EventsClient] over its SSE stream — pointed at a real
 /// [BridgeServer] whose backend is a real [CompositeOpencodeService] routing
 /// to scripted services. No real opencode service and no network beyond the
@@ -29,7 +30,7 @@ import 'package:opencodebridge/sessions/model/session_detail.dart';
 void main() {
   late BridgeServer server;
   late Uri base;
-  late SessionsClient client;
+  late SessionsRepository client;
   late _ScriptedService host;
   late _ScriptedService orb;
   late _FakeEventUpstream events;
@@ -73,14 +74,14 @@ void main() {
     hub = EventHub(service: events);
     server = await BridgeServer.start(
       port: 0,
-      sessions: SessionsRepository(
+      sessions: bridge_sessions.SessionsRepository(
         service: composite,
         orderStore: _InMemoryOrderStore(),
       ),
       events: hub,
     );
     base = server.baseUri;
-    client = SessionsClient(base);
+    client = SessionsRepository(base);
   });
 
   tearDown(() async {
@@ -179,7 +180,7 @@ void main() {
       await expectLater(
         client.cancel('ses_host'),
         throwsA(
-          isA<SessionsClientError>().having(
+          isA<SessionsRepositoryError>().having(
             (e) => e.statusCode,
             'statusCode',
             502,
@@ -201,7 +202,7 @@ void main() {
         await expectLater(
           client.cancel('ses_missing'),
           throwsA(
-            isA<SessionsClientError>().having(
+            isA<SessionsRepositoryError>().having(
               (e) => e.statusCode,
               'statusCode',
               404,
@@ -220,11 +221,11 @@ void main() {
       if (_hostHasServiceDescriptor()) return;
       final bare = await BridgeServer.start(port: 0);
       addTearDown(bare.stop);
-      final bareClient = SessionsClient(bare.baseUri);
+      final bareClient = SessionsRepository(bare.baseUri);
       await expectLater(
         bareClient.cancel('ses_host'),
         throwsA(
-          isA<SessionsClientError>().having(
+          isA<SessionsRepositoryError>().having(
             (e) => e.statusCode,
             'statusCode',
             503,
@@ -243,7 +244,7 @@ void main() {
         await expectLater(
           client.cancel('ses_host'),
           throwsA(
-            isA<SessionsClientError>().having(
+            isA<SessionsRepositoryError>().having(
               (e) => e.statusCode,
               'statusCode',
               502,

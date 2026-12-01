@@ -2,18 +2,14 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../../access/access_service.dart';
 import 'app_mode.dart';
-import '../net/authenticated_http.dart';
 import '../net/connection_monitor.dart';
-import '../../client/events_client.dart';
 import '../../notify/deep_link.dart';
-import '../../settings/settings_repository.dart';
 import '../ui/connection_indicator.dart';
 import '../../docker/presentation/docker_tab.dart';
 import '../../ui/deep_link_target.dart';
 import '../../orbs/presentation/orbs_tab.dart';
-import '../../ui/sessions_tab.dart';
+import '../../sessions/presentation/sessions_tab.dart';
 import '../../settings/presentation/settings_tab.dart';
 
 /// The 4-tab information architecture (spec: section 13, section 9):
@@ -23,24 +19,19 @@ class HomeShell extends StatefulWidget {
   const HomeShell({
     super.key,
     required this.monitor,
-    required this.settings,
     required this.mode,
     this.localBridgeUri,
     this.onTunnelUrlCommitted,
-    this.auth,
-    this.access,
     this.deepLinks,
     this.onExternalOpen,
     this.onNotifyToggled,
     this.onPushProjectCommitted,
     this.onServiceAccountCommitted,
     this.onThemeModeChanged,
-    this.onEventSource,
     this.onAfkChanged,
   });
 
   final ConnectionMonitor monitor;
-  final SettingsRepository settings;
   final AppMode mode;
 
   /// Present in server mode: where the embedded bridge listens.
@@ -48,14 +39,6 @@ class HomeShell extends StatefulWidget {
 
   /// Re-points the connection at the tunnel URL after it is committed.
   final VoidCallback? onTunnelUrlCommitted;
-
-  /// The Access login's header provider (issue #23, client mode); `null` in
-  /// server mode.
-  final AuthHeaderProvider? auth;
-
-  /// The tunnel's Access login (issue #23, client mode) for the Settings
-  /// tab; `null` in server mode or without a tunnel URL.
-  final AccessService? access;
 
   /// The one-shot deep-link target (issues #24, #287): the tapped
   /// notification's link (who to open), owned by this model, which the app
@@ -92,13 +75,6 @@ class HomeShell extends StatefulWidget {
   /// the Settings tab's Theme section and the structured view's `/themes`
   /// command call it after the choice is persisted.
   final VoidCallback? onThemeModeChanged;
-
-  /// Hands the Sessions tab's unified-event source to the app (issue #246):
-  /// the desktop session sounds subscribe to the same stream the tab uses,
-  /// so the sounds play on any tab and in an unfocused window alike, on one
-  /// SSE connection. Called with the source when it comes up and with
-  /// `null` when it goes away (the tunnel URL cleared).
-  final void Function(EventSource? source)? onEventSource;
 
   /// Hands the AFK settings to the in-process bridge on every change (spec
   /// #376, T1, server mode): the next orb spawn reads the new cap, the next
@@ -187,17 +163,6 @@ class _HomeShellState extends State<HomeShell> {
     super.dispose();
   }
 
-  /// Where the bridge's API lives for the client widgets: loopback in
-  /// server mode, the tunnel URL from Settings in client mode, or `null`
-  /// when the client mode has no tunnel URL yet.
-  Uri? get _apiBase {
-    if (widget.mode == AppMode.server) {
-      return widget.localBridgeUri?.replace(path: '/');
-    }
-    final tunnel = widget.settings.tunnelUrl.trim();
-    return tunnel.isEmpty ? null : Uri.parse(tunnel);
-  }
-
   @override
   Widget build(BuildContext context) => Scaffold(
     // No app bar anymore: nothing else consumes the top safe-area inset, so
@@ -209,11 +174,10 @@ class _HomeShellState extends State<HomeShell> {
         index: _tab,
         children: [
           SessionsTab(
-            apiBase: _apiBase,
-            settings: widget.settings,
+            // The bridge's repositories, the shared event source, and the
+            // app settings come from the app-level kept-alive providers
+            // (issue #467); the shell only hands over its own concerns.
             onThemeModeChanged: widget.onThemeModeChanged,
-            auth: widget.auth,
-            access: widget.access,
             deepLinks: widget.deepLinks,
             // The structured view's `/settings` command (issue #46): the view
             // closes itself, and the shell lands on the Settings tab.
@@ -230,9 +194,6 @@ class _HomeShellState extends State<HomeShell> {
                 });
               }
             },
-            // The desktop session sounds (issue #246): the app-level listener
-            // rides the tab's event stream (no second SSE connection).
-            onEventSource: widget.onEventSource,
             // The per-project AFK arm toggle (spec #407, T6): server mode
             // only, and it hands the fresh settings to the in-process bridge
             // through the same onAfkChanged path the Settings section uses.

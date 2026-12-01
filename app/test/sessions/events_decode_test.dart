@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/client/events_decode.dart';
+import 'package:opencodebridge/sessions/events_decode.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 

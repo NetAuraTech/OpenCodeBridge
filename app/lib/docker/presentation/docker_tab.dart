@@ -6,7 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../access/access_providers.dart';
 import '../../access/access_service.dart';
 import '../../bridge/events/bridge_event.dart';
-import '../../client/events_client.dart';
+import '../../sessions/events_client.dart';
+import '../../sessions/sessions_providers.dart';
 import '../../ui/deep_link_target.dart';
 import '../docker_providers.dart';
 import '../docker_repository.dart';
@@ -34,14 +35,15 @@ import 'compose_section.dart';
 /// `_composeProjects` / `_loading` / `_error` / … fields). The constructor-
 /// injection fakes the tests used map one-to-one onto overrides of those
 /// providers.
+///
+/// The event stream (spec §8) is the sessions domain's shared source (issue
+/// #467): the app-level kept-alive [eventsSourceProvider] — one SSE connection
+/// for the whole app — and the tab and its detail only subscribe; the
+/// connection's lifetime is the provider's, never the tab's. The foreground /
+/// login reconnection is the app root's (issue #41); the tab re-fetches its
+/// views.
 class DockerTab extends ConsumerStatefulWidget {
-  const DockerTab({super.key, this.events, this.deepLinks});
-
-  /// The source of the bridge's unified event stream (spec §8) the tab and
-  /// its detail listen to. Defaults to a real [EventsClient] at the
-  /// repository's base (owned and disconnected by the tab); tests inject a
-  /// scripted source.
-  final EventSource? events;
+  const DockerTab({super.key, this.deepLinks});
 
   /// The one-shot deep-link target (issues #24, #287): the model a tapped
   /// notification's link landed on — the container to open in its detail
@@ -58,19 +60,13 @@ class DockerTab extends ConsumerStatefulWidget {
 
 class DockerTabState extends ConsumerState<DockerTab>
     with WidgetsBindingObserver {
-  /// The event stream source (spec §8) the tab listens to, `null` when there
-  /// is no bridge to listen on.
-  EventSource? _events;
-
-  /// True when [_events] is this tab's own [EventsClient] (to disconnect in
-  /// [dispose]); a provided [EventSource] is owned by the caller.
-  bool _ownsEvents = false;
+  /// The shared event stream source (spec §8, issue #467): the app-level
+  /// kept-alive [eventsSourceProvider] — the one SSE connection the whole app
+  /// listens to — `null` when there is no bridge to listen on. The provider
+  /// owns the connection's lifetime; the tab only subscribes.
+  EventSource? get _events => ref.read(eventsSourceProvider);
 
   StreamSubscription<BridgeEvent>? _eventSub;
-
-  /// The repository base the tab last pointed its event stream at; a re-entry
-  /// that moves the base re-points the stream and re-fetches.
-  Uri? _base;
 
   /// The Access session this tab's listener is attached to (issue #41);
   /// `null` in server mode or until the app seeds one.
@@ -89,10 +85,9 @@ class DockerTabState extends ConsumerState<DockerTab>
       access.addListener(_onAccessState);
       _accessListener = access;
     }
+    _attachEvents(ref.read(eventsSourceProvider));
     final repo = ref.read(dockerProvider);
     if (repo != null) {
-      _base = repo.base;
-      _setupEvents(repo);
       // The initial load is deferred out of the widget lifecycle: the tab's
       // per-tab notifier's [load] / [loadCompose] write to its state, which
       // Riverpod forbids during initState / build. The controller's [build]
@@ -116,23 +111,17 @@ class DockerTabState extends ConsumerState<DockerTab>
     }
     // Android suspends the app (issue #41): on returning to the foreground,
     // go out again, so container state that changed while backgrounded
-    // shows up on return.
-    _reloadWithToken();
+    // shows up on return. The shared event stream's reconnection on resume
+    // is the app root's (issue #41); the tab only re-fetches its views.
+    ref.read(dockerTabControllerProvider.notifier).refreshAll();
   }
 
   void _onAccessState(AccessLoginState state) {
     if (state != AccessLoginState.loggedIn) return;
     // The login finished (issue #41): the browser bounce brought the app to
     // the foreground before the token exchange finished, so the foreground
-    // re-fetch saw a `401`; now the token is in hand.
-    _reloadWithToken();
-  }
-
-  /// Re-connects the event stream with the current Access token and
-  /// re-fetches both views.
-  void _reloadWithToken() {
-    final events = _events;
-    if (events != null) unawaited(events.reconnect());
+    // re-fetch saw a `401`; now the token is in hand. (The event stream's
+    // reconnection with the new token is the app root's.)
     ref.read(dockerTabControllerProvider.notifier).refreshAll();
   }
 
@@ -176,33 +165,13 @@ class DockerTabState extends ConsumerState<DockerTab>
     }
   }
 
-  /// Sets up the event source (spec §8): the provided one, or a real
-  /// [EventsClient] at [repo]'s base (with its Access header) owned (and
-  /// disconnected) by the tab.
-  void _setupEvents(DockerRepository repo) {
-    _teardownEvents();
-    final provided = widget.events;
-    if (provided != null) {
-      _events = provided;
-    } else {
-      _events = EventsClient(repo.base, auth: repo.auth);
-      _ownsEvents = true;
-    }
-    unawaited(_events!.connect());
-    _eventSub = _events!.events.listen(_onEvent);
-  }
-
-  /// Stops the event source, disconnecting it only when the tab owns it.
-  void _teardownEvents() {
-    final source = _events;
-    _events = null;
+  /// Attaches (or detaches) the tab's own subscription to the shared event
+  /// source (spec §8): one SSE connection serves every consumer. The
+  /// connection's lifetime is the app-level [eventsSourceProvider]'s, not the
+  /// tab's; this only (re)subscribes, which is legal mid-build.
+  void _attachEvents(EventSource? source) {
     _eventSub?.cancel();
-    _eventSub = null;
-    if (source == null) return;
-    if (_ownsEvents) {
-      _ownsEvents = false;
-      unawaited(source.disconnect());
-    }
+    _eventSub = source?.events.listen(_onEvent);
   }
 
   /// A docker container stopped (cleanly) or crashed (non-zero exit): both
@@ -220,7 +189,7 @@ class DockerTabState extends ConsumerState<DockerTab>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _accessListener?.removeListener(_onAccessState);
-    _teardownEvents();
+    _eventSub?.cancel();
     super.dispose();
   }
 
@@ -234,20 +203,16 @@ class DockerTabState extends ConsumerState<DockerTab>
       access?.addListener(_onAccessState);
       _accessListener = access;
     }
-    // A re-entry moves the repository's base (a new tunnel URL / a new server
-    // bridge): re-point the event stream and re-fetch both views. Deferred to
-    // a post-frame (the re-point and re-fetch are not pure).
+    // The app root rebinds the providers when the bridge is (re)seeded
+    // (issue #41): once a repository appears, re-fetch both views; when the
+    // shared source (re)appears, (re)subscribe to it.
     ref.listen<DockerRepository?>(dockerProvider, (previous, next) {
-      final base = next?.base;
-      if (_base != base) {
-        _base = base;
-        if (next != null) {
-          _setupEvents(next);
-          ref.read(dockerTabControllerProvider.notifier).refreshAll();
-        } else {
-          _teardownEvents();
-        }
+      if (next != null) {
+        ref.read(dockerTabControllerProvider.notifier).refreshAll();
       }
+    });
+    ref.listen<EventSource?>(eventsSourceProvider, (previous, next) {
+      _attachEvents(next);
     });
     final repository = ref.watch(dockerProvider);
     final state = ref.watch(dockerTabControllerProvider);

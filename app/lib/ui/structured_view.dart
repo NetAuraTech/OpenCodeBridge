@@ -10,9 +10,9 @@ import 'package:material_ui/material_ui.dart';
 import '../core/app/app_info.dart';
 import '../bridge/events/bridge_event.dart';
 import '../sessions/model/opencode_event_types.dart';
-import '../client/events_client.dart';
-import '../client/events_decode.dart';
-import '../client/sessions_client.dart';
+import '../sessions/events_client.dart';
+import '../sessions/events_decode.dart';
+import '../sessions/sessions_repository.dart';
 import '../sessions/model/command.dart';
 import '../sessions/model/message.dart';
 import '../sessions/model/permission.dart';
@@ -381,7 +381,7 @@ class StructuredSessionPanel extends StatefulWidget {
   final String title;
 
   /// The bridge's sessions API client (endpoints 5–9).
-  final SessionsClient client;
+  final SessionsRepository client;
 
   /// Every event off the bridge's unified stream (spec §8), or `null` for
   /// initial-state-only rendering (the initial state comes from endpoints
@@ -481,7 +481,7 @@ class StructuredSessionScreen extends StatelessWidget {
   final String title;
 
   /// The bridge's sessions API client (endpoints 5–9).
-  final SessionsClient client;
+  final SessionsRepository client;
 
   /// Every event off the bridge's unified stream (spec §8), or `null` for
   /// initial-state-only rendering.
@@ -1040,7 +1040,7 @@ class _StructuredSessionPanelState extends State<StructuredSessionPanel> {
       // The newest message is the list's anchor (offset 0), so the open
       // lands on it for free — no settle, no crawl.
       _stick = true;
-    } on SessionsClientError catch (e) {
+    } on SessionsRepositoryError catch (e) {
       if (!mounted || token != _sessionLoadToken) return;
       setState(() {
         _loadError = e.statusCode == 0
@@ -1167,7 +1167,7 @@ class _StructuredSessionPanelState extends State<StructuredSessionPanel> {
       final page = await _loadTurn();
       if (!mounted || token != _sessionLoadToken) return;
       setState(() => _syncLiveRetryState(page.messages));
-    } on SessionsClientError {
+    } on SessionsRepositoryError {
       // Transient (e.g. the service restarted): the next poll retries.
     } catch (_) {
       // Same: a failed poll never breaks the view.
@@ -1826,7 +1826,7 @@ class _StructuredSessionPanelState extends State<StructuredSessionPanel> {
       });
       // A following reader sits on the anchor (offset 0), which is the new
       // newest message — nothing to re-settle.
-    } on SessionsClientError {
+    } on SessionsRepositoryError {
       // Transient (e.g. the service restarted): the next boundary
       // re-fetches.
     } catch (_) {
@@ -1864,7 +1864,7 @@ class _StructuredSessionPanelState extends State<StructuredSessionPanel> {
         _oldestLoaded = page.nextCursor == null;
         _seedLiveMessages();
       });
-    } on SessionsClientError {
+    } on SessionsRepositoryError {
       // Keep the history on screen; the next scroll retry.
     } catch (_) {
       // Same: a failed load never breaks the view.
@@ -1881,7 +1881,7 @@ class _StructuredSessionPanelState extends State<StructuredSessionPanel> {
       final pending = await widget.client.getPermissions(sessionId);
       if (!mounted || token != _sessionLoadToken) return;
       setState(() => _pending = pending);
-    } on SessionsClientError {
+    } on SessionsRepositoryError {
       // Keep the last pending list on screen.
     }
   }
@@ -1895,7 +1895,7 @@ class _StructuredSessionPanelState extends State<StructuredSessionPanel> {
       final questions = await widget.client.getQuestions(sessionId);
       if (!mounted || token != _sessionLoadToken) return;
       setState(() => _questions = questions);
-    } on SessionsClientError {
+    } on SessionsRepositoryError {
       // Keep the last pending list on screen.
     }
   }
@@ -1944,7 +1944,7 @@ class _StructuredSessionPanelState extends State<StructuredSessionPanel> {
         ];
       });
       _compensateGrow(oldScroll, oldMax);
-    } on SessionsClientError catch (e) {
+    } on SessionsRepositoryError catch (e) {
       if (mounted && token == _sessionLoadToken) {
         _snackBar(
           'Could not send the message '
@@ -2137,7 +2137,7 @@ class _StructuredSessionPanelState extends State<StructuredSessionPanel> {
       if (!mounted) return;
       _snackBar('Mode: $next.');
       _normalize();
-    } on SessionsClientError catch (e) {
+    } on SessionsRepositoryError catch (e) {
       if (mounted) _snackBar('Could not switch the mode (${_describe(e)}).');
     } catch (_) {
       if (mounted) _snackBar('Could not switch the mode.');
@@ -2187,7 +2187,7 @@ class _StructuredSessionPanelState extends State<StructuredSessionPanel> {
         variant == null ? 'Variant set to none.' : 'Variant set to $variant.',
       );
       _normalize();
-    } on SessionsClientError catch (e) {
+    } on SessionsRepositoryError catch (e) {
       if (mounted) _snackBar('Could not cycle the variant (${_describe(e)}).');
     } catch (_) {
       if (mounted) _snackBar('Could not cycle the variant.');
@@ -2214,7 +2214,7 @@ class _StructuredSessionPanelState extends State<StructuredSessionPanel> {
     try {
       await widget.client.replyPermission(widget.sessionId, request.id, reply);
       await _refreshPermissions();
-    } on SessionsClientError catch (e) {
+    } on SessionsRepositoryError catch (e) {
       if (mounted) {
         _snackBar(
           'Could not reply to the permission request '
@@ -2240,7 +2240,7 @@ class _StructuredSessionPanelState extends State<StructuredSessionPanel> {
     try {
       await widget.client.answerQuestion(widget.sessionId, form.id, answers);
       await _refreshQuestions();
-    } on SessionsClientError catch (e) {
+    } on SessionsRepositoryError catch (e) {
       if (mounted) {
         _snackBar(
           'Could not submit the answer '
@@ -2262,7 +2262,7 @@ class _StructuredSessionPanelState extends State<StructuredSessionPanel> {
     try {
       await widget.client.dismissQuestion(widget.sessionId, form.id);
       await _refreshQuestions();
-    } on SessionsClientError catch (e) {
+    } on SessionsRepositoryError catch (e) {
       if (mounted) {
         _snackBar(
           'Could not dismiss the question '
@@ -2467,7 +2467,7 @@ class _StructuredSessionPanelState extends State<StructuredSessionPanel> {
     try {
       await widget.client.runCommand(widget.sessionId, command.name, argument);
       if (mounted) _snackBar('Sent /${command.name} to the session.');
-    } on SessionsClientError catch (e) {
+    } on SessionsRepositoryError catch (e) {
       if (mounted) {
         _snackBar('Could not run /${command.name} (${_describe(e)}).');
       }
@@ -2644,7 +2644,7 @@ class _StructuredSessionPanelState extends State<StructuredSessionPanel> {
           await _payloadDialog('Plugins', client.plugins);
           return;
       }
-    } on SessionsClientError catch (e) {
+    } on SessionsRepositoryError catch (e) {
       if (mounted) _snackBar('Could not run /$name (${_describe(e)}).');
     } catch (_) {
       if (mounted) _snackBar('Could not run /$name.');
@@ -2807,7 +2807,7 @@ class _StructuredSessionPanelState extends State<StructuredSessionPanel> {
           } catch (_) {
             service = payload;
           }
-        } on SessionsClientError {
+        } on SessionsRepositoryError {
           service = 'unreachable';
         } catch (_) {
           service = 'unavailable';
@@ -2829,7 +2829,7 @@ class _StructuredSessionPanelState extends State<StructuredSessionPanel> {
   }
 
   /// A bridge failure in one line, for a snackbar.
-  String _describe(SessionsClientError e) =>
+  String _describe(SessionsRepositoryError e) =>
       e.statusCode == 0 ? 'unreachable' : 'status ${e.statusCode}';
 
   /// The label of a theme choice (issue #49), with the current one marked
@@ -2873,7 +2873,7 @@ class _StructuredSessionPanelState extends State<StructuredSessionPanel> {
     String payload;
     try {
       payload = await load();
-    } on SessionsClientError catch (e) {
+    } on SessionsRepositoryError catch (e) {
       if (!mounted) return;
       _snackBar('Could not load (${_describe(e)}).');
       return;
@@ -2953,7 +2953,7 @@ class _StructuredSessionPanelState extends State<StructuredSessionPanel> {
     try {
       await widget.client.cancel(sessionId);
       return true;
-    } on SessionsClientError catch (e) {
+    } on SessionsRepositoryError catch (e) {
       // A failed cancel does not settle the turn: the banner keeps
       // reflecting it and the Stop control stays offered so the user can
       // retry (issue #163).

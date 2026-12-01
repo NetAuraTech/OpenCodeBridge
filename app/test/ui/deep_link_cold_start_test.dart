@@ -3,10 +3,11 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/client/events_client.dart';
+import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/docker/docker_providers.dart';
 import 'package:opencodebridge/docker/docker_repository.dart';
-import 'package:opencodebridge/client/sessions_client.dart';
+import 'package:opencodebridge/sessions/sessions_providers.dart';
+import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
@@ -17,14 +18,14 @@ import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/notify/deep_link.dart';
 import 'package:opencodebridge/ui/deep_link_target.dart';
-import 'package:opencodebridge/ui/sessions_tab.dart';
+import 'package:opencodebridge/sessions/presentation/sessions_tab.dart';
 import 'package:opencodebridge/docker/presentation/docker_tab.dart';
 
 /// The scripted bridge API for the cold-start tests (issue #24).
 final _bridge = Uri.parse('http://bridge.test/');
 
-class _FakeSessionsClient extends SessionsClient {
-  _FakeSessionsClient() : super(_bridge);
+class _FakeSessionsRepository extends SessionsRepository {
+  _FakeSessionsRepository() : super(_bridge);
 
   @override
   Future<List<Session>> list() async => const [
@@ -133,7 +134,7 @@ class _Shell extends StatefulWidget {
 class _ShellState extends State<_Shell> {
   int _tab = 0;
 
-  final _FakeSessionsClient _sessions = _FakeSessionsClient();
+  final _FakeSessionsRepository _sessions = _FakeSessionsRepository();
 
   final _FakeDockerClient _docker = _FakeDockerClient();
 
@@ -174,18 +175,26 @@ class _ShellState extends State<_Shell> {
     body: IndexedStack(
       index: _tab,
       children: [
-        SessionsTab(
-          apiBase: _bridge,
-          client: _sessions,
-          events: _sessionEvents,
-          deepLinks: _target,
-        ),
-        // The Docker tab now reads its repository from the app-level provider
-        // (ADR-0011): the scripted fake maps onto the override (the access
-        // provider stays unseeded — server-less, no login).
+        // The Sessions tab now reads its repositories from the app-level
+        // providers (issue #467): the scripted fakes map onto the overrides
+        // (fs/orbs stay unseeded — these tests do not use them).
         ProviderScope(
-          overrides: [dockerProvider.overrideWithValue(_docker)],
-          child: DockerTab(events: _dockerEvents, deepLinks: _target),
+          overrides: [
+            sessionsProvider.overrideWithValue(_sessions),
+            eventsSourceProvider.overrideWithValue(_sessionEvents),
+          ],
+          child: SessionsTab(deepLinks: _target),
+        ),
+        // The Docker tab now reads its repository and its event source from
+        // the app-level providers (ADR-0011, issue #467): the scripted fakes
+        // map onto the overrides (the access provider stays unseeded —
+        // server-less, no login).
+        ProviderScope(
+          overrides: [
+            dockerProvider.overrideWithValue(_docker),
+            eventsSourceProvider.overrideWithValue(_dockerEvents),
+          ],
+          child: DockerTab(deepLinks: _target),
         ),
       ],
     ),

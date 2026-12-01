@@ -21,6 +21,9 @@ import '../../fs/fs_providers.dart';
 import '../../fs/fs_repository.dart';
 import '../../orbs/orbs_providers.dart';
 import '../../orbs/orbs_repository.dart';
+import '../../sessions/events_client.dart';
+import '../../sessions/sessions_providers.dart';
+import '../../sessions/sessions_repository.dart';
 import '../../tunnel/tunnel_providers.dart';
 import '../../tunnel/tunnel_repository.dart';
 import '../../settings/settings_providers.dart';
@@ -79,7 +82,8 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
 
   /// The desktop session-sound service (issue #246), created once the
   /// settings are loaded (its toggle reads them live). `null` until then;
-  /// the shell hands it the event source (see [HomeShell.onEventSource]).
+  /// the root re-aims it at the shared event source on every (re)seed
+  /// (see [eventsSourceProvider]).
   SessionSoundService? _sounds;
 
   /// The desktop host: server or client at every launch.
@@ -112,13 +116,16 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
 
   /// (Re)seeds the app-level bridge data-layer providers from the
   /// repositories the root builds at the current bridge base (ADR-0011): the
-  /// filesystem (issue #54's "New project" picker), the tunnel (issue #22's
-  /// status / recheck / start / login / assisted setup), docker (issue #21's
-  /// container list / actions / logs / compose), and orbs (issue #93/#96's
-  /// orb list / create / lifecycle) are read through their providers, not
-  /// threaded down the shell's callback chain. `null` base (no bridge, or the
-  /// tunnel URL cleared) clears each binding so no consumer points at a stale
-  /// base.
+  /// filesystem (issue #54's "New project" picker), the sessions (issue
+  /// #467's home list / detail / actions), the tunnel (issue #22's status /
+  /// recheck / start / login / assisted setup), docker (issue #21's container
+  /// list / actions / logs / compose), and orbs (issue #93/#96's orb list /
+  /// create / lifecycle) are read through their providers, not threaded down
+  /// the shell's callback chain; the **one shared SSE source** (issue #467)
+  /// is bound the same way, the [eventsSourceProvider] owning the connection's
+  /// lifetime, and the desktop session sounds are re-aimed at it. `null` base
+  /// (no bridge, or the tunnel URL cleared) clears each binding so no consumer
+  /// points at a stale base.
   void _seedBridgeProviders() {
     final base = _bridgeBase;
     final auth = _authHeader;
@@ -128,6 +135,12 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
           .bind(DockerRepository(base, auth: auth));
       _container.read(fsProvider.notifier).bind(FsRepository(base, auth: auth));
       _container
+          .read(sessionsProvider.notifier)
+          .bind(SessionsRepository(base, auth: auth));
+      _container
+          .read(eventsSourceProvider.notifier)
+          .bind(EventsClient(base, auth: auth));
+      _container
           .read(tunnelProvider.notifier)
           .bind(TunnelRepository(base, auth: auth));
       _container
@@ -136,9 +149,14 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     } else {
       _container.read(dockerProvider.notifier).bind(null);
       _container.read(fsProvider.notifier).bind(null);
+      _container.read(sessionsProvider.notifier).bind(null);
+      _container.read(eventsSourceProvider.notifier).bind(null);
       _container.read(tunnelProvider.notifier).bind(null);
       _container.read(orbsProvider.notifier).bind(null);
     }
+    // The desktop session sounds (issue #246): re-aimed at the shared source
+    // — `null` (no bridge) is silence; the attach is idempotent per source.
+    unawaited(_sounds?.attach(_container.read(eventsSourceProvider)));
   }
 
   @override
@@ -153,9 +171,14 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     super.didChangeAppLifecycleState(state);
     // Android suspends the app (issue #41): on returning to the foreground,
     // re-probe the bridge now so the indicator does not wait for the next
-    // tick. (If Android killed the process, a fresh launch already runs the
-    // full restore: settings, Access login, and connections.)
-    if (state == AppLifecycleState.resumed) _monitor.reprobe();
+    // tick, and reconnect the shared event stream — the connection is the
+    // app's, so its foreground reconnection is the root's, not a tab's. (If
+    // Android killed the process, a fresh launch already runs the full
+    // restore: settings, Access login, and connections.)
+    if (state == AppLifecycleState.resumed) {
+      _monitor.reprobe();
+      _reconnectEvents();
+    }
   }
 
   Future<void> _boot() async {
@@ -273,9 +296,22 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
 
   /// The Access login state changed: on logged-in, the token is in hand, so
   /// the connection indicator re-probes immediately rather than on the next
-  /// tick (issue #41).
+  /// tick (issue #41), and the shared event stream reconnects with the fresh
+  /// token now instead of on its next event.
   void _onAccessState(AccessLoginState state) {
-    if (state == AccessLoginState.loggedIn) _monitor.reprobe();
+    if (state != AccessLoginState.loggedIn) return;
+    _monitor.reprobe();
+    _reconnectEvents();
+  }
+
+  /// Reconnects the app's shared event stream (issue #41): on returning to
+  /// the foreground, and when a login finishes, the SSE connection is dropped
+  /// (or still carrying the old token), so it reconnects now — with the
+  /// current Access token — rather than waiting for the drop to time out.
+  /// No-op without a bound source (no bridge).
+  void _reconnectEvents() {
+    final source = _container.read(eventsSourceProvider);
+    if (source != null) unawaited(source.reconnect());
   }
 
   /// (Re)starts this device's push flow against the bridge behind the tunnel
@@ -353,12 +389,9 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
         container: _container,
         child: HomeShell(
           monitor: _monitor,
-          settings: settings,
           mode: mode,
           localBridgeUri: _bridge?.healthUri,
           onTunnelUrlCommitted: () => _enter(settings, AppMode.client),
-          auth: _mode == AppMode.client ? _access?.authorizationHeader : null,
-          access: _mode == AppMode.client ? _access : null,
           deepLinks: _deepLinkTarget,
           // An AFK run's PR push deep-links to the PR's GitHub URL (spec #376,
           // T5): open it in the external browser — the device's browser on
@@ -396,10 +429,6 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
             // re-themes from the same settings (issue #49).
             if (mounted) setState(() {});
           },
-          // The desktop session sounds (issue #246): the app-level listener
-          // subscribes to the Sessions tab's event stream — the same stream,
-          // so the sounds play on any tab and in an unfocused window alike.
-          onEventSource: (source) => unawaited(_sounds?.attach(source)),
         ),
       ),
     );
