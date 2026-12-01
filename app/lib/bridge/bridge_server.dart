@@ -4,9 +4,8 @@ import 'dart:io';
 import 'afk/afk_component.dart';
 import 'afk/afk_ready_gate_poller.dart';
 import 'afk/afk_run_service.dart';
+import 'afk/afk_wiring.dart';
 import '../afk/model/afk_settings.dart';
-import 'afk/github_reader.dart';
-import '../afk/model/repo_identity.dart';
 import 'docker/docker_repository.dart';
 import 'docker/http/docker_http.dart';
 import 'events/bridge_event.dart';
@@ -481,7 +480,7 @@ class BridgeServer {
         // stored session at push time, so a (re-)arming is picked up without
         // a rebuild. `null` (no AFK session stored for the repo) ⇒ the
         // failure push is not sent (there is nowhere to go).
-        afkSession: BridgeServer._afkSessionResolver(afkComponent),
+        afkSession: afkSessionResolver(afkComponent),
       );
     }
     final tunnelSupervisor = tunnel;
@@ -513,10 +512,10 @@ class BridgeServer {
     // surface for the events).
     //
     // The per-repo `gh` reader builder the AFK consumers read each repo's
-    // tracker through (spec #407) — [BridgeServer._afkReaderFor], one
+    // tracker through (spec #407) — [afkReaderFor], one
     // [GhGitHubReader] per checkout directory — is shared by the Ready-gate
     // poller and the run service. The two name only their own repo-set
-    // argument for [BridgeServer._afkRepoDirectories] (the poller: the armed
+    // argument for [afkRepoDirectories] (the poller: the armed
     // repos — admission is new work; the run service: the armed repos plus
     // the repos that still hold rows, so a disarm never strands an in-flight
     // run).
@@ -525,11 +524,9 @@ class BridgeServer {
         : AfkReadyGatePoller(
             store: afkComponent.store,
             armedRepos: () => afkComponent.settings.armedRepos,
-            repoDirectories: () => BridgeServer._afkRepoDirectories(
-              afkComponent.settings.armedRepos,
-              backend,
-            ),
-            readerFor: BridgeServer._afkReaderFor,
+            repoDirectories: () =>
+                afkRepoDirectories(afkComponent.settings.armedRepos, backend),
+            readerFor: afkReaderFor,
             emitEvent: eventHub,
           );
     // The AFK run service (spec #376, T3; **per repo** by spec #407, T4):
@@ -548,6 +545,15 @@ class BridgeServer {
     // + the row's repo's AFK session's active state (the sessions repository,
     // per repo) — through this closure; not the service inbox. Built only
     // when there is an event hub (no SSE surface otherwise).
+    // The run service's liveness reads the two bridge-side facts live through
+    // [afkLiveness]: the AFK-attributed orbs in flight (the task service's
+    // persisted fact — the host total, any repo's AFK orb keeps a row live),
+    // read through a closure the root supplies over the **live** task service
+    // ([taskService], re-armed as the backend resolves, issue #211 — the
+    // closure reads the current service, and the helper never names the orb
+    // domain's task-service type), plus the row's repo's AFK session's active
+    // state (the sessions repository's contract, per repo) — not the service
+    // inbox. Built only when there is an event hub (no SSE surface otherwise).
     final afkRuns = eventHub == null
         ? null
         : AfkRunService(
@@ -556,11 +562,11 @@ class BridgeServer {
             // outlive it, the run keeps going): the armed repos **plus** the
             // repos that still hold rows in the store (the poller's wiring
             // stays armed-only — admission is new work).
-            repoDirectories: () => BridgeServer._afkRepoDirectories({
+            repoDirectories: () => afkRepoDirectories({
               ...afkComponent.settings.armedRepos,
               for (final run in afkComponent.store.allRuns()) run.ownerRepo,
             }, backend),
-            readerFor: BridgeServer._afkReaderFor,
+            readerFor: afkReaderFor,
             store: afkComponent.store,
             sessions: CompositeAfkSessions(
               component: afkComponent,
@@ -571,8 +577,12 @@ class BridgeServer {
             // the row's repo in the live armed set — arming B never feeds
             // A's idle runs, a disarm of A never strands A's in-flight runs.
             isArmed: (repo) => afkComponent.isArmed(repo),
-            liveness: (repo) =>
-                _afkLiveness(afkComponent, taskService, backend, repo),
+            liveness: (repo) => afkLiveness(
+              afkComponent,
+              (ids) => taskService?.afkOrbsInFlight(ids) ?? 0,
+              backend,
+              repo,
+            ),
           );
     final bridge = BridgeServer._(
       plumbing,
@@ -706,124 +716,6 @@ class BridgeServer {
   /// [BridgeServerPlumbing.listenOnHostIp]).
   Future<void> _listenOnHostIp() => _plumbing.listenOnHostIp(hostDockerHostIp);
 
-  /// The per-repo `gh` reader builder the AFK consumers share (spec #407):
-  /// one [GhGitHubReader] per checkout [directory] — the reader runs every
-  /// `gh` call from the repo's own checkout directory (no more bridge-cwd
-  /// reads, the #405 incident's class of bug). The [repo] is the row's / the
-  /// pass's repo identity (named for the seam's shape); the real reader reads
-  /// the repo's tracker from its [directory]. Shared by the Ready-gate
-  /// poller and the run service (the two AFK consumers of the per-repo
-  /// reader wiring).
-  static GitHubReader _afkReaderFor(String repo, String directory) =>
-      GhGitHubReader(workingDirectory: Directory(directory));
-
-  /// The per-repo checkout directories the AFK consumers read from (spec
-  /// #407, T2): the shared checkout resolution ([resolveRepoDirectories]) over
-  /// the given [repos] identities — for each, the **first list-order project**
-  /// whose checkout resolves to that identity (via [repoIdentityOf], the one
-  /// fact that also pins the session's home), mapped to its canonical
-  /// directory. A repo identity with no matching project (a closed checkout)
-  /// is simply absent from the map — the consumer then leaves that repo's work
-  /// inert for the tick, and the next pass picks it up again once the project
-  /// reappears. `backend == null` (no shared opencode service) means no
-  /// project list, hence no resolvable directories (all repos inert); a failed
-  /// project-list read degrades to the same empty map (no resolvable
-  /// directories this tick, never a throw). The resolution is re-run on each
-  /// pass (the project list is cheap and a checkout can be closed/reopened at
-  /// runtime), so a closed checkout drops out until it returns.
-  ///
-  /// The call sites name their own repo set: the Ready-gate poller resolves
-  /// the armed repos (admission is new work), the run service resolves the
-  /// armed repos **plus** the repos that still hold rows in the store (a
-  /// disarm must not strand the in-flight runs' directories, spec #407).
-  static Future<Map<String, String>> _afkRepoDirectories(
-    Set<String> repos,
-    SessionsRepository? backend,
-  ) async {
-    if (backend == null || repos.isEmpty) return const {};
-    final List<OpencodeProject> projects;
-    try {
-      projects = await backend.service.projects();
-    } catch (_) {
-      return const {}; // No project list: no resolvable directories this tick.
-    }
-    return resolveRepoDirectories(repos, projects);
-  }
-
-  /// The failure push's deep-link resolver (spec #376, T5; per repo by
-  /// spec #407, T3): the closure hands [AfkComponent.sessionIdFor] the repo
-  /// identity carried by the `afk.failed` event's data, so the push
-  /// deep-links the **failed run's repo's** AFK session, read live (a
-  /// (re-)arming is picked up without a rebuild). `null` for the repo ⇒ no
-  /// stored session ⇒ the failure push is not sent (there is nowhere to go).
-  static Future<String?> Function(String repo) _afkSessionResolver(
-    AfkComponent afk,
-  ) =>
-      (repo) => Future<String?>.value(afk.sessionIdFor(repo));
-
-  /// The AFK liveness facts **for [repo]** (spec #376, T6; reshaped by #407
-  /// T5, and **per repo** by #407 T4), read live at reconciliation time:
-  /// the **AFK-attributed orbs in flight** (the task service's persisted
-  /// fact — the creating task's caller session held against the store's
-  /// disarming-stable AFK session ids, the attribution set) plus **the
-  /// repo's AFK session's active state** (the repo's stored id in the
-  /// sessions repository's active set). The run service's startup
-  /// reconciliation ORs the two ([AfkLiveness.any]); a `dispatched` run is
-  /// live while either holds, non-live + no narration + no PR is lost.
-  ///
-  /// The two facts have different scopes (spec #407, T4): the orbs-in-flight
-  /// counter is the **host total** across all repos (an AFK-attributed orb
-  /// from **any** repo keeps every row live — the attribution set is global,
-  /// T5), while the session-active fact is **per repo** (the row's repo's
-  /// session active, not any session): a row of repo A is live while A's
-  /// session is active even if B's is inactive, and vice-versa.
-  ///
-  /// Not the service inbox (spec #376, T6): the two bridge-side facts only.
-  /// Inert on a failed read (no task service, no backend, no stored session
-  /// id): the answer degrades to no-liveness (the reconciliation then reads
-  /// the run's narration/PR to decide lost vs. on-its-way), never a throw.
-  static Future<AfkLiveness> _afkLiveness(
-    AfkComponent afk,
-    OrbTaskService? tasks,
-    SessionsRepository? backend,
-    String repo,
-  ) async {
-    // The AFK session ids (the store's disarming-stable set, spec #407 T5:
-    // a disarm never deletes a stored session id, so a disarmed repo's
-    // in-flight orb still counts until it settles). The orbs-in-flight
-    // counter is held against this global set (the host total — the
-    // attribution set, T5), not against the single repo's id.
-    final ids = afk.store.allSessionIds();
-    if (ids.isEmpty) return const AfkLiveness.none();
-    var orbsInFlight = 0;
-    if (tasks != null) {
-      try {
-        orbsInFlight = tasks.afkOrbsInFlight(ids);
-      } catch (_) {
-        orbsInFlight = 0; // A failed read degrades to no orbs in flight.
-      }
-    }
-    // The session-active fact is per repo: [repo]'s stored id in the
-    // backend's active set (a failed read, or no stored id for the repo,
-    // degrades to inactive — the other repo's active session does not count
-    // for this repo's rows, spec #407 T4).
-    final repoId = afk.store.sessionIdFor(repo);
-    var sessionActive = false;
-    if (repoId != null && backend != null) {
-      try {
-        sessionActive = (await backend.service.activeSessionIds()).contains(
-          repoId,
-        );
-      } catch (_) {
-        sessionActive = false; // A failed read degrades to inactive.
-      }
-    }
-    return AfkLiveness(
-      afkOrbsInFlight: orbsInFlight,
-      sessionActive: sessionActive,
-    );
-  }
-
   /// The default push dispatch (issue #24): the Firebase service account
   /// from the app-owned config (or `GOOGLE_APPLICATION_CREDENTIALS`), the
   /// Admin-SDK sender (the raw FCM HTTP v1 API stays the fallback,
@@ -924,7 +816,7 @@ class BridgeServer {
       senderFactory: senderFactory,
       // The failure push's deep-link (spec #376, T5; per repo by
       // spec #407, T3): read live, as at start.
-      afkSession: afk == null ? null : _afkSessionResolver(afk),
+      afkSession: afk == null ? null : afkSessionResolver(afk),
     );
     _notify = service;
     _pushDispatcher = newDispatcher;
