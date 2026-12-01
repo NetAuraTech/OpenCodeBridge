@@ -10,6 +10,7 @@ import 'package:opencodebridge/access/access_token_store.dart';
 import 'package:opencodebridge/docker/docker_providers.dart';
 import 'package:opencodebridge/docker/docker_repository.dart';
 import 'package:opencodebridge/sessions/events_client.dart';
+import 'package:opencodebridge/sessions/sessions_providers.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
 import 'package:opencodebridge/docker/presentation/docker_tab.dart';
@@ -146,10 +147,12 @@ Future<(_FakeDockerClient, _FakeEventsSource)> _pumpTab(
   return (client, events);
 }
 
-/// Pumps the Docker tab under a [ProviderScope] that overrides the two
-/// providers the tab now reads (ADR-0011): the docker repository (the tab's
-/// data layer) and the access session (the login the tab re-fetches on, issue
-/// #41). The constructor-injection fakes map one-to-one onto these overrides.
+/// Pumps the Docker tab under a [ProviderScope] that overrides the three
+/// providers the tab now reads (ADR-0011, issue #467): the docker repository
+/// (the tab's data layer), the access session (the login the tab re-fetches
+/// on, issue #41), and the shared event source (one SSE connection for the
+/// whole app, owned by the provider — the tab only subscribes). The
+/// constructor-injection fakes map one-to-one onto these overrides.
 Future<void> _pumpDockerTab(
   WidgetTester tester, {
   DockerRepository? client,
@@ -161,10 +164,9 @@ Future<void> _pumpDockerTab(
       overrides: [
         dockerProvider.overrideWithValue(client),
         accessSessionProvider.overrideWithValue(access),
+        eventsSourceProvider.overrideWithValue(events ?? _FakeEventsSource()),
       ],
-      child: MaterialApp(
-        home: Scaffold(body: DockerTab(events: events)),
-      ),
+      child: const MaterialApp(home: Scaffold(body: DockerTab())),
     ),
   );
   await tester.pump();
@@ -222,11 +224,7 @@ void main() {
       ) async {
         final client = _FakeDockerClient();
         client.listError = const DockerRepositoryError(0, 'refused');
-        await _pumpDockerTab(
-          tester,
-          client: client,
-          events: _FakeEventsSource(),
-        );
+        await _pumpDockerTab(tester, client: client);
 
         expect(find.text('Cannot reach the bridge.'), findsOneWidget);
 
@@ -520,22 +518,22 @@ void main() {
         expect(client.listCalls, before + 1);
       });
 
-      testWidgets('resumed re-connects events and re-fetches both views', (
-        tester,
-      ) async {
+      testWidgets('resumed re-fetches both views', (tester) async {
         final (client, events) = await _pumpTab(tester, rows: [_web]);
         expect(client.listCalls, 1);
         expect(client.composeCalls, 1);
         expect(events.reconnectCalls, 0);
 
-        // Android suspends the app and brings it back to the foreground.
+        // Android suspends the app and brings it back to the foreground. The
+        // event stream's reconnection is the app root's (issue #41); the tab
+        // only re-fetches its views.
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         tester.binding.handleAppLifecycleStateChanged(
           AppLifecycleState.resumed,
         );
         await tester.pump();
 
-        expect(events.reconnectCalls, 1);
+        expect(events.reconnectCalls, 0);
         expect(client.listCalls, 2);
         expect(client.composeCalls, 2);
       });
@@ -608,11 +606,7 @@ void main() {
       testWidgets('a compose load failure shows the error', (tester) async {
         final client = _FakeDockerClient();
         client.composeError = const DockerRepositoryError(502, 'oops');
-        await _pumpDockerTab(
-          tester,
-          client: client,
-          events: _FakeEventsSource(),
-        );
+        await _pumpDockerTab(tester, client: client);
 
         expect(
           find.text('The bridge could not list compose projects (status 502).'),
@@ -640,9 +634,7 @@ void main() {
     });
 
     group('access login completion (issue #41)', () {
-      testWidgets('the login finishing re-fetches both views and the events', (
-        tester,
-      ) async {
+      testWidgets('the login finishing re-fetches both views', (tester) async {
         SharedPreferences.setMockInitialValues({});
         final store = await AccessTokenStore.load();
         final access = AccessService(
@@ -660,7 +652,9 @@ void main() {
 
         // The browser bounce brought the app to the foreground before the
         // token exchange finished (the foreground re-fetch saw a 401); the
-        // login completes now: the tab goes out again with the token.
+        // login completes now: the tab goes out again with the token. (The
+        // event stream's reconnection with the new token is the app root's,
+        // issue #41 — the tab does not touch the connection.)
         store.save(
           'tunnel.test',
           AccessLoginRecord(
@@ -675,7 +669,7 @@ void main() {
 
         expect(client.listCalls, 2);
         expect(client.composeCalls, 2);
-        expect(events.reconnectCalls, 1);
+        expect(events.reconnectCalls, 0);
       });
     });
   });

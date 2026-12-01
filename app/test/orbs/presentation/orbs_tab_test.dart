@@ -7,6 +7,7 @@ import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/orbs/orbs_repository.dart';
 import 'package:opencodebridge/orbs/orbs_providers.dart';
+import 'package:opencodebridge/sessions/sessions_providers.dart';
 import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
@@ -480,12 +481,14 @@ _pumpTab(
   final eventsSource = events ?? _FakeEventsSource();
   await tester.pumpWidget(
     ProviderScope(
-      overrides: [orbsProvider.overrideWithValue(orbsClient)],
+      overrides: [
+        orbsProvider.overrideWithValue(orbsClient),
+        eventsSourceProvider.overrideWithValue(eventsSource),
+      ],
       child: MaterialApp(
         home: Scaffold(
           body: OrbsTab(
             sessions: sessionsClient,
-            events: eventsSource,
             highlight: highlight,
             onHighlightConsumed: onHighlightConsumed,
           ),
@@ -1580,12 +1583,14 @@ void main() {
           final consumed = <int>[];
 
           Widget tree({String? highlight}) => ProviderScope(
-            overrides: [orbsProvider.overrideWithValue(client)],
+            overrides: [
+              orbsProvider.overrideWithValue(client),
+              eventsSourceProvider.overrideWithValue(events),
+            ],
             child: MaterialApp(
               home: Scaffold(
                 body: OrbsTab(
                   sessions: sessions,
-                  events: events,
                   highlight: highlight,
                   onHighlightConsumed: () => consumed.add(1),
                 ),

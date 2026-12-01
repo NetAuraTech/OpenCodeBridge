@@ -185,12 +185,16 @@ class _ShellState extends State<_Shell> {
           ],
           child: SessionsTab(deepLinks: _target),
         ),
-        // The Docker tab now reads its repository from the app-level provider
-        // (ADR-0011): the scripted fake maps onto the override (the access
-        // provider stays unseeded — server-less, no login).
+        // The Docker tab now reads its repository and its event source from
+        // the app-level providers (ADR-0011, issue #467): the scripted fakes
+        // map onto the overrides (the access provider stays unseeded —
+        // server-less, no login).
         ProviderScope(
-          overrides: [dockerProvider.overrideWithValue(_docker)],
-          child: DockerTab(events: _dockerEvents, deepLinks: _target),
+          overrides: [
+            dockerProvider.overrideWithValue(_docker),
+            eventsSourceProvider.overrideWithValue(_dockerEvents),
+          ],
+          child: DockerTab(deepLinks: _target),
         ),
       ],
     ),

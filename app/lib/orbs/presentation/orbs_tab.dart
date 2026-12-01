@@ -7,6 +7,7 @@ import '../../access/access_providers.dart';
 import '../../access/access_service.dart';
 import '../../bridge/events/bridge_event.dart';
 import '../../sessions/events_client.dart';
+import '../../sessions/sessions_providers.dart';
 import '../../sessions/sessions_repository.dart';
 import '../../sessions/model/session.dart';
 import '../../ui/structured_view.dart';
@@ -34,16 +35,18 @@ import 'orb_card.dart';
 /// constructor-injection fakes the tests used map one-to-one onto overrides of
 /// those providers.
 ///
-/// The shared sessions/SSE wiring is the sessions domain's (its single SSE
-/// connection lands in #467/#468): the `sessions` and `events` parameters stay
-/// here, defaulted to real clients at the repository's base, so the per-card
-/// session count, the wizard's project picker, and the opened structured view
-/// keep working unchanged.
+/// The event stream (spec §8) is the sessions domain's shared source (issue
+/// #467): the app-level kept-alive [eventsSourceProvider] — one SSE connection
+/// for the whole app — and the tab only subscribes; the connection's lifetime
+/// is the provider's, never the tab's. The foreground / login reconnection is
+/// the app root's (issue #41); the tab re-fetches its list. The `sessions`
+/// parameter (a real [SessionsRepository] at the repository's base by default)
+/// stays the tab's own, for the per-card session count, the wizard's project
+/// picker, and the opened structured view.
 class OrbsTab extends ConsumerStatefulWidget {
   const OrbsTab({
     super.key,
     this.sessions,
-    this.events,
     this.highlight,
     this.onHighlightConsumed,
   });
@@ -52,12 +55,6 @@ class OrbsTab extends ConsumerStatefulWidget {
   /// picker, the opened structured view). Defaults to a real [SessionsRepository]
   /// at the repository's base; tests inject a fake.
   final SessionsRepository? sessions;
-
-  /// The source of the bridge's unified event stream (spec §8) the tab listens
-  /// to (the `orb.boot` stage lines). Defaults to a real [EventsClient] at the
-  /// repository's base (owned and disconnected by the tab); tests inject a
-  /// scripted source.
-  final EventSource? events;
 
   /// The one-shot highlight (the session → orb navigation, spec §9.2): the orb
   /// id whose card to highlight, arriving when the user taps an orb chip in the
@@ -77,17 +74,11 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
   /// against.
   SessionsRepository? _sessions;
 
-  /// The event stream source (spec §8), `null` when there is no bridge to
-  /// listen on.
-  EventSource? _events;
-
-  /// True when [_events] is this tab's own [EventsClient] (to disconnect in
-  /// [dispose]); a provided [EventSource] is owned by the caller.
-  bool _ownsEvents = false;
-
-  /// The repository base the tab last pointed its event stream at; a re-entry
-  /// that moves the base re-points the stream and re-fetches.
-  Uri? _base;
+  /// The shared event stream source (spec §8, issue #467): the app-level
+  /// kept-alive [eventsSourceProvider] — the one SSE connection the whole app
+  /// listens to — `null` when there is no bridge to listen on. The provider
+  /// owns the connection's lifetime; the tab only subscribes.
+  EventSource? get _events => ref.read(eventsSourceProvider);
 
   /// The Access session this tab's listener is attached to (issue #41);
   /// `null` in server mode or until the app seeds one.
@@ -106,9 +97,8 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
     _attachAccess(ref.read(accessSessionProvider));
     final repo = ref.read(orbsProvider);
     _bindSessions(repo);
+    _attachEvents(ref.read(eventsSourceProvider));
     if (repo != null) {
-      _base = repo.base;
-      _setupEvents(repo);
       // The initial load (and the initial highlight, when the tab is mounted
       // with one) is deferred out of the widget lifecycle: the tab's per-tab
       // notifier's [OrbsTabController.load] writes to its state, which Riverpod
@@ -132,21 +122,16 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
       return;
     }
     // On returning to the foreground (Android suspends the app, issue #41),
-    // re-fetch: a boot may have finished, a PR may have opened.
-    _reloadWithToken();
+    // re-fetch: a boot may have finished, a PR may have opened. The shared
+    // event stream's reconnection on resume is the app root's (issue #41);
+    // the tab only re-fetches its list.
+    unawaited(_controller.load());
   }
 
   void _onAccessState(AccessLoginState state) {
     if (state != AccessLoginState.loggedIn) return;
-    // The login finished (issue #41): now the token is in hand.
-    _reloadWithToken();
-  }
-
-  /// Re-connects the event stream with the current Access token and re-fetches
-  /// the list.
-  void _reloadWithToken() {
-    final events = _events;
-    if (events != null) unawaited(events.reconnect());
+    // The login finished (issue #41): now the token is in hand. (The event
+    // stream's reconnection with the new token is the app root's.)
     unawaited(_controller.load());
   }
 
@@ -175,7 +160,6 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _accessListener?.removeListener(_onAccessState);
     _eventsSub?.cancel();
-    _teardownEvents();
     super.dispose();
   }
 
@@ -198,33 +182,13 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
     _controller.bindSessions(_sessions);
   }
 
-  /// Sets up the event source (spec §8): the provided one, or a real
-  /// [EventsClient] at the repository's base (with its Access header) owned (and
-  /// disconnected) by the tab.
-  void _setupEvents(OrbsRepository repo) {
-    _teardownEvents();
-    final provided = widget.events;
-    if (provided != null) {
-      _events = provided;
-    } else {
-      _events = EventsClient(repo.base, auth: repo.auth);
-      _ownsEvents = true;
-    }
-    unawaited(_events!.connect());
-    _eventsSub = _events!.events.listen(_onBridgeEvent);
-  }
-
-  /// Stops the event source, disconnecting it only when the tab owns it.
-  void _teardownEvents() {
-    final source = _events;
-    if (source == null) return;
-    _events = null;
+  /// Attaches (or detaches) the tab's own subscription to the shared event
+  /// source (spec §8): one SSE connection serves every consumer. The
+  /// connection's lifetime is the app-level [eventsSourceProvider]'s, not the
+  /// tab's; this only (re)subscribes, which is legal mid-build.
+  void _attachEvents(EventSource? source) {
     _eventsSub?.cancel();
-    _eventsSub = null;
-    if (_ownsEvents) {
-      _ownsEvents = false;
-      unawaited(source.disconnect());
-    }
+    _eventsSub = source?.events.listen(_onBridgeEvent);
   }
 
   /// An `orb.boot` event (data: `{id, line}`) off the stream: the staged boot
@@ -298,22 +262,15 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
     // tunnel URL, issue #41); the provider's value is the live session.
     final access = ref.watch(accessSessionProvider);
     if (_accessListener != access) _attachAccess(access);
-    // A re-entry moves the repository's base (a new tunnel URL / a new server
-    // bridge): re-point the event stream, re-bind the sessions client, and
-    // re-fetch. Deferred to a post-frame (the re-point and re-fetch are not
-    // pure).
+    // The app root rebinds the providers when the bridge is (re)seeded
+    // (issue #41): on a re-entry, re-bind the sessions client and re-fetch;
+    // when the shared source (re)appears, (re)subscribe to it.
     ref.listen<OrbsRepository?>(orbsProvider, (previous, next) {
-      final base = next?.base;
-      if (_base != base) {
-        _base = base;
-        _bindSessions(next);
-        if (next != null) {
-          _setupEvents(next);
-          unawaited(_controller.load());
-        } else {
-          _teardownEvents();
-        }
-      }
+      _bindSessions(next);
+      if (next != null) unawaited(_controller.load());
+    });
+    ref.listen<EventSource?>(eventsSourceProvider, (previous, next) {
+      _attachEvents(next);
     });
     final repository = ref.watch(orbsProvider);
     final state = ref.watch(orbsTabControllerProvider);
