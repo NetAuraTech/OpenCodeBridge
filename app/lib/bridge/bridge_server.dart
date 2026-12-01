@@ -1359,10 +1359,49 @@ class BridgeServer {
   /// method→path→closure table the request path dispatches through
   /// ([_route] → [RouteTable.dispatch]).
   ///
-  /// **The table mirrors the if-chain's order exactly** — a fixed path is
-  /// matched before the parameterised matchers that would otherwise read its
-  /// bare path as an id — so behaviour is unchanged. Each entry names the
-  /// route and captures the bridge's live components in its handler closure
+  /// **The dispatch order — the one explicit, documented sequence (v1.0.0,
+  /// ticket #463, the bridge camp's final ticket).** This table concatenates
+  /// the per-domain [RouteTable]s in exactly this order, and no other. The
+  /// order is load-bearing, not cosmetic: a bare fixed path is matched before
+  /// the parameterised session matchers, which would otherwise read it as a
+  /// session id. It is pinned by the route shape test
+  /// (`test/bridge/core/http/router_test.dart`, "the table has a pinned
+  /// shape" — 51 entries, the no-method-filter command catch-all last):
+  ///
+  ///  1. **events** — the unified event stream (endpoint 14, `GET
+  ///     /api/events`, spec §8): the one long-lived SSE stream every consumer
+  ///     listens to; a fixed path, first in the sequence.
+  ///  2. **notify** — the push registration (`POST /api/notify/device-token`,
+  ///     issue #24): a bare fixed path that must dispatch before the session
+  ///     matchers (else read as a session id).
+  ///  3. **health** — the reachability report (`GET /api/health`): cross-
+  ///     domain (no owning domain), so the route lives in the HTTP core
+  ///     (`core/http/health_http.dart`); a bare fixed path.
+  ///  4. **fs** — the "New project" file-picker (issue #54): bare fixed
+  ///     paths, before the session matchers.
+  ///  5. **docker** — the container/compose endpoints (issue #21): bare list
+  ///     paths, before the session matchers.
+  ///  6. **orb** — the image rebuild, the orb create/list, the spawn surface,
+  ///     the agent-facing orb controls, the protected deletion, and the
+  ///     lifecycle actions (issues #92/#93/#99): bare fixed paths, before the
+  ///     session matchers.
+  ///  7. **tunnel** — the supervisor + assisted-setup endpoints (issues
+  ///     #22/#34/#37): bare fixed paths, before the session matchers.
+  ///  8. **sessions** — LAST (spec section 5 + the `/` command menu, issue
+  ///     #46): its home-list + project reads (`GET /api/sessions`,
+  ///     `GET /api/projects`) are bare list paths, so they dispatch before
+  ///     the session-id matchers *within* the sessions domain; and the
+  ///     per-session command catch-all (no method filter, the command menu's
+  ///     fallthrough) is the very last entry — the ordering invariant the
+  ///     shape test pins.
+  ///
+  /// Reordering, inserting, or re-splicing a domain changes the dispatch
+  /// order: that is a route-shape change the pinned test will catch. Each
+  /// splice below is one numbered line of this sequence (its short pointer
+  /// names the domain and its place); the full rationale lives here, not
+  /// eight times in the splices.
+  ///
+  /// Each entry captures the bridge's live components in its handler closure
   /// (the mutable ones — [_notify], [_tasks] — are read per request, so a
   /// [reloadNotify] or a task-service re-arm is visible to the running table
   /// without a re-build). Adding or renaming a route is one entry here plus
@@ -1385,56 +1424,34 @@ class BridgeServer {
     final tunnelSetup = _tunnelSetupService;
     final dockerLogKeepAlive = _dockerLogKeepAlive;
     return RouteTable([
-      // The unified event stream (endpoint 14, `GET /api/events`, spec §8):
-      // the one long-lived SSE stream every consumer listens to. The route
-      // lives in the events domain's HTTP module (v1.0.0, ticket #456): the
-      // table is spliced here in place, so the dispatch order is unchanged.
+      // 1/8 — events (the unified event stream, endpoint 14; see the
+      // dispatch-order doc on [_buildRoutes]).
       ...eventsRouteTable(events).entries,
-      // The notify domain's routes (issue #24): the push registration,
-      // before the session matchers (a bare list path would otherwise read
-      // as a session id to them). The routes live in the notify domain's
-      // HTTP module (v1.0.0, ticket #459): the table is spliced here in
-      // place, so the dispatch order is unchanged. The live [_notify] is
-      // read per request (the Settings-save reload).
+      // 2/8 — notify (push registration, issue #24; before the session
+      // matchers — see the dispatch-order doc on [_buildRoutes]).
       ...notifyRouteTable(() => _notify).entries,
-      // The health endpoint (`GET /api/health`): the reachability of the
-      // bridge itself, the opencode service, and Docker. Cross-domain — no
-      // owning domain — the route lives in the HTTP core's module
-      // (v1.0.0, ticket #462): the table is spliced here in place, so the
-      // dispatch order is unchanged.
+      // 3/8 — health (`GET /api/health`; cross-domain, route in the HTTP
+      // core — see the dispatch-order doc on [_buildRoutes]).
       ...healthRouteTable(health).entries,
 
-      // The "New project" file-picker's fs endpoints (issue #54), before the
-      // session matchers (a bare path would otherwise read as a session id to
-      // them). The routes live in the filesystem domain's HTTP module
-      // (v1.0.0, ticket #455): the table is spliced here in place, so the
-      // dispatch order is unchanged.
+      // 4/8 — fs ("New project" file-picker, issue #54; before the session
+      // matchers — see the dispatch-order doc on [_buildRoutes]).
       ...fsRouteTable(fs).entries,
-      // The docker endpoints (issue #21), before the session matchers (a bare
-      // list path would otherwise read as a session id to them). The routes
-      // live in the docker domain's HTTP module (v1.0.0, ticket #455): the
-      // table is spliced here in place, so the dispatch order is unchanged.
+      // 5/8 — docker (issue #21; before the session matchers — see the
+      // dispatch-order doc on [_buildRoutes]).
       ...dockerRouteTable(docker, sessions, dockerLogKeepAlive).entries,
-      // The orb endpoints (the shared-base-image rebuild, the orb
-      // create/list, the spawn surface, the agent-facing orb controls, the
-      // protected deletion, and the orb lifecycle actions), before the
-      // session matchers (a bare list path would otherwise read as a session
-      // id to them). The routes live in the orb domain's HTTP module
-      // (v1.0.0, ticket #462): the table is spliced here in place, so the
-      // dispatch order is unchanged. The live [_tasks] is read per request
-      // (the task-service re-arm, issue #211).
+      // 6/8 — orb (image rebuild / create-list / spawn / agent controls /
+      // deletion / lifecycle, issues #92/#93/#99; before the session matchers
+      // — see the dispatch-order doc on [_buildRoutes]). The live [_tasks] is
+      // read per request (the task-service re-arm, issue #211).
       ...orbRouteTable(orb, sessions, orbs, () => _tasks).entries,
-      // The tunnel endpoints (issue #22, and the assisted setup of issue #34
-      // and the login of issue #37), before the session matchers (a bare list
-      // path would otherwise read as a session id to them). The routes live in
-      // the tunnel domain's HTTP module (v1.0.0, ticket #456): the table is
-      // spliced here in place, so the dispatch order is unchanged.
+      // 7/8 — tunnel (supervisor + assisted setup, issues #22/#34/#37; before
+      // the session matchers — see the dispatch-order doc on [_buildRoutes]).
       ...tunnelRouteTable(tunnel, tunnelSetup).entries,
-      // The sessions domain's routes (spec section 5 + the `/` command menu, issue #46):
-      // the home-list + project reads, the create, the structured-view reads and
-      // writes, the per-session command menu and its fallthrough. The routes live
-      // in the sessions domain's HTTP module (v1.0.0, ticket #457): the table is
-      // spliced here in place, so the dispatch order is unchanged.
+      // 8/8 — sessions (LAST — spec section 5 + the `/` command menu, issue
+      // #46; its bare list paths precede its own session-id matchers, and the
+      // command catch-all is the final entry — see the dispatch-order doc on
+      // [_buildRoutes]).
       ...sessionsRouteTable(sessions, events, orbs, lifecycle).entries,
     ]);
   }
