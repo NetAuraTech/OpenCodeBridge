@@ -238,12 +238,16 @@ class OrbTaskService {
   /// or a disarmed bridge, caps nothing). The default [_noAfkGate] leaves
   /// the cap disengaged.
   ///
-  /// The seam is already a data-type seam (v1.0.0, ticket #460,
-  /// ADR-0010): the orb domain imports ONLY this file — the [AfkSpawnGate]
-  /// value type (session ids + cap + [AfkSpawnGate.isAfk]) — and no AFK
-  /// implementation (component, run service) ever crosses into it; the
-  /// closure the composition root wires (`() => afkComponent.spawnGate()`)
-  /// is the AFK domain's own read. No switch was needed in this phase.
+  /// The seam is on the AFK domain's **exposed spawn-gate contract**
+  /// (v1.0.0, ticket #461, ADR-0010): the orb domain imports ONLY that
+  /// file — the [AfkSpawnGate] value type (session ids + cap +
+  /// [AfkSpawnGate.isAfk]), a pure data class with no AFK-implementation
+  /// dependency — and no AFK implementation (component, run service,
+  /// store) ever crosses into it. The closure the composition root wires
+  /// (`() => afkComponent.spawnGate()`) is the AFK domain's own read over
+  /// the concrete; the edge is typed on the contract, not the concrete, so
+  /// no AFK implementation crosses the boundary (the seam was already a
+  /// data-type seam in #460; #461 formalizes it as the exposed contract).
   final AfkSpawnGate? Function() afkGate;
 
   /// The default [afkGate]: the AFK subsystem is not wired, so the cap never
