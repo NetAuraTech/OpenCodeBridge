@@ -17,7 +17,6 @@ import 'events/orb_upstream_source.dart';
 import 'fs/fs_service.dart';
 import 'fs/http/fs_http.dart';
 import 'fs/linux_fs_service.dart';
-import 'notify/fcm_http_v1_sender.dart';
 import 'notify/fcm_sender.dart';
 import 'notify/http/notify_http.dart';
 import '../notify/model/firebase_service_account.dart';
@@ -742,7 +741,7 @@ class BridgeServer {
   }) async {
     final account = FirebaseServiceAccount.tryLoad(path: path);
     if (account == null) return (null, null);
-    final sender = await (senderFactory ?? _defaultSenderFactory)(account);
+    final sender = await (senderFactory ?? defaultFcmSender)(account);
     final service = NotifyService(sender: sender);
     // The push body's label: the light identity read (issue #272's
     // [OpencodeService.probe] — the same `GET /api/session/{id}` the detail
@@ -776,18 +775,6 @@ class BridgeServer {
     );
     hub?.add(dispatcher);
     return (service, dispatcher);
-  }
-
-  /// The default FCM transport (issue #24): the Admin SDK, with the raw FCM
-  /// HTTP v1 API as the fallback (`OPENCODEBRIDGE_FCM_TRANSPORT=http`).
-  static Future<FcmSender> _defaultSenderFactory(
-    FirebaseServiceAccount account,
-  ) async {
-    final transport = Platform.environment['OPENCODEBRIDGE_FCM_TRANSPORT'];
-    if (transport == 'http') {
-      return FcmHttpV1Sender.forServiceAccount(account);
-    }
-    return FirebaseAdminFcmSender.forServiceAccount(account);
   }
 
   /// Rebuilds the push dispatch after the service-account file changed
