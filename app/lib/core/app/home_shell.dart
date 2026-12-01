@@ -9,7 +9,7 @@ import '../ui/connection_indicator.dart';
 import '../../docker/presentation/docker_tab.dart';
 import '../../ui/deep_link_target.dart';
 import '../../orbs/presentation/orbs_tab.dart';
-import '../../ui/sessions_tab.dart';
+import '../../sessions/presentation/sessions_tab.dart';
 import '../../settings/presentation/settings_tab.dart';
 
 /// The 4-tab information architecture (spec: section 13, section 9):

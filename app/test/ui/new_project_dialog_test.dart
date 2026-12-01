@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/fs/fs_repository.dart';
 import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
-import 'package:opencodebridge/ui/new_project_dialog.dart';
+import 'package:opencodebridge/sessions/presentation/new_project_dialog.dart';
 
 const _created = Session(
   id: 'ses_new_dir',

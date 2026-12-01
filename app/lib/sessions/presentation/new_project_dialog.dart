@@ -2,9 +2,9 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../fs/fs_repository.dart';
-import '../sessions/sessions_repository.dart';
-import '../sessions/model/session.dart';
+import '../../fs/fs_repository.dart';
+import '../../sessions/sessions_repository.dart';
+import '../../sessions/model/session.dart';
 
 /// The "New project" file-picker dialog (issue #54): the host's drives at the
 /// top level, then one level of subdirectories per tap — a file-picker flow

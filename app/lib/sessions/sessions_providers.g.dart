@@ -251,3 +251,118 @@ abstract class _$EventsSource extends $Notifier<EventSource?> {
     return element.handleCreate(ref, build);
   }
 }
+
+/// The Sessions tab's per-tab state (ADR-0011, tab scope): the list's load
+/// lifecycle (the rows themselves live in the tab's [HomeListState] module,
+/// not here), each load's / action's in-flight flags and last error, and the
+/// decorative side-facts the rows read against (the orb records for the chips,
+/// the AFK project list). It is **tab-scoped** (auto-disposed when the tab's
+/// provider scope goes away), so the tab's state lives at the scope that owns
+/// it instead of on a `State` object that the `IndexedStack`'s keep-alive
+/// behaviour would never dispose.
+///
+/// The bridge's sessions repository is read through the app-level
+/// [sessionsProvider]; this notifier owns the tab's data state and the
+/// loads/actions that populate and mutate it. The app root binds the app-level
+/// AFK context (mode, change callback, git-identity reader) once through
+/// [bindAfk]; the tab's presentation reads everything else through
+/// `ref.watch(sessionsTabControllerProvider)` and the controller's [list].
+
+@ProviderFor(SessionsTabController)
+final sessionsTabControllerProvider = SessionsTabControllerProvider._();
+
+/// The Sessions tab's per-tab state (ADR-0011, tab scope): the list's load
+/// lifecycle (the rows themselves live in the tab's [HomeListState] module,
+/// not here), each load's / action's in-flight flags and last error, and the
+/// decorative side-facts the rows read against (the orb records for the chips,
+/// the AFK project list). It is **tab-scoped** (auto-disposed when the tab's
+/// provider scope goes away), so the tab's state lives at the scope that owns
+/// it instead of on a `State` object that the `IndexedStack`'s keep-alive
+/// behaviour would never dispose.
+///
+/// The bridge's sessions repository is read through the app-level
+/// [sessionsProvider]; this notifier owns the tab's data state and the
+/// loads/actions that populate and mutate it. The app root binds the app-level
+/// AFK context (mode, change callback, git-identity reader) once through
+/// [bindAfk]; the tab's presentation reads everything else through
+/// `ref.watch(sessionsTabControllerProvider)` and the controller's [list].
+final class SessionsTabControllerProvider
+    extends $NotifierProvider<SessionsTabController, SessionsTabState> {
+  /// The Sessions tab's per-tab state (ADR-0011, tab scope): the list's load
+  /// lifecycle (the rows themselves live in the tab's [HomeListState] module,
+  /// not here), each load's / action's in-flight flags and last error, and the
+  /// decorative side-facts the rows read against (the orb records for the chips,
+  /// the AFK project list). It is **tab-scoped** (auto-disposed when the tab's
+  /// provider scope goes away), so the tab's state lives at the scope that owns
+  /// it instead of on a `State` object that the `IndexedStack`'s keep-alive
+  /// behaviour would never dispose.
+  ///
+  /// The bridge's sessions repository is read through the app-level
+  /// [sessionsProvider]; this notifier owns the tab's data state and the
+  /// loads/actions that populate and mutate it. The app root binds the app-level
+  /// AFK context (mode, change callback, git-identity reader) once through
+  /// [bindAfk]; the tab's presentation reads everything else through
+  /// `ref.watch(sessionsTabControllerProvider)` and the controller's [list].
+  SessionsTabControllerProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'sessionsTabControllerProvider',
+        isAutoDispose: true,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$sessionsTabControllerHash();
+
+  @$internal
+  @override
+  SessionsTabController create() => SessionsTabController();
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(SessionsTabState value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<SessionsTabState>(value),
+    );
+  }
+}
+
+String _$sessionsTabControllerHash() =>
+    r'9f2c8e47d1b6a3f5c8e0d4b7a2f6c1e9d3b5a8f0';
+
+/// The Sessions tab's per-tab state (ADR-0011, tab scope): the list's load
+/// lifecycle (the rows themselves live in the tab's [HomeListState] module,
+/// not here), each load's / action's in-flight flags and last error, and the
+/// decorative side-facts the rows read against (the orb records for the chips,
+/// the AFK project list). It is **tab-scoped** (auto-disposed when the tab's
+/// provider scope goes away), so the tab's state lives at the scope that owns
+/// it instead of on a `State` object that the `IndexedStack`'s keep-alive
+/// behaviour would never dispose.
+///
+/// The bridge's sessions repository is read through the app-level
+/// [sessionsProvider]; this notifier owns the tab's data state and the
+/// loads/actions that populate and mutate it. The app root binds the app-level
+/// AFK context (mode, change callback, git-identity reader) once through
+/// [bindAfk]; the tab's presentation reads everything else through
+/// `ref.watch(sessionsTabControllerProvider)` and the controller's [list].
+
+abstract class _$SessionsTabController extends $Notifier<SessionsTabState> {
+  SessionsTabState build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref = this.ref as $Ref<SessionsTabState, SessionsTabState>;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<SessionsTabState, SessionsTabState>,
+              SessionsTabState,
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, build);
+  }
+}

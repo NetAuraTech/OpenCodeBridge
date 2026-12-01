@@ -18,7 +18,7 @@ import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/notify/deep_link.dart';
 import 'package:opencodebridge/ui/deep_link_target.dart';
-import 'package:opencodebridge/ui/sessions_tab.dart';
+import 'package:opencodebridge/sessions/presentation/sessions_tab.dart';
 import 'package:opencodebridge/docker/presentation/docker_tab.dart';
 
 /// The scripted bridge API for the cold-start tests (issue #24).

@@ -30,7 +30,7 @@ import 'package:opencodebridge/notify/deep_link.dart';
 import 'package:opencodebridge/settings/settings_providers.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:opencodebridge/ui/deep_link_target.dart';
-import 'package:opencodebridge/ui/sessions_tab.dart';
+import 'package:opencodebridge/sessions/presentation/sessions_tab.dart';
 import 'package:opencodebridge/ui/structured_view.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
