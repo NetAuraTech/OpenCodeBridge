@@ -6,21 +6,35 @@ import 'package:opencodebridge/core/net/client_pool.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 
-/// The app-side client of the bridge's orb endpoints (issue #93, #96):
+/// The app-side data layer of the bridge's orb endpoints (issue #93, #96):
 /// the orb list (with the optional PR state), the creation (which blocks
 /// for the whole boot), the shared-base-image rebuild, and the explicit
 /// orphan cleanup. The app talks only to the bridge (ADR-0001): in server
 /// mode that is loopback, in client mode the same API behind the tunnel
 /// (issue #23: every request carries `Authorization: Bearer` from [auth],
 /// refreshed on `401` — see [bridgeRequest]).
-class OrbsClient {
-  OrbsClient(this._base, {this._auth});
+///
+/// The plain data layer behind the [orbsProvider] (ADR-0011): it knows how
+/// to talk to the bridge, nothing about how it is provided or how long it
+/// lives. The Orbs tab's presentation reads it through the provider.
+class OrbsRepository {
+  OrbsRepository(this._base, {this._auth});
 
   /// The bridge's base URI, e.g. `http://127.0.0.1:48201/`.
   final Uri _base;
 
   /// The Access login's header provider (issue #23); `null` in server mode.
   final AuthHeaderProvider? _auth;
+
+  /// The base URI the repository points at. Exposed so the orbs tab can
+  /// build (and re-point) its own sessions and event-stream clients at the
+  /// same bridge the repository talks to.
+  Uri get base => _base;
+
+  /// The Access header provider, or `null` in server mode. Exposed so the
+  /// orbs tab can build its sessions and event-stream clients with the same
+  /// header (issue #23) the repository's requests carry.
+  AuthHeaderProvider? get auth => _auth;
 
   /// Every orb (spec §2.2): the labeled containers — running with their
   /// ephemeral URL, stopped/broken, or `preparing` while their boot is in
@@ -39,15 +53,15 @@ class OrbsClient {
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.ok) {
-        throw OrbsClientError(response.statusCode, body);
+        throw OrbsRepositoryError(response.statusCode, body);
       }
       final decoded = jsonDecode(body);
       final list = decoded is List ? decoded : const <Object?>[];
       return [for (final item in list) OrbRecord.fromJson(item)];
-    } on OrbsClientError {
+    } on OrbsRepositoryError {
       rethrow;
     } catch (error) {
-      throw OrbsClientError(0, '$error');
+      throw OrbsRepositoryError(0, '$error');
     }
   }
 
@@ -74,16 +88,16 @@ class OrbsClient {
       throw _createError(response.statusCode, body);
     } on OrbCreateError {
       rethrow;
-    } on OrbsClientError {
+    } on OrbsRepositoryError {
       rethrow;
     } catch (error) {
-      throw OrbsClientError(0, '$error');
+      throw OrbsRepositoryError(0, '$error');
     }
   }
 
   /// The explicit shared-base-image rebuild (spec §5.3, #92): the tag of
   /// the freshly built image; the build logs stream as events. A 503
-  /// `docker_unavailable` or a 502 failure is an [OrbsClientError].
+  /// `docker_unavailable` or a 502 failure is an [OrbsRepositoryError].
   Future<String> rebuildImage() async {
     try {
       final response = await bridgeRequest(
@@ -94,22 +108,22 @@ class OrbsClient {
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.ok) {
-        throw OrbsClientError(response.statusCode, body);
+        throw OrbsRepositoryError(response.statusCode, body);
       }
       final decoded = jsonDecode(body);
       final tag = decoded is Map<String, Object?> ? decoded['tag'] : null;
       return tag is String ? tag : '';
-    } on OrbsClientError {
+    } on OrbsRepositoryError {
       rethrow;
     } catch (error) {
-      throw OrbsClientError(0, '$error');
+      throw OrbsRepositoryError(0, '$error');
     }
   }
 
   /// The explicit orphan cleanup (spec §2.2 — never auto-deleted): removes
   /// the orphan's labeled volumes and its state dir. A 404 (no such orphan)
   /// or a 409 `orb_exists` (a container still exists) is an
-  /// [OrbsClientError] carrying the wire code.
+  /// [OrbsRepositoryError] carrying the wire code.
   Future<void> deleteOrphan(String id) async {
     try {
       final response = await bridgeRequest(
@@ -120,19 +134,19 @@ class OrbsClient {
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.noContent) {
-        throw OrbsClientError(response.statusCode, body);
+        throw OrbsRepositoryError(response.statusCode, body);
       }
-    } on OrbsClientError {
+    } on OrbsRepositoryError {
       rethrow;
     } catch (error) {
-      throw OrbsClientError(0, '$error');
+      throw OrbsRepositoryError(0, '$error');
     }
   }
 
   /// The protected deletion (issue #98, spec §2.7): `DELETE /api/orbs/<id>`
   /// — the bridge evaluates the deletion guard (dirty tree, unpushed
   /// commits) and refuses with a 409 `deletion_refused` (an
-  /// [OrbsClientError] carrying the code) unless [force] overrides it (the
+  /// [OrbsRepositoryError] carrying the code) unless [force] overrides it (the
   /// explicit human force-delete — the card's confirm dialog). An `orphan`
   /// record goes through the orphan cleanup (its 404 surfaces here too); a
   /// 204 is the removal (container, volumes, state dir).
@@ -148,12 +162,12 @@ class OrbsClient {
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.noContent) {
-        throw OrbsClientError(response.statusCode, _detail(body));
+        throw OrbsRepositoryError(response.statusCode, _detail(body));
       }
-    } on OrbsClientError {
+    } on OrbsRepositoryError {
       rethrow;
     } catch (error) {
-      throw OrbsClientError(0, '$error');
+      throw OrbsRepositoryError(0, '$error');
     }
   }
 
@@ -163,7 +177,7 @@ class OrbsClient {
   /// stopped, a running orb comes back running). The bridge blocks for the
   /// whole re-boot of a running orb; a failure surfaces as an
   /// [OrbCreateError] (the 400 `not_updatable` / `update_busy` refusals and
-  /// the 502 `orb_boot_failed` with its log tail) or an [OrbsClientError]
+  /// the 502 `orb_boot_failed` with its log tail) or an [OrbsRepositoryError]
   /// (the 503 when the orb password cannot be read).
   Future<OrbRecord> update(String id) async {
     try {
@@ -180,10 +194,10 @@ class OrbsClient {
       throw _createError(response.statusCode, body);
     } on OrbCreateError {
       rethrow;
-    } on OrbsClientError {
+    } on OrbsRepositoryError {
       rethrow;
     } catch (error) {
-      throw OrbsClientError(0, '$error');
+      throw OrbsRepositoryError(0, '$error');
     }
   }
 
@@ -191,7 +205,7 @@ class OrbsClient {
   /// lossless tar.gz of the orb's whole workspace next to the project's
   /// local clone and answers 200 with its path. A failure surfaces as an
   /// [OrbCreateError] (the 400 `missing_checkout` / `missing_workspace`
-  /// refusals) or an [OrbsClientError].
+  /// refusals) or an [OrbsRepositoryError].
   Future<String> export(String id) async {
     try {
       final response = await bridgeRequest(
@@ -209,10 +223,10 @@ class OrbsClient {
       throw _createError(response.statusCode, body);
     } on OrbCreateError {
       rethrow;
-    } on OrbsClientError {
+    } on OrbsRepositoryError {
       rethrow;
     } catch (error) {
-      throw OrbsClientError(0, '$error');
+      throw OrbsRepositoryError(0, '$error');
     }
   }
 
@@ -222,7 +236,7 @@ class OrbsClient {
   /// `ocb.stopped` marker set. The bridge blocks until the move and the
   /// stop are done (the card keeps its "stopping" state open over the
   /// wait); a re-issue while stopped is a safe no-op 204. A failure
-  /// surfaces as an [OrbsClientError] (the 503 `opencode_unavailable` when
+  /// surfaces as an [OrbsRepositoryError] (the 503 `opencode_unavailable` when
   /// the host CLI or service is missing, the 502 `session_move_failed`
   /// with its detail, the 502 `docker_unreachable`, or the 404 of an
   /// unknown id).
@@ -236,12 +250,12 @@ class OrbsClient {
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.noContent) {
-        throw OrbsClientError(response.statusCode, _detail(body));
+        throw OrbsRepositoryError(response.statusCode, _detail(body));
       }
-    } on OrbsClientError {
+    } on OrbsRepositoryError {
       rethrow;
     } catch (error) {
-      throw OrbsClientError(0, '$error');
+      throw OrbsRepositoryError(0, '$error');
     }
   }
 
@@ -251,7 +265,7 @@ class OrbsClient {
   /// `ocb.stopped` marker only on success. The bridge blocks for the whole
   /// boot before answering 200 with the running record. A failure surfaces
   /// as an [OrbCreateError] (the 400 `not_wakeable` refusal and the 502
-  /// `orb_boot_failed` with its log tail) or an [OrbsClientError].
+  /// `orb_boot_failed` with its log tail) or an [OrbsRepositoryError].
   Future<OrbRecord> wake(String id) async {
     try {
       final response = await bridgeRequest(
@@ -267,10 +281,10 @@ class OrbsClient {
       throw _createError(response.statusCode, body);
     } on OrbCreateError {
       rethrow;
-    } on OrbsClientError {
+    } on OrbsRepositoryError {
       rethrow;
     } catch (error) {
-      throw OrbsClientError(0, '$error');
+      throw OrbsRepositoryError(0, '$error');
     }
   }
 
@@ -294,10 +308,10 @@ class OrbsClient {
       throw _createError(response.statusCode, body);
     } on OrbCreateError {
       rethrow;
-    } on OrbsClientError {
+    } on OrbsRepositoryError {
       rethrow;
     } catch (error) {
-      throw OrbsClientError(0, '$error');
+      throw OrbsRepositoryError(0, '$error');
     }
   }
 
@@ -322,10 +336,10 @@ class OrbsClient {
       throw _createError(response.statusCode, body);
     } on OrbCreateError {
       rethrow;
-    } on OrbsClientError {
+    } on OrbsRepositoryError {
       rethrow;
     } catch (error) {
-      throw OrbsClientError(0, '$error');
+      throw OrbsRepositoryError(0, '$error');
     }
   }
 
@@ -402,12 +416,12 @@ class OrbCreateError implements Exception {
 /// (the bridge's status, 0 when the bridge could not be reached at all —
 /// e.g. the 503 `docker_unavailable` of a host without docker, or the
 /// 404/409 of the orphan cleanup).
-class OrbsClientError implements Exception {
-  const OrbsClientError(this.statusCode, this.message);
+class OrbsRepositoryError implements Exception {
+  const OrbsRepositoryError(this.statusCode, this.message);
 
   final int statusCode;
   final String message;
 
   @override
-  String toString() => 'OrbsClientError($statusCode: $message)';
+  String toString() => 'OrbsRepositoryError($statusCode: $message)';
 }

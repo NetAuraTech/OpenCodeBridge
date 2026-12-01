@@ -1,10 +1,12 @@
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/client/events_client.dart';
-import 'package:opencodebridge/client/orbs_client.dart';
+import 'package:opencodebridge/orbs/orbs_repository.dart';
+import 'package:opencodebridge/orbs/orbs_providers.dart';
 import 'package:opencodebridge/client/sessions_client.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
@@ -13,7 +15,7 @@ import 'package:opencodebridge/orbs/model/project.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
-import 'package:opencodebridge/ui/orbs_tab.dart';
+import 'package:opencodebridge/orbs/presentation/orbs_tab.dart';
 import 'package:opencodebridge/ui/structured_view.dart';
 
 const _project = Project(id: 'p1', name: 'app', canonical: '/code/app');
@@ -167,9 +169,9 @@ const _sessionB = Session(
   orb: 'orb_1',
 );
 
-/// A scripted [OrbsClient] for the tab tests (no real bridge).
-class _FakeOrbsClient extends OrbsClient {
-  _FakeOrbsClient({this.orbs = const []})
+/// A scripted [OrbsRepository] for the tab tests (no real bridge).
+class _FakeOrbsRepository extends OrbsRepository {
+  _FakeOrbsRepository({this.orbs = const []})
     : super(Uri.parse('http://bridge.test/'));
 
   final List<OrbRecord> orbs;
@@ -450,7 +452,7 @@ class _FakeEventsSource implements EventSource {
 
 Future<
   ({
-    _FakeOrbsClient orbs,
+    _FakeOrbsRepository orbs,
     _FakeSessionsClient sessions,
     _FakeEventsSource events,
   })
@@ -466,7 +468,7 @@ _pumpTab(
   String? highlight,
   VoidCallback? onHighlightConsumed,
 }) async {
-  final orbsClient = _FakeOrbsClient(orbs: List<OrbRecord>.of(orbs));
+  final orbsClient = _FakeOrbsRepository(orbs: List<OrbRecord>.of(orbs));
   orbsClient.listError = listError;
   final sessionsClient = _FakeSessionsClient(
     rows: List<Session>.of(sessionRows),
@@ -475,15 +477,16 @@ _pumpTab(
   sessionsClient.projectsError = projectsError;
   final eventsSource = events ?? _FakeEventsSource();
   await tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
-        body: OrbsTab(
-          apiBase: Uri.parse('http://bridge.test/'),
-          client: orbsClient,
-          sessions: sessionsClient,
-          events: eventsSource,
-          highlight: highlight,
-          onHighlightConsumed: onHighlightConsumed,
+    ProviderScope(
+      overrides: [orbsProvider.overrideWithValue(orbsClient)],
+      child: MaterialApp(
+        home: Scaffold(
+          body: OrbsTab(
+            sessions: sessionsClient,
+            events: eventsSource,
+            highlight: highlight,
+            onHighlightConsumed: onHighlightConsumed,
+          ),
         ),
       ),
     ),
@@ -839,7 +842,7 @@ void main() {
 
       testWidgets('a failed cleanup reports the failure', (tester) async {
         final tab = await _pumpTab(tester, orbs: [_orphan]);
-        tab.orbs.deleteError = const OrbsClientError(409, 'orb_exists');
+        tab.orbs.deleteError = const OrbsRepositoryError(409, 'orb_exists');
 
         await tester.tap(
           find.byKey(const ValueKey('orb-action-orb_6-Clean up')),
@@ -886,7 +889,10 @@ void main() {
         tester,
       ) async {
         final tab = await _pumpTab(tester, orbs: [_running]);
-        tab.orbs.stopError = const OrbsClientError(503, 'opencode_unavailable');
+        tab.orbs.stopError = const OrbsRepositoryError(
+          503,
+          'opencode_unavailable',
+        );
 
         await tester.tap(find.byKey(const ValueKey('orb-action-orb_1-Stop')));
         await tester.pumpAndSettle();
@@ -1126,7 +1132,7 @@ void main() {
         tester,
       ) async {
         final tab = await _pumpTab(tester, orbs: [_running]);
-        tab.orbs.forceDeleteError = const OrbsClientError(
+        tab.orbs.forceDeleteError = const OrbsRepositoryError(
           409,
           'deletion_refused',
         );
@@ -1238,7 +1244,10 @@ void main() {
         tester,
       ) async {
         final tab = await _pumpTab(tester, orbs: [_brokenState]);
-        tab.orbs.freshStateError = const OrbsClientError(400, 'not_wakeable');
+        tab.orbs.freshStateError = const OrbsRepositoryError(
+          400,
+          'not_wakeable',
+        );
 
         await tester.tap(
           find.byKey(const ValueKey('orb-action-orb_5-Fresh state')),
@@ -1268,7 +1277,7 @@ void main() {
 
       testWidgets('a failed rebuild reports the failure', (tester) async {
         final tab = await _pumpTab(tester, orbs: [_running]);
-        tab.orbs.rebuildError = const OrbsClientError(
+        tab.orbs.rebuildError = const OrbsRepositoryError(
           503,
           'docker_unavailable',
         );
@@ -1285,7 +1294,10 @@ void main() {
         tester,
       ) async {
         await tester.pumpWidget(
-          const MaterialApp(home: OrbsTab(apiBase: null)),
+          ProviderScope(
+            overrides: [orbsProvider.overrideWithValue(null)],
+            child: const MaterialApp(home: OrbsTab()),
+          ),
         );
         await tester.pump();
 
@@ -1300,7 +1312,7 @@ void main() {
         (tester) async {
           final tab = await _pumpTab(
             tester,
-            listError: const OrbsClientError(503, 'docker_unavailable'),
+            listError: const OrbsRepositoryError(503, 'docker_unavailable'),
           );
 
           expect(
@@ -1557,20 +1569,21 @@ void main() {
       testWidgets(
         'a highlight update borders the card, reports consumption, and a tap clears it',
         (tester) async {
-          final client = _FakeOrbsClient(orbs: [_running]);
+          final client = _FakeOrbsRepository(orbs: [_running]);
           final sessions = _FakeSessionsClient();
           final events = _FakeEventsSource();
           final consumed = <int>[];
 
-          Widget tree({String? highlight}) => MaterialApp(
-            home: Scaffold(
-              body: OrbsTab(
-                apiBase: Uri.parse('http://bridge.test/'),
-                client: client,
-                sessions: sessions,
-                events: events,
-                highlight: highlight,
-                onHighlightConsumed: () => consumed.add(1),
+          Widget tree({String? highlight}) => ProviderScope(
+            overrides: [orbsProvider.overrideWithValue(client)],
+            child: MaterialApp(
+              home: Scaffold(
+                body: OrbsTab(
+                  sessions: sessions,
+                  events: events,
+                  highlight: highlight,
+                  onHighlightConsumed: () => consumed.add(1),
+                ),
               ),
             ),
           );

@@ -11,7 +11,7 @@ import '../orbs/model/orb_state_machine.dart';
 import '../core/net/authenticated_http.dart';
 import '../client/events_client.dart';
 import '../fs/fs_repository.dart';
-import '../client/orbs_client.dart';
+import '../orbs/orbs_repository.dart';
 import '../client/sessions_client.dart';
 import '../orbs/model/orb.dart';
 import '../orbs/model/project.dart';
@@ -106,9 +106,9 @@ class SessionsTab extends StatefulWidget {
   final FsRepository? fs;
 
   /// The client for the bridge's orb API (spec §9.2: the rows' orb chips).
-  /// Defaults to a real [OrbsClient] at [apiBase]; tests inject a fake. The
+  /// Defaults to a real [OrbsRepository] at [apiBase]; tests inject a fake. The
   /// list is fetched without the PR enrichment (the badge is the Orbs tab's).
-  final OrbsClient? orbs;
+  final OrbsRepository? orbs;
 
   /// The Access login's header provider (issue #23, client mode); `null` in
   /// server mode.
@@ -190,7 +190,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
 
   /// The bridge's orb API (spec §9.2: the rows' orb chips), `null` when
   /// there is no bridge to look up orb names against.
-  OrbsClient? _orbs;
+  OrbsRepository? _orbs;
 
   /// The orb list (without PR enrichment) the chip names and state dots come
   /// from; `null` until it has loaded. A row whose orb is absent (deleted in
@@ -300,7 +300,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
     if (base != null) {
       _client = widget.client ?? SessionsClient(base, auth: widget.auth);
       _fs = widget.fs ?? FsRepository(base, auth: widget.auth);
-      _orbs = widget.orbs ?? OrbsClient(base, auth: widget.auth);
+      _orbs = widget.orbs ?? OrbsRepository(base, auth: widget.auth);
       _setupEvents(base);
       widget.access?.addListener(_onAccessState);
       unawaited(_load());
@@ -352,7 +352,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
       _client =
           widget.client ?? SessionsClient(widget.apiBase!, auth: widget.auth);
       _fs = widget.fs ?? FsRepository(widget.apiBase!, auth: widget.auth);
-      _orbs = widget.orbs ?? OrbsClient(widget.apiBase!, auth: widget.auth);
+      _orbs = widget.orbs ?? OrbsRepository(widget.apiBase!, auth: widget.auth);
       _setupEvents(widget.apiBase!);
       _load();
     }
@@ -1154,7 +1154,7 @@ class SessionsTabState extends State<SessionsTab> with WidgetsBindingObserver {
       if (mounted) {
         _snackBar('Could not export the workspace: ${e.details ?? e.code}');
       }
-    } on OrbsClientError catch (e) {
+    } on OrbsRepositoryError catch (e) {
       if (mounted) _snackBar('Could not export the workspace: ${e.message}');
     } catch (_) {
       if (mounted) _snackBar('Could not export the workspace.');

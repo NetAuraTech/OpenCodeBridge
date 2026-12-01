@@ -11,7 +11,7 @@ import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/client/events_client.dart';
 import 'package:opencodebridge/fs/fs_repository.dart';
-import 'package:opencodebridge/client/orbs_client.dart';
+import 'package:opencodebridge/orbs/orbs_repository.dart';
 import 'package:opencodebridge/client/sessions_client.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
@@ -470,7 +470,7 @@ Future<_FakeSessionsClient> _pumpTab(
   _FakeEventsSource? events,
   AccessService? access,
   _FakeFsClient? fs,
-  _FakeOrbsClient? orbs,
+  _FakeOrbsRepository? orbs,
   ValueChanged<String>? onOrbChipTapped,
   DeepLinkTarget? deepLinks,
   FutureOr<void> Function()? onOpenSettings,
@@ -490,7 +490,7 @@ Future<_FakeSessionsClient> _pumpTab(
           apiBase: Uri.parse('http://bridge.test/'),
           client: client,
           fs: fs ?? _FakeFsClient(),
-          orbs: orbs ?? _FakeOrbsClient(),
+          orbs: orbs ?? _FakeOrbsRepository(),
           events: events ?? _FakeEventsSource(),
           access: access,
           onOrbChipTapped: onOrbChipTapped,
@@ -518,7 +518,7 @@ Future<_FakeSessionsClient> _pumpTabNarrow(
   List<Session> rows = const [],
   _FakeEventsSource? events,
   _FakeFsClient? fs,
-  _FakeOrbsClient? orbs,
+  _FakeOrbsRepository? orbs,
   DeepLinkTarget? deepLinks,
   SettingsRepository? settings,
 }) async {
@@ -532,7 +532,7 @@ Future<_FakeSessionsClient> _pumpTabNarrow(
           apiBase: Uri.parse('http://bridge.test/'),
           client: client,
           fs: fs ?? _FakeFsClient(),
-          orbs: orbs ?? _FakeOrbsClient(),
+          orbs: orbs ?? _FakeOrbsRepository(),
           events: events ?? _FakeEventsSource(),
           deepLinks: deepLinks,
           settings: settings,
@@ -544,8 +544,8 @@ Future<_FakeSessionsClient> _pumpTabNarrow(
   return client;
 }
 
-class _FakeOrbsClient extends OrbsClient {
-  _FakeOrbsClient({this.orbs = const []})
+class _FakeOrbsRepository extends OrbsRepository {
+  _FakeOrbsRepository({this.orbs = const []})
     : super(Uri.parse('http://bridge.test/'));
 
   final List<OrbRecord> orbs;
@@ -1159,7 +1159,7 @@ void main() {
         (tester) async {
           final client = _FakeSessionsClient(rows: [_one, _three]);
           final fs = _FakeFsClient();
-          final orbs = _FakeOrbsClient();
+          final orbs = _FakeOrbsRepository();
           final events = _FakeEventsSource();
           DeepLinkTarget? model;
           // The target arrives on the model (issue #287): the tab reads it
@@ -1282,7 +1282,7 @@ void main() {
         await _pumpTab(
           tester,
           rows: [_two, _one, _orbOne],
-          orbs: _FakeOrbsClient(orbs: [orb]),
+          orbs: _FakeOrbsRepository(orbs: [orb]),
         );
 
         await tester.tap(toggle);
@@ -1586,7 +1586,7 @@ void main() {
         await _pumpTab(
           tester,
           rows: [_orbOne],
-          orbs: _FakeOrbsClient(orbs: [orb]),
+          orbs: _FakeOrbsRepository(orbs: [orb]),
         );
 
         expect(find.byKey(const ValueKey('orb-chip-orb_1')), findsOneWidget);
@@ -1599,7 +1599,7 @@ void main() {
         await _pumpTab(
           tester,
           rows: [_one],
-          orbs: _FakeOrbsClient(orbs: [orb]),
+          orbs: _FakeOrbsRepository(orbs: [orb]),
         );
 
         expect(find.byKey(const ValueKey('host-ses_1')), findsOneWidget);
@@ -1614,7 +1614,7 @@ void main() {
           await _pumpTab(
             tester,
             rows: [_orbOne],
-            orbs: _FakeOrbsClient(orbs: [orb]),
+            orbs: _FakeOrbsRepository(orbs: [orb]),
             onOrbChipTapped: tapped.add,
           );
 
@@ -1630,7 +1630,7 @@ void main() {
       testWidgets('a chip falls back to the orb id when the orb is gone', (
         tester,
       ) async {
-        await _pumpTab(tester, rows: [_orbOne], orbs: _FakeOrbsClient());
+        await _pumpTab(tester, rows: [_orbOne], orbs: _FakeOrbsRepository());
 
         expect(find.byKey(const ValueKey('orb-chip-orb_1')), findsOneWidget);
         expect(find.text('orb_1'), findsOneWidget);
@@ -1639,8 +1639,8 @@ void main() {
       testWidgets('a failed orb list degrades to the id, rows stay', (
         tester,
       ) async {
-        final orbs = _FakeOrbsClient();
-        orbs.listError = OrbsClientError(0, 'no bridge');
+        final orbs = _FakeOrbsRepository();
+        orbs.listError = OrbsRepositoryError(0, 'no bridge');
         await _pumpTab(tester, rows: [_orbOne], orbs: orbs);
 
         expect(find.text('working in the orb'), findsOneWidget);
@@ -1664,7 +1664,7 @@ void main() {
           await _pumpTab(
             tester,
             rows: [_orbOne],
-            orbs: _FakeOrbsClient(orbs: [long]),
+            orbs: _FakeOrbsRepository(orbs: [long]),
           );
 
           // No RenderFlex overflow anywhere in the row (the subtitle row
@@ -1701,7 +1701,7 @@ void main() {
           active: false,
           orb: longId,
         );
-        await _pumpTab(tester, rows: [row], orbs: _FakeOrbsClient());
+        await _pumpTab(tester, rows: [row], orbs: _FakeOrbsRepository());
 
         expect(tester.takeException(), isNull);
         final chip = tester.getRect(find.byKey(ValueKey('orb-chip-$longId')));
@@ -1745,7 +1745,7 @@ void main() {
       testWidgets('exporting exports the orb, reports the path, and clears', (
         tester,
       ) async {
-        final orbs = _FakeOrbsClient();
+        final orbs = _FakeOrbsRepository();
         orbs.exportResult = '/code/app/api-orb-20261106-101500UTC.tar.gz';
         await _pumpTab(tester, rows: [_orbOne], orbs: orbs);
 
@@ -1771,7 +1771,7 @@ void main() {
       testWidgets('a failed export reports the decoded wire error', (
         tester,
       ) async {
-        final orbs = _FakeOrbsClient();
+        final orbs = _FakeOrbsRepository();
         orbs.exportError = const OrbCreateError(
           statusCode: 400,
           code: 'missing_checkout',
@@ -2197,7 +2197,7 @@ void main() {
                       apiBase: Uri.parse('http://bridge.test/'),
                       client: client,
                       fs: _FakeFsClient(),
-                      orbs: _FakeOrbsClient(),
+                      orbs: _FakeOrbsRepository(),
                       events: events,
                       deepLinks: model,
                     ),
@@ -2348,7 +2348,7 @@ void main() {
           // In-memory only: a fresh tab over the same (in-memory) clients has
           // no mark, and no setting persists it.
           final events = _FakeEventsSource();
-          final orbs = _FakeOrbsClient();
+          final orbs = _FakeOrbsRepository();
           final client = await _pumpTab(
             tester,
             rows: [_one],
@@ -3188,7 +3188,7 @@ void main() {
                   apiBase: Uri.parse('http://bridge.test/'),
                   client: client,
                   fs: _FakeFsClient(),
-                  orbs: _FakeOrbsClient(),
+                  orbs: _FakeOrbsRepository(),
                   events: _FakeEventsSource(),
                 ),
               ),

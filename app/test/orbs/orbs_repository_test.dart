@@ -2,13 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/client/orbs_client.dart';
+import 'package:opencodebridge/orbs/orbs_repository.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
 
 void main() {
   late HttpServer server;
   late Uri base;
-  late OrbsClient client;
+  late OrbsRepository client;
   late List<String?> prQueries;
   late List<(String, String)> creates;
   late List<String> deleted;
@@ -25,7 +25,7 @@ void main() {
     orbActions = [];
     server = await HttpServer.bind('127.0.0.1', 0);
     base = Uri.parse('http://127.0.0.1:${server.port}/');
-    client = OrbsClient(base);
+    client = OrbsRepository(base);
     server.listen((request) async {
       final response = request.response;
       final path = request.uri.path;
@@ -257,7 +257,7 @@ void main() {
     await server.close(force: true);
   });
 
-  group('OrbsClient list', () {
+  group('OrbsRepository list', () {
     test('decodes the rows, the PR included when served', () async {
       final rows = await client.list(includePr: true);
       expect(rows, [
@@ -288,7 +288,7 @@ void main() {
       expect(prQueries, [null, '1']);
     });
 
-    test('throws OrbsClientError with the bridge status', () async {
+    test('throws OrbsRepositoryError with the bridge status', () async {
       final failing = await HttpServer.bind('127.0.0.1', 0);
       try {
         failing.listen((request) async {
@@ -297,9 +297,9 @@ void main() {
           await request.response.close();
         });
         await expectLater(
-          OrbsClient(Uri.parse('http://127.0.0.1:${failing.port}/')).list(),
+          OrbsRepository(Uri.parse('http://127.0.0.1:${failing.port}/')).list(),
           throwsA(
-            isA<OrbsClientError>().having(
+            isA<OrbsRepositoryError>().having(
               (e) => e.statusCode,
               'statusCode',
               HttpStatus.serviceUnavailable,
@@ -312,7 +312,7 @@ void main() {
     });
   });
 
-  group('OrbsClient create', () {
+  group('OrbsRepository create', () {
     test('posts the project and name and decodes the 201 record', () async {
       final record = await client.create('p1', 'api');
       expect(
@@ -388,24 +388,24 @@ void main() {
     );
   });
 
-  group('OrbsClient rebuild', () {
+  group('OrbsRepository rebuild', () {
     test('returns the built tag', () async {
       expect(await client.rebuildImage(), 'orb:abc123');
       expect(rebuildCalls, 1);
     });
   });
 
-  group('OrbsClient deleteOrphan', () {
+  group('OrbsRepository deleteOrphan', () {
     test('deletes the id', () async {
       await client.deleteOrphan('orb_2');
       expect(deleted, ['orb_2']);
     });
 
-    test('surfaces the 404 and 409 as OrbsClientError', () async {
+    test('surfaces the 404 and 409 as OrbsRepositoryError', () async {
       await expectLater(
         client.deleteOrphan('missing'),
         throwsA(
-          isA<OrbsClientError>().having(
+          isA<OrbsRepositoryError>().having(
             (e) => e.statusCode,
             'statusCode',
             HttpStatus.notFound,
@@ -415,7 +415,7 @@ void main() {
       await expectLater(
         client.deleteOrphan('exists'),
         throwsA(
-          isA<OrbsClientError>().having(
+          isA<OrbsRepositoryError>().having(
             (e) => e.statusCode,
             'statusCode',
             HttpStatus.conflict,
@@ -425,7 +425,7 @@ void main() {
     });
   });
 
-  group('OrbsClient delete (protected deletion, issue #98)', () {
+  group('OrbsRepository delete (protected deletion, issue #98)', () {
     test('a 204 is the removal; no body is sent when not forced', () async {
       await client.delete('orb_1');
       expect(deleted, ['orb_1']);
@@ -439,12 +439,12 @@ void main() {
     });
 
     test(
-      'a 409 deletion_refused is an OrbsClientError with the wire code',
+      'a 409 deletion_refused is an OrbsRepositoryError with the wire code',
       () async {
         await expectLater(
           client.delete('refused'),
           throwsA(
-            isA<OrbsClientError>()
+            isA<OrbsRepositoryError>()
                 .having((e) => e.statusCode, 'statusCode', HttpStatus.conflict)
                 .having((e) => e.message, 'message', 'deletion_refused'),
           ),
@@ -453,11 +453,11 @@ void main() {
       },
     );
 
-    test('a 404 is an OrbsClientError', () async {
+    test('a 404 is an OrbsRepositoryError', () async {
       await expectLater(
         client.delete('missing'),
         throwsA(
-          isA<OrbsClientError>().having(
+          isA<OrbsRepositoryError>().having(
             (e) => e.statusCode,
             'statusCode',
             HttpStatus.notFound,
@@ -468,7 +468,7 @@ void main() {
     });
   });
 
-  group('OrbsClient update (issue #98)', () {
+  group('OrbsRepository update (issue #98)', () {
     test('a 200 decodes the record', () async {
       final record = await client.update('orb_1');
       expect(
@@ -535,7 +535,7 @@ void main() {
     });
   });
 
-  group('OrbsClient export (issue #98)', () {
+  group('OrbsRepository export (issue #98)', () {
     test('a 200 returns the export path', () async {
       expect(
         await client.export('orb_1'),
@@ -567,7 +567,7 @@ void main() {
     );
   });
 
-  group('OrbsClient startWithFreshState (issue #102)', () {
+  group('OrbsRepository startWithFreshState (issue #102)', () {
     test('posts the action and decodes the record', () async {
       final record = await client.startWithFreshState('orb_5');
       expect(orbActions, [('orb_5', 'fresh-state')]);
