@@ -1,3 +1,29 @@
+/// The AFK domain's spawn-gate contract (v1.0.0 domain-based
+/// rearchitecture, ticket #461, ADR-0010): the narrow type-only seam the
+/// orb domain depends on instead of the AFK implementation, so the
+/// inter-domain dependency graph stays acyclic and each domain is testable
+/// in isolation. The composition root wires the concrete — it builds the
+/// read as the orb task service's `afkGate` closure over the AFK
+/// component's `spawnGate()` — and any future producer of the gate value
+/// is invisible to the orb.
+///
+/// This is a **value-type** contract, not a service/repository interface:
+/// the spawn boundary reads a snapshot at each spawn, it does not call
+/// into the AFK subsystem. The value is produced in the AFK domain (the
+/// store's disarming-stable AFK session-id set + the settings'
+/// parallel-orbs cap, read live) and consumed by the orb domain's task
+/// service, which imports ONLY this file — [AfkSpawnGate] — and no AFK
+/// implementation (component, run service, store) ever crosses the edge.
+///
+/// **No HTTP surface.** The AFK domain has no routes, handlers, or path
+/// definitions — there is no `afk/http/` module. AFK settings reach the
+/// bridge in-process (the control plane, per ADR-0001's amendment: the
+/// named control-plane exceptions, with no HTTP endpoint), and the spawn
+/// gate is read in-process at the spawn boundary. Neither is an HTTP
+/// endpoint, so the ticket's HTTP AC is vacuous here: documented, not
+/// built.
+library;
+
 /// The AFK spawn-boundary state (spec #407, T5 — reshaped from #376): what
 /// the orb-spawn boundary reads live at the moment an orb is spawned, to
 /// enforce the parallel-orbs cap. It is the bridge's **own** attribution

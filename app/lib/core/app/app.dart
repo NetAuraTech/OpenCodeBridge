@@ -10,6 +10,7 @@ import '../../access/browser_opener.dart';
 import '../../access/access_token_store.dart';
 import 'app_mode.dart';
 import '../../bridge/bridge_server.dart';
+import '../../bridge/core/http/health_http.dart';
 import '../net/authenticated_http.dart';
 import '../net/connection_monitor.dart';
 import '../../notify/deep_link.dart';
@@ -247,9 +248,7 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
         _container.read(accessSessionProvider.notifier).bind(session);
         _monitor.setAuth(session.authorizationHeader);
         _monitor.connect(
-          () =>
-              parseTunnelUrl(settings.tunnelUrl)
-                  .replace(path: BridgeServer.healthPath),
+          () => parseTunnelUrl(settings.tunnelUrl).replace(path: healthPath),
         );
         // The login finishing must re-probe now, not on the next tick: the
         // browser bounce brought the app to the foreground before the token
