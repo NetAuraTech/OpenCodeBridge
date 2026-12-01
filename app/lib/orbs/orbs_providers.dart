@@ -160,7 +160,7 @@ class OrbsTabController extends _$OrbsTabController {
   /// arrive mid-load), so it is guarded out.
   Future<void> load() async {
     final repository = ref.read(orbsProvider);
-    if (repository == null || state.loadInFlight) return;
+    if (!_alive || repository == null || state.loadInFlight) return;
     // The previous load's error is masked while loading (the tab shows its
     // spinner while a load is in flight), so the start update only flips the
     // in-flight flags. The error is only ever shown while `orbs` is `null`
@@ -229,17 +229,14 @@ class OrbsTabController extends _$OrbsTabController {
     _update((s) => s.copyWith(stopping: <String>{...s.stopping, id}));
     try {
       await repository.stop(id);
-      if (_alive)
-        _update((s) => s.copyWith(stopping: s.stopping.difference({id})));
+      _update((s) => s.copyWith(stopping: s.stopping.difference({id})));
       unawaited(load());
       return const OrbActionResult(message: 'Orb stopped.');
     } on OrbsRepositoryError catch (e) {
-      if (_alive)
-        _update((s) => s.copyWith(stopping: s.stopping.difference({id})));
+      _update((s) => s.copyWith(stopping: s.stopping.difference({id})));
       return OrbActionResult(message: 'Could not stop the orb: ${e.message}');
     } catch (_) {
-      if (_alive)
-        _update((s) => s.copyWith(stopping: s.stopping.difference({id})));
+      _update((s) => s.copyWith(stopping: s.stopping.difference({id})));
       return const OrbActionResult(message: 'Could not stop the orb.');
     }
   }
@@ -256,19 +253,19 @@ class OrbsTabController extends _$OrbsTabController {
     _update((s) => s.copyWith(waking: <String>{...s.waking, id}));
     try {
       await repository.wake(id);
-      if (_alive) _update((s) => s.copyWith(waking: s.waking.difference({id})));
+      _update((s) => s.copyWith(waking: s.waking.difference({id})));
       unawaited(load());
       return const OrbActionResult(message: 'Orb woken.');
     } on OrbCreateError catch (e) {
-      if (_alive) _update((s) => s.copyWith(waking: s.waking.difference({id})));
+      _update((s) => s.copyWith(waking: s.waking.difference({id})));
       return OrbActionResult(
         message: 'Could not wake the orb: ${e.details ?? e.code}',
       );
     } on OrbsRepositoryError catch (e) {
-      if (_alive) _update((s) => s.copyWith(waking: s.waking.difference({id})));
+      _update((s) => s.copyWith(waking: s.waking.difference({id})));
       return OrbActionResult(message: 'Could not wake the orb: ${e.message}');
     } catch (_) {
-      if (_alive) _update((s) => s.copyWith(waking: s.waking.difference({id})));
+      _update((s) => s.copyWith(waking: s.waking.difference({id})));
       return const OrbActionResult(message: 'Could not wake the orb.');
     }
   }
@@ -285,33 +282,21 @@ class OrbsTabController extends _$OrbsTabController {
     _update((s) => s.copyWith(freshStating: <String>{...s.freshStating, id}));
     try {
       await repository.startWithFreshState(id);
-      if (_alive)
-        _update(
-          (s) => s.copyWith(freshStating: s.freshStating.difference({id})),
-        );
+      _update((s) => s.copyWith(freshStating: s.freshStating.difference({id})));
       unawaited(load());
       return const OrbActionResult(message: 'Orb started with fresh state.');
     } on OrbCreateError catch (e) {
-      if (_alive)
-        _update(
-          (s) => s.copyWith(freshStating: s.freshStating.difference({id})),
-        );
+      _update((s) => s.copyWith(freshStating: s.freshStating.difference({id})));
       return OrbActionResult(
         message: 'Could not start with fresh state: ${e.details ?? e.code}',
       );
     } on OrbsRepositoryError catch (e) {
-      if (_alive)
-        _update(
-          (s) => s.copyWith(freshStating: s.freshStating.difference({id})),
-        );
+      _update((s) => s.copyWith(freshStating: s.freshStating.difference({id})));
       return OrbActionResult(
         message: 'Could not start with fresh state: ${e.message}',
       );
     } catch (_) {
-      if (_alive)
-        _update(
-          (s) => s.copyWith(freshStating: s.freshStating.difference({id})),
-        );
+      _update((s) => s.copyWith(freshStating: s.freshStating.difference({id})));
       return const OrbActionResult(
         message: 'Could not start with fresh state.',
       );
@@ -333,42 +318,30 @@ class OrbsTabController extends _$OrbsTabController {
     );
     try {
       final session = await repository.createSessionOnOrb(id);
-      if (_alive) {
-        _update(
-          (s) =>
-              s.copyWith(creatingSession: s.creatingSession.difference({id})),
-        );
-      }
+      _update(
+        (s) => s.copyWith(creatingSession: s.creatingSession.difference({id})),
+      );
       unawaited(load());
       if (!_alive) return const OrbActionResult();
       return OrbActionResult(session: session);
     } on OrbCreateError catch (e) {
-      if (_alive) {
-        _update(
-          (s) =>
-              s.copyWith(creatingSession: s.creatingSession.difference({id})),
-        );
-      }
+      _update(
+        (s) => s.copyWith(creatingSession: s.creatingSession.difference({id})),
+      );
       return OrbActionResult(
         message: 'Could not create the session: ${e.details ?? e.code}',
       );
     } on OrbsRepositoryError catch (e) {
-      if (_alive) {
-        _update(
-          (s) =>
-              s.copyWith(creatingSession: s.creatingSession.difference({id})),
-        );
-      }
+      _update(
+        (s) => s.copyWith(creatingSession: s.creatingSession.difference({id})),
+      );
       return OrbActionResult(
         message: 'Could not create the session: ${e.message}',
       );
     } catch (_) {
-      if (_alive) {
-        _update(
-          (s) =>
-              s.copyWith(creatingSession: s.creatingSession.difference({id})),
-        );
-      }
+      _update(
+        (s) => s.copyWith(creatingSession: s.creatingSession.difference({id})),
+      );
       return const OrbActionResult(message: 'Could not create the session.');
     }
   }
@@ -385,23 +358,19 @@ class OrbsTabController extends _$OrbsTabController {
     _update((s) => s.copyWith(updating: <String>{...s.updating, id}));
     try {
       await repository.update(id);
-      if (_alive)
-        _update((s) => s.copyWith(updating: s.updating.difference({id})));
+      _update((s) => s.copyWith(updating: s.updating.difference({id})));
       unawaited(load());
       return const OrbActionResult(message: 'Orb updated.');
     } on OrbCreateError catch (e) {
-      if (_alive)
-        _update((s) => s.copyWith(updating: s.updating.difference({id})));
+      _update((s) => s.copyWith(updating: s.updating.difference({id})));
       return OrbActionResult(
         message: 'Could not update the orb: ${e.details ?? e.code}',
       );
     } on OrbsRepositoryError catch (e) {
-      if (_alive)
-        _update((s) => s.copyWith(updating: s.updating.difference({id})));
+      _update((s) => s.copyWith(updating: s.updating.difference({id})));
       return OrbActionResult(message: 'Could not update the orb: ${e.message}');
     } catch (_) {
-      if (_alive)
-        _update((s) => s.copyWith(updating: s.updating.difference({id})));
+      _update((s) => s.copyWith(updating: s.updating.difference({id})));
       return const OrbActionResult(message: 'Could not update the orb.');
     }
   }
@@ -419,17 +388,14 @@ class OrbsTabController extends _$OrbsTabController {
     _update((s) => s.copyWith(deleting: <String>{...s.deleting, id}));
     try {
       await repository.delete(id, force: true);
-      if (_alive)
-        _update((s) => s.copyWith(deleting: s.deleting.difference({id})));
+      _update((s) => s.copyWith(deleting: s.deleting.difference({id})));
       unawaited(load());
       return const OrbActionResult(message: 'Orb deleted.');
     } on OrbsRepositoryError catch (e) {
-      if (_alive)
-        _update((s) => s.copyWith(deleting: s.deleting.difference({id})));
+      _update((s) => s.copyWith(deleting: s.deleting.difference({id})));
       return OrbActionResult(message: 'Could not delete the orb: ${e.message}');
     } catch (_) {
-      if (_alive)
-        _update((s) => s.copyWith(deleting: s.deleting.difference({id})));
+      _update((s) => s.copyWith(deleting: s.deleting.difference({id})));
       return const OrbActionResult(message: 'Could not delete the orb.');
     }
   }
@@ -457,11 +423,11 @@ class OrbsTabController extends _$OrbsTabController {
     _update((s) => s.copyWith(rebuildBusy: true));
     try {
       final tag = await repository.rebuildImage();
-      if (_alive) _update((s) => s.copyWith(rebuildBusy: false));
+      _update((s) => s.copyWith(rebuildBusy: false));
       if (!_alive) return null;
       return tag.isEmpty ? 'Image rebuild finished.' : 'Image rebuilt: $tag';
     } catch (_) {
-      if (_alive) _update((s) => s.copyWith(rebuildBusy: false));
+      _update((s) => s.copyWith(rebuildBusy: false));
       if (!_alive) return null;
       return 'Could not rebuild the image.';
     }
