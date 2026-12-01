@@ -12,7 +12,7 @@ import 'package:opencodebridge/settings/settings_providers.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:opencodebridge/ui/deep_link_target.dart';
 import 'package:opencodebridge/core/app/home_shell.dart';
-import 'package:opencodebridge/ui/orbs_tab.dart';
+import 'package:opencodebridge/orbs/presentation/orbs_tab.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// The app's deep-link wiring (issue #287), as a widget: the app holds a

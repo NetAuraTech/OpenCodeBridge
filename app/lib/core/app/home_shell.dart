@@ -12,7 +12,7 @@ import '../../settings/settings_repository.dart';
 import '../ui/connection_indicator.dart';
 import '../../docker/presentation/docker_tab.dart';
 import '../../ui/deep_link_target.dart';
-import '../../ui/orbs_tab.dart';
+import '../../orbs/presentation/orbs_tab.dart';
 import '../../ui/sessions_tab.dart';
 import '../../settings/presentation/settings_tab.dart';
 
@@ -240,9 +240,6 @@ class _HomeShellState extends State<HomeShell> {
             onAfkChanged: widget.onAfkChanged,
           ),
           OrbsTab(
-            apiBase: _apiBase,
-            auth: widget.auth,
-            access: widget.access,
             highlight: _orbHighlight,
             onHighlightConsumed: () {
               if (mounted) setState(() => _orbHighlight = null);

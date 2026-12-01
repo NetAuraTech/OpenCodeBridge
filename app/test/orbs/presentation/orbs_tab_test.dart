@@ -1,10 +1,12 @@
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/client/events_client.dart';
 import 'package:opencodebridge/orbs/orbs_repository.dart';
+import 'package:opencodebridge/orbs/orbs_providers.dart';
 import 'package:opencodebridge/client/sessions_client.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
@@ -13,7 +15,7 @@ import 'package:opencodebridge/orbs/model/project.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
-import 'package:opencodebridge/ui/orbs_tab.dart';
+import 'package:opencodebridge/orbs/presentation/orbs_tab.dart';
 import 'package:opencodebridge/ui/structured_view.dart';
 
 const _project = Project(id: 'p1', name: 'app', canonical: '/code/app');
@@ -475,15 +477,16 @@ _pumpTab(
   sessionsClient.projectsError = projectsError;
   final eventsSource = events ?? _FakeEventsSource();
   await tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
-        body: OrbsTab(
-          apiBase: Uri.parse('http://bridge.test/'),
-          client: orbsClient,
-          sessions: sessionsClient,
-          events: eventsSource,
-          highlight: highlight,
-          onHighlightConsumed: onHighlightConsumed,
+    ProviderScope(
+      overrides: [orbsProvider.overrideWithValue(orbsClient)],
+      child: MaterialApp(
+        home: Scaffold(
+          body: OrbsTab(
+            sessions: sessionsClient,
+            events: eventsSource,
+            highlight: highlight,
+            onHighlightConsumed: onHighlightConsumed,
+          ),
         ),
       ),
     ),
@@ -1291,7 +1294,10 @@ void main() {
         tester,
       ) async {
         await tester.pumpWidget(
-          const MaterialApp(home: OrbsTab(apiBase: null)),
+          ProviderScope(
+            overrides: [orbsProvider.overrideWithValue(null)],
+            child: const MaterialApp(home: OrbsTab()),
+          ),
         );
         await tester.pump();
 
@@ -1568,15 +1574,16 @@ void main() {
           final events = _FakeEventsSource();
           final consumed = <int>[];
 
-          Widget tree({String? highlight}) => MaterialApp(
-            home: Scaffold(
-              body: OrbsTab(
-                apiBase: Uri.parse('http://bridge.test/'),
-                client: client,
-                sessions: sessions,
-                events: events,
-                highlight: highlight,
-                onHighlightConsumed: () => consumed.add(1),
+          Widget tree({String? highlight}) => ProviderScope(
+            overrides: [orbsProvider.overrideWithValue(client)],
+            child: MaterialApp(
+              home: Scaffold(
+                body: OrbsTab(
+                  sessions: sessions,
+                  events: events,
+                  highlight: highlight,
+                  onHighlightConsumed: () => consumed.add(1),
+                ),
               ),
             ),
           );
