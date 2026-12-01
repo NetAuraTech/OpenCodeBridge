@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'afk/afk_component.dart';
@@ -55,6 +54,7 @@ import 'orb/http/orb_http.dart';
 import 'orb/orb_task_service.dart';
 import 'orb/orb_upstreams.dart';
 import 'core/http/bridge_server_plumbing.dart';
+import 'core/http/health_http.dart';
 import 'core/http/router.dart';
 
 /// The embedded bridge (ADR-0001): a localhost-only HTTP server that is the
@@ -91,8 +91,6 @@ class BridgeServer {
 
   /// The loopback host. The bridge never listens on anything else.
   static const String loopbackHost = '127.0.0.1';
-
-  static const String healthPath = '/api/health';
 
   /// The bridge server plumbing (ADR-0001): the loopback bind, the dispatch
   /// loop, and the shutdown — the transport half of the bridge's HTTP core
@@ -1399,12 +1397,12 @@ class BridgeServer {
       // place, so the dispatch order is unchanged. The live [_notify] is
       // read per request (the Settings-save reload).
       ...notifyRouteTable(() => _notify).entries,
-      RouteEntry.fixed('GET', BridgeServer.healthPath, (request) async {
-        final response = request.response;
-        response.statusCode = HttpStatus.ok;
-        response.write(jsonEncode(health().toJson()));
-        await response.close();
-      }),
+      // The health endpoint (`GET /api/health`): the reachability of the
+      // bridge itself, the opencode service, and Docker. Cross-domain — no
+      // owning domain — the route lives in the HTTP core's module
+      // (v1.0.0, ticket #462): the table is spliced here in place, so the
+      // dispatch order is unchanged.
+      ...healthRouteTable(health).entries,
 
       // The "New project" file-picker's fs endpoints (issue #54), before the
       // session matchers (a bare path would otherwise read as a session id to
