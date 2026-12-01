@@ -8,7 +8,7 @@ import '../bridge/events/bridge_event.dart';
 import '../orbs/model/orb_state_machine.dart';
 import '../core/net/authenticated_http.dart';
 import '../client/events_client.dart';
-import '../client/orbs_client.dart';
+import '../orbs/orbs_repository.dart';
 import '../client/sessions_client.dart';
 import '../orbs/model/orb.dart';
 import '../orbs/model/project.dart';
@@ -61,9 +61,9 @@ class OrbsTab extends StatefulWidget {
   /// to point at (client mode without a tunnel URL yet).
   final Uri? apiBase;
 
-  /// The client for the bridge's orb API. Defaults to a real [OrbsClient] at
+  /// The client for the bridge's orb API. Defaults to a real [OrbsRepository] at
   /// [apiBase]; tests inject a fake.
-  final OrbsClient? client;
+  final OrbsRepository? client;
 
   /// The client for the bridge's sessions API (the per-card session count).
   /// Defaults to a real [SessionsClient] at [apiBase]; tests inject a fake.
@@ -97,7 +97,7 @@ class OrbsTab extends StatefulWidget {
 }
 
 class OrbsTabState extends State<OrbsTab> with WidgetsBindingObserver {
-  OrbsClient? _client;
+  OrbsRepository? _client;
 
   /// The sessions API (the per-card session count), `null` when there is no
   /// bridge to count against.
@@ -173,7 +173,7 @@ class OrbsTabState extends State<OrbsTab> with WidgetsBindingObserver {
     _highlight = widget.highlight;
     final base = widget.apiBase;
     if (base != null) {
-      _client = widget.client ?? OrbsClient(base, auth: widget.auth);
+      _client = widget.client ?? OrbsRepository(base, auth: widget.auth);
       _sessions = widget.sessions ?? SessionsClient(base, auth: widget.auth);
       _setupEvents(base);
       widget.access?.addListener(_onAccessState);
@@ -214,7 +214,8 @@ class OrbsTabState extends State<OrbsTab> with WidgetsBindingObserver {
       widget.access?.addListener(_onAccessState);
     }
     if (widget.apiBase != oldWidget.apiBase && widget.apiBase != null) {
-      _client = widget.client ?? OrbsClient(widget.apiBase!, auth: widget.auth);
+      _client =
+          widget.client ?? OrbsRepository(widget.apiBase!, auth: widget.auth);
       _sessions =
           widget.sessions ?? SessionsClient(widget.apiBase!, auth: widget.auth);
       _setupEvents(widget.apiBase!);
@@ -304,7 +305,7 @@ class OrbsTabState extends State<OrbsTab> with WidgetsBindingObserver {
         _sessionCounts = counts;
         _loading = false;
       });
-    } on OrbsClientError catch (e) {
+    } on OrbsRepositoryError catch (e) {
       if (!mounted) return;
       setState(() {
         _error = e.statusCode == 0
@@ -374,7 +375,7 @@ class OrbsTabState extends State<OrbsTab> with WidgetsBindingObserver {
 
   Future<void> _create(
     _OrbCreation creation,
-    OrbsClient client,
+    OrbsRepository client,
     String projectId,
     String name,
   ) async {
@@ -469,14 +470,14 @@ class OrbsTabState extends State<OrbsTab> with WidgetsBindingObserver {
     await _stop(orb, client);
   }
 
-  Future<void> _stop(OrbRecord orb, OrbsClient client) async {
+  Future<void> _stop(OrbRecord orb, OrbsRepository client) async {
     if (_stoppingIds.contains(orb.id)) return; // re-issue: safe no-op
     setState(() => _stoppingIds.add(orb.id));
     try {
       await client.stop(orb.id);
       if (mounted) _snackBar('Orb stopped.');
       unawaited(_load());
-    } on OrbsClientError catch (e) {
+    } on OrbsRepositoryError catch (e) {
       if (mounted) _snackBar('Could not stop the orb: ${e.message}');
     } catch (_) {
       if (mounted) _snackBar('Could not stop the orb.');
@@ -501,7 +502,7 @@ class OrbsTabState extends State<OrbsTab> with WidgetsBindingObserver {
       if (mounted) {
         _snackBar('Could not wake the orb: ${e.details ?? e.code}');
       }
-    } on OrbsClientError catch (e) {
+    } on OrbsRepositoryError catch (e) {
       if (mounted) _snackBar('Could not wake the orb: ${e.message}');
     } catch (_) {
       if (mounted) _snackBar('Could not wake the orb.');
@@ -543,14 +544,14 @@ class OrbsTabState extends State<OrbsTab> with WidgetsBindingObserver {
     await _freshState(orb, client);
   }
 
-  Future<void> _freshState(OrbRecord orb, OrbsClient client) async {
+  Future<void> _freshState(OrbRecord orb, OrbsRepository client) async {
     if (_freshStatingIds.contains(orb.id)) return; // re-issue: safe no-op
     setState(() => _freshStatingIds.add(orb.id));
     try {
       await client.startWithFreshState(orb.id);
       if (mounted) _snackBar('Orb started with fresh state.');
       unawaited(_load());
-    } on OrbsClientError catch (e) {
+    } on OrbsRepositoryError catch (e) {
       if (mounted) {
         _snackBar('Could not start with fresh state: ${e.message}');
       }
@@ -577,7 +578,7 @@ class OrbsTabState extends State<OrbsTab> with WidgetsBindingObserver {
       if (mounted) {
         _snackBar('Could not create the session: ${e.details ?? e.code}');
       }
-    } on OrbsClientError catch (e) {
+    } on OrbsRepositoryError catch (e) {
       if (mounted) _snackBar('Could not create the session: ${e.message}');
     } catch (_) {
       if (mounted) _snackBar('Could not create the session.');
@@ -606,7 +607,7 @@ class OrbsTabState extends State<OrbsTab> with WidgetsBindingObserver {
       if (mounted) {
         _snackBar('Could not update the orb: ${e.details ?? e.code}');
       }
-    } on OrbsClientError catch (e) {
+    } on OrbsRepositoryError catch (e) {
       if (mounted) _snackBar('Could not update the orb: ${e.message}');
     } catch (_) {
       if (mounted) _snackBar('Could not update the orb.');
@@ -652,14 +653,14 @@ class OrbsTabState extends State<OrbsTab> with WidgetsBindingObserver {
     await _forceDelete(orb, client);
   }
 
-  Future<void> _forceDelete(OrbRecord orb, OrbsClient client) async {
+  Future<void> _forceDelete(OrbRecord orb, OrbsRepository client) async {
     if (_deletingIds.contains(orb.id)) return;
     setState(() => _deletingIds.add(orb.id));
     try {
       await client.delete(orb.id, force: true);
       if (mounted) _snackBar('Orb deleted.');
       unawaited(_load());
-    } on OrbsClientError catch (e) {
+    } on OrbsRepositoryError catch (e) {
       if (mounted) _snackBar('Could not delete the orb: ${e.message}');
     } catch (_) {
       if (mounted) _snackBar('Could not delete the orb.');
