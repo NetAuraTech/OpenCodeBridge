@@ -18,6 +18,8 @@ import '../../docker/docker_providers.dart';
 import '../../docker/docker_repository.dart';
 import '../../fs/fs_providers.dart';
 import '../../fs/fs_repository.dart';
+import '../../orbs/orbs_providers.dart';
+import '../../orbs/orbs_repository.dart';
 import '../../tunnel/tunnel_providers.dart';
 import '../../tunnel/tunnel_repository.dart';
 import '../../settings/settings_providers.dart';
@@ -110,11 +112,12 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   /// (Re)seeds the app-level bridge data-layer providers from the
   /// repositories the root builds at the current bridge base (ADR-0011): the
   /// filesystem (issue #54's "New project" picker), the tunnel (issue #22's
-  /// status / recheck / start / login / assisted setup), and docker (issue
-  /// #21's container list / actions / logs / compose) are read through their
-  /// providers, not threaded down the shell's callback chain. `null` base (no
-  /// bridge, or the tunnel URL cleared) clears each binding so no consumer
-  /// points at a stale base.
+  /// status / recheck / start / login / assisted setup), docker (issue #21's
+  /// container list / actions / logs / compose), and orbs (issue #93/#96's
+  /// orb list / create / lifecycle) are read through their providers, not
+  /// threaded down the shell's callback chain. `null` base (no bridge, or the
+  /// tunnel URL cleared) clears each binding so no consumer points at a stale
+  /// base.
   void _seedBridgeProviders() {
     final base = _bridgeBase;
     final auth = _authHeader;
@@ -126,10 +129,14 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
       _container
           .read(tunnelProvider.notifier)
           .bind(TunnelRepository(base, auth: auth));
+      _container
+          .read(orbsProvider.notifier)
+          .bind(OrbsRepository(base, auth: auth));
     } else {
       _container.read(dockerProvider.notifier).bind(null);
       _container.read(fsProvider.notifier).bind(null);
       _container.read(tunnelProvider.notifier).bind(null);
+      _container.read(orbsProvider.notifier).bind(null);
     }
   }
 
