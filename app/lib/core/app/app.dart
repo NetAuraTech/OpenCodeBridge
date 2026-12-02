@@ -6,7 +6,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../access/access_providers.dart';
 import '../../access/access_service.dart';
-import '../../access/browser_opener.dart';
 import '../../access/access_token_store.dart';
 import 'app_mode.dart' as mode;
 import 'app_providers.dart';
@@ -165,6 +164,51 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // The root's imperative app actions (issue #469): bound once, before the
+    // boot can trigger a first build. The closures read the root's live
+    // fields at call time (a re-entry, a new notifications service), so the
+    // binding stays valid for the app's life; the presentation calls them
+    // through `ref.watch(appActionsProvider)` instead of a callback chain.
+    _container
+        .read(appActionsProvider.notifier)
+        .bind(
+          AppActionsBag(
+            onTunnelUrlCommitted: () {
+              final settings = _settings;
+              if (settings != null) _enter(settings, mode.AppMode.client);
+            },
+            onNotifyToggled: () {
+              unawaited(_notifications?.reregister());
+            },
+            onPushProjectCommitted: () {
+              final settings = _settings;
+              final access = _access;
+              if (settings == null || access == null) return;
+              _startNotifications(settings, access);
+            },
+            onServiceAccountCommitted: () {
+              // The Settings save already wrote the file; the running bridge
+              // picks it up without a restart (issue #24).
+              unawaited(_bridge?.reloadNotify());
+            },
+            onAfkChanged: () {
+              // The AFK setting already persisted in the Settings tab; hand the
+              // fresh values to the in-process bridge (spec #376, T1) — no
+              // restart. The next orb spawn reads the new cap, the next AFK
+              // session creation the new model, and a toggle-on (re-)ensures the
+              // session (create or reuse the one the service still has).
+              final settings = _settings;
+              if (settings == null) return;
+              unawaited(_bridge?.updateAfKSettings(settings.afk));
+            },
+            onThemeModeChanged: () {
+              // The choice is already persisted by whoever changed it (the
+              // Settings tab or the structured view's /themes); the rebuild
+              // re-themes from the same settings (issue #49).
+              if (mounted) setState(() {});
+            },
+          ),
+        );
     _boot();
   }
 
@@ -396,10 +440,12 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
       return _showsModeChoice
           ? _materialApp(
               settings.themeMode,
-              ModeChoiceScreen(
-                settings: settings,
-                onSelected: _choose,
-                error: entry.serverError,
+              // The mode choice screen reads its inputs from the app-level
+              // providers (the persisted settings, the mode entry's server
+              // error, issue #469) — the app's container scopes it.
+              UncontrolledProviderScope(
+                container: _container,
+                child: ModeChoiceScreen(onSelected: _choose),
               ),
             )
           : _materialApp(
@@ -409,50 +455,12 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     }
     return _materialApp(
       settings.themeMode,
+      // The shell takes no params (issue #469): its dependencies are the
+      // app-level providers, and the root's imperative callbacks ride the
+      // kept-alive `appActionsProvider` (bound in `initState`).
       UncontrolledProviderScope(
         container: _container,
-        child: HomeShell(
-          monitor: _monitor,
-          mode: chosen,
-          localBridgeUri: entry.localBridgeUri,
-          onTunnelUrlCommitted: () => _enter(settings, mode.AppMode.client),
-          // An AFK run's PR push deep-links to the PR's GitHub URL (spec #376,
-          // T5): open it in the external browser — the device's browser on
-          // Android, the desktop's default opener elsewhere. The opener is
-          // built at tap time (external links are rare) so no platform channel
-          // is touched at build.
-          onExternalOpen: (url) => defaultBrowserOpener()(url),
-          onNotifyToggled: () {
-            unawaited(_notifications?.reregister());
-          },
-          onPushProjectCommitted: () {
-            final settings = _settings;
-            final access = _access;
-            if (settings == null || access == null) return;
-            _startNotifications(settings, access);
-          },
-          onServiceAccountCommitted: () {
-            // The Settings save already wrote the file; the running bridge
-            // picks it up without a restart (issue #24).
-            unawaited(_bridge?.reloadNotify());
-          },
-          onAfkChanged: () {
-            // The AFK setting already persisted in the Settings tab; hand the
-            // fresh values to the in-process bridge (spec #376, T1) — no
-            // restart. The next orb spawn reads the new cap, the next AFK
-            // session creation the new model, and a toggle-on (re-)ensures the
-            // session (create or reuse the one the service still has).
-            final settings = _settings;
-            if (settings == null) return;
-            unawaited(_bridge?.updateAfKSettings(settings.afk));
-          },
-          onThemeModeChanged: () {
-            // The choice is already persisted by whoever changed it (the
-            // Settings tab or the structured view's /themes); the rebuild
-            // re-themes from the same settings (issue #49).
-            if (mounted) setState(() {});
-          },
-        ),
+        child: const HomeShell(),
       ),
     );
   }

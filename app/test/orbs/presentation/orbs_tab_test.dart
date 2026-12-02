@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
+import 'package:opencodebridge/core/app/app_providers.dart';
 import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/orbs/orbs_repository.dart';
 import 'package:opencodebridge/orbs/orbs_providers.dart';
@@ -468,8 +469,6 @@ _pumpTab(
   _FakeEventsSource? events,
   Object? listError,
   Object? projectsError,
-  String? highlight,
-  VoidCallback? onHighlightConsumed,
 }) async {
   final orbsClient = _FakeOrbsRepository(orbs: List<OrbRecord>.of(orbs));
   orbsClient.listError = listError;
@@ -490,15 +489,7 @@ _pumpTab(
         // the way the app root seeds it at the bridge base.
         sessionsProvider.overrideWithValue(sessionsClient),
       ],
-      child: MaterialApp(
-        home: Scaffold(
-          body: OrbsTab(
-            sessions: sessionsClient,
-            highlight: highlight,
-            onHighlightConsumed: onHighlightConsumed,
-          ),
-        ),
-      ),
+      child: const MaterialApp(home: Scaffold(body: OrbsTab())),
     ),
   );
   await tester.pump();
@@ -1571,7 +1562,32 @@ void main() {
 
     group('highlight (spec §9.2)', () {
       testWidgets('an initial highlight borders the card', (tester) async {
-        await _pumpTab(tester, orbs: [_running], highlight: 'orb_1');
+        // The tab alone (no shell): the one-shot highlight lives on the
+        // app-level navigation provider (issue #469 — no shell callback).
+        // The chip's tap already landed there, so the tab is mounted with
+        // the one-shot on it and applies it on the load microtask.
+        final container = ProviderContainer(
+          overrides: [
+            orbsProvider.overrideWithValue(
+              _FakeOrbsRepository(orbs: [_running]),
+            ),
+            eventsSourceProvider.overrideWithValue(_FakeEventsSource()),
+            sessionsProvider.overrideWithValue(_FakeSessionsRepository()),
+          ],
+        );
+        addTearDown(container.dispose);
+        container.read(homeNavigationProvider.notifier).orbChipTapped('orb_1');
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const MaterialApp(home: Scaffold(body: OrbsTab())),
+          ),
+        );
+        // Elapse real time: the pre-mount chip tap scheduled the autoDispose
+        // check on a Timer (no flutter vsync existed yet), and a zero-duration
+        // pump never fires it (it would trip the pending-timer invariant).
+        // By now the tab listens, so the check keeps the provider alive.
+        await tester.pumpAndSettle();
 
         final card = tester.widget<Container>(
           find.byKey(const ValueKey('orb-orb_1')),
@@ -1580,44 +1596,41 @@ void main() {
       });
 
       testWidgets(
-        'a highlight update borders the card, reports consumption, and a tap clears it',
+        'a highlight update borders the card, consumes the one-shot, and a tap clears it',
         (tester) async {
-          final client = _FakeOrbsRepository(orbs: [_running]);
-          final sessions = _FakeSessionsRepository();
-          final events = _FakeEventsSource();
-          final consumed = <int>[];
-
-          Widget tree({String? highlight}) => ProviderScope(
+          final container = ProviderContainer(
             overrides: [
-              orbsProvider.overrideWithValue(client),
-              eventsSourceProvider.overrideWithValue(events),
-            ],
-            child: MaterialApp(
-              home: Scaffold(
-                body: OrbsTab(
-                  sessions: sessions,
-                  highlight: highlight,
-                  onHighlightConsumed: () => consumed.add(1),
-                ),
+              orbsProvider.overrideWithValue(
+                _FakeOrbsRepository(orbs: [_running]),
               ),
+              eventsSourceProvider.overrideWithValue(_FakeEventsSource()),
+              sessionsProvider.overrideWithValue(_FakeSessionsRepository()),
+            ],
+          );
+          addTearDown(container.dispose);
+          await tester.pumpWidget(
+            UncontrolledProviderScope(
+              container: container,
+              child: const MaterialApp(home: Scaffold(body: OrbsTab())),
             ),
           );
-
-          await tester.pumpWidget(tree());
           await tester.pump();
-          expect(consumed, isEmpty);
+          expect(container.read(homeNavigationProvider).orbHighlight, isNull);
 
-          // The chip tap arrives as a widget update (the tab is already
+          // The chip tap arrives as a provider change (the tab is already
           // mounted in the shell's IndexedStack).
-          await tester.pumpWidget(tree(highlight: 'orb_1'));
+          container
+              .read(homeNavigationProvider.notifier)
+              .orbChipTapped('orb_1');
           await tester.pump();
 
           final card = tester.widget<Container>(
             find.byKey(const ValueKey('orb-orb_1')),
           );
           expect((card.decoration as BoxDecoration).border, isA<Border>());
-          // The consumption is reported after the frame.
-          expect(consumed, [1]);
+          // The one-shot is consumed after the frame (the tab reported the
+          // highlight applied).
+          expect(container.read(homeNavigationProvider).orbHighlight, isNull);
 
           // Tapping the highlighted card clears it locally (the tap lands
           // on the card's title row — the action buttons absorb their own

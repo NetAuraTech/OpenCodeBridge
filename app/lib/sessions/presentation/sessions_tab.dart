@@ -7,7 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../access/access_service.dart';
 import '../../access/access_providers.dart';
-import '../../core/app/app_mode.dart';
+import '../../core/app/app_providers.dart';
 import '../../fs/fs_providers.dart';
 import '../../fs/fs_repository.dart';
 import '../../settings/settings_providers.dart';
@@ -82,45 +82,7 @@ const Duration kDrawerSlideDuration = Duration(milliseconds: 200);
 /// to it and the tab's own UI side-effects. The constructor-injection fakes
 /// the tests used map one-to-one onto overrides of those providers.
 class SessionsTab extends ConsumerStatefulWidget {
-  const SessionsTab({
-    super.key,
-    this.onOpenSettings,
-    this.onThemeModeChanged,
-    this.onOrbChipTapped,
-    this.mode,
-    this.onAfkChanged,
-    this.repoIdentity,
-  });
-
-  /// Opens the app's Settings tab (the structured view's `/settings`
-  /// command, issue #46); the shell provides it. `null` leaves `/settings`
-  /// a note that it is unavailable.
-  final FutureOr<void> Function()? onOpenSettings;
-
-  /// Re-themes the whole app live from the persisted choice (issue #49);
-  /// the structured view's `/themes` command calls it after the choice is
-  /// persisted.
-  final VoidCallback? onThemeModeChanged;
-
-  /// The session → orb navigation (spec §9.2): called with the orb id when
-  /// the user taps an orb chip on a session row, so the caller (the shell)
-  /// can switch to the Orbs tab and highlight that orb's card.
-  final ValueChanged<String>? onOrbChipTapped;
-
-  /// The app's mode (spec #407, T6): the per-project AFK arm toggle is
-  /// **server mode only** — the bridge (and the AFK system it runs) is local
-  /// to this machine; in client mode the bridge runs on the host, so there is
-  /// nothing to arm here. `null` leaves the toggle absent (the safe default).
-  final AppMode? mode;
-
-  /// Hands the AFK settings to the in-process bridge on every arming change
-  /// (spec #407, T6; the existing `onAfkChanged` path, server mode): the arm
-  /// toggle persists the armed set and calls this so the app re-hands the
-  /// fresh settings to the bridge (which creates/reuses the repo's session,
-  /// T3). `null` (client mode, or an injection that cannot notify) makes the
-  /// toggle's handoff a no-op; the toggle's visibility is gated on the mode
-  /// and the repo identity, not on this callback.
-  final VoidCallback? onAfkChanged;
+  const SessionsTab({super.key, this.repoIdentity});
 
   /// Resolves a checkout directory's repo identity (spec #407, T1:
   /// `owner/repo` from the checkout's `origin` remote, `null` on any failure =
@@ -284,18 +246,15 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     _eventsSub = source?.events.listen(_onBridgeEvent);
   }
 
-  /// Hands the app-level AFK context to the tab's controller (spec #407,
-  /// T6): the app's mode (the arm toggle is server mode only), the change
-  /// callback (the in-process bridge re-hand), and the git-identity resolver.
-  /// Fields only — legal mid-build, so it runs in [initState] and on every
-  /// build, and a re-armed shell (a mode change, a new resolver) re-points
-  /// without a rebuild race.
+  /// Hands the git-identity resolver to the tab's controller (spec #407, T6).
+  /// The app's mode (the arm toggle is server mode only) and the change
+  /// callback (the in-process bridge re-hand) are the controller's to read
+  /// from the app-level providers (issue #469): [appModeProvider] and
+  /// [appActionsProvider]. Fields only — legal mid-build, so it runs in
+  /// [initState] and on every build, and a re-armed shell (a new resolver)
+  /// re-points without a rebuild race.
   void _bindAfk() {
-    _controller.bindAfk(
-      mode: widget.mode,
-      onAfkChanged: widget.onAfkChanged,
-      repoIdentity: widget.repoIdentity,
-    );
+    _controller.bindAfk(repoIdentity: widget.repoIdentity);
   }
 
   /// The list's own reaction to the unified event stream (spec §8): the
@@ -592,7 +551,11 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
           : (session) => _archiveSession(session, false),
       onMoveToOrb: _moveToOrb,
       onExportWorkspace: _exportWorkspace,
-      onOrbChipTapped: widget.onOrbChipTapped,
+      // The session → orb navigation (spec §9.2): the chip reports the orb
+      // id to the app-level navigation provider, which switches to the Orbs
+      // tab and highlights the card (issue #469 — no shell callback).
+      onOrbChipTapped: (orbId) =>
+          ref.read(homeNavigationProvider.notifier).orbChipTapped(orbId),
       onStop: client == null ? null : _stopTurn,
       onPin: client == null ? null : _setPin,
       onRefresh: _controller.load,
@@ -612,10 +575,8 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
       sessionId: session.id,
       title: session.title.isNotEmpty ? session.title : session.location,
       onNewSession: _newProject,
-      onOpenSettings: widget.onOpenSettings,
       onClose: _clearSelection,
       showCloseButton: showClose,
-      onThemeModeChanged: widget.onThemeModeChanged,
     );
   }
 

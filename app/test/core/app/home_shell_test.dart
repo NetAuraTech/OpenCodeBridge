@@ -5,7 +5,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
+// `hide AppMode`: the providers file carries a notifier class with the enum's
+// name; this file wants the enum only.
+import 'package:opencodebridge/core/app/app_providers.dart' hide AppMode;
 import 'package:opencodebridge/core/net/connection_monitor.dart';
+import 'package:opencodebridge/core/net/net_providers.dart';
 import 'package:opencodebridge/notify/deep_link.dart';
 import 'package:opencodebridge/notify/deep_link_target.dart';
 import 'package:opencodebridge/notify/notification_service.dart';
@@ -66,10 +70,14 @@ void main() {
 
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [appSettingsProvider.overrideWithValue(settings)],
-          child: MaterialApp(
-            home: HomeShell(monitor: monitor, mode: AppMode.client),
-          ),
+          overrides: [
+            appSettingsProvider.overrideWithValue(settings),
+            connectionMonitorProvider.overrideWithValue(monitor),
+            appModeProvider.overrideWithValue(
+              AppModeEntry(mode: AppMode.client),
+            ),
+          ],
+          child: const MaterialApp(home: HomeShell()),
         ),
       );
       await tester.pump();
@@ -152,7 +160,11 @@ void main() {
         bridgeBase: Uri.parse('http://127.0.0.1:1/'),
       );
       final container = ProviderContainer(
-        overrides: [appSettingsProvider.overrideWithValue(settings)],
+        overrides: [
+          appSettingsProvider.overrideWithValue(settings),
+          connectionMonitorProvider.overrideWithValue(monitor),
+          appModeProvider.overrideWithValue(AppModeEntry(mode: AppMode.client)),
+        ],
       );
       final target = container.read(deepLinkTargetProvider.notifier);
 
@@ -162,7 +174,7 @@ void main() {
           home: _FeedWiring(
             service: notifications,
             target: target,
-            child: HomeShell(monitor: monitor, mode: AppMode.client),
+            child: const HomeShell(),
           ),
         ),
       );
@@ -191,28 +203,32 @@ void main() {
         'clears the one-shot (spec #376, T5)', (tester) async {
       // The AFK run's PR push deep-links to the PR's GitHub URL — an external
       // link opened in the browser, not a tab. The shell (the deep-link
-      // target's tab-switching owner) hands the URL to the injected opener
-      // and clears the one-shot so a later identical link is a new event.
+      // target's tab-switching owner) hands the URL to the opener — the
+      // kept-alive [externalOpenerProvider], overridden here with a
+      // recording fake — and clears the one-shot so a later identical link
+      // is a new event.
       SharedPreferences.setMockInitialValues({});
       final settings = await SettingsRepository.load();
       final monitor = ConnectionMonitor(probe: (Uri uri) async => false);
       monitor.connect(() => Uri.parse('http://127.0.0.1:1/api/health'));
+      final opened = <Uri>[];
       final container = ProviderContainer(
-        overrides: [appSettingsProvider.overrideWithValue(settings)],
+        overrides: [
+          appSettingsProvider.overrideWithValue(settings),
+          connectionMonitorProvider.overrideWithValue(monitor),
+          appModeProvider.overrideWithValue(AppModeEntry(mode: AppMode.client)),
+          externalOpenerProvider.overrideWith(
+            (ref) =>
+                (Uri url) async => opened.add(url),
+          ),
+        ],
       );
       final target = container.read(deepLinkTargetProvider.notifier);
-      final opened = <Uri>[];
 
       await tester.pumpWidget(
         UncontrolledProviderScope(
           container: container,
-          child: MaterialApp(
-            home: HomeShell(
-              monitor: monitor,
-              mode: AppMode.client,
-              onExternalOpen: (url) async => opened.add(url),
-            ),
-          ),
+          child: const MaterialApp(home: HomeShell()),
         ),
       );
       await tester.pump();
@@ -235,25 +251,32 @@ void main() {
       container.dispose();
     });
 
-    testWidgets('an external deep link without an opener is ignored (no '
+    testWidgets('an external deep link whose opener fails is ignored (no '
         'throw)', (tester) async {
-      // No external opener wired (a build path without one): the external
-      // target is still consumed, but the open is a no-op.
+      // The opener rejects (a browser that is not up): the external target
+      // is still consumed (the one-shot is cleared either way), and the
+      // failure is a no-op — the shell never throws.
       SharedPreferences.setMockInitialValues({});
       final settings = await SettingsRepository.load();
       final monitor = ConnectionMonitor(probe: (Uri uri) async => false);
       monitor.connect(() => Uri.parse('http://127.0.0.1:1/api/health'));
       final container = ProviderContainer(
-        overrides: [appSettingsProvider.overrideWithValue(settings)],
+        overrides: [
+          appSettingsProvider.overrideWithValue(settings),
+          connectionMonitorProvider.overrideWithValue(monitor),
+          appModeProvider.overrideWithValue(AppModeEntry(mode: AppMode.client)),
+          externalOpenerProvider.overrideWith(
+            (ref) =>
+                (Uri url) async => throw StateError('no browser'),
+          ),
+        ],
       );
       final target = container.read(deepLinkTargetProvider.notifier);
 
       await tester.pumpWidget(
         UncontrolledProviderScope(
           container: container,
-          child: MaterialApp(
-            home: HomeShell(monitor: monitor, mode: AppMode.client),
-          ),
+          child: const MaterialApp(home: HomeShell()),
         ),
       );
       await tester.pump();
@@ -285,7 +308,11 @@ void main() {
         bridgeBase: Uri.parse('http://127.0.0.1:1/'),
       );
       final container = ProviderContainer(
-        overrides: [appSettingsProvider.overrideWithValue(settings)],
+        overrides: [
+          appSettingsProvider.overrideWithValue(settings),
+          connectionMonitorProvider.overrideWithValue(monitor),
+          appModeProvider.overrideWithValue(AppModeEntry(mode: AppMode.client)),
+        ],
       );
       final target = container.read(deepLinkTargetProvider.notifier);
 
@@ -295,7 +322,7 @@ void main() {
           home: _FeedWiring(
             service: notifications,
             target: target,
-            child: HomeShell(monitor: monitor, mode: AppMode.client),
+            child: const HomeShell(),
           ),
         ),
       );

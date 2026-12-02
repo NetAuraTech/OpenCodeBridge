@@ -84,8 +84,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
+// `hide AppMode`: the providers file carries a notifier class with the enum's
+// name; this file wants the enum only.
+import 'package:opencodebridge/core/app/app_providers.dart' hide AppMode;
 import 'package:opencodebridge/sessions/model/opencode_event_types.dart';
 import 'package:opencodebridge/core/net/connection_monitor.dart';
+import 'package:opencodebridge/core/net/net_providers.dart';
 import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
@@ -159,10 +163,12 @@ Future<void> _pumpShell(WidgetTester tester) async {
   addTearDown(monitor.dispose);
   await tester.pumpWidget(
     ProviderScope(
-      overrides: [appSettingsProvider.overrideWithValue(settings)],
-      child: MaterialApp(
-        home: HomeShell(monitor: monitor, mode: AppMode.client),
-      ),
+      overrides: [
+        appSettingsProvider.overrideWithValue(settings),
+        connectionMonitorProvider.overrideWithValue(monitor),
+        appModeProvider.overrideWithValue(AppModeEntry(mode: AppMode.client)),
+      ],
+      child: const MaterialApp(home: HomeShell()),
     ),
   );
   await tester.pump();

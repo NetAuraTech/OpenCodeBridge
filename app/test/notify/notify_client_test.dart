@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/client/notify_client.dart';
+import 'package:opencodebridge/notify/notify_client.dart';
 import 'package:opencodebridge/notify/notify_kind.dart';
 
 void main() {

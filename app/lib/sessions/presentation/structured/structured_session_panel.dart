@@ -29,7 +29,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../ui/clipboard_image.dart';
+import '../../../core/ui/clipboard_image.dart';
 import '../../model/row_projection.dart';
 import '../../model/turn_stats.dart';
 import 'centered_message.dart';
@@ -46,7 +46,7 @@ import 'structured_session_screen.dart';
 /// structured-view tests consume (issue #72) lives in its own module (issue
 /// #285). Re-exported from the host (the old `ui/structured_view.dart`'s
 /// re-export, kept with the view moved).
-export '../../../ui/clipboard_image.dart'
+export '../../../core/ui/clipboard_image.dart'
     show ClipboardImage, ClipboardImageRead, ClipboardImageReader;
 
 /// The structured view of one session (spec §6: *External* → structured
@@ -78,10 +78,8 @@ class StructuredSessionPanel extends ConsumerStatefulWidget {
     required this.sessionId,
     required this.title,
     this.onNewSession,
-    this.onOpenSettings,
     this.onClose,
     this.showCloseButton = false,
-    this.onThemeModeChanged,
     this.imageReader,
     this.clock,
     this.exitApp,
@@ -99,9 +97,6 @@ class StructuredSessionPanel extends ConsumerStatefulWidget {
   /// `null` leaves the command in the menu but a no-op (the menu still opens).
   final FutureOr<void> Function()? onNewSession;
 
-  /// `/settings`: open the app's Settings tab.
-  final FutureOr<void> Function()? onOpenSettings;
-
   /// Closes this view (issue #130): what the navigation commands (`/new`,
   /// `/sessions`, `/open`, `/clear`, `/settings`) do before running the
   /// flow behind them. The full-screen route wires it to the navigator
@@ -116,11 +111,6 @@ class StructuredSessionPanel extends ConsumerStatefulWidget {
   /// `false` leaves the route's auto-implied back button to do the work on
   /// a pushed screen.
   final bool showCloseButton;
-
-  /// Re-themes the whole app live after `/themes` persists the choice
-  /// (issue #49); `null` leaves the choice persisted but unapplied until a
-  /// relaunch.
-  final VoidCallback? onThemeModeChanged;
 
   /// Reads the clipboard's image on Ctrl+V in the prompt bar (issue #72),
   /// or `null` for the default desktop-Linux reader (`xclip` / `wl-paste`).
@@ -249,9 +239,7 @@ class _StructuredSessionPanelState
       exitApp: widget.exitApp,
       osLabel: widget.osLabel,
       onNewSession: widget.onNewSession,
-      onOpenSettings: widget.onOpenSettings,
       onClose: widget.onClose,
-      onThemeModeChanged: widget.onThemeModeChanged,
       pick:
           <T extends Object>(
             String title,

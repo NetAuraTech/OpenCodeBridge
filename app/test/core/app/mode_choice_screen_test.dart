@@ -1,8 +1,13 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
-import 'package:opencodebridge/settings/settings_repository.dart';
+// `hide AppMode`: the providers file carries a notifier class with the enum's
+// name; this file wants the enum only.
+import 'package:opencodebridge/core/app/app_providers.dart' hide AppMode;
 import 'package:opencodebridge/core/app/mode_choice_screen.dart';
+import 'package:opencodebridge/settings/settings_providers.dart';
+import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 AppMode? groupValue(WidgetTester tester) => tester
@@ -17,8 +22,12 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final settings = await SettingsRepository.load();
       await tester.pumpWidget(
-        MaterialApp(
-          home: ModeChoiceScreen(settings: settings, onSelected: (m) {}),
+        ProviderScope(
+          overrides: [
+            appSettingsProvider.overrideWithValue(settings),
+            appModeProvider.overrideWithValue(const AppModeEntry()),
+          ],
+          child: MaterialApp(home: ModeChoiceScreen(onSelected: (m) {})),
         ),
       );
       expect(groupValue(tester), AppMode.server);
@@ -30,8 +39,12 @@ void main() {
       });
       final settings = await SettingsRepository.load();
       await tester.pumpWidget(
-        MaterialApp(
-          home: ModeChoiceScreen(settings: settings, onSelected: (m) {}),
+        ProviderScope(
+          overrides: [
+            appSettingsProvider.overrideWithValue(settings),
+            appModeProvider.overrideWithValue(const AppModeEntry()),
+          ],
+          child: MaterialApp(home: ModeChoiceScreen(onSelected: (m) {})),
         ),
       );
       expect(groupValue(tester), AppMode.client);
@@ -44,10 +57,13 @@ void main() {
       final settings = await SettingsRepository.load();
       AppMode? reported;
       await tester.pumpWidget(
-        MaterialApp(
-          home: ModeChoiceScreen(
-            settings: settings,
-            onSelected: (m) => reported = m,
+        ProviderScope(
+          overrides: [
+            appSettingsProvider.overrideWithValue(settings),
+            appModeProvider.overrideWithValue(const AppModeEntry()),
+          ],
+          child: MaterialApp(
+            home: ModeChoiceScreen(onSelected: (m) => reported = m),
           ),
         ),
       );
@@ -70,11 +86,17 @@ void main() {
       final settings = await SettingsRepository.load();
       AppMode? reported;
       await tester.pumpWidget(
-        MaterialApp(
-          home: ModeChoiceScreen(
-            settings: settings,
-            onSelected: (m) => reported = m,
-            error: 'port 48201 is already in use',
+        ProviderScope(
+          overrides: [
+            appSettingsProvider.overrideWithValue(settings),
+            // The mode entry's server error: the previous start failed, so
+            // the screen is up and shows the reason.
+            appModeProvider.overrideWithValue(
+              const AppModeEntry(serverError: 'port 48201 is already in use'),
+            ),
+          ],
+          child: MaterialApp(
+            home: ModeChoiceScreen(onSelected: (m) => reported = m),
           ),
         ),
       );

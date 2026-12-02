@@ -480,19 +480,15 @@ extension LiveSessionCommands on LiveSession {
         _dialog('Commands', lines.join('\n'));
         return;
       case 'settings':
-        final onOpenSettings = _onOpenSettings;
-        if (onOpenSettings == null) {
-          if (!_alive) return;
-          _snackBar('Settings is not available from this screen.');
-          return;
-        }
-        await _onClose?.call();
-        await onOpenSettings();
+        // Close the view, then land on the Settings tab through the app-level
+        // navigation provider (issue #469 — no bound callback): the port is
+        // an instance member of [LiveSession] (the extension cannot touch
+        // the protected `ref`).
+        await openSettingsTab();
         return;
       case 'themes':
         final settings = _settings;
-        final onThemeModeChanged = _onThemeModeChanged;
-        if (settings == null || onThemeModeChanged == null) {
+        if (settings == null) {
           if (!_alive) return;
           _snackBar('Theme is not available from this screen.');
           return;
@@ -505,7 +501,11 @@ extension LiveSessionCommands on LiveSession {
         );
         if (picked == null) return;
         settings.themeMode = picked;
-        onThemeModeChanged();
+        // Re-theme the whole app live through the app-level actions
+        // (issue #469): `null` is a no-op (the choice stays persisted).
+        // The port is an instance member of [LiveSession] (the extension
+        // cannot touch the protected `ref`).
+        themeModeChanged();
         if (!_alive) return;
         _snackBar('Theme set to ${_themeLabel(picked, null)}.');
         return;

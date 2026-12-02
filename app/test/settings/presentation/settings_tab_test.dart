@@ -10,6 +10,9 @@ import 'package:opencodebridge/notify/model/firebase_service_account.dart';
 import 'package:opencodebridge/access/access_token_store.dart';
 import 'package:opencodebridge/core/app/app_info.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
+// `hide AppMode`: the providers file carries a notifier class with the enum's
+// name; this file wants the enum only.
+import 'package:opencodebridge/core/app/app_providers.dart' hide AppMode;
 import 'package:opencodebridge/tunnel/tunnel_providers.dart';
 import 'package:opencodebridge/tunnel/tunnel_repository.dart';
 import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
@@ -138,18 +141,26 @@ void main() {
           appSettingsProvider.overrideWithValue(settings),
           accessSessionProvider.overrideWithValue(access),
           tunnelProvider.overrideWithValue(tunnelClient),
-        ],
-        child: MaterialApp(
-          home: Scaffold(
-            body: SettingsTab(
-              mode: mode,
-              localBridgeUri: localBridgeUri,
+          // The mode entry (the mode, the local bridge URI) and the root's
+          // imperative actions are the app-level kept-alive providers the tab
+          // reads in its build (issue #469): the constructor-injection fakes
+          // map one-to-one onto these overrides; `null` callbacks are no-ops,
+          // as the bag's null tolerance matches the old null params.
+          appModeProvider.overrideWithValue(
+            AppModeEntry(mode: mode, localBridgeUri: localBridgeUri),
+          ),
+          appActionsProvider.overrideWithValue(
+            AppActionsBag(
               onNotifyToggled: onNotifyToggled,
               onPushProjectCommitted: onPushProjectCommitted,
               onServiceAccountCommitted: onServiceAccountCommitted,
-              serviceAccountPath: serviceAccountPath,
               onAfkChanged: onAfkChanged,
             ),
+          ),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: SettingsTab(serviceAccountPath: serviceAccountPath),
           ),
         ),
       ),

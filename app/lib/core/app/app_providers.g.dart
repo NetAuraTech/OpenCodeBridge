@@ -124,3 +124,256 @@ abstract class _$AppMode extends $Notifier<AppModeEntry> {
     return element.handleCreate(ref, build);
   }
 }
+
+/// The app-level, kept-alive home of the root's imperative app actions
+/// (issue #469): the [AppActionsBag] the presentation reads through
+/// `ref.watch(appActionsProvider)` instead of receiving the callbacks down
+/// the shell's callback chain.
+///
+/// **Replaces the hand-rolled actions threading**: the six shell callbacks
+/// are no longer constructor params passed from the root to the shell and
+/// on to the Settings tab; they are the provider's state, bound once by the
+/// root in its `initState` — the closures read the root's live fields at
+/// call time, so the binding stays valid as those fields change underneath
+/// (a re-entry, a new notifications service). The `ref.onDispose` drops the
+/// bag when the kept-alive provider goes away (the container tearing down at
+/// app exit).
+
+@ProviderFor(AppActions)
+final appActionsProvider = AppActionsProvider._();
+
+/// The app-level, kept-alive home of the root's imperative app actions
+/// (issue #469): the [AppActionsBag] the presentation reads through
+/// `ref.watch(appActionsProvider)` instead of receiving the callbacks down
+/// the shell's callback chain.
+///
+/// **Replaces the hand-rolled actions threading**: the six shell callbacks
+/// are no longer constructor params passed from the root to the shell and
+/// on to the Settings tab; they are the provider's state, bound once by the
+/// root in its `initState` — the closures read the root's live fields at
+/// call time, so the binding stays valid as those fields change underneath
+/// (a re-entry, a new notifications service). The `ref.onDispose` drops the
+/// bag when the kept-alive provider goes away (the container tearing down at
+/// app exit).
+final class AppActionsProvider
+    extends $NotifierProvider<AppActions, AppActionsBag> {
+  /// The app-level, kept-alive home of the root's imperative app actions
+  /// (issue #469): the [AppActionsBag] the presentation reads through
+  /// `ref.watch(appActionsProvider)` instead of receiving the callbacks down
+  /// the shell's callback chain.
+  ///
+  /// **Replaces the hand-rolled actions threading**: the six shell callbacks
+  /// are no longer constructor params passed from the root to the shell and
+  /// on to the Settings tab; they are the provider's state, bound once by the
+  /// root in its `initState` — the closures read the root's live fields at
+  /// call time, so the binding stays valid as those fields change underneath
+  /// (a re-entry, a new notifications service). The `ref.onDispose` drops the
+  /// bag when the kept-alive provider goes away (the container tearing down at
+  /// app exit).
+  AppActionsProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'appActionsProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$appActionsHash();
+
+  @$internal
+  @override
+  AppActions create() => AppActions();
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(AppActionsBag value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<AppActionsBag>(value),
+    );
+  }
+}
+
+String _$appActionsHash() => r'66259f2974137dbd4977d6880a117b62e3f225bb';
+
+/// The app-level, kept-alive home of the root's imperative app actions
+/// (issue #469): the [AppActionsBag] the presentation reads through
+/// `ref.watch(appActionsProvider)` instead of receiving the callbacks down
+/// the shell's callback chain.
+///
+/// **Replaces the hand-rolled actions threading**: the six shell callbacks
+/// are no longer constructor params passed from the root to the shell and
+/// on to the Settings tab; they are the provider's state, bound once by the
+/// root in its `initState` — the closures read the root's live fields at
+/// call time, so the binding stays valid as those fields change underneath
+/// (a re-entry, a new notifications service). The `ref.onDispose` drops the
+/// bag when the kept-alive provider goes away (the container tearing down at
+/// app exit).
+
+abstract class _$AppActions extends $Notifier<AppActionsBag> {
+  AppActionsBag build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref = this.ref as $Ref<AppActionsBag, AppActionsBag>;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<AppActionsBag, AppActionsBag>,
+              AppActionsBag,
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, build);
+  }
+}
+
+/// The shell's navigation state (issue #469): the visible tab and the
+/// one-shot orb highlight. AutoDispose, so its lifetime is the shell's —
+/// the tab and the highlight are fresh on every remount (a re-login, a
+/// reconnect) — and the initial tab comes from the one-shot deep-link target
+/// at mount: a container target lands on Docker (it sits behind the Orbs
+/// tab), a session target on Sessions; an external target is the shell's to
+/// open in the browser, not to navigate to. The tabs never override it in a
+/// test: they drive it through `.notifier` (`selectTab`, `orbChipTapped`, …).
+
+@ProviderFor(HomeNavigation)
+final homeNavigationProvider = HomeNavigationProvider._();
+
+/// The shell's navigation state (issue #469): the visible tab and the
+/// one-shot orb highlight. AutoDispose, so its lifetime is the shell's —
+/// the tab and the highlight are fresh on every remount (a re-login, a
+/// reconnect) — and the initial tab comes from the one-shot deep-link target
+/// at mount: a container target lands on Docker (it sits behind the Orbs
+/// tab), a session target on Sessions; an external target is the shell's to
+/// open in the browser, not to navigate to. The tabs never override it in a
+/// test: they drive it through `.notifier` (`selectTab`, `orbChipTapped`, …).
+final class HomeNavigationProvider
+    extends $NotifierProvider<HomeNavigation, HomeNavigationState> {
+  /// The shell's navigation state (issue #469): the visible tab and the
+  /// one-shot orb highlight. AutoDispose, so its lifetime is the shell's —
+  /// the tab and the highlight are fresh on every remount (a re-login, a
+  /// reconnect) — and the initial tab comes from the one-shot deep-link target
+  /// at mount: a container target lands on Docker (it sits behind the Orbs
+  /// tab), a session target on Sessions; an external target is the shell's to
+  /// open in the browser, not to navigate to. The tabs never override it in a
+  /// test: they drive it through `.notifier` (`selectTab`, `orbChipTapped`, …).
+  HomeNavigationProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'homeNavigationProvider',
+        isAutoDispose: true,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$homeNavigationHash();
+
+  @$internal
+  @override
+  HomeNavigation create() => HomeNavigation();
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(HomeNavigationState value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<HomeNavigationState>(value),
+    );
+  }
+}
+
+String _$homeNavigationHash() => r'd912939fd1ba0b2bc2c2831139db6b930ab2c083';
+
+/// The shell's navigation state (issue #469): the visible tab and the
+/// one-shot orb highlight. AutoDispose, so its lifetime is the shell's —
+/// the tab and the highlight are fresh on every remount (a re-login, a
+/// reconnect) — and the initial tab comes from the one-shot deep-link target
+/// at mount: a container target lands on Docker (it sits behind the Orbs
+/// tab), a session target on Sessions; an external target is the shell's to
+/// open in the browser, not to navigate to. The tabs never override it in a
+/// test: they drive it through `.notifier` (`selectTab`, `orbChipTapped`, …).
+
+abstract class _$HomeNavigation extends $Notifier<HomeNavigationState> {
+  HomeNavigationState build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref = this.ref as $Ref<HomeNavigationState, HomeNavigationState>;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<HomeNavigationState, HomeNavigationState>,
+              HomeNavigationState,
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, build);
+  }
+}
+
+/// The app's external URL opener (issue #469): the [BrowserOpener] the shell
+/// uses for an external deep link's URL (an AFK run's PR push, spec #376 T5)
+/// — the device's browser on Android, the desktop's default opener
+/// elsewhere. Kept alive for the app's life; a test overrides it with a
+/// recording (or rejecting) fake:
+/// `externalOpenerProvider.overrideWith((ref) => (url) async {...})`.
+
+@ProviderFor(externalOpener)
+final externalOpenerProvider = ExternalOpenerProvider._();
+
+/// The app's external URL opener (issue #469): the [BrowserOpener] the shell
+/// uses for an external deep link's URL (an AFK run's PR push, spec #376 T5)
+/// — the device's browser on Android, the desktop's default opener
+/// elsewhere. Kept alive for the app's life; a test overrides it with a
+/// recording (or rejecting) fake:
+/// `externalOpenerProvider.overrideWith((ref) => (url) async {...})`.
+
+final class ExternalOpenerProvider
+    extends $FunctionalProvider<BrowserOpener, BrowserOpener, BrowserOpener>
+    with $Provider<BrowserOpener> {
+  /// The app's external URL opener (issue #469): the [BrowserOpener] the shell
+  /// uses for an external deep link's URL (an AFK run's PR push, spec #376 T5)
+  /// — the device's browser on Android, the desktop's default opener
+  /// elsewhere. Kept alive for the app's life; a test overrides it with a
+  /// recording (or rejecting) fake:
+  /// `externalOpenerProvider.overrideWith((ref) => (url) async {...})`.
+  ExternalOpenerProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'externalOpenerProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$externalOpenerHash();
+
+  @$internal
+  @override
+  $ProviderElement<BrowserOpener> $createElement($ProviderPointer pointer) =>
+      $ProviderElement(pointer);
+
+  @override
+  BrowserOpener create(Ref ref) {
+    return externalOpener(ref);
+  }
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(BrowserOpener value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<BrowserOpener>(value),
+    );
+  }
+}
+
+String _$externalOpenerHash() => r'9b10f83c859c4224da0c2475e7dca7fb7985f3f3';

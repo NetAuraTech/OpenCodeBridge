@@ -7,6 +7,8 @@ import '../../access/presentation/access_section.dart';
 import '../../afk/model/afk_settings.dart';
 import '../../core/app/app_info.dart';
 import '../../core/app/app_mode.dart';
+// Hide the `AppMode` notifier class: this file only wants the enum.
+import '../../core/app/app_providers.dart' hide AppMode;
 import '../../notify/firebase_project.dart';
 import '../../notify/model/firebase_service_account.dart';
 import '../../tunnel/model/tunnel_report.dart';
@@ -24,62 +26,21 @@ import '../settings_repository.dart';
 /// and the three per-event toggles), the desktop session-sound toggle
 /// (issue #246), and the app version.
 ///
-/// Both of its domain inputs come from the app-level kept-alive providers
-/// (ADR-0011) instead of being threaded down the shell's callback chain: the
-/// persisted settings from [appSettingsProvider], the tunnel's Access login
-/// from [accessSessionProvider]. The tunnel section still needs the Access
-/// login's header provider for its authenticated requests — it derives that
-/// from the same session ([AccessService.authorizationHeader]) rather than
-/// receiving a second, separately threaded copy.
+/// All of its app-level inputs come from the app-level kept-alive providers
+/// (ADR-0011, issue #469) instead of being threaded down the shell's
+/// callback chain: the persisted settings from [appSettingsProvider], the
+/// mode entry (the mode, the local bridge URI) from [appModeProvider], the
+/// root's imperative actions from [appActionsProvider], and the tunnel's
+/// Access login from [accessSessionProvider]. The tunnel section still needs
+/// the Access login's header provider for its authenticated requests — it
+/// derives that from the same session ([AccessService.authorizationHeader])
+/// rather than receiving a second, separately threaded copy.
 class SettingsTab extends ConsumerStatefulWidget {
-  const SettingsTab({
-    super.key,
-    required this.mode,
-    this.localBridgeUri,
-    this.onTunnelUrlCommitted,
-    this.onNotifyToggled,
-    this.onPushProjectCommitted,
-    this.onServiceAccountCommitted,
-    this.onThemeModeChanged,
-    this.serviceAccountPath,
-    this.onAfkChanged,
-  });
-
-  final AppMode mode;
-
-  /// Present in server mode: where the embedded bridge listens.
-  final Uri? localBridgeUri;
-
-  /// Called when the user commits the tunnel URL (submit or focus loss), so
-  /// the app can re-point its connection at the new bridge.
-  final VoidCallback? onTunnelUrlCommitted;
-
-  /// Called on every push-toggle change (issue #24), so the app can
-  /// re-register this device with the toggles as they are now.
-  final VoidCallback? onNotifyToggled;
-
-  /// Called when the user saves the Firebase project (issue #24), so the
-  /// app can re-initialize the push flow with the pasted project.
-  final VoidCallback? onPushProjectCommitted;
-
-  /// Called when the user saves the service account (issue #24, server
-  /// mode), so the app can reload the running bridge's push dispatch with
-  /// the freshly written file.
-  final VoidCallback? onServiceAccountCommitted;
-
-  /// Re-themes the whole app live from the persisted choice (issue #49);
-  /// the Theme section calls it after the choice is persisted.
-  final VoidCallback? onThemeModeChanged;
+  const SettingsTab({super.key, this.serviceAccountPath});
 
   /// Where the service account file lives ([FirebaseServiceAccount.defaultPath]
   /// by default; tests point it at a temp dir).
   final String? serviceAccountPath;
-
-  /// Called on every AFK setting change (spec #376, T1), so the app can hand
-  /// the updated values to the in-process bridge (server mode): the next orb
-  /// spawn reads the new cap, the next AFK session creation the new model.
-  /// `null` in client mode (the bridge runs on the host, not here).
-  final VoidCallback? onAfkChanged;
 
   @override
   ConsumerState<SettingsTab> createState() => _SettingsTabState();
@@ -123,14 +84,26 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
         child: Center(child: CircularProgressIndicator()),
       );
     }
+    // The mode entry (the mode, the local bridge URI) and the root's
+    // imperative actions, from the app-level kept-alive providers
+    // (issue #469): the sections below read them instead of the shell
+    // threading the mode and the callbacks down. `null` mode is the
+    // not-chosen state (the screen is up), which the sections' comparisons
+    // treat as neither client nor server.
+    final entry = ref.watch(appModeProvider);
+    final actions = ref.watch(appActionsProvider);
+    final mode = entry.mode;
     return ListView(
       padding: const EdgeInsets.all(8),
       children: [
         const _SectionLabel('Theme'),
-        _ThemeSection(settings: settings, onChanged: widget.onThemeModeChanged),
+        _ThemeSection(
+          settings: settings,
+          onChanged: actions.onThemeModeChanged,
+        ),
         const SizedBox(height: 8),
         const _SectionLabel('Host connection'),
-        if (widget.mode == AppMode.client)
+        if (mode == AppMode.client)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: TextField(
@@ -141,14 +114,14 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
                 hintText: 'https://bridge.example.com',
               ),
               onChanged: (value) => settings.tunnelUrl = value.trim(),
-              onSubmitted: (_) => widget.onTunnelUrlCommitted?.call(),
-              onEditingComplete: () => widget.onTunnelUrlCommitted?.call(),
+              onSubmitted: (_) => actions.onTunnelUrlCommitted?.call(),
+              onEditingComplete: () => actions.onTunnelUrlCommitted?.call(),
             ),
           )
         else
           Padding(
             padding: const EdgeInsets.all(16),
-            child: Text('Local bridge: ${widget.localBridgeUri}'),
+            child: Text('Local bridge: ${entry.localBridgeUri}'),
           ),
         const SizedBox(height: 8),
         // The AFK agent (spec #376, T1): a server-mode-only section (the AFK
@@ -156,18 +129,18 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
         // bridge to arm it on). It sits after "Host connection" and holds the
         // arming toggle (default off), the parallel-orbs cap (1–10, default 5),
         // and the model (free text; empty = inherit the service's default).
-        if (widget.mode == AppMode.server) ...[
+        if (mode == AppMode.server) ...[
           const _SectionLabel('AFK agent'),
-          _AfkSection(settings: settings, onChanged: widget.onAfkChanged),
+          _AfkSection(settings: settings, onChanged: actions.onAfkChanged),
           const SizedBox(height: 8),
         ],
-        if (widget.mode == AppMode.client) ...[
+        if (mode == AppMode.client) ...[
           const _SectionLabel('Access login'),
           const AccessSection(),
           const SizedBox(height: 8),
         ],
         const _SectionLabel('Tunnel'),
-        _TunnelSection(serverMode: widget.mode == AppMode.server),
+        _TunnelSection(serverMode: mode == AppMode.server),
         const SizedBox(height: 8),
         const _SectionLabel('Notifications'),
         SwitchListTile(
@@ -176,7 +149,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
           value: settings.notifyPermissionAsked,
           onChanged: (value) {
             setState(() => settings.notifyPermissionAsked = value);
-            widget.onNotifyToggled?.call();
+            actions.onNotifyToggled?.call();
           },
         ),
         SwitchListTile(
@@ -185,7 +158,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
           value: settings.notifyTurnEnded,
           onChanged: (value) {
             setState(() => settings.notifyTurnEnded = value);
-            widget.onNotifyToggled?.call();
+            actions.onNotifyToggled?.call();
           },
         ),
         SwitchListTile(
@@ -194,7 +167,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
           value: settings.notifyDockerContainer,
           onChanged: (value) {
             setState(() => settings.notifyDockerContainer = value);
-            widget.onNotifyToggled?.call();
+            actions.onNotifyToggled?.call();
           },
         ),
         // The AFK run's own push toggle (spec #376, T5): its two "look now"
@@ -207,7 +180,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
           value: settings.notifyAfkRun,
           onChanged: (value) {
             setState(() => settings.notifyAfkRun = value);
-            widget.onNotifyToggled?.call();
+            actions.onNotifyToggled?.call();
           },
         ),
         // The desktop session-sound toggle (issue #246): on by default. It is
@@ -222,14 +195,14 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
             setState(() => settings.soundEvents = value);
           },
         ),
-        if (widget.mode == AppMode.client)
+        if (mode == AppMode.client)
           _FirebaseProjectSection(
             settings: settings,
-            onCommitted: widget.onPushProjectCommitted,
+            onCommitted: actions.onPushProjectCommitted,
           )
         else
           _ServiceAccountSection(
-            onCommitted: widget.onServiceAccountCommitted,
+            onCommitted: actions.onServiceAccountCommitted,
             path: widget.serviceAccountPath,
           ),
         const SizedBox(height: 8),
