@@ -75,7 +75,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # warning instead of the import).
 ARG NODE_VERSION=22.14.0
 ARG NPM_VERSION=10.9.2
-ARG PHP_VERSION=8.3
+ARG PHP_VERSION=8.5
 ARG FLUTTER_VERSION=3.50.1
 ARG REDIS_VERSION=7.4.0
 ARG POSTGRES_VERSION=16
@@ -84,28 +84,52 @@ ARG MAILHOG_VERSION=1.0.1
 ARG GIT_VERSION=2.43
 ARG OPENCODE_VERSION=2.2.7
 ARG GH_VERSION=2.103.3
+ARG RUST_VERSION=1.100.1
 
-# --- System packages: build tools + php + git + ssh ------------------------
+# --- System packages: build tools + git + ssh + C build deps ------------
 # build-essential/libc6-dev/make back the redis source build (below); the
 # rest are runtime deps of the pinned toolchains. openssh-client backs the
 # entrypoint's git-over-ssh and its `ssh-keyscan` host-key fallback (spec §4,
-# issue #93) — without it an orb cannot authenticate to an ssh remote.
+# issue #93) — without it an orb cannot authenticate to an ssh remote. The C
+# build deps back the Rust crates the projects build in the orb (pkg-config:
+# required by every -sys crate; libudev-dev: the udev/async-hid device access
+# on Linux; libssl-dev: the openssl bindings) and the Tauri 2 stack (below).
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
         build-essential \
         ca-certificates \
         curl \
+        file \
         git \
         libc6-dev \
+        libssl-dev \
+        libudev-dev \
         make \
         openssh-client \
+        pkg-config \
+        unzip \
+        wget \
+        xz-utils; \
+    rm -rf /var/lib/apt/lists/*;
+
+# --- php (sury.org archive — the base image's repos stop at PHP 8.3) ------
+# The pinned ${PHP_VERSION} is not in noble's archive, so it comes from the
+# sury.org PHP archive — same signed-by keyring idiom as the postgresql-pgdg
+# step below; curl is the system-packages install above.
+RUN set -eux; \
+    install -d /usr/share/keyrings; \
+    curl -fsSL -o /usr/share/keyrings/sury-php.gpg \
+        https://packages.sury.org/php/apt.gpg; \
+    echo "deb [signed-by=/usr/share/keyrings/sury-php.gpg] \
+https://packages.sury.org/php/ noble main" \
+        > /etc/apt/sources.list.d/sury-php.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
         php${PHP_VERSION}-cli \
         php${PHP_VERSION}-common \
         php${PHP_VERSION}-mbstring \
-        php${PHP_VERSION}-xml \
-        unzip \
-        xz-utils; \
+        php${PHP_VERSION}-xml; \
     rm -rf /var/lib/apt/lists/*;
 
 # --- node + npm (official tarball, exact version) -------------------------
@@ -184,6 +208,37 @@ RUN set -eux; \
     chmod +x /usr/local/bin/mailhog; \
     mailhog -version;
 
+# --- Tauri 2 Linux prerequisites (Ubuntu 24.04 / noble) -------------------
+# WebKitGTK 4.1 and the Tauri 2 build deps so Tauri UI tickets (T8–T11) run
+# in the orb without a second rebuild — the heavy WebKitGTK toolchain goes in
+# once, now. curl/wget/file/build-essential/libssl-dev are already installed
+# above; no duplicate apt-get here.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        libwebkit2gtk-4.1-dev \
+        libxdo-dev \
+        libayatana-appindicator3-dev \
+        librsvg2-dev; \
+    rm -rf /var/lib/apt/lists/*;
+
+# --- rust (rustup, pinned stable toolchain, minimal profile) --------------
+# Installed last so `rustc`/`cargo` exist at the pin check below. The default
+# toolchain is the pinned ${RUST_VERSION} (not rolling stable): a fresh
+# image always resolves the same toolchain and the pin check fails the build
+# on any drift. The toolchain lives under CARGO_HOME (root: /root/.cargo);
+# its bin dir rides on PATH like the flutter SDK's, so every shell the agent
+# spawns sees `cargo`/`rustc` without sourcing a profile.
+ENV CARGO_HOME=/root/.cargo \
+    RUSTUP_HOME=/root/.rustup \
+    PATH="/root/.cargo/bin:${PATH}"
+RUN set -eux; \
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+        | sh -s -- -y --default-toolchain "${RUST_VERSION}" --profile minimal; \
+    . "$HOME/.cargo/env"; \
+    rustc --version; \
+    cargo --version;
+
 # --- Boot scripts (spec §6.6): the entrypoint (clone, installers, local
 # services, health gate, serve — issues #93/#94) is part of the build
 # context and therefore of the image (edit-the-files model, no app/bridge
@@ -205,7 +260,8 @@ RUN set -eux; \
     typesense-server 2>&1 | grep -q "Typesense ${TYPESENSE_VERSION}"; \
     mailhog -version | grep -qi "${MAILHOG_VERSION}"; \
     opencode --version | grep -qi "v${OPENCODE_VERSION}\|${OPENCODE_VERSION}"; \
-    gh --version | grep -q "gh version ${GH_VERSION}";
+    gh --version | grep -q "gh version ${GH_VERSION}"; \
+    rustc --version | grep -q "rustc ${RUST_VERSION}";
 
 ENTRYPOINT ["/usr/local/bin/orb-entrypoint"]
 ''';
