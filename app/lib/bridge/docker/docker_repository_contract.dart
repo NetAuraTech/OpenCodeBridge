@@ -8,17 +8,130 @@
 ///
 /// The contract is the container-level data access: the list and the
 /// name-addressed actions, the log stream, and the compose project list and
-/// actions. The docker CLI's run/spawn seams ([DockerRunner] /
-/// [DockerSpawner]) and their host defaults ([DockerRepository.hostCli]) are
-/// the CLI invocations a component shells out with on its own (the orb
-/// domain's containers and image builds): they are not container-level data
-/// access, and the orb's phase (#460) takes them through the composition
-/// root instead of a dependency on this type.
+/// actions.
+///
+/// It is also the canonical home of the docker CLI's run/spawn seams
+/// ([DockerRunner] / [DockerSpawner] over [DockerProcess] /
+/// [DockerCliResult]) and of the two daemon-failure exceptions that cross
+/// domain boundaries — [DockerUnavailableError] and [DockerNotFoundError]
+/// (ticket #463, the P8b DAG audit): the orb domain shells out to the docker
+/// CLI on its own (its containers and image builds) and reports the daemon
+/// being down through these types, and the sessions domain's move-to-orb
+/// catches [DockerUnavailableError] when the host has no docker. They are
+/// contract material — the type plus its meaning, not the shell-out that
+/// produces it — so a sibling imports this file, never the
+/// [DockerRepository] implementation, to use them; [DockerRepository]
+/// re-exports them from here.
 library;
 
 import '../../docker/model/compose_project.dart';
 import '../../docker/model/container.dart';
-import 'docker_repository.dart';
+
+/// The result of one short docker CLI invocation (the list and the
+/// start/stop/restart actions).
+class DockerCliResult {
+  const DockerCliResult({
+    required this.exitCode,
+    required this.stdout,
+    required this.stderr,
+  });
+
+  final int exitCode;
+  final String stdout;
+  final String stderr;
+}
+
+/// Runs one docker CLI argv and waits for it to exit (the short commands).
+/// [workingDirectory] is the child's working directory (the `docker compose`
+/// commands need it to resolve their compose file); `null` inherits the
+/// bridge's, as the plain `docker` commands do.
+typedef DockerRunner = Future<DockerCliResult> Function(
+  List<String> argv, {
+  String? workingDirectory,
+});
+
+/// One spawned docker CLI child (the streaming commands: `docker logs`,
+/// `docker events`).
+class DockerProcess {
+  const DockerProcess({
+    required this.stdout,
+    required this.stderr,
+    required this.exitCode,
+    required this.kill,
+  });
+
+  /// The child's stdout, UTF-8 decoded, split into lines.
+  final Stream<String> stdout;
+
+  /// The child's stderr, UTF-8 decoded, split into lines.
+  final Stream<String> stderr;
+
+  /// Completes with the child's exit code once it exits.
+  final Future<int> exitCode;
+
+  /// Terminates the child (best-effort).
+  final Future<void> Function() kill;
+}
+
+/// Spawns one docker CLI argv as a child (the streaming commands).
+/// [workingDirectory] is the child's working directory; `null` inherits the
+/// bridge's (the streaming commands never set one).
+typedef DockerSpawner = Future<DockerProcess> Function(
+  List<String> argv, {
+  String? workingDirectory,
+});
+
+/// The container does not exist on the host (the docker CLI's `No such
+/// container` / `No such object`).
+class DockerNotFoundError implements Exception {
+  const DockerNotFoundError(this.name);
+
+  final String name;
+
+  @override
+  String toString() => 'DockerNotFoundError($name)';
+}
+
+/// Docker cannot be reached: the daemon is down, or the docker CLI failed
+/// some other way.
+class DockerUnavailableError implements Exception {
+  const DockerUnavailableError(this.detail);
+
+  final String detail;
+
+  @override
+  String toString() => 'DockerUnavailableError($detail)';
+}
+
+/// No docker-compose file in the project directory, so the compose project is
+/// unknown (a compose action addressed a directory that has no compose file).
+class ComposeNotFoundError implements Exception {
+  const ComposeNotFoundError(this.detail);
+
+  final String detail;
+
+  @override
+  String toString() => 'ComposeNotFoundError($detail)';
+}
+
+/// The container's live log stream (issue #21), one CLI child.
+class DockerLogStream {
+  /// The spawned CLI child the stream reads (built by [DockerRepository],
+  /// which owns the spawn).
+  DockerLogStream(this.process);
+
+  final DockerProcess process;
+
+  /// The log lines, one per event, in order.
+  Stream<String> get lines => process.stdout;
+
+  /// The CLI child's exit code (the stream ends when it completes).
+  Future<int> get exitCode => process.exitCode;
+
+  /// Terminates the CLI child (the bridge calls it when the request's client
+  /// disconnects).
+  Future<void> close() => process.kill();
+}
 
 /// The docker domain's repository contract (v1.0.0, ticket #455, ADR-0010):
 /// the type sibling domains depend on, not the [DockerRepository]

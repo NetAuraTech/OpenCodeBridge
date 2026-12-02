@@ -29,7 +29,7 @@ import 'health.dart';
 import 'sessions/sessions_repository.dart';
 import 'sessions/composite_service.dart';
 import 'sessions/http/sessions_http.dart';
-import 'sessions/paths.dart';
+import 'core/host_paths.dart';
 import 'core/opencode/opencode_cli.dart';
 import 'core/opencode/opencode_http_service.dart';
 import 'core/opencode/opencode_service_boot.dart';

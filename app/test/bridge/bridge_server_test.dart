@@ -21,7 +21,7 @@ import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service_boot.dart';
-import 'package:opencodebridge/bridge/sessions/paths.dart';
+import 'package:opencodebridge/bridge/core/host_paths.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_binary.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_config.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_supervisor.dart';

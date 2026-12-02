@@ -4,7 +4,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
-import '../sessions/paths.dart';
+import '../core/host_paths.dart';
 import 'orb_embedded.dart';
 
 /// The app-embedded orb build context (spec §5.2, issue #92), materialized

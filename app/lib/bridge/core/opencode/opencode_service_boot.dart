@@ -2,11 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import '../../tunnel/port_holder.dart';
-import '../../tunnel/tunnel_supervisor.dart';
 import 'opencode_binary.dart';
 import 'opencode_cli.dart';
-import '../../sessions/paths.dart';
+import '../host_paths.dart';
+import '../host_process.dart';
 
 /// The shared opencode service, or `null` when this machine has none:
 /// a failed boot, or a host with no opencode. [owned] is `true` when the

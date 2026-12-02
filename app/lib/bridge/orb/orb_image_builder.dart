@@ -1,7 +1,13 @@
-import '../docker/docker_repository.dart';
+import '../docker/docker_repository_contract.dart';
 import '../events/bridge_event.dart';
 import '../events/event_publisher.dart';
 import 'orb_build_context.dart';
+import 'orb_move_contract.dart';
+
+// The move-to-orb seam and the orb domain's cross-domain error taxonomy now
+// live in the contract (ticket #463, ADR-0010). Re-export so the orb domain's
+// own surface (and its tests) keep resolving them through this file.
+export 'orb_move_contract.dart';
 
 /// The bridge-side builder of the orb shared base image (spec §5.3, issue
 /// #92): it ensures the image for the expected tag exists (auto-build when
@@ -93,19 +99,4 @@ class OrbImageBuilder {
     if (code != 0) throw OrbImageBuildError(tag, code);
     return tag;
   }
-}
-
-/// The `docker build` for an orb image exited non-zero (spec §5.3): the
-/// streamed build logs carry the reason.
-class OrbImageBuildError implements Exception {
-  const OrbImageBuildError(this.tag, this.exitCode);
-
-  /// The tag the failed build was for.
-  final String tag;
-
-  /// The docker CLI's exit code.
-  final int exitCode;
-
-  @override
-  String toString() => 'OrbImageBuildError($tag, exit $exitCode)';
 }
