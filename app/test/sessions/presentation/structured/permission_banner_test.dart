@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
-import 'package:opencodebridge/ui/permission_banner.dart';
+import 'package:opencodebridge/sessions/presentation/structured/permission_banner.dart';
 
 const _one = PermissionRequest(
   id: 'per_1',

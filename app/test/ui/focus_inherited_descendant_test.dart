@@ -82,8 +82,8 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
-import 'package:opencodebridge/sessions/model/event_frame.dart';
 import 'package:opencodebridge/sessions/model/opencode_event_types.dart';
 import 'package:opencodebridge/core/net/connection_monitor.dart';
 import 'package:opencodebridge/sessions/sessions_repository.dart';
@@ -94,7 +94,8 @@ import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/settings/settings_providers.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:opencodebridge/core/app/home_shell.dart';
-import 'package:opencodebridge/ui/structured_view.dart';
+import 'package:opencodebridge/sessions/sessions_providers.dart';
+import 'package:opencodebridge/sessions/presentation/structured/structured_session_panel.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _zero = TokenUsage(
@@ -167,6 +168,32 @@ Future<void> _pumpShell(WidgetTester tester) async {
   await tester.pump();
 }
 
+/// A fake shared event source for the focus tests (ADR-0011): the old panel
+/// constructor's `client`/`events` args map onto the app-level
+/// [sessionsProvider] / [eventsSourceProvider] overrides; [connect] /
+/// [disconnect] / [reconnect] are no-ops (the test's StreamController owns
+/// the stream's lifetime).
+class _FakeEventsSource implements EventSource {
+  _FakeEventsSource(this._events);
+
+  final Stream<BridgeEvent> _events;
+
+  @override
+  Stream<BridgeEvent> get events => _events;
+
+  @override
+  Stream<SessionGap> get gaps => const Stream.empty();
+
+  @override
+  Future<void> connect() async {}
+
+  @override
+  Future<void> disconnect() async {}
+
+  @override
+  Future<void> reconnect() async {}
+}
+
 void main() {
   group('issue #429 — InheritedElement.notifyClients descendant assert', () {
     // R1 — the detail-pane swap (the issue's prime suspect shape): the real
@@ -183,34 +210,40 @@ void main() {
       var visible = true;
       late StateSetter setHost;
       await tester.pumpWidget(
-        MaterialApp(
-          home: StatefulBuilder(
-            builder: (context, setState) {
-              setHost = setState;
-              return Scaffold(
-                body: Row(
-                  children: [
-                    const SizedBox(width: 200, child: Text('list pane')),
-                    if (visible)
-                      Expanded(
-                        child: StructuredSessionPanel(
-                          sessionId: 'ses_1',
-                          title: 'test session',
-                          client: client,
-                          events: events.stream,
-                          onClose: () => setHost(() => visible = false),
+        ProviderScope(
+          overrides: [
+            sessionsProvider.overrideWithValue(client),
+            eventsSourceProvider.overrideWithValue(
+              _FakeEventsSource(events.stream),
+            ),
+          ],
+          child: MaterialApp(
+            home: StatefulBuilder(
+              builder: (context, setState) {
+                setHost = setState;
+                return Scaffold(
+                  body: Row(
+                    children: [
+                      const SizedBox(width: 200, child: Text('list pane')),
+                      if (visible)
+                        Expanded(
+                          child: StructuredSessionPanel(
+                            sessionId: 'ses_1',
+                            title: 'test session',
+                            onClose: () => setHost(() => visible = false),
+                          ),
                         ),
-                      ),
-                    if (!visible)
-                      FilledButton(
-                        key: const ValueKey('restore'),
-                        onPressed: () => setHost(() => visible = true),
-                        child: const Text('restore'),
-                      ),
-                  ],
-                ),
-              );
-            },
+                      if (!visible)
+                        FilledButton(
+                          key: const ValueKey('restore'),
+                          onPressed: () => setHost(() => visible = true),
+                          child: const Text('restore'),
+                        ),
+                    ],
+                  ),
+                );
+              },
+            ),
           ),
         ),
       );
@@ -301,41 +334,47 @@ void main() {
         var index = 0;
         late StateSetter setIndex;
         await tester.pumpWidget(
-          MaterialApp(
-            home: StatefulBuilder(
-              builder: (context, setState) {
-                setIndex = setState;
-                return Scaffold(
-                  body: Column(
-                    children: [
-                      Expanded(
-                        child: IndexedStack(
-                          index: index,
+          ProviderScope(
+            overrides: [
+              sessionsProvider.overrideWithValue(client),
+              eventsSourceProvider.overrideWithValue(
+                _FakeEventsSource(events.stream),
+              ),
+            ],
+            child: MaterialApp(
+              home: StatefulBuilder(
+                builder: (context, setState) {
+                  setIndex = setState;
+                  return Scaffold(
+                    body: Column(
+                      children: [
+                        Expanded(
+                          child: IndexedStack(
+                            index: index,
+                            children: [
+                              StructuredSessionPanel(
+                                sessionId: 'ses_1',
+                                title: 'test session',
+                              ),
+                              const SizedBox(),
+                            ],
+                          ),
+                        ),
+                        Row(
                           children: [
-                            StructuredSessionPanel(
-                              sessionId: 'ses_1',
-                              title: 'test session',
-                              client: client,
-                              events: events.stream,
-                            ),
-                            const SizedBox(),
+                            for (var i = 0; i < 2; i += 1)
+                              TextButton(
+                                key: ValueKey('tab-$i'),
+                                onPressed: () => setIndex(() => index = i),
+                                child: Text('tab $i'),
+                              ),
                           ],
                         ),
-                      ),
-                      Row(
-                        children: [
-                          for (var i = 0; i < 2; i += 1)
-                            TextButton(
-                              key: ValueKey('tab-$i'),
-                              onPressed: () => setIndex(() => index = i),
-                              child: Text('tab $i'),
-                            ),
-                        ],
-                      ),
-                    ],
-                  ),
-                );
-              },
+                      ],
+                    ),
+                  );
+                },
+              ),
             ),
           ),
         );
@@ -362,21 +401,27 @@ void main() {
       late StateSetter retheme;
       var mode = ThemeMode.light;
       await tester.pumpWidget(
-        StatefulBuilder(
-          builder: (context, setState) {
-            retheme = setState;
-            return MaterialApp(
-              themeMode: mode,
-              home: Scaffold(
-                body: StructuredSessionPanel(
-                  sessionId: 'ses_1',
-                  title: 'test session',
-                  client: client,
-                  events: events.stream,
+        ProviderScope(
+          overrides: [
+            sessionsProvider.overrideWithValue(client),
+            eventsSourceProvider.overrideWithValue(
+              _FakeEventsSource(events.stream),
+            ),
+          ],
+          child: StatefulBuilder(
+            builder: (context, setState) {
+              retheme = setState;
+              return MaterialApp(
+                themeMode: mode,
+                home: Scaffold(
+                  body: StructuredSessionPanel(
+                    sessionId: 'ses_1',
+                    title: 'test session',
+                  ),
                 ),
-              ),
-            );
-          },
+              );
+            },
+          ),
         ),
       );
       await _focusPrompt(tester);
@@ -436,45 +481,51 @@ void main() {
       var visible = true;
       late StateSetter setHost;
       await tester.pumpWidget(
-        MaterialApp(
-          home: StatefulBuilder(
-            builder: (context, setState) {
-              setHost = setState;
-              return Scaffold(
-                body: Column(
-                  children: [
-                    if (visible)
-                      Expanded(
-                        child: StructuredSessionPanel(
-                          sessionId: 'ses_1',
-                          title: 'test session',
-                          client: client,
-                          events: events.stream,
+        ProviderScope(
+          overrides: [
+            sessionsProvider.overrideWithValue(client),
+            eventsSourceProvider.overrideWithValue(
+              _FakeEventsSource(events.stream),
+            ),
+          ],
+          child: MaterialApp(
+            home: StatefulBuilder(
+              builder: (context, setState) {
+                setHost = setState;
+                return Scaffold(
+                  body: Column(
+                    children: [
+                      if (visible)
+                        Expanded(
+                          child: StructuredSessionPanel(
+                            sessionId: 'ses_1',
+                            title: 'test session',
+                          ),
                         ),
+                      FilledButton(
+                        key: const ValueKey('teardown'),
+                        onPressed: () {
+                          // The `_activate` shape: the field's own node
+                          // (read from the widget — the app passes its
+                          // `_fieldFocus` there) is requested first, then the
+                          // host tears the pane down in the same event.
+                          tester
+                              .widget<TextField>(
+                                find.byKey(
+                                  const ValueKey('structured-prompt-input'),
+                                ),
+                              )
+                              .focusNode
+                              ?.requestFocus();
+                          setHost(() => visible = false);
+                        },
+                        child: const Text('teardown'),
                       ),
-                    FilledButton(
-                      key: const ValueKey('teardown'),
-                      onPressed: () {
-                        // The `_activate` shape: the field's own node
-                        // (read from the widget — the app passes its
-                        // `_fieldFocus` there) is requested first, then the
-                        // host tears the pane down in the same event.
-                        tester
-                            .widget<TextField>(
-                              find.byKey(
-                                const ValueKey('structured-prompt-input'),
-                              ),
-                            )
-                            .focusNode
-                            ?.requestFocus();
-                        setHost(() => visible = false);
-                      },
-                      child: const Text('teardown'),
-                    ),
-                  ],
-                ),
-              );
-            },
+                    ],
+                  ),
+                );
+              },
+            ),
           ),
         ),
       );
@@ -537,31 +588,37 @@ void main() {
       var visible = true;
       late StateSetter setHost;
       await tester.pumpWidget(
-        MaterialApp(
-          home: StatefulBuilder(
-            builder: (context, setState) {
-              setHost = setState;
-              return Scaffold(
-                body: Column(
-                  children: [
-                    if (visible)
-                      Expanded(
-                        child: StructuredSessionPanel(
-                          sessionId: 'ses_1',
-                          title: 'test session',
-                          client: client,
-                          events: events.stream,
+        ProviderScope(
+          overrides: [
+            sessionsProvider.overrideWithValue(client),
+            eventsSourceProvider.overrideWithValue(
+              _FakeEventsSource(events.stream),
+            ),
+          ],
+          child: MaterialApp(
+            home: StatefulBuilder(
+              builder: (context, setState) {
+                setHost = setState;
+                return Scaffold(
+                  body: Column(
+                    children: [
+                      if (visible)
+                        Expanded(
+                          child: StructuredSessionPanel(
+                            sessionId: 'ses_1',
+                            title: 'test session',
+                          ),
                         ),
+                      FilledButton(
+                        key: const ValueKey('drop'),
+                        onPressed: () => setHost(() => visible = false),
+                        child: const Text('drop'),
                       ),
-                    FilledButton(
-                      key: const ValueKey('drop'),
-                      onPressed: () => setHost(() => visible = false),
-                      child: const Text('drop'),
-                    ),
-                  ],
-                ),
-              );
-            },
+                    ],
+                  ),
+                );
+              },
+            ),
           ),
         ),
       );
@@ -609,30 +666,36 @@ void main() {
         var visible = true;
         late StateSetter setHost;
         await tester.pumpWidget(
-          MaterialApp(
-            home: StatefulBuilder(
-              builder: (context, setState) {
-                setHost = setState;
-                return Scaffold(
-                  body: Column(
-                    children: [
-                      if (visible)
-                        Expanded(
-                          child: StructuredSessionPanel(
-                            sessionId: 'ses_1',
-                            title: 'test session',
-                            client: client,
-                            events: events.stream,
+          ProviderScope(
+            overrides: [
+              sessionsProvider.overrideWithValue(client),
+              eventsSourceProvider.overrideWithValue(
+                _FakeEventsSource(events.stream),
+              ),
+            ],
+            child: MaterialApp(
+              home: StatefulBuilder(
+                builder: (context, setState) {
+                  setHost = setState;
+                  return Scaffold(
+                    body: Column(
+                      children: [
+                        if (visible)
+                          Expanded(
+                            child: StructuredSessionPanel(
+                              sessionId: 'ses_1',
+                              title: 'test session',
+                            ),
                           ),
+                        Focus(
+                          focusNode: foreign,
+                          child: const SizedBox(key: ValueKey('foreign-host')),
                         ),
-                      Focus(
-                        focusNode: foreign,
-                        child: const SizedBox(key: ValueKey('foreign-host')),
-                      ),
-                    ],
-                  ),
-                );
-              },
+                      ],
+                    ),
+                  );
+                },
+              ),
             ),
           ),
         );
@@ -688,23 +751,29 @@ void main() {
       final foreign = FocusNode(debugLabel: 'foreign');
       addTearDown(foreign.dispose);
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: Column(
-              children: [
-                Expanded(
-                  child: StructuredSessionPanel(
-                    sessionId: 'ses_1',
-                    title: 'test session',
-                    client: client,
-                    events: events.stream,
+        ProviderScope(
+          overrides: [
+            sessionsProvider.overrideWithValue(client),
+            eventsSourceProvider.overrideWithValue(
+              _FakeEventsSource(events.stream),
+            ),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: Column(
+                children: [
+                  Expanded(
+                    child: StructuredSessionPanel(
+                      sessionId: 'ses_1',
+                      title: 'test session',
+                    ),
                   ),
-                ),
-                Focus(
-                  focusNode: foreign,
-                  child: const SizedBox(key: ValueKey('foreign-host')),
-                ),
-              ],
+                  Focus(
+                    focusNode: foreign,
+                    child: const SizedBox(key: ValueKey('foreign-host')),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

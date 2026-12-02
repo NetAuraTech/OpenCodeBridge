@@ -1,11 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/sessions/sessions_repository.dart';
+import 'package:opencodebridge/sessions/sessions_providers.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
-import 'package:opencodebridge/ui/structured_view.dart';
+import 'package:opencodebridge/sessions/presentation/structured/structured_session_screen.dart';
 
 /// A client that loads one settled turn: a user prompt and an assistant
 /// reply carrying reasoning text, a plain body paragraph, and a table.
@@ -62,16 +64,19 @@ Future<void> _pump(
   required ThemeData darkTheme,
   required ThemeMode themeMode,
 }) async {
+  final client = _MinimalClient();
   await tester.pumpWidget(
-    MaterialApp(
-      theme: theme,
-      darkTheme: darkTheme,
-      themeMode: themeMode,
-      home: StructuredSessionScreen(
-        sessionId: 'ses_1',
-        title: 's',
-        client: _MinimalClient(),
-        clock: () => DateTime.fromMillisecondsSinceEpoch(0),
+    ProviderScope(
+      overrides: [sessionsProvider.overrideWithValue(client)],
+      child: MaterialApp(
+        theme: theme,
+        darkTheme: darkTheme,
+        themeMode: themeMode,
+        home: StructuredSessionScreen(
+          sessionId: 'ses_1',
+          title: 's',
+          clock: () => DateTime.fromMillisecondsSinceEpoch(0),
+        ),
       ),
     ),
   );

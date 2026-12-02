@@ -13,7 +13,7 @@ import '../../fs/fs_repository.dart';
 import '../../settings/settings_providers.dart';
 import '../../settings/settings_repository.dart';
 import '../../ui/deep_link_target.dart';
-import '../../ui/structured_view.dart';
+import 'structured/structured_session_panel.dart';
 import '../events_client.dart';
 import '../model/session.dart';
 import '../sessions_providers.dart';
@@ -168,12 +168,6 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   /// features that read it (the sidebar-collapse persistence, the structured
   /// view's `/themes` command) are unavailable.
   SettingsRepository? get _settings => ref.read(appSettingsProvider);
-
-  /// The shared event stream source (spec §8, issue #467): the app-level
-  /// kept-alive [eventsSourceProvider] — the one SSE connection the whole app
-  /// listens to — `null` when there is no bridge to listen on. The provider
-  /// owns the connection's lifetime; the tab only subscribes.
-  EventSource? get _events => ref.read(eventsSourceProvider);
 
   /// The Access session this tab's listener is attached to (issue #41);
   /// `null` in server mode or until the app seeds one.
@@ -621,8 +615,7 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
 
   Widget _buildDetailPane({required bool showClose}) {
     final session = _controller.list.selected;
-    final client = _client;
-    if (session == null || client == null) {
+    if (session == null || _client == null) {
       return const CenteredMessage(
         key: ValueKey('sessions-detail-empty'),
         text: 'Select a session to view its details.',
@@ -632,14 +625,10 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
       key: const ValueKey('sessions-detail-panel'),
       sessionId: session.id,
       title: session.title.isNotEmpty ? session.title : session.location,
-      client: client,
-      events: _events?.events,
-      gaps: _events?.gaps,
       onNewSession: _newProject,
       onOpenSettings: widget.onOpenSettings,
       onClose: _clearSelection,
       showCloseButton: showClose,
-      settings: _settings,
       onThemeModeChanged: widget.onThemeModeChanged,
     );
   }

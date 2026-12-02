@@ -1,0 +1,686 @@
+// The open session's live state (issue #468, the per-view autoDispose provider
+// of the v1.0.0 Riverpod adoption, ADR-0011 / #447): the structured view's
+// live state — the bounded history window, the in-flight live maps, the
+// pending permission / question lists, the per-turn in-flight flags, the 200 ms
+// turn tick, the 1 s retry poll, the pending-delta flush, and the event
+// handling off the shared SSE source — lives here, auto-disposed when the view
+// goes away. The window rides the provider's disposal scope: when the last
+// consumer of `liveSessionProvider(sessionId)` leaves, the provider is torn
+// down (timers cancelled, subscriptions cancelled, the prompt controller and
+// the speed notifier disposed), so a long session no longer leaks its parsed
+// history (issue #444's leak, fixed by behavior change #3 — see
+// sliding_window.dart).
+//
+// This is a faithful port of the former `_StructuredSessionPanelState`
+// (the State object of `ui/structured_view.dart`, 5,698 lines). What changed
+// is only the wiring, not the behavior (apart from the accepted bounded-window
+// re-fetch):
+//   - `widget.sessionId`  → the family argument (`sessionId`, the generated
+//     argument getter);
+//   - `widget.client`     → `ref.read(sessionsProvider)`;
+//   - `widget.events/gaps`→ the shared `eventsSourceProvider`'s source (one SSE
+//     connection for the whole app, issue #467);
+//   - `widget.settings`   → `ref.read(appSettingsProvider)`;
+//   - `widget.onNewSession / onOpenSettings / onClose / onThemeModeChanged`
+//     and `widget.clock / exitApp / osLabel` → bound by the view through
+//     [LiveSession.bind] (a test's constructor-injection fake maps onto a
+//     provider override, the existing ADR-0011 convention);
+//   - `mounted`           → [_alive] (the provider's disposed guard);
+//   - `setState(...)`     → mutate the field(s), then [_notify] (a render
+//     version bump the view watches, the Riverpod analog of the whole-panel
+//     setState);
+//   - the unbounded `_messages` list → the bounded [SlidingWindow] (behavior
+//     change #3); the id→index map, the tool→index map, and the compaction
+//     marker's index are re-derived after every list change (the window's
+//     reseed), so no stale index survives an eviction.
+// The class body is split across part files of this same library — one per
+// seam, so no single file is near its former size:
+//   - live_session_events.dart — the event handling (the SSE dispatch and
+//     the incremental window updates: the streamed parts, the tool cards,
+//     the compaction, the per-step stats);
+//   - live_session_turn.dart — the turn machinery (the 200 ms tick, the 1 s
+//     retry poll, the Active derivation) and the authoritative reads (the
+//     turn install, the normalize, the older pages, the list refreshes);
+//   - live_session_prompt.dart — the prompt bar (send, the paste, the mode
+//     and variant toggles) and the pending-form replies;
+//   - live_session_commands.dart — the `/` menu and its commands.
+// This file keeps the state, the lifecycle (build / dispose / the stream
+// re-listen), the window reseed (the _reseedAll vs _reseedMaps flavors —
+// the window itself lives in sliding_window.dart), the scroll, and the
+// view-facing surface; the parts declare no fields of their own.
+//
+// The pure turn-window derivations (row_projection.dart, turn_stats.dart,
+// turn_active.dart) consume the window's `messages` and never know the window
+// exists.
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart' hide Page;
+import 'package:riverpod_annotation/riverpod_annotation.dart';
+
+import '../../../bridge/events/bridge_event.dart';
+import '../../../core/app/app_info.dart';
+import '../../../sessions/events_client.dart';
+import '../../../sessions/events_decode.dart';
+import '../../../sessions/model/command.dart';
+import '../../../sessions/model/message.dart';
+import '../../../sessions/model/opencode_event_types.dart';
+import '../../../sessions/model/permission.dart';
+import '../../../sessions/model/question.dart';
+import '../../../sessions/model/row_projection.dart';
+import '../../../sessions/model/session_detail.dart';
+import '../../../sessions/model/turn_active.dart';
+import '../../../sessions/model/turn_stats.dart';
+import '../../../sessions/sessions_providers.dart';
+import '../../../sessions/sessions_repository.dart';
+import '../../../settings/settings_providers.dart';
+import '../../../settings/settings_repository.dart';
+import '../../../ui/clipboard_image.dart';
+import 'message_plain_text.dart';
+import 'process_ports.dart';
+import 'prompt_menu.dart';
+import 'slash_commands.dart';
+import 'sliding_window.dart';
+
+part 'live_session.g.dart';
+part 'live_session_events.dart';
+part 'live_session_turn.dart';
+part 'live_session_prompt.dart';
+part 'live_session_commands.dart';
+
+/// The clock the live footer measures its turn duration from (issue #122):
+/// bound by the view (a test injects a fixed clock to pin the tick).
+typedef _Clock = DateTime Function();
+
+@Riverpod()
+class LiveSession extends _$LiveSession {
+  // ── The session's identity (the family argument) ─────────────────────────
+  // `sessionId` is the argument the family was called with (the generated
+  // `_$LiveSession` exposes it as a getter named after the [build] parameter).
+  String get id => sessionId;
+
+  // ── Bound by the view (LiveSession.bind) ─────────────────────────────────
+  _Clock _clock = DateTime.now;
+  void Function()? _exitApp;
+  String Function()? _osLabel;
+  FutureOr<void> Function()? _onNewSession;
+  FutureOr<void> Function()? _onOpenSettings;
+  FutureOr<void> Function()? _onClose;
+  VoidCallback? _onThemeModeChanged;
+
+  // The view-bound, context-bound ports (the notifier has no BuildContext, so
+  // the pieces that need one are bound here as closures that already capture
+  // the view's context — the one seam where this context-free notifier reaches
+  // the widget tree). These are PER-NOTIFIER instance state (one open session
+  // per notifier, per the family id), never module-global: a second open
+  // session's build re-binds its own notifier, and a test binds fakes per
+  // session without leaking across sessions.
+  Future<T?>? Function<T extends Object>(
+    String title,
+    List<T> items,
+    String Function(T item) label,
+    String? Function(T item)? hint,
+  )?
+  _pickPort;
+  void Function(String message)? _snackBarPort;
+  void Function(String title, String text, bool mono)? _dialogPort;
+  ClipboardImageReader? _imageReader;
+
+  /// Binds the view's injected ports onto this session's notifier. Called by
+  /// the view on every build (idempotent field sets; no render bump), so a
+  /// re-armed shell (a new clock, a new exit port) re-points without a rebuild
+  /// race. A test's constructor-injection fake maps one-to-one onto these.
+  void bind({
+    DateTime Function()? clock,
+    void Function()? exitApp,
+    String Function()? osLabel,
+    FutureOr<void> Function()? onNewSession,
+    FutureOr<void> Function()? onOpenSettings,
+    FutureOr<void> Function()? onClose,
+    VoidCallback? onThemeModeChanged,
+    Future<T?>? Function<T extends Object>(
+      String title,
+      List<T> items,
+      String Function(T item) label,
+      String? Function(T item)? hint,
+    )?
+    pick,
+    void Function(String message)? snackBar,
+    void Function(String title, String text, bool mono)? dialog,
+    ClipboardImageReader? imageReader,
+  }) {
+    if (clock != null) _clock = clock;
+    if (exitApp != null) _exitApp = exitApp;
+    if (osLabel != null) _osLabel = osLabel;
+    if (onNewSession != null) _onNewSession = onNewSession;
+    if (onOpenSettings != null) _onOpenSettings = onOpenSettings;
+    if (onClose != null) _onClose = onClose;
+    if (onThemeModeChanged != null) _onThemeModeChanged = onThemeModeChanged;
+    if (pick != null) _pickPort = pick;
+    if (snackBar != null) _snackBarPort = snackBar;
+    if (dialog != null) _dialogPort = dialog;
+    if (imageReader != null) _imageReader = imageReader;
+  }
+
+  // ── The render version (the Riverpod analog of the whole-panel setState) ──
+  bool _disposed = false;
+  bool get _alive => !_disposed;
+
+  void _notify() {
+    if (_alive) state = state + 1;
+  }
+
+  // ── The data layer (read through the app-level providers) ────────────────
+  SessionsRepository? get _client => ref.read(sessionsProvider);
+  EventSource? get _source => ref.read(eventsSourceProvider);
+  SettingsRepository? get _settings => ref.read(appSettingsProvider);
+
+  // ── The live state (the former State fields) ─────────────────────────────
+  SessionDetail? _detail;
+
+  /// The loaded session detail (endpoint 5), or `null` until the initial
+  /// load lands: the header's cost bar reads it directly (its cost, tokens,
+  /// context limit, model, agent, and outcome).
+  SessionDetail? get detail => _detail;
+
+  /// The cancel capability (issue #165, ticket #2): the loaded detail's
+  /// `canCancel`, true until a detail says the routed service lacks the
+  /// interrupt route.
+  bool get canCancel => _detail?.canCancel ?? true;
+
+  /// The bounded history window (behavior change #3): the newest N parsed
+  /// messages plus what the reader is actively reading; the older tail evicted
+  /// reversibly through the cursor. The derivations and the list read
+  /// [messages]; the window owns the memory bound.
+  late final SlidingWindow _window = SlidingWindow();
+
+  List<SessionMessage> get messages => _window.messages;
+
+  List<PermissionRequest> _pending = const [];
+  List<PermissionRequest> get pending => _pending;
+
+  /// The session's pending question forms (issue #50), the agent's
+  /// `question` tool.
+  List<QuestionForm> _questions = const [];
+  List<QuestionForm> get questions => _questions;
+
+  /// The question form whose answer (or dismissal) is in flight.
+  String? _answerBusyId;
+  String? get answerBusyId => _answerBusyId;
+
+  /// True until the initial load (endpoints 5, 6, 8) settles.
+  bool _loading = true;
+  bool get loading => _loading;
+
+  /// The initial load failure, if any.
+  String? _loadError;
+  String? get loadError => _loadError;
+
+  /// True while a prompt send (endpoint 7) is in flight.
+  bool _promptBusy = false;
+  bool get promptBusy => _promptBusy;
+
+  /// True while the session's context compaction streams.
+  bool _compacting = false;
+  bool get compacting => _compacting;
+
+  /// The permission request whose reply (endpoint 9) is in flight.
+  String? _replyBusyId;
+  String? get replyBusyId => _replyBusyId;
+
+  /// The turn's Active decision as a pure derivation (issue #284).
+  TurnActiveFlags _turnFacts = const (
+    active: false,
+    tick: false,
+    poll: false,
+    live: false,
+  );
+
+  /// True while the session's turn is running.
+  bool get turnActive => _turnFacts.active;
+
+  /// True while the Stop (cancel) POST is in flight (issue #160).
+  bool _stopBusy = false;
+  bool get stopBusy => _stopBusy;
+
+  /// The live turn's ticking clock (issue #122).
+  Timer? _turnTick;
+
+  static const Duration _turnTickPeriod = Duration(milliseconds: 200);
+
+  /// The live turn's retry-state poll (issue #156).
+  Timer? _retryPoll;
+
+  static const Duration _retryPollPeriod = Duration(seconds: 1);
+
+  /// The tokens the last model call sent to the model (issue #122).
+  int? _contextUsed;
+  int? get contextUsed => _contextUsed;
+
+  /// The local llama.cpp server's live prefill/decode throughput (issue #415):
+  /// a [ValueNotifier] the header's speed chip listens to, so a `llama.speed`
+  /// event re-renders the chip ALONE and not the whole panel.
+  late final ValueNotifier<({double? prefill, double? decode})> _speed =
+      ValueNotifier(const (prefill: null, decode: null));
+  ValueNotifier<({double? prefill, double? decode})> get speed => _speed;
+
+  /// Assistant message id -> its index in the window's messages (re-derived
+  /// after every list change, see [_reseed]).
+  Map<String, int> _liveMessages = {};
+
+  /// The index of the compaction marker in the window's messages (re-derived
+  /// by [_reseed]).
+  int? _compactionIndex;
+
+  /// In-flight tool part -> its index in its message's tool list (re-derived
+  /// by [_reseed]).
+  Map<ToolRef, int> _liveTools = {};
+
+  /// In-flight message id -> whether the next streamed text part must be
+  /// joined with the part-boundary newline.
+  final Map<String, bool> _needsSep = {};
+
+  /// The same, for streamed reasoning parts.
+  final Map<String, bool> _needsSepReasoning = {};
+
+  /// Follow the streaming content to the bottom, until the user scrolls up.
+  bool _stick = true;
+
+  /// Whether the viewport sits at the bottom of the history (within the stick
+  /// threshold): shows the jump-to-end button while the user has scrolled up.
+  bool _atBottom = true;
+  bool get atBottom => _atBottom;
+
+  /// The message list's scroll controller (the reversed chat list's anchor is
+  /// offset 0, the newest message). Owned by the notifier because the live
+  /// logic reads and compensates it (the pending-delta flush's grow
+  /// compensation, the jump-to-end); the view binds its [ListView] to it.
+  late final ScrollController _scroll = ScrollController();
+  ScrollController get scroll => _scroll;
+
+  StreamSubscription<BridgeEvent>? _eventsSub;
+  StreamSubscription<SessionGap>? _gapsSub;
+
+  /// Streamed text deltas waiting for the next coalesced flush, by message id.
+  final Map<String, StringBuffer> _pendingDeltas = {};
+
+  /// The same, for streamed reasoning deltas.
+  final Map<String, StringBuffer> _pendingReasoning = {};
+
+  /// The pending-delta flush in flight, or `null` between flushes.
+  Timer? _flush;
+
+  static const Duration _flushPeriod = Duration(milliseconds: 48);
+
+  /// True while a turn-boundary re-fetch (normalize) is in flight.
+  bool _normalizing = false;
+
+  /// The history generation (issue #124): bumped whenever an authoritative
+  /// read replaces the history. An older page fetched under an older
+  /// generation is stale and is dropped rather than blindly prepended.
+  int _historyGeneration = 0;
+
+  /// True while a lazy older-page load is in flight (issue #124).
+  bool _loadingOlder = false;
+
+  /// Bumped on each session switch (issue #131): async loads started for a
+  /// previous session bail out when their token no longer matches. In the
+  /// family model a session switch recreates the notifier (a fresh token), so
+  /// this is a constant here — kept for the bail-out guards that read it.
+  final int _sessionLoadToken = 0;
+
+  /// The small page size the bounded turn read and the lazy older loads use
+  /// (issue #124).
+  static const int _turnPageLimit = 50;
+
+  /// How far up from the oldest loaded message (in px) the lazy load kicks in.
+  static const double _olderLoadMargin = 300;
+
+  final TextEditingController _prompt = TextEditingController();
+  TextEditingController get prompt => _prompt;
+
+  /// The `/` menu's rows (issue #46): the static catalog until the project's
+  /// custom commands land (fetched when the menu first opens).
+  List<SlashCommand> _commands = SlashCommands.catalog;
+  List<SlashCommand> get commands => _commands;
+
+  /// The prompt bar's menus (issue #56), one per trigger; rebuilt when the
+  /// project's custom commands or the session's skills land.
+  late List<PromptMenuDefinition> _menus;
+  List<PromptMenuDefinition> get menus => _menus;
+
+  /// The project's custom commands have been requested already.
+  bool _commandsFetched = false;
+
+  /// The `@` menu's skill rows (issue #58): the session's skills, fetched
+  /// when a menu first opens.
+  List<SkillOption> _skills = const [];
+
+  bool _skillsLoaded = false;
+  bool _skillsLoading = false;
+
+  /// The `@` menu's file search results, by the token they were searched for.
+  String? _filesToken;
+  List<String>? _files;
+  Future<List<String>>? _filesQuery;
+
+  /// The mentions committed to the prompt (issue #58), in pick order.
+  List<PromptMention> _mentions = const [];
+  List<PromptMention> get mentions => _mentions;
+
+  /// The images committed to the prompt by Ctrl+V pastes (issue #72), in
+  /// paste order.
+  List<PromptPendingImage> _images = const [];
+  List<PromptPendingImage> get images => _images;
+
+  /// True while a `/` command runs (the prompt bar is disabled).
+  bool _commandBusy = false;
+  bool get commandBusy => _commandBusy;
+
+  // ── The session title (the view shows it in the header) ───────────────────
+  String _title = '';
+  bool _titleBound = false;
+  String get title => _title;
+
+  /// Sets the initial title from the view's route (one-time, no render bump —
+  /// the view renders the first frame immediately after). A session switch
+  /// recreates the notifier (a fresh [_titleBound]), so it runs again.
+  void bindInitialTitle(String title) {
+    if (!_titleBound) {
+      _title = title;
+      _titleBound = true;
+    }
+  }
+
+  /// Sets the title to [title] and re-renders: the `/rename` local command and
+  /// the view's route-title change (a same-session rename) both land here.
+  void setRouteTitle(String title) {
+    _title = title;
+    _titleBound = true;
+    _notify();
+  }
+
+  // ── Lifecycle ──────────────────────────────────────────────────────────────
+  @override
+  int build(String sessionId) {
+    ref.onDispose(_dispose);
+    _menus = _buildMenus();
+    _prompt.addListener(_onPromptCleared);
+    _scroll.addListener(_onScroll);
+    // The shared source may be re-bound (a reconnect re-seeds the app-level
+    // provider): re-subscribe to the new source rather than listening to a
+    // dead one (the former didUpdateWidget streamsChanged branch).
+    ref.listen(eventsSourceProvider, (previous, next) {
+      if (previous != next) _listenToStreams();
+    });
+    _listenToStreams();
+    // The initial load is a side effect, not build work: its synchronous
+    // prefix (the `client == null` branch) calls `_notify`, which reads the
+    // provider's own `state` — illegal during `build`. Defer it to a
+    // microtask so it runs after `build` has returned its initial value
+    // (the codebase's idiom for post-build side effects, cf. the tab
+    // controllers).
+    scheduleMicrotask(() => unawaited(_loadInitial()));
+    return 0;
+  }
+
+  void _dispose() {
+    _disposed = true;
+    _eventsSub?.cancel();
+    _gapsSub?.cancel();
+    _flush?.cancel();
+    _turnTick?.cancel();
+    _retryPoll?.cancel();
+    _prompt.removeListener(_onPromptCleared);
+    _prompt.dispose();
+    _scroll.dispose();
+    _speed.dispose();
+  }
+
+  void _listenToStreams() {
+    _eventsSub?.cancel();
+    _eventsSub = null;
+    _gapsSub?.cancel();
+    _gapsSub = null;
+    final source = _source;
+    final stream = source?.events;
+    if (stream != null) {
+      _eventsSub = stream.listen(_onEvent);
+    }
+    final gaps = source?.gaps;
+    if (gaps != null) {
+      _gapsSub = gaps.listen(_onGap);
+    }
+  }
+
+  // ── The window reseed: the positional invariants eviction breaks ──────────
+  // The window hands back a reseed callback after every mutation; the flavor
+  // is the caller's, and it is the faithful port of the former view's
+  // `_seedLiveMessages`, which ran only on an authoritative read:
+  //   - an AUTHORITATIVE read (a turn install, the initial load, or a
+  //     prepended older page) re-indexes the id→index and tool→index maps,
+  //     re-derives the compaction marker from the list, and clears the
+  //     transient part-boundary buffers (a fresh read re-anchors both);
+  //   - an INCREMENTAL change (an append, an in-place replace, an eviction of
+  //     the oldest pages) re-indexes the maps only — the compaction marker is
+  //     the newest end's state (never re-derived off a fresh read here) and
+  //     the part-boundary buffers are per-message transient, so neither is
+  //     touched. Evicting the oldest shifts every position, so the maps must
+  //     be re-derived or a stale index would point at the wrong message (the
+  //     in-flight tool-card update and the retry poll would corrupt it).
+  void _reseedMaps() {
+    final idx = reindexHistory(_window.messages);
+    _liveMessages = idx.liveMessages;
+    _liveTools = idx.liveTools;
+  }
+
+  void _reseedAll() {
+    final idx = reindexHistory(_window.messages);
+    _liveMessages = idx.liveMessages;
+    _liveTools = idx.liveTools;
+    _compactionIndex = idx.compactionIndex;
+    _needsSep.clear();
+    _needsSepReasoning.clear();
+  }
+
+  // ── Scroll ────────────────────────────────────────────────────────────────
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final position = _scroll.position;
+    // The newest message is the list's anchor (offset 0): "at the end" is the
+    // viewport sitting at the anchor (within the stick threshold).
+    final atBottom = position.pixels <= 8;
+    _stick = atBottom;
+    final changed = atBottom != _atBottom;
+    _atBottom = atBottom;
+    if (changed) _notify();
+    // The reader has scrolled up toward the oldest loaded message: pull in the
+    // next older page so the earlier Turns fill in (issue #124).
+    if (position.pixels >= position.maxScrollExtent - _olderLoadMargin) {
+      _loadOlder();
+    }
+    // Behavior change #3: the reader is back at the newest end — evict the
+    // loaded older pages down to the window bound (reversible through the
+    // cursor; never done while the reader is scrolled up, i.e. not atBottom).
+    if (atBottom) _evictWindow();
+  }
+
+  /// After content grows at the newest end (the list's anchor at offset 0),
+  /// keeps a scrolled-up reader's view stable: the growth shifts every other
+  /// message up by the grown amount, so the reader's scroll follows by the
+  /// same. A following reader needs nothing — the anchor is pinned at offset 0.
+  void _compensateGrow(double oldScroll, double oldMax) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_alive || !_scroll.hasClients) return;
+      if (_stick) return; // the reader returned to the anchor meanwhile.
+      final position = _scroll.position;
+      final delta = position.maxScrollExtent - oldMax;
+      if (delta > 0) position.jumpTo(oldScroll + delta);
+    });
+  }
+
+  /// The jump-to-end button: animates back to the anchor (the newest message)
+  /// and re-engages the bottom-follow.
+  void jumpToEnd() {
+    if (!_scroll.hasClients) return;
+    _stick = true;
+    _scroll.position.animateTo(
+      0.0,
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOut,
+    );
+  }
+
+  // ── The initial state ─────────────────────────────────────────────────────
+  Future<void> _loadInitial() async {
+    final token = _sessionLoadToken;
+    final sessionId = id;
+    final client = _client;
+    if (client == null) {
+      if (!_alive || token != _sessionLoadToken) return;
+      _loadError = 'Cannot reach the bridge.';
+      _loading = false;
+      _notify();
+      return;
+    }
+    try {
+      final results = await Future.wait<Object?>([
+        client.getDetail(sessionId),
+        _loadTurn(sessionId),
+        client.getPermissions(sessionId),
+        client.getQuestions(sessionId),
+      ]);
+      if (!_alive || token != _sessionLoadToken) return;
+      // The fetched history is authoritative: drop the streamed leftovers.
+      _flush?.cancel();
+      _flush = null;
+      _pendingDeltas.clear();
+      _pendingReasoning.clear();
+      _detail = results.first as SessionDetail;
+      _installTurn(results[1] as MessagePage);
+      _pending = results[2] as List<PermissionRequest>;
+      _questions = results[3] as List<QuestionForm>;
+      _loading = false;
+      _compacting = false;
+      _seedContextUsed();
+      _reconcileTurnActive(results.first as SessionDetail);
+      _notify();
+      // The newest message is the list's anchor (offset 0), so the open lands
+      // on it for free — no settle, no crawl.
+      _stick = true;
+    } on SessionsRepositoryError catch (e) {
+      if (!_alive || token != _sessionLoadToken) return;
+      _loadError = e.statusCode == 0
+          ? 'Cannot reach the bridge.'
+          : 'The bridge could not load the session '
+                '(status ${e.statusCode}).';
+      _loading = false;
+      _notify();
+    } catch (_) {
+      if (!_alive || token != _sessionLoadToken) return;
+      _loadError = 'Could not load the session.';
+      _loading = false;
+      _notify();
+    }
+  }
+
+  /// The row's copy button (issue #198).
+  Future<void> copyMessage(int index) async {
+    final list = messages;
+    if (index < 0 || index >= list.length) return;
+    final text = messagePlainText(list[index]);
+    if (text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!_alive) return;
+    _snackBar('Copied the message.');
+  }
+
+  /// Stop the running turn (issues #160/#163).
+  Future<bool> stopTurn() async {
+    if (_stopBusy) return false;
+    final client = _client;
+    if (client == null) return false;
+    final sessionId = id;
+    _stopBusy = true;
+    _notify();
+    try {
+      await client.cancel(sessionId);
+      return true;
+    } on SessionsRepositoryError catch (e) {
+      if (_alive) _snackBar('Could not stop the turn (${_describe(e)}).');
+      return false;
+    } finally {
+      if (_alive) {
+        _stopBusy = false;
+        _notify();
+      }
+    }
+  }
+
+  /// The `/stop` command (issue #163).
+  Future<void> _runStop() async {
+    if (!turnActive) {
+      if (!_alive) return;
+      _snackBar('Nothing is running.');
+      return;
+    }
+    final stopped = await stopTurn();
+    if (!_alive) return;
+    if (stopped) _snackBar('Stop requested.');
+  }
+
+  // ── The view-facing render facts ──────────────────────────────────────────
+  /// The turn facts a [TurnFacts] is derived from (issue #283): the view
+  /// builds its row projections from these each build (a pure derivation — the
+  /// view renders the projections and classifies nothing).
+  TurnFacts turnFacts() => TurnFacts(
+    messages: messages,
+    turnActive: turnActive,
+    liveMessageIds: _liveMessages.keys.toSet(),
+    compacting: _compacting,
+    compactionIndex: _compactionIndex,
+    oldestLoaded: _window.oldestLoaded,
+    now: turnActive ? _clock().millisecondsSinceEpoch : null,
+  );
+
+  // ── The view-bound ports (the context-bound operations) ───────────────────
+  // The notifier has no BuildContext, so the operations that need one — the
+  // picker dialog, the snackbar, the modal info dialog, and the clipboard
+  // image reader — are bound by the view as closures that already capture the
+  // view's context ([_pickPort] / [_snackBarPort] / [_dialogPort] /
+  // [_imageReader]). These are the one seam where this context-free notifier
+  // reaches the widget tree; they carry only the small, narrow operations the
+  // view provides, so the notifier stays deep (the live-state logic) and the
+  // view stays a thin, context-bound host.
+
+  /// The snackbar, shown through the view's ScaffoldMessenger.
+  void _snackBar(String message) {
+    final f = _snackBarPort;
+    if (f != null) f(message);
+  }
+
+  /// A modal info dialog (the local `/help`, `/debug`, the service's `/btw`
+  /// and the payload commands): the view renders an `AlertDialog` with a
+  /// scrollable, selectable body; [mono] uses a monospace body (a payload).
+  void _dialog(String title, String text, {bool mono = false}) {
+    final f = _dialogPort;
+    if (f != null) f(title, text, mono);
+  }
+
+  /// The picker dialog (models, agents, variants, skills, connect): the view
+  /// renders a list and resolves the picked item, or `null` when the user
+  /// cancels (or there is nothing to pick).
+  Future<T?> _pick<T extends Object>(
+    String title,
+    List<T> items,
+    String Function(T item) label,
+    String? Function(T item)? hint,
+  ) async {
+    if (!_alive || items.isEmpty) return null;
+    final f = _pickPort;
+    if (f == null) return null;
+    return f(title, items, label, hint);
+  }
+}

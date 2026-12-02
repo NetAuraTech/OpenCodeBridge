@@ -17,7 +17,7 @@ import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/orbs/presentation/orbs_tab.dart';
-import 'package:opencodebridge/ui/structured_view.dart';
+import 'package:opencodebridge/sessions/presentation/structured/structured_session_screen.dart';
 
 const _project = Project(id: 'p1', name: 'app', canonical: '/code/app');
 
@@ -484,6 +484,11 @@ _pumpTab(
       overrides: [
         orbsProvider.overrideWithValue(orbsClient),
         eventsSourceProvider.overrideWithValue(eventsSource),
+        // The structured view the tab opens reads its repository through the
+        // app-level [sessionsProvider] (ADR-0011: the old `client:` constructor
+        // arg of the panel is gone); seed it with the same fake the tab uses,
+        // the way the app root seeds it at the bridge base.
+        sessionsProvider.overrideWithValue(sessionsClient),
       ],
       child: MaterialApp(
         home: Scaffold(

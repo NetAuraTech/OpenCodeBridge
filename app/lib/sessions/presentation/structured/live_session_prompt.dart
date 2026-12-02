@@ -1,0 +1,377 @@
+// The prompt bar's operations and the pending-form replies (issue #468): a
+// part of the `live_session.dart` library — the `LiveSession` notifier of
+// the structured view. The public extension below carries what the prompt
+// bar and the pending panels call: the send (endpoint 7) with its committed
+// attachments, the Ctrl+V paste (issue #72), the Tab mode toggle, the Ctrl+T
+// variant cycle, and the reply / answer / dismiss of the pending permission
+// and question forms (issues #62/#50).
+//
+// Each is the user-initiated half of a request–response: a busy flag, the
+// endpoint call, the list re-fetch, and the snackbar on failure. The turn's
+// heartbeat (what the sends trigger) lives in live_session_turn.dart; the
+// event handling (what streams back) in live_session_events.dart.
+//
+// No state is declared here: every field is declared in the `LiveSession`
+// class (the same library, through this part).
+
+part of 'live_session.dart';
+
+/// The prompt bar's operations (send, paste, mode, variant) and the
+/// pending-form replies. No state is declared here — every field lives in
+/// the [LiveSession] class (the same library).
+extension LiveSessionPrompt on LiveSession {
+  /// Sends the prompt (endpoint 7), enabled at any time.
+  Future<void> sendPrompt() async {
+    final raw = _prompt.text;
+    final text = raw.trim();
+    if (text.isEmpty || _promptBusy) return;
+    final token = _sessionLoadToken;
+    final sessionId = id;
+    final client = _client;
+    if (client == null) return;
+    final (files, skills) = _attachments(raw);
+    _promptBusy = true;
+    _notify();
+    try {
+      await client.prompt(sessionId, text, files: files, skills: skills);
+      if (!_alive || token != _sessionLoadToken) return;
+      _prompt.clear();
+      final alreadyPresent =
+          messages.isNotEmpty &&
+          messages.last.role == 'user' &&
+          messages.last.text == text;
+      if (alreadyPresent) return;
+      final oldScroll = _scroll.hasClients ? _scroll.position.pixels : 0.0;
+      final oldMax = _scroll.hasClients
+          ? _scroll.position.maxScrollExtent
+          : 0.0;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      _messagesAppend(SessionMessage(role: 'user', text: text, created: now));
+      _notify();
+      _compensateGrow(oldScroll, oldMax);
+      if (_atBottom) _evictWindow();
+    } on SessionsRepositoryError catch (e) {
+      if (_alive && token == _sessionLoadToken) {
+        _snackBar(
+          'Could not send the message '
+          '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
+        );
+      }
+    } catch (_) {
+      if (_alive && token == _sessionLoadToken) {
+        _snackBar('Could not send the message.');
+      }
+    } finally {
+      if (_alive && token == _sessionLoadToken) {
+        _promptBusy = false;
+        _notify();
+      }
+    }
+  }
+
+  /// The prompt's committed attachments, in text order.
+  (List<Map<String, Object?>>?, List<Map<String, Object?>>?) _attachments(
+    String text,
+  ) {
+    final images = [..._images]
+      ..sort(
+        (a, b) =>
+            b.label.toString().length.compareTo(a.label.toString().length),
+      );
+    final mentions = [..._mentions]
+      ..sort((a, b) => b.text.length.compareTo(a.text.length));
+    final files = <Map<String, Object?>>[];
+    final skills = <Map<String, Object?>>[];
+    var index = 0;
+    while (index < text.length) {
+      PromptPendingImage? image;
+      for (final pending in images) {
+        final token = '[Image ${pending.label}]';
+        if (text.startsWith(token, index)) {
+          image = pending;
+          break;
+        }
+      }
+      if (image != null) {
+        files.add({
+          'uri': 'data:${image.mime};base64,${base64Encode(image.bytes)}',
+          'name': 'clipboard',
+        });
+        index += '[Image ${image.label}]'.length;
+        continue;
+      }
+      PromptMention? found;
+      for (final mention in mentions) {
+        if (text.startsWith(mention.text, index)) {
+          found = mention;
+          break;
+        }
+      }
+      if (found == null) {
+        index++;
+        continue;
+      }
+      if (found.isSkill) {
+        skills.add({'id': found.target});
+      } else {
+        final location = _detail?.location ?? '';
+        files.add({'uri': Uri.file('$location/${found.target}').toString()});
+      }
+      index += found.text.length;
+    }
+    return (files.isEmpty ? null : files, skills.isEmpty ? null : skills);
+  }
+
+  /// The prompt was cleared (Esc, a `/` command, a send): its committed
+  /// mentions and pending images are gone with it.
+  void _onPromptCleared() {
+    if (_prompt.text.isEmpty && (_mentions.isNotEmpty || _images.isNotEmpty)) {
+      _mentions = const [];
+      _images = const [];
+      _notify();
+    }
+  }
+
+  /// Ctrl+V in the prompt bar (issue #72): the clipboard's image wins.
+  Future<void> pasteFromClipboard() async {
+    ClipboardImageRead read;
+    try {
+      read = await (_imageReader ?? readClipboardImage)();
+    } catch (_) {
+      read = const ClipboardImageRead();
+    }
+    final image = read.image;
+    if (image == null) {
+      await _pasteClipboardText();
+      final message = read.failureMessage;
+      if (message != null && _alive) _snackBar(message);
+      return;
+    }
+    if (image.bytes.length > kMaxClipboardImageBytes) {
+      if (_alive) _snackBar('The clipboard image is over the 20 MiB limit.');
+      return;
+    }
+    if (!_alive) return;
+    int? label;
+    for (final pending in _images) {
+      if (_sameBytes(pending.bytes, image.bytes)) {
+        label = pending.label;
+        break;
+      }
+    }
+    if (label == null) {
+      var next = 1;
+      for (final pending in _images) {
+        if (pending.label + 1 > next) next = pending.label + 1;
+      }
+      label = next;
+      final pending = PromptPendingImage(
+        label: label,
+        bytes: image.bytes,
+        mime: image.mime,
+      );
+      _images = [..._images, pending];
+    }
+    _insertImageToken(label);
+    _notify();
+  }
+
+  /// The no-image half of a Ctrl+V paste (issue #72).
+  Future<void> _pasteClipboardText() async {
+    String? text;
+    try {
+      text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    } catch (_) {
+      text = null;
+    }
+    if (text == null || text.isEmpty || !_alive) return;
+    final value = _prompt.value;
+    final selection = value.selection;
+    _prompt.value = TextEditingValue(
+      text: value.text.replaceRange(selection.start, selection.end, text),
+      selection: TextSelection.collapsed(offset: selection.start + text.length),
+    );
+  }
+
+  /// Inserts a committed image's token at the caret, followed by a space.
+  void _insertImageToken(int label) {
+    final token = '[Image $label] ';
+    final value = _prompt.value;
+    final offset = value.selection.end;
+    final text = value.text;
+    _prompt.value = TextEditingValue(
+      text: text.replaceRange(offset, offset, token),
+      selection: TextSelection.collapsed(offset: offset + token.length),
+    );
+  }
+
+  /// Whether two image byte lists are identical (issue #72).
+  bool _sameBytes(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  /// Tab in the prompt (the menu closed): toggles the session's mode.
+  Future<void> toggleMode() async {
+    if (_promptBusy || _commandBusy) return;
+    final client = _client;
+    if (client == null) return;
+    final next = _detail?.agent == 'plan' ? 'build' : 'plan';
+    try {
+      await client.setAgent(id, next);
+      if (!_alive) return;
+      _snackBar('Mode: $next.');
+      _normalize();
+    } on SessionsRepositoryError catch (e) {
+      if (_alive) _snackBar('Could not switch the mode (${_describe(e)}).');
+    } catch (_) {
+      if (_alive) _snackBar('Could not switch the mode.');
+    }
+  }
+
+  /// Ctrl+T in the prompt (the menu closed): cycles the current model's
+  /// variants (the reasoning effort).
+  Future<void> cycleVariant() async {
+    if (_promptBusy || _commandBusy) return;
+    final client = _client;
+    if (client == null) return;
+    final id = this.id;
+    try {
+      final current = await client.currentModel(id);
+      ModelOption? model;
+      if (current != null) {
+        for (final m in await client.listModels(id)) {
+          if (m.id == current.id && m.providerId == current.providerId) {
+            model = m;
+            break;
+          }
+        }
+      }
+      if (model == null) {
+        if (!_alive) return;
+        _snackBar('No model set for the session.');
+        return;
+      }
+      final named = [
+        for (final v in model.variants)
+          if (v != 'default') v,
+      ];
+      if (named.isEmpty) {
+        if (!_alive) return;
+        _snackBar('No variants available.');
+        return;
+      }
+      final variant = _nextVariant(current?.variant, named);
+      await client.setModel(
+        id,
+        ModelRef(id: model.id, providerId: model.providerId, variant: variant),
+      );
+      if (!_alive) return;
+      _snackBar(
+        variant == null ? 'Variant set to none.' : 'Variant set to $variant.',
+      );
+      _normalize();
+    } on SessionsRepositoryError catch (e) {
+      if (_alive) _snackBar('Could not cycle the variant (${_describe(e)}).');
+    } catch (_) {
+      if (_alive) _snackBar('Could not cycle the variant.');
+    }
+  }
+
+  /// The TUI's `cycleModelVariant` on the named variants.
+  static String? _nextVariant(String? current, List<String> named) {
+    if (named.isEmpty) return null;
+    final value = current == 'default' ? null : current;
+    if (value == null) return named.first;
+    final index = named.indexOf(value);
+    if (index == -1 || index == named.length - 1) return null;
+    return named[index + 1];
+  }
+
+  /// Applies the decision to a pending request (endpoint 9) and re-fetches.
+  Future<void> reply(PermissionRequest request, PermissionReply reply) async {
+    if (_replyBusyId != null) return;
+    final client = _client;
+    if (client == null) return;
+    _replyBusyId = request.id;
+    _notify();
+    try {
+      await client.replyPermission(id, request.id, reply);
+      await _refreshPermissions();
+    } on SessionsRepositoryError catch (e) {
+      if (_alive) {
+        _snackBar(
+          'Could not reply to the permission request '
+          '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
+        );
+      }
+    } catch (_) {
+      if (_alive) _snackBar('Could not reply to the permission request.');
+    } finally {
+      if (_alive) {
+        _replyBusyId = null;
+        _notify();
+      }
+    }
+  }
+
+  /// Submits the answers to a pending question form (issue #50).
+  Future<void> submitAnswers(
+    QuestionForm form,
+    List<List<String>> answers,
+  ) async {
+    if (_answerBusyId != null) return;
+    final client = _client;
+    if (client == null) return;
+    _answerBusyId = form.id;
+    _notify();
+    try {
+      await client.answerQuestion(id, form.id, answers);
+      await _refreshQuestions();
+    } on SessionsRepositoryError catch (e) {
+      if (_alive) {
+        _snackBar(
+          'Could not submit the answer '
+          '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
+        );
+      }
+    } catch (_) {
+      if (_alive) _snackBar('Could not submit the answer.');
+    } finally {
+      if (_alive) {
+        _answerBusyId = null;
+        _notify();
+      }
+    }
+  }
+
+  /// Dismisses a pending question form (issue #50).
+  Future<void> dismissQuestion(QuestionForm form) async {
+    if (_answerBusyId != null) return;
+    final client = _client;
+    if (client == null) return;
+    _answerBusyId = form.id;
+    _notify();
+    try {
+      await client.dismissQuestion(id, form.id);
+      await _refreshQuestions();
+    } on SessionsRepositoryError catch (e) {
+      if (_alive) {
+        _snackBar(
+          'Could not dismiss the question '
+          '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
+        );
+      }
+    } catch (_) {
+      if (_alive) _snackBar('Could not dismiss the question.');
+    } finally {
+      if (_alive) {
+        _answerBusyId = null;
+        _notify();
+      }
+    }
+  }
+}

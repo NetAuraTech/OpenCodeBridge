@@ -9,8 +9,8 @@ import '../../bridge/events/bridge_event.dart';
 import '../../sessions/events_client.dart';
 import '../../sessions/sessions_providers.dart';
 import '../../sessions/sessions_repository.dart';
+import '../../sessions/presentation/structured/structured_session_screen.dart';
 import '../../sessions/model/session.dart';
-import '../../ui/structured_view.dart';
 import '../orbs_providers.dart';
 import '../orbs_repository.dart';
 import 'new_orb_sheet.dart';
@@ -73,12 +73,6 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
   /// the opened structured view), `null` when there is no bridge to count
   /// against.
   SessionsRepository? _sessions;
-
-  /// The shared event stream source (spec §8, issue #467): the app-level
-  /// kept-alive [eventsSourceProvider] — the one SSE connection the whole app
-  /// listens to — `null` when there is no bridge to listen on. The provider
-  /// owns the connection's lifetime; the tab only subscribes.
-  EventSource? get _events => ref.read(eventsSourceProvider);
 
   /// The Access session this tab's listener is attached to (issue #41);
   /// `null` in server mode or until the app seeds one.
@@ -240,9 +234,6 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
         builder: (context) => StructuredSessionScreen(
           sessionId: session.id,
           title: session.title.isNotEmpty ? session.title : session.location,
-          client: sessions,
-          events: _events?.events,
-          gaps: _events?.gaps,
         ),
       ),
     );
