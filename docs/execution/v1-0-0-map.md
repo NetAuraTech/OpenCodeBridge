@@ -97,7 +97,7 @@ Current state at base (paths relative to `app/lib`):
 | `bridge/orb/**` (orb_service, orb_task_service, orb_agent_tools, orb_upstreams, …) | `bridge/orb/` with outgoing deps on sibling **contracts** (sessions, events, docker, notify, AFK); orb-upstream-source implemented; **bounded task log** (#2) | #460 |
 | `bridge/afk/**` | `bridge/afk/` + `bridge/afk/http/` + spawn-gate contract | #461 |
 | `bridge/bridge_server.dart` routes/handlers/paths (all domains) | every route/handler/path out to its owning domain's `http/` | #462 |
-| `bridge/bridge_server.dart` remainder | thin composition root (~400–600 lines): server plumbing + production construction order (`_defaultX` centralized) + shared wiring + **documented dispatch order** concatenating the domain `RouteTable`s; DAG verified | #463 |
+| `bridge/bridge_server.dart` remainder | thin composition root (re-baselined #491 — "thin" defined by content, not a line count: no routes/handlers/domain business logic in the root; the ADR-0010-mandated construction order + environment defaults dominate the size, ~750 lines measured at #463; **1297 lines after #491**): server plumbing + production construction order (`_defaultX` centralized) + shared wiring + **documented dispatch order** concatenating the domain `RouteTable`s; DAG verified | #463 |
 | `bridge/health.dart` | stays at the root (cross-domain, owned by the composition root) | #462/#463 |
 
 ### Shared models (dissolved in #453 — both halves import from the new home)
