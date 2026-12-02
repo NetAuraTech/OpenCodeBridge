@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 /// How a menu trigger anchors to the field's text.
 enum MenuAnchoring {
@@ -93,4 +94,48 @@ class PromptMenuRow {
   /// Runs the row with its typed argument (trimmed); the bar has already
   /// cleared the field.
   final void Function(String argument) onActivate;
+}
+
+/// One mention committed to the prompt by the `@` menu (issue #58): its
+/// text as typed in the field, and what it refers to — a skill id or a file
+/// path relative to the session's working directory. Held in the prompt bar
+/// until the field is cleared (a send, Esc, or a `/` command), and resolved
+/// into a `files` entry (a file) or a `skills` entry (a skill) on send.
+class PromptMention {
+  const PromptMention({
+    required this.text,
+    required this.isSkill,
+    required this.target,
+  });
+
+  /// The mention's text in the field (`@<id>` / `@<path>`).
+  final String text;
+
+  /// Whether the mention is a skill (rather than a file).
+  final bool isSkill;
+
+  /// The skill id, or the file path relative to the working directory.
+  final String target;
+}
+
+/// One image committed to the prompt by a Ctrl+V paste (issue #72): the
+/// number that renders as the field's atomic `[Image N]` token, and the
+/// bytes + mime it refers to (sent as a `files` data-URI attachment, name
+/// `clipboard`). Held until the prompt is cleared (a send, Esc, or a `/`
+/// command).
+class PromptPendingImage {
+  const PromptPendingImage({
+    required this.label,
+    required this.bytes,
+    required this.mime,
+  });
+
+  /// The image-part number (the `N` of the `[Image N]` token).
+  final int label;
+
+  /// The image's raw bytes.
+  final Uint8List bytes;
+
+  /// The image's mime type (e.g. `image/png`).
+  final String mime;
 }

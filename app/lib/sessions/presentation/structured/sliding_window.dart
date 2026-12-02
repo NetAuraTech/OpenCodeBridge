@@ -49,6 +49,64 @@
 
 import 'package:opencodebridge/sessions/model/message.dart';
 
+/// The bridge's PartRef of a tool part: the (message id, tool call id) pair
+/// that addresses a tool call within its assistant message (issue #426: a raw
+/// tool id alone is per-message on some providers, so the pair is the key).
+/// The message id rides in the key, so a map keyed by it resolves the owning
+/// message without a second map. The window's live maps (the id→index and the
+/// tool→tool-index maps the notifier re-indexes after every list change) are
+/// keyed by it, so it is a shared contract, defined once here.
+typedef ToolRef = ({String messageId, String toolId});
+
+/// Re-indexes the loaded [messages] for the live maps: the assistant-message
+/// id → index-in-list map, the in-flight tool-part → tool-index map, and the
+/// compaction marker's index. This is the one place a head shift (an eviction
+/// of the oldest pages) is reconciled, so no stale index survives it: after
+/// any change that shifts positions (evict, prepend, install), the notifier
+/// re-runs this and the id→index lookups (the in-flight tool-card updates, the
+/// retry poll's sync) and the compaction marker read the correct positions
+/// (issue #468, behavior change #3 — the positional invariants the eviction
+/// breaks are handled here, not ad hoc at each lookup).
+///
+/// The `_needsSep` / `_needsSepReasoning` buffers are transient (they track
+/// the next streamed part's part-boundary newline) and are reset by the
+/// notifier, not derived from the list.
+({
+  Map<String, int> liveMessages,
+  Map<ToolRef, int> liveTools,
+  int? compactionIndex,
+})
+reindexHistory(List<SessionMessage> messages) {
+  final liveMessages = <String, int>{};
+  final liveTools = <ToolRef, int>{};
+  for (var i = 0; i < messages.length; i++) {
+    final message = messages[i];
+    final id = message.id;
+    if (id == null) continue;
+    liveMessages[id] = i;
+    for (var t = 0; t < message.tools.length; t++) {
+      final toolId = message.tools[t].id;
+      if (toolId != null) {
+        liveTools[(messageId: id, toolId: toolId)] = t;
+      }
+    }
+  }
+  // The last content row: the history may end in the idle marker that closed
+  // the turn, past which a live compaction marker would ride.
+  var last = messages.length - 1;
+  while (last >= 0 && messages[last].role == 'idle') {
+    last--;
+  }
+  final compactionIndex = last >= 0 && messages[last].role == 'compaction'
+      ? last
+      : null;
+  return (
+    liveMessages: liveMessages,
+    liveTools: liveTools,
+    compactionIndex: compactionIndex,
+  );
+}
+
 /// The window's bound: the NEWEST [limit] parsed messages the window holds
 /// once the reader is back at the newest end.
 ///
@@ -88,6 +146,19 @@ class Page {
 /// the reader is at the newest end (the stick-to-bottom state); a reader
 /// scrolled up is never evicted under (the caller simply does not evict then,
 /// so the window keeps the pages the reader is reading).
+///
+/// Every mutation hands back a [reseed] callback (the caller supplies it) so
+/// the caller re-indexes its live maps against the (possibly repositioned)
+/// list. The window is pure data: it only invokes [reseed] and does not know
+/// what it does. The caller chooses the reseed's flavor: an authoritative
+/// read ([applyTurn], [prependPage]) re-indexes the maps, re-derives the
+/// compaction marker, and clears the transient part-boundary buffers; an
+/// incremental change ([append], [replaceAt], [evict]) re-indexes the
+/// id→index and tool→index maps only — the live-compaction marker is the
+/// newest end's state (set from a fresh read, not re-derived here) and the
+/// part-boundary buffers are per-message transient, so an append or an
+/// eviction of the oldest leaves them alone (the faithful port of the former
+/// view's `_seedLiveMessages`, which ran only on an authoritative read).
 class SlidingWindow {
   SlidingWindow({this.limit = structuredHistoryWindowLimit});
 
@@ -154,6 +225,51 @@ class SlidingWindow {
   /// handed back so the caller re-indexes the prepended page.
   void prependPage({required Page page, required void Function() reseed}) {
     _loaded.insert(0, page);
+    _rebuild();
+    reseed();
+  }
+
+  /// Appends [message] to the NEWEST end: the turn group grows (the streamed
+  /// in-flight message, the locally-appended prompt, and the live compaction
+  /// marker all land here). The cursor chain is untouched — the turn group's
+  /// continuation is still the page older than it, and the append adds to what
+  /// is read. [reseed] is handed back so the caller re-indexes the new end.
+  void append(SessionMessage message, {required void Function() reseed}) {
+    _turn = [..._turn, message];
+    _rebuild();
+    reseed();
+  }
+
+  /// Replaces the message at the global [index] of [messages] in place
+  /// (copy-on-write: the underlying loaded page — or the turn group — is
+  /// replaced by a copy, so a const/immutable seed from a fresh read stays
+  /// legal). [index] is a position in the rebuilt list: it may fall in a
+  /// loaded older page or the turn group (the caller's id→index map is keyed
+  /// over the whole window). An in-place replace shifts no other position, so
+  /// the cursor chain and the bound are untouched. [reseed] is handed back so
+  /// the caller re-indexes.
+  void replaceAt(
+    int index,
+    SessionMessage message, {
+    required void Function() reseed,
+  }) {
+    var offset = 0;
+    for (var p = 0; p < _loaded.length; p++) {
+      final page = _loaded[p];
+      final size = page.messages.length;
+      if (index < offset + size) {
+        final list = List<SessionMessage>.of(page.messages)
+          ..[index - offset] = message;
+        _loaded[p] = Page(list, page.nextCursor);
+        _rebuild();
+        reseed();
+        return;
+      }
+      offset += size;
+    }
+    // Beyond the loaded pages: the turn group.
+    final list = List<SessionMessage>.of(_turn)..[index - offset] = message;
+    _turn = list;
     _rebuild();
     reseed();
   }
