@@ -1,8 +1,11 @@
+import 'dart:io';
+
 import 'package:firebase_admin_sdk/firebase_admin_sdk.dart';
 import 'package:firebase_admin_sdk/messaging.dart';
 
 import '../../notify/deep_link.dart';
-import 'firebase_service_account.dart';
+import '../../notify/model/firebase_service_account.dart';
+import 'fcm_http_v1_sender.dart';
 
 /// Sends one push (issue #24). The [FcmSender.send.link] is the tap target
 /// the app opens (a [DeepLink] URI); it rides in the message's `data`
@@ -93,4 +96,22 @@ class FirebaseAdminFcmSender extends FcmSender {
       ),
     );
   }
+}
+
+/// The default FCM transport (issue #24; v1.0.0, ticket #463): the Admin SDK,
+/// with the raw FCM HTTP v1 API as the fallback
+/// (`OPENCODEBRIDGE_FCM_TRANSPORT=http`).
+///
+/// This is the notify domain's own production helper — the FCM sender
+/// selection reads only the notify domain's two sender implementations and
+/// one environment variable, no root-only fact — so it lives here rather than
+/// on the composition root. The root's default push construction
+/// (`BridgeServer._defaultNotify`) calls it, staying the one place that wires
+/// the concrete sender into the [NotifyService].
+Future<FcmSender> defaultFcmSender(FirebaseServiceAccount account) async {
+  final transport = Platform.environment['OPENCODEBRIDGE_FCM_TRANSPORT'];
+  if (transport == 'http') {
+    return FcmHttpV1Sender.forServiceAccount(account);
+  }
+  return FirebaseAdminFcmSender.forServiceAccount(account);
 }

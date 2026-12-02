@@ -5,9 +5,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../bridge/events/bridge_event.dart';
-import '../bridge/events/opencode_event_types.dart';
-import '../bridge/sessions/cancel_dedup.dart';
-import '../client/events_client.dart';
+import '../sessions/model/opencode_event_types.dart';
+import '../sessions/model/cancel_dedup.dart';
+import '../sessions/events_client.dart';
 
 /// The sounds a session event can call for (issue #246): one per distinct
 /// tone, so the event→sound mapping (and the error vs. success distinction)
@@ -116,7 +116,7 @@ class SessionSoundMapper {
 /// Desktop only: the platform gate ([defaultTargetPlatform] is not Android)
 /// is read per event, so an Android device never plays any of these sounds —
 /// FCM push (`lib/notify/notification_service.dart`) already covers those
-/// moments there. The user's toggle ([AppSettings.soundEvents]) is read per
+/// moments there. The user's toggle ([SettingsRepository.soundEvents]) is read per
 /// event too, so a live change from Settings takes effect immediately.
 class SessionSoundService {
   SessionSoundService({

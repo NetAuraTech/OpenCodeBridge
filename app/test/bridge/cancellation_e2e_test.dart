@@ -7,21 +7,22 @@ import 'package:opencodebridge/bridge/bridge_server.dart';
 import 'package:opencodebridge/bridge/events/event_hub.dart';
 import 'package:opencodebridge/bridge/events/opencode_event_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_upstreams.dart';
-import 'package:opencodebridge/bridge/sessions/backend.dart';
+import 'package:opencodebridge/bridge/sessions/sessions_repository.dart'
+    as bridge_sessions;
 import 'package:opencodebridge/bridge/sessions/composite_service.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_service.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
-import 'package:opencodebridge/bridge/sessions/paths.dart';
-import 'package:opencodebridge/client/events_client.dart';
-import 'package:opencodebridge/client/sessions_client.dart';
-import 'package:opencodebridge/model/message.dart';
-import 'package:opencodebridge/model/orb.dart';
-import 'package:opencodebridge/model/session_detail.dart';
+import 'package:opencodebridge/bridge/core/host_paths.dart';
+import 'package:opencodebridge/sessions/events_client.dart';
+import 'package:opencodebridge/sessions/sessions_repository.dart';
+import 'package:opencodebridge/sessions/model/message.dart';
+import 'package:opencodebridge/orbs/model/orb.dart';
+import 'package:opencodebridge/sessions/model/session_detail.dart';
 
 /// Cancellation end to end (issue #165): the whole cancel path exercised
 /// against a scripted service and a scripted event stream, host and orb
 /// sessions alike. The app talks only to the bridge, so "end to end" is the
-/// app's real clients — [SessionsClient] over the bridge's HTTP cancel/detail
+/// app's real clients — [SessionsRepository] over the bridge's HTTP cancel/detail
 /// routes and [EventsClient] over its SSE stream — pointed at a real
 /// [BridgeServer] whose backend is a real [CompositeOpencodeService] routing
 /// to scripted services. No real opencode service and no network beyond the
@@ -29,7 +30,7 @@ import 'package:opencodebridge/model/session_detail.dart';
 void main() {
   late BridgeServer server;
   late Uri base;
-  late SessionsClient client;
+  late SessionsRepository client;
   late _ScriptedService host;
   late _ScriptedService orb;
   late _FakeEventUpstream events;
@@ -73,14 +74,14 @@ void main() {
     hub = EventHub(service: events);
     server = await BridgeServer.start(
       port: 0,
-      sessions: SessionsBackend(
+      sessions: bridge_sessions.SessionsRepository(
         service: composite,
         orderStore: _InMemoryOrderStore(),
       ),
       events: hub,
     );
     base = server.baseUri;
-    client = SessionsClient(base);
+    client = SessionsRepository(base);
   });
 
   tearDown(() async {
@@ -179,7 +180,7 @@ void main() {
       await expectLater(
         client.cancel('ses_host'),
         throwsA(
-          isA<SessionsClientError>().having(
+          isA<SessionsRepositoryError>().having(
             (e) => e.statusCode,
             'statusCode',
             502,
@@ -201,7 +202,7 @@ void main() {
         await expectLater(
           client.cancel('ses_missing'),
           throwsA(
-            isA<SessionsClientError>().having(
+            isA<SessionsRepositoryError>().having(
               (e) => e.statusCode,
               'statusCode',
               404,
@@ -213,18 +214,18 @@ void main() {
       },
     );
 
-    test('503 when the bridge has no sessions backend', () async {
+    test('503 when the bridge has no sessions repository', () async {
       // Skip on a host that publishes a shared opencode service descriptor:
-      // the bridge default then builds a real sessions backend, so a bare
+      // the bridge default then builds a real sessions repository, so a bare
       // start is not backend-less (the 503 path is unreachable there).
       if (_hostHasServiceDescriptor()) return;
       final bare = await BridgeServer.start(port: 0);
       addTearDown(bare.stop);
-      final bareClient = SessionsClient(bare.baseUri);
+      final bareClient = SessionsRepository(bare.baseUri);
       await expectLater(
         bareClient.cancel('ses_host'),
         throwsA(
-          isA<SessionsClientError>().having(
+          isA<SessionsRepositoryError>().having(
             (e) => e.statusCode,
             'statusCode',
             503,
@@ -243,7 +244,7 @@ void main() {
         await expectLater(
           client.cancel('ses_host'),
           throwsA(
-            isA<SessionsClientError>().having(
+            isA<SessionsRepositoryError>().having(
               (e) => e.statusCode,
               'statusCode',
               502,
@@ -408,7 +409,7 @@ class _FakeEventUpstream implements OpencodeEventService {
 }
 
 /// True on a host that publishes a shared opencode service descriptor, where
-/// the bridge's default builds a real sessions backend (so a bare start is
+/// the bridge's default builds a real sessions repository (so a bare start is
 /// not the backend-less 503 case). Mirrors the guard in
 /// `bridge_server_test.dart`.
 bool _hostHasServiceDescriptor() {
@@ -416,7 +417,7 @@ bool _hostHasServiceDescriptor() {
       .existsSync()) {
     markTestSkipped(
       'the host publishes a shared opencode service descriptor, so the '
-      'bridge default builds a real sessions backend',
+      'bridge default builds a real sessions repository',
     );
     return true;
   }
@@ -466,7 +467,7 @@ Future<void> _until(
 }
 
 /// An in-memory [SessionOrderStore] for tests that construct a
-/// [SessionsBackend] but never touch the order store (issue #271: the store
+/// [SessionsRepository] but never touch the order store (issue #271: the store
 /// is required at construction). It keeps the positions in memory, never the
 /// app-owned file, so a test's store does not leak onto the host.
 class _InMemoryOrderStore implements SessionOrderStore {

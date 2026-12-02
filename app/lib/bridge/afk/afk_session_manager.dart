@@ -1,8 +1,8 @@
 import 'dart:io';
 
 import 'afk_rules.dart' as afk_rules;
-import 'afk_settings.dart';
-import '../sessions/opencode_service.dart';
+import '../../afk/model/afk_settings.dart';
+import '../core/opencode/opencode_service.dart';
 
 /// The bridge's owner of the AFK session (spec #376, "The AFK agent"; spec
 /// #420: the resident session runs the **default agent**).

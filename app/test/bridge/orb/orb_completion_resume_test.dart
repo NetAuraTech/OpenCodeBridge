@@ -9,7 +9,7 @@
 //
 // 1. **The completion watcher may be absent at bridge startup.**
 //    `BridgeServer.start` builds the `OrbTaskService` only when the host
-//    sessions backend resolves **at startup** — i.e. only when the host
+//    sessions repository resolves **at startup** — i.e. only when the host
 //    opencode descriptor (`~/.local/state/opencode/service.json`) is already
 //    readable. If the app relaunches before the host service is up, the task
 //    service is `null`, the persisted `running` task is not watched, and
@@ -55,15 +55,15 @@ import 'package:opencodebridge/bridge/bridge_server.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_task_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_upstreams.dart';
-import 'package:opencodebridge/bridge/sessions/backend.dart';
+import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/bridge/sessions/composite_service.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_service.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
-import 'package:opencodebridge/bridge/sessions/paths.dart';
-import 'package:opencodebridge/model/message.dart';
-import 'package:opencodebridge/model/orb.dart';
-import 'package:opencodebridge/model/session.dart';
-import 'package:opencodebridge/model/session_detail.dart';
+import 'package:opencodebridge/bridge/core/host_paths.dart';
+import 'package:opencodebridge/sessions/model/message.dart';
+import 'package:opencodebridge/orbs/model/orb.dart';
+import 'package:opencodebridge/sessions/model/session.dart';
+import 'package:opencodebridge/sessions/model/session_detail.dart';
 
 Future<(int, String)> _postRaw(Uri base, String path, String body) async {
   final client = HttpClient();
@@ -198,14 +198,14 @@ class _FakeOrbs implements OrbService {
 }
 
 /// True on a host that publishes a shared opencode service descriptor, where
-/// the bridge default builds a real sessions backend (so a bare start is not
+/// the bridge default builds a real sessions repository (so a bare start is not
 /// the backend-less 503 case). Mirrors the guard in `cancellation_e2e_test`.
 bool _hostHasServiceDescriptor() {
   if (File('${homeDirectory()}/.local/state/opencode/service.json')
       .existsSync()) {
     markTestSkipped(
       'the host publishes a shared opencode service descriptor, so the '
-      'bridge default builds a real sessions backend (the no-watcher 503 '
+      'bridge default builds a real sessions repository (the no-watcher 503 '
       'path is unreachable there)',
     );
     return true;
@@ -281,7 +281,7 @@ void main() {
               throw StateError('no scripted upstream for $url|$password');
             },
           );
-          final backend = SessionsBackend(
+          final backend = SessionsRepository(
             service: composite,
             orderStore: SessionOrderStore(
               file: File('${temp.path}/session-order.json'),
@@ -422,7 +422,7 @@ void main() {
       'a bare bridge start with no host descriptor builds no task service',
       () async {
         if (_hostHasServiceDescriptor()) return;
-        // No host opencode descriptor at startup: the sessions backend does
+        // No host opencode descriptor at startup: the sessions repository does
         // not resolve, so the task service is not built and the spawn/wait
         // surface has no watcher for the persisted running task.
         final server = await BridgeServer.start(port: 0);

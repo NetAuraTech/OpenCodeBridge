@@ -338,7 +338,7 @@ runtime behaviour change.
 `order: asc|desc`, `search`, `parentID`, `archived`, `directory`, `project`,
 `subpath`, `cursor`). The service's default page order is **`time.updated`
 desc**, not `created`; the bridge requests `order=desc` and re-sorts the merged
-rows by `created` (`SessionsBackend.list()`), which is the sort the app sees
+rows by `created` (`SessionsRepository.list()`), which is the sort the app sees
 today. The free hook is `Session.Metadata` — an unconstrained
 `{"type":"object"}` the service does not itself use for ordering (the TUI sorts
 its own list independently and is unaffected).
@@ -464,7 +464,7 @@ bridge-native events (no durable seq) are multiplexed onto the same stream.
 One fact reframes the choice and is worth stating plainly, because it is not
 obvious from the service side: **the home list is not one service's list.**
 `CompositeOpencodeService.listSessions()` merges the host's sessions with every
-**running orb's** sessions into a single list, which `SessionsBackend.list()`
+**running orb's** sessions into a single list, which `SessionsRepository.list()`
 then sorts by `created` desc. A session's order must therefore span host and
 orb rows simultaneously (and a session moved host↔orb keeps its id — ADR-0006 —
 so it stays in the list it was ordered in). This is the decisive argument for
@@ -518,7 +518,7 @@ The reasoning, against the repo's conventions:
 
 1. **ADR-0001 — the bridge is the single API and the app never talks to the
    service.** Order is an app-level display concern, not service data. The
-   bridge already composes the home-list rows (`SessionsBackend.list()` already
+   bridge already composes the home-list rows (`SessionsRepository.list()` already
    re-sorts the merged set) and is the only component that sees the *complete,
    merged* host+orb list. Owning the order there is the one place that can order
    the list the app actually renders — option A cannot, because the merged
@@ -562,7 +562,7 @@ purely-app-side extension (write fractional/integer positions between rows) with
   cleanup); the map follows a session across host↔orb moves for free (id
   preserved, ADR-0006).
 
-- **Read:** no new read route. `SessionsBackend.list()` already returns the
+- **Read:** no new read route. `SessionsRepository.list()` already returns the
   merged, sorted rows; it becomes the sort's owner:
   `rows.sort` by *(pinned first: `position != null` before `null`, then
   `position` ascending when both pinned, then `created` descending as the stable
@@ -871,8 +871,8 @@ viable here.
   the home list is, so the app does not re-derive hide/show; the home-list route
   is self-describing. *Cons (the one that decides it):* `listSessions()` is the
   **seam**, and the same seam feeds two other consumers today —
-  `SessionsBackend.exists()` (the reopen guard) and
-  `SessionsBackend._defaultModel()` (the "copy the current model" heuristic).
+  `SessionsRepository.exists()` (the reopen guard) and
+  `SessionsRepository._defaultModel()` (the "copy the current model" heuristic).
   If the seam filters `archived=false`, an archived session fails `exists()`
   (the reopen guard says it doesn't exist) and `_defaultModel()` silently skips
   it. Filtering at the seam couples a *display* decision to every internal
@@ -1014,7 +1014,7 @@ but the key decision is single-verb-bool, not two verbs.)
   - `Session` (app/lib/model/session.dart) gains `bool archived` (default
     `false`) on the home-list row, in `toJson`/`fromJson`, `copyWith` (so the
     app can merge the two SSE types in place, as it does for title/active), and
-    `==`. `SessionsBackend._row` (backend.dart, ~line 309) sets
+    `==`. `SessionsRepository._row` (backend.dart, ~line 309) sets
     `archived: s.archived`.
 
 - **Read (no new read route, no seam behaviour change):** `listSessions()`
@@ -1032,7 +1032,7 @@ but the key decision is single-verb-bool, not two verbs.)
   `PATCH /api/session/{id}` `{"archived": bool}`. Exposed as
   `POST /api/sessions/{id}/archive`, body `{"archived": bool}` → `204`
   (Q8), dispatched from the existing `_handleCommand` family.
-  `SessionsBackend.archive(id, bool)` pass-through, beside `delete`.
+  `SessionsRepository.archive(id, bool)` pass-through, beside `delete`.
 
 - **Events (the two types already arriving — the app just handles them):**
   `session.archived` and `session.unarchived`, payload `{"sessionID": "…"}`,

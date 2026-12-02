@@ -3,11 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/bridge/docker/docker_backend.dart';
+import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
-import 'package:opencodebridge/model/orb.dart';
+import 'package:opencodebridge/bridge/events/event_publisher.dart';
+import 'package:opencodebridge/orbs/model/orb.dart';
 
 /// A scripted docker CLI child.
 class _FakeProcess {
@@ -339,7 +340,7 @@ void main() {
         home: home.path,
         stateRoot: stateRoot,
         bridgePort: 48201,
-        emit: emit,
+        emit: emit == null ? null : FunctionEventPublisher(emit),
         hostIp: () async => '10.1.2.3',
         gh: gh,
         repoFor: repoFor,

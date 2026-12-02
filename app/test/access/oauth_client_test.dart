@@ -3,7 +3,8 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/access/oauth_client.dart';
+import 'package:opencodebridge/access/access_repository.dart';
+import 'package:opencodebridge/access/model/oauth.dart';
 
 void main() {
   late HttpServer server;
@@ -95,7 +96,7 @@ void main() {
 
   group('discover', () {
     test('reads the endpoints from the well-known document', () async {
-      final metadata = await AccessOAuthClient(base).discover();
+      final metadata = await AccessOAuthRepository(base).discover();
       expect(metadata.authorizationEndpoint.path, '/authorize');
       expect(metadata.tokenEndpoint.path, '/token');
       expect(metadata.registrationEndpoint?.path, '/register');
@@ -103,7 +104,7 @@ void main() {
 
     test('without a registration endpoint it is null', () async {
       registrationEnabled = false;
-      final metadata = await AccessOAuthClient(base).discover();
+      final metadata = await AccessOAuthRepository(base).discover();
       expect(metadata.registrationEndpoint, isNull);
     });
 
@@ -123,9 +124,9 @@ void main() {
         });
         try {
           await expectLater(
-            () =>
-                AccessOAuthClient(Uri.parse('http://127.0.0.1:${plain.port}/'))
-                    .discover(),
+            () => AccessOAuthRepository(
+              Uri.parse('http://127.0.0.1:${plain.port}/'),
+            ).discover(),
             throwsA(
               isA<OAuthError>().having(
                 (e) => e.code,
@@ -143,7 +144,7 @@ void main() {
 
   group('registerClient (RFC 8707)', () {
     test('posts the loopback redirect and returns the client id', () async {
-      final id = await AccessOAuthClient(base)
+      final id = await AccessOAuthRepository(base)
           .registerClient('http://127.0.0.1:54321/callback');
       expect(id, 'dyn-client-1');
       expect(registrationBody['client_name'], 'OpenCodeBridge');
@@ -163,7 +164,8 @@ void main() {
     test('throws when registration is unavailable', () async {
       registrationEnabled = false;
       await expectLater(
-        () => AccessOAuthClient(base).registerClient('http://127.0.0.1:1/cb'),
+        () =>
+            AccessOAuthRepository(base).registerClient('http://127.0.0.1:1/cb'),
         throwsA(
           isA<OAuthError>().having(
             (e) => e.code,
@@ -177,7 +179,7 @@ void main() {
 
   group('authorizationUrl', () {
     test('carries code grant params plus the anti-CSRF state', () async {
-      final client = AccessOAuthClient(base);
+      final client = AccessOAuthRepository(base);
       await client.discover();
       final url = client.authorizationUrl(
         'dyn-client-1',
@@ -195,7 +197,7 @@ void main() {
     });
 
     test('carries the S256 PKCE challenge and the RFC 8707 resource', () async {
-      final client = AccessOAuthClient(base);
+      final client = AccessOAuthRepository(base);
       await client.discover();
       final url = client.authorizationUrl(
         'dyn-client-1',
@@ -213,7 +215,7 @@ void main() {
 
   group('exchangeCode / refresh', () {
     test('exchanges the code for the opaque pair', () async {
-      final client = AccessOAuthClient(base);
+      final client = AccessOAuthRepository(base);
       await client.discover();
       client.authorizationUrl(
         'dyn-client-1',
@@ -237,7 +239,7 @@ void main() {
     });
 
     test('presents the PKCE verifier that mints the challenge', () async {
-      final client = AccessOAuthClient(base);
+      final client = AccessOAuthRepository(base);
       await client.discover();
       final url = client.authorizationUrl(
         'dyn-client-1',
@@ -259,7 +261,7 @@ void main() {
     });
 
     test('without a started flow the exchange throws', () async {
-      final client = AccessOAuthClient(base);
+      final client = AccessOAuthRepository(base);
       await client.discover();
       expect(
         () => client.exchangeCode(
@@ -272,7 +274,7 @@ void main() {
     });
 
     test('a bad code is an invalid_grant OAuthError', () async {
-      final client = AccessOAuthClient(base);
+      final client = AccessOAuthRepository(base);
       await client.discover();
       client.authorizationUrl(
         'dyn-client-1',
@@ -297,7 +299,7 @@ void main() {
         'refresh_token': 'refresh-2',
         'expires_in': 900,
       };
-      final tokens = await AccessOAuthClient(base)
+      final tokens = await AccessOAuthRepository(base)
           .refresh('dyn-client-1', 'refresh-1');
       expect(tokens.accessToken, 'oauth:opaque-2');
       expect(tokens.refreshToken, 'refresh-2');
@@ -311,7 +313,7 @@ void main() {
     test('an error without a description falls back to the body', () async {
       tokenStatus = HttpStatus.internalServerError;
       tokenResponse = <String, Object?>{'error': 'server_error'};
-      final client = AccessOAuthClient(base);
+      final client = AccessOAuthRepository(base);
       await client.discover();
       client.authorizationUrl(
         'dyn-client-1',
@@ -337,7 +339,7 @@ void main() {
       () async {
         // No curl on this machine: the Dart-client fallback path.
         if (!curlOnPath) return;
-        await AccessOAuthClient(base).refresh('dyn-client-1', 'refresh-1');
+        await AccessOAuthRepository(base).refresh('dyn-client-1', 'refresh-1');
         // The Dart HttpClient sends no User-Agent; curl announces itself.
         expect(tokenUserAgent, startsWith('curl'));
       },
@@ -350,7 +352,7 @@ void main() {
         'error_description': 'grant session ended',
       };
       await expectLater(
-        () => AccessOAuthClient(base).refresh('dyn-client-1', 'refresh-1'),
+        () => AccessOAuthRepository(base).refresh('dyn-client-1', 'refresh-1'),
         throwsA(
           isA<OAuthError>()
               .having((e) => e.code, 'code', 'invalid_grant')

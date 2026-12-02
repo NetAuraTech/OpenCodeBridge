@@ -1,16 +1,16 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/bridge/docker/docker_backend.dart';
+import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/orb/orb_upstreams.dart';
 import 'package:opencodebridge/bridge/sessions/composite_service.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_service.dart';
-import 'package:opencodebridge/model/command.dart';
-import 'package:opencodebridge/model/message.dart';
-import 'package:opencodebridge/model/permission.dart';
-import 'package:opencodebridge/model/question.dart';
-import 'package:opencodebridge/model/orb.dart';
-import 'package:opencodebridge/model/session_detail.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
+import 'package:opencodebridge/sessions/model/command.dart';
+import 'package:opencodebridge/sessions/model/message.dart';
+import 'package:opencodebridge/sessions/model/permission.dart';
+import 'package:opencodebridge/sessions/model/question.dart';
+import 'package:opencodebridge/orbs/model/orb.dart';
+import 'package:opencodebridge/sessions/model/session_detail.dart';
 
 import '../orb/orb_upstream_contract.dart';
 

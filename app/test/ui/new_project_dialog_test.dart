@@ -1,9 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/client/fs_client.dart';
-import 'package:opencodebridge/client/sessions_client.dart';
-import 'package:opencodebridge/model/session.dart';
-import 'package:opencodebridge/ui/new_project_dialog.dart';
+import 'package:opencodebridge/fs/fs_repository.dart';
+import 'package:opencodebridge/sessions/sessions_repository.dart';
+import 'package:opencodebridge/sessions/model/session.dart';
+import 'package:opencodebridge/sessions/presentation/new_project_dialog.dart';
 
 const _created = Session(
   id: 'ses_new_dir',
@@ -14,8 +14,8 @@ const _created = Session(
   active: false,
 );
 
-/// A scripted [FsClient] for the dialog tests (no real bridge).
-class _FakeFsClient extends FsClient {
+/// A scripted [FsRepository] for the dialog tests (no real bridge).
+class _FakeFsClient extends FsRepository {
   _FakeFsClient({
     this.drivesResult = const [],
     this.subdirectoriesResult = const {},
@@ -168,7 +168,7 @@ void main() {
 
     testWidgets('a failed New folder keeps the entry row open', (tester) async {
       final fs = _FakeFsClient(drivesResult: const ['/proj']);
-      fs.createDirectoryError = const FsClientError(409, 'already_exists');
+      fs.createDirectoryError = const FsRepositoryError(409, 'already_exists');
       await _pumpDialog(tester, fs, (_) async => _created);
 
       await tester.tap(find.byKey(const ValueKey('dir-/proj')));
@@ -281,7 +281,7 @@ void main() {
       tester,
     ) async {
       final fs = _FakeFsClient(drivesResult: const ['/proj']);
-      fs.drivesError = const FsClientError(502, 'down');
+      fs.drivesError = const FsRepositoryError(502, 'down');
       await _pumpDialog(tester, fs, (_) async => _created);
 
       expect(
@@ -350,7 +350,8 @@ void main() {
       await _pumpDialog(
         tester,
         fs,
-        (_) async => throw const SessionsClientError(404, 'no such directory'),
+        (_) async =>
+            throw const SessionsRepositoryError(404, 'no such directory'),
       );
 
       await tester.tap(find.byKey(const ValueKey('dir-/proj')));

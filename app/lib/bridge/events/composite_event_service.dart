@@ -1,9 +1,9 @@
 import 'dart:async';
 
-import '../orb/orb_state_machine.dart';
-import '../orb/orb_upstreams.dart';
+import '../../orbs/model/orb_state_machine.dart';
 import 'opencode_event_service.dart';
 import 'opencode_http_event_service.dart';
+import 'orb_upstream_source.dart';
 
 /// The aggregate [OpencodeEventService] (issue #95, spec §7.3): one
 /// self-healing upstream `GET /api/event` per live service — the host plus

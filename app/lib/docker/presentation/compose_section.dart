@@ -1,0 +1,352 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../docker_providers.dart';
+import '../docker_repository.dart';
+import '../model/compose_project.dart';
+import '../model/container.dart';
+
+/// One compose up/stop decision (the project's, or one service's).
+typedef ComposeOnAction = void Function(
+  ComposeAction action, {
+  String? service,
+});
+
+/// The compose section of the Docker tab (issue #21 follow-on): the
+/// docker-compose projects detected in the repos opencode lists, each a group
+/// of its creatable services. The state of each service and project, and the
+/// up/stop actions, are the bridge's `docker compose` endpoints. Refreshes via
+/// [reload] after its own actions and on pull; [reload] also re-fetches the
+/// container list, since the section and the list show the same containers.
+///
+/// One piece of the Docker tab's presentation (issue #465's decomposition):
+/// the projects / loading / error it renders come from the Docker tab's
+/// per-tab [DockerTabController] state (watched by the tab and passed in),
+/// while its [DockerRepository] is read from the app-level [dockerProvider]
+/// for the actions — so no repository is threaded down from the tab.
+class DockerComposeSection extends ConsumerStatefulWidget {
+  const DockerComposeSection({
+    super.key,
+    required this.projects,
+    required this.loading,
+    required this.error,
+    required this.reload,
+  });
+
+  /// The loaded projects; `null` until the first successful load.
+  final List<ComposeProject>? projects;
+
+  /// True while a compose load is in flight.
+  final bool loading;
+
+  /// The last compose load failure, if any.
+  final String? error;
+
+  /// Re-fetches the container list and the compose projects (the tab's
+  /// per-tab loader), keeping the two views of the same containers in sync.
+  final Future<void> Function() reload;
+
+  @override
+  ConsumerState<DockerComposeSection> createState() =>
+      _DockerComposeSectionState();
+}
+
+class _DockerComposeSectionState extends ConsumerState<DockerComposeSection> {
+  /// The key of the in-flight action (so its button shows progress); `null`
+  /// when no action is in flight. While set, all compose buttons are disabled
+  /// (one compose action at a time, so they cannot race on a project).
+  String? _busy;
+
+  Future<void> _act(
+    ComposeProject project,
+    ComposeAction action, {
+    String? service,
+  }) async {
+    final repository = ref.read(dockerProvider);
+    if (repository == null || _busy != null) return;
+    final key = _actionKey(project.id, action, service);
+    setState(() => _busy = key);
+    try {
+      await repository.composeAction(project.id, action, service: service);
+      if (!mounted) return;
+      await widget.reload();
+    } on DockerRepositoryError catch (e) {
+      if (!mounted) return;
+      _snackBar(
+        'Could not ${action.wire}${service == null ? '' : ' $service'} '
+        '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'})',
+      );
+    } catch (_) {
+      if (!mounted) return;
+      _snackBar(
+        'Could not ${action.wire}${service == null ? '' : ' $service'}.',
+      );
+    } finally {
+      if (mounted) setState(() => _busy = null);
+    }
+  }
+
+  void _snackBar(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final projects = widget.projects;
+    if (widget.loading && projects == null) {
+      return const Padding(
+        padding: EdgeInsets.all(16),
+        child: Center(child: Text('Loading compose projects…')),
+      );
+    }
+    if (projects == null) {
+      final error = widget.error;
+      return error == null
+          ? const SizedBox.shrink()
+          : Padding(padding: const EdgeInsets.all(16), child: Text(error));
+    }
+    if (projects.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.all(16),
+        child: Center(child: Text('No compose projects detected.')),
+      );
+    }
+    return Column(
+      children: [
+        for (final project in projects)
+          _ComposeProjectCard(
+            project: project,
+            busy: _busy,
+            onAction: (action, {service}) =>
+                _act(project, action, service: service),
+          ),
+      ],
+    );
+  }
+}
+
+/// The single-segment key of one compose action, for the busy-button lookup.
+String _actionKey(String projectId, ComposeAction action, String? service) =>
+    service == null
+    ? 'proj|$projectId|${action.wire}'
+    : 'svc|$projectId|$service|${action.wire}';
+
+/// One compose project: its directory, a per-project start-all / stop-all,
+/// and one row per creatable service.
+class _ComposeProjectCard extends StatelessWidget {
+  const _ComposeProjectCard({
+    required this.project,
+    required this.busy,
+    required this.onAction,
+  });
+
+  final ComposeProject project;
+  final String? busy;
+  final ComposeOnAction onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final running = project.services.where((s) => s.isRunning).length;
+    final total = project.services.length;
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        border: Border.all(color: scheme.outlineVariant),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        project.project,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        project.path,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11, color: scheme.outline),
+                      ),
+                    ],
+                  ),
+                ),
+                Text(
+                  '$running/$total up',
+                  style: TextStyle(fontSize: 12, color: scheme.outline),
+                ),
+                const SizedBox(width: 8),
+                _ComposeButton(
+                  actionKey: _actionKey(project.id, ComposeAction.up, null),
+                  busy: busy,
+                  label: 'Start all',
+                  enabled: project.anyNotRunning,
+                  onPressed: () => onAction(ComposeAction.up),
+                ),
+                _ComposeButton(
+                  actionKey: _actionKey(project.id, ComposeAction.stop, null),
+                  busy: busy,
+                  label: 'Stop all',
+                  enabled: project.anyRunning,
+                  onPressed: () => onAction(ComposeAction.stop),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            for (final service in project.services)
+              _ComposeServiceRow(
+                project: project,
+                service: service,
+                busy: busy,
+                onAction: onAction,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One creatable service of a compose project: the state dot, the name, the
+/// image (when known), and its own start / stop.
+class _ComposeServiceRow extends StatelessWidget {
+  const _ComposeServiceRow({
+    required this.project,
+    required this.service,
+    required this.busy,
+    required this.onAction,
+  });
+
+  final ComposeProject project;
+  final ComposeService service;
+  final String? busy;
+  final ComposeOnAction onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(left: 4, top: 2, bottom: 2),
+      child: Row(
+        children: [
+          _StateDot(state: service.state ?? DockerState.created),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  service.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (service.image != null)
+                  Text(
+                    service.image!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11, color: scheme.outline),
+                  ),
+              ],
+            ),
+          ),
+          _ComposeButton(
+            actionKey: _actionKey(project.id, ComposeAction.up, service.name),
+            busy: busy,
+            label: 'Start',
+            enabled: !service.isRunning,
+            onPressed: () => onAction(ComposeAction.up, service: service.name),
+          ),
+          _ComposeButton(
+            actionKey: _actionKey(project.id, ComposeAction.stop, service.name),
+            busy: busy,
+            label: 'Stop',
+            enabled: service.isRunning,
+            onPressed: () =>
+                onAction(ComposeAction.stop, service: service.name),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One compose start/stop button. Disabled while its action is inadmissible
+/// or while any compose action is in flight; shows progress while it is the
+/// in-flight action.
+class _ComposeButton extends StatelessWidget {
+  const _ComposeButton({
+    required this.actionKey,
+    required this.busy,
+    required this.label,
+    required this.enabled,
+    required this.onPressed,
+  });
+
+  final String actionKey;
+  final String? busy;
+  final String label;
+  final bool enabled;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final inFlight = actionKey == busy;
+    final active = enabled && busy == null;
+    return Padding(
+      padding: const EdgeInsets.only(left: 6),
+      child: OutlinedButton(
+        key: ValueKey('compose-btn-$actionKey'),
+        onPressed: active ? onPressed : null,
+        child: inFlight
+            ? const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : Text(label, style: const TextStyle(fontSize: 12)),
+      ),
+    );
+  }
+}
+
+/// The compose service's state as a color dot (mirrors the container list's
+/// [StateDot]; the compose service's state may be `null` for a never-created
+/// service, which is shown as `created`).
+class _StateDot extends StatelessWidget {
+  const _StateDot({required this.state});
+
+  final DockerState state;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    key: ValueKey('state-${state.wire}'),
+    width: 8,
+    height: 8,
+    decoration: BoxDecoration(
+      color: _stateColor(state),
+      shape: BoxShape.circle,
+    ),
+  );
+}
+
+Color _stateColor(DockerState state) => switch (state) {
+  DockerState.running => Colors.green,
+  DockerState.paused => Colors.orange,
+  DockerState.restarting => Colors.blue,
+  DockerState.dead => Colors.red,
+  _ => Colors.grey,
+};

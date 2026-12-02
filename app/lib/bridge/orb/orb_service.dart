@@ -3,19 +3,26 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import '../../model/orb.dart';
-import '../../model/session.dart';
-import '../docker/docker_backend.dart';
+import '../../orbs/model/orb.dart';
+import '../../sessions/model/session.dart';
+import '../docker/docker_repository_contract.dart';
 import '../events/bridge_event.dart';
-import '../sessions/opencode_cli.dart';
-import '../sessions/opencode_http_service.dart';
-import '../sessions/opencode_service.dart';
+import '../events/event_publisher.dart';
+import '../core/opencode/opencode_cli.dart';
+import '../core/opencode/opencode_http_service.dart';
+import '../core/opencode/opencode_service.dart';
 import '../sessions/session_row.dart';
-import '../../model/command.dart';
+import '../../sessions/model/command.dart';
 import 'orb_image_builder.dart';
 import 'orb_record_composition.dart';
-import 'orb_state_machine.dart';
-import 'orb_upstreams.dart';
+import '../../orbs/model/orb_state_machine.dart';
+import '../events/orb_upstream_source.dart';
+
+// The move-to-orb seam and the orb domain's cross-domain error taxonomy now
+// live in the contract (ticket #463, ADR-0010: the sessions domain depends on
+// the contract, not this implementation). Re-export so the orb domain's own
+// surface (and its tests) keep resolving them through this file.
+export 'orb_move_contract.dart';
 
 /// The result of one short git CLI invocation.
 class GitCliResult {
@@ -59,7 +66,7 @@ String? findHostGit({String? path}) {
   return null;
 }
 
-/// The host git CLI's [GitRunner] seam (like [DockerBackend.hostCli] is for
+/// The host git CLI's [GitRunner] seam (like [DockerRepository.hostCli] is for
 /// docker): the same host invocation the default [OrbService] uses.
 GitRunner hostGitRunner(String binary) =>
     (argv, {workingDirectory}) =>
@@ -118,124 +125,6 @@ Future<String> hostDockerHostIp() async {
   return '172.17.0.1';
 }
 
-/// The orb name is already taken in the project (spec §2.3, up-front
-/// refusal).
-class OrbNameTakenError implements Exception {
-  const OrbNameTakenError(this.project, this.name);
-
-  final String project;
-  final String name;
-
-  @override
-  String toString() => 'OrbNameTakenError($project, $name)';
-}
-
-/// An up-front creation refusal (spec §2.3): a named refusal the bridge
-/// answers 400 with `details`, so the app can show the clear message.
-class OrbRefusalError implements Exception {
-  const OrbRefusalError(this.code, this.message);
-
-  /// The project checkout has no `origin` remote.
-  static const String noRemote = 'no_remote';
-
-  /// The project's `origin` remote is not a GitHub remote (the push channel
-  /// is gh-backed, spec §3).
-  static const String nonGithubRemote = 'non_github_remote';
-
-  /// The project checkout's git identity (repo-local first, global fallback)
-  /// lacks `user.name`/`user.email` (spec §3.1: the orb commits as the
-  /// checkout identity).
-  static const String missingGitIdentity = 'missing_git_identity';
-
-  /// The orb is not wakeable: its state is not `stopped` (issue #97, spec
-  /// §2.4).
-  static const String notWakeable = 'not_wakeable';
-
-  /// The project checkout cannot be resolved on the host (the move-to-orb's
-  /// create, issue #97).
-  static const String missingCheckout = 'missing_checkout';
-
-  /// The orb is not running (the per-orb session create, issue #97).
-  static const String notRunning = 'not_running';
-
-  /// The orb is not updatable: its state is neither `running` nor `stopped`
-  /// (the per-orb image update, issue #98, spec §2.8).
-  static const String notUpdatable = 'not_updatable';
-
-  /// The running orb is busy (an active session or a pending permission) —
-  /// the update is never forced (issue #98, spec §2.8/§2.10.1).
-  static const String updateBusy = 'update_busy';
-
-  /// The orb's workspace volume is missing (the export, issue #98, spec
-  /// §3.4): there is nothing to export.
-  static const String missingWorkspace = 'missing_workspace';
-
-  /// No orb with the `seed` name exists in the project (issue #100, spec
-  /// §3.3).
-  static const String seedNotFound = 'seed_not_found';
-
-  /// The seed orb's branch was never pushed, so there is no remote state to
-  /// clone from — its state is the default branch anyway (issue #100, spec
-  /// §3.3).
-  static const String seedNotPushed = 'seed_not_pushed';
-
-  /// A `seed` was given but the targeting resolves to an existing orb —
-  /// the seed only parameterizes a new orb's clone (issue #100, spec §3.3).
-  static const String seedConflict = 'seed_conflict';
-
-  /// The target orb cannot run a command — its boot died at the shell probe
-  /// (`broken:shell`, issue #149, spec §6.8). [message] is the boot's own
-  /// reason. The caller says "spawned, works nowhere": the orb exists, but no
-  /// code task can land on it.
-  static const String noShell = 'no_shell';
-
-  /// The target orb already runs a task (issue #351): a second dispatch onto
-  /// the same orb is refused up front instead of silently queued behind the
-  /// running task (which would serialize "parallel" work onto one branch).
-  /// [message] names the busy orb and the running task, and states the
-  /// positive path (a distinct `orb` name, or wait for completion).
-  static const String orbBusy = 'orb_busy';
-
-  /// The AFK parallel-orbs cap is reached (issue #379, spec #376 T4): the
-  /// AFK-attributed spawn would put AFK orbs in flight above the
-  /// `afkParallelOrbs` cap. [message] carries the counter (in flight vs cap)
-  /// and the positive path (wait for a slot, then re-dispatch). The refusal
-  /// does not end the agent's turn: it waits for a slot and re-dispatches.
-  static const String afkCap = 'afk_cap';
-
-  /// The refusal code (`no_remote`, `non_github_remote`,
-  /// `missing_git_identity`, `not_wakeable`, `missing_checkout`,
-  /// `not_running`, `not_updatable`, `update_busy`, `missing_workspace`,
-  /// `seed_not_found`, `seed_not_pushed`, `seed_conflict`, `no_shell`,
-  /// `orb_busy`, `afk_cap`).
-  final String code;
-
-  /// The clear message for the app.
-  final String message;
-
-  @override
-  String toString() => 'OrbRefusalError($code: $message)';
-}
-
-/// The orb's boot did not complete (issue #93): the container exited during
-/// boot, the boot timed out, or the descriptor could not be read back.
-/// [logTail] carries the last container-log lines for the failure UI.
-class OrbBootError implements Exception {
-  const OrbBootError(this.id, this.detail, this.logTail);
-
-  /// The orb id the failed boot was for.
-  final String id;
-
-  /// What went wrong (the boot reason).
-  final String detail;
-
-  /// The last container-log lines (most recent last).
-  final List<String> logTail;
-
-  @override
-  String toString() => 'OrbBootError($id: $detail)';
-}
-
 /// One host provider credential for the post-boot credential sync (issue
 /// #138, spec §6.7): the integration the orb's opencode stores its key
 /// under, and the credential value as the host service's `GET
@@ -281,17 +170,6 @@ class OrbExistsError implements Exception {
 
   @override
   String toString() => 'OrbExistsError($id)';
-}
-
-/// The orb id has no record — no labeled container (issue #97): the
-/// lifecycle endpoints answer 404.
-class OrbNotFoundError implements Exception {
-  const OrbNotFoundError(this.id);
-
-  final String id;
-
-  @override
-  String toString() => 'OrbNotFoundError($id)';
 }
 
 /// The deletion guard's evaluation for one orb (issue #98, spec §2.7):
@@ -354,38 +232,6 @@ class OrbDeletionRefusedError implements Exception {
   String toString() => 'OrbDeletionRefusedError($id: ${guard.reasons})';
 }
 
-/// A single session could not be moved (its export or its import failed,
-/// issue #97): [detail] is the CLI's error output — and for a failed
-/// import, the staged export file's shape too (size and first/last bytes,
-/// issue #137), since the CLI's bare schema errors describe only what the
-/// file is not.
-class OrbSessionMoveError implements Exception {
-  const OrbSessionMoveError(this.session, this.detail);
-
-  /// The session id the move failed on.
-  final String session;
-
-  /// The failure's detail: the CLI's error output (both channels for an
-  /// import, the stderr for an export), with the staged file's shape
-  /// appended when an import rejected it (issue #137).
-  final String detail;
-
-  @override
-  String toString() => 'OrbSessionMoveError($session: $detail)';
-}
-
-/// The stop or a move cannot run: the host opencode CLI, the host sessions
-/// service, the project checkout lookup, or the orb's password (issue #97)
-/// is not available.
-class OrbSessionsUnavailableError implements Exception {
-  const OrbSessionsUnavailableError(this.detail);
-
-  final String detail;
-
-  @override
-  String toString() => 'OrbSessionsUnavailableError($detail)';
-}
-
 /// One endpoint the opencode CLI talks to during a session move (issue
 /// #97): the service the session is deleted from, and the CLI's
 /// `--server` / `OPENCODE_PASSWORD` overlay for reaching it. Both `null`
@@ -405,7 +251,7 @@ class OpencodeEndpoint {
 /// flags, `.env*` + config/auth injection, `docker start`, the boot wait
 /// with the descriptor read back and verified); [list] composes the orb
 /// list from the `ocb.*` labels (no registry file).
-class OrbService {
+class OrbService implements OrbMoveContract {
   OrbService({
     required this.imageBuilder,
     required this.run,
@@ -476,7 +322,7 @@ class OrbService {
   /// Where the boot-log events go (the event hub's `emit`); `null` when
   /// this machine has no event hub, in which case the boot output is only
   /// drained.
-  final void Function(String)? emit;
+  final EventPublisher? emit;
 
   /// The host's docker-bridge address for `--add-host=host.docker.internal`
   /// (spec §8.5); the default reads the default route's gateway.
@@ -1880,6 +1726,7 @@ class OrbService {
   /// stopped, created (the full spec §2.3 sequence) when absent (its
   /// checkout resolved through [checkoutFor]), otherwise refused. The
   /// import's `--directory` is the orb's workspace (`/workspace`).
+  @override
   Future<void> moveSessionToOrb({
     required String session,
     required String orbName,
@@ -3409,7 +3256,7 @@ class OrbService {
     await markers.markGhAuthFailed(id, reason);
     final emitter = emit;
     if (emitter != null) {
-      emitter(
+      emitter.emit(
         bridgeEvent(
           type: BridgeEventType.orbBoot,
           data: {'id': id, 'line': '[orb] gh auth: $reason'},
@@ -3495,7 +3342,7 @@ class OrbService {
       if (tail.length > OrbService.maxTailLines) tail.removeAt(0);
       final emitter = emit;
       if (emitter != null) {
-        emitter(
+        emitter.emit(
           bridgeEvent(
             type: BridgeEventType.orbBoot,
             data: {'id': id, 'line': l},
@@ -3737,7 +3584,7 @@ class OrbService {
 
   /// A sync failure as a boot-log warning (the OrbService's own line, not a
   /// container log line — the event shape `orb.boot` already carries).
-  void _bootWarn(String id, String message) => emit?.call(
+  void _bootWarn(String id, String message) => emit?.emit(
     bridgeEvent(
       type: BridgeEventType.orbBoot,
       data: {'id': id, 'line': '[orb] credential sync: $message'},

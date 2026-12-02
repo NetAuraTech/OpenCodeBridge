@@ -1,0 +1,617 @@
+import 'dart:async';
+
+import 'package:riverpod_annotation/riverpod_annotation.dart';
+
+import '../sessions/sessions_repository.dart';
+import '../sessions/model/session.dart';
+import 'model/orb.dart';
+import 'orb_creation.dart';
+import 'orbs_repository.dart';
+
+part 'orbs_providers.g.dart';
+
+/// The app-level, kept-alive home of the bridge's orbs data layer (issue #93,
+/// #96, ADR-0011): the plain [OrbsRepository] (the orb list, the creation, the
+/// stop/wake/fresh-state lifecycle, the per-orb update, the force delete, the
+/// orphan cleanup, and the image rebuild) lives for the app's life, **seeded
+/// by the app root** once there is a bridge to point at — the root's
+/// imperative boot builds the repository at the current base URI and Access
+/// header provider, and hands it in here.
+///
+/// **Replaces the hand-rolled orbs threading** (ADR-0011): the Orbs tab's
+/// repository is no longer a field passed down the shell's callback chain; it
+/// is the provider's state, and the tab's presentation reads it through
+/// `ref.watch(orbsProvider)`. `null` until the root seeds it (no bridge, or
+/// the tunnel URL cleared); the `ref.onDispose` drops the reference when the
+/// kept-alive provider goes away (the container tearing down at app exit) —
+/// the [OrbsRepository] holds no resources of its own, so there is no teardown
+/// to perform.
+///
+/// A test's constructor-injection fake maps one-to-one onto an override:
+/// `orbsProvider.overrideWithValue(fake)`.
+@Riverpod(keepAlive: true)
+class Orbs extends _$Orbs {
+  OrbsRepository? _bound;
+
+  /// The repository, or `null` until the root seeds it.
+  OrbsRepository? get repository => _bound;
+
+  @override
+  OrbsRepository? build() {
+    // Structural disposal: drop the reference when the kept-alive provider
+    // goes away (the container tears down at app exit).
+    ref.onDispose(() => _bound = null);
+    return null;
+  }
+
+  /// Seeds (or clears) the provider from the repository the app root built at
+  /// the current base URI, or `null` on a re-entry (server mode, or the tunnel
+  /// URL cleared). Replaces the previous binding, so a re-entry never leaves a
+  /// consumer pointing at a stale base.
+  void bind(OrbsRepository? repository) {
+    _bound = repository;
+    state = repository;
+  }
+}
+
+/// The outcome of an orb card action (issue #96, #97, #98, #102): the
+/// user-facing snackbar message, and — for the New-session action only — the
+/// created session the tab opens in the structured view. `null` for both
+/// means the action was a no-op (a re-issue guarded out) and nothing is shown.
+class OrbActionResult {
+  const OrbActionResult({this.message, this.session});
+
+  /// The snackbar text to show, or `null` for a no-op / a success with no
+  /// message (New session opens the view instead).
+  final String? message;
+
+  /// The created session to open in the structured view (New session only).
+  final Session? session;
+}
+
+/// The Orbs tab's per-tab state (ADR-0011, tab scope): the fetched orb cards
+/// and the per-orb session counts — the data the grid renders — plus each
+/// load's / action's in-flight flags and last error. It is **tab-scoped**
+/// (auto-disposed when the tab's provider scope goes away), so the tab's state
+/// lives at the scope that owns it instead of on a `State` object that the
+/// `IndexedStack`'s keep-alive behaviour would never dispose. The hand-rolled
+/// `_orbs` / `_sessionCounts` / `_loading` / `_error` / `_loadInFlight` /
+/// `_rebuildBusy` and the per-action in-flight sets (`_stoppingIds`,
+/// `_wakingIds`, `_creatingSessionIds`, `_updatingIds`, `_deletingIds`,
+/// `_freshStatingIds`) are replaced by this state.
+///
+/// The plain [OrbsRepository] is read through the app-level [orbsProvider];
+/// this notifier owns the tab's data state and the loads/actions that
+/// populate and mutate it. The in-flight **creation** lives on the tab-scoped
+/// autoDispose [orbCreationProvider] (the sheet renders it through
+/// `ref.watch`, so the staged boot log re-renders the sheet alone, not the
+/// grid behind it); this controller keeps only its bookkeeping — the
+/// creation's epoch (a new wizard supersedes an in-flight one) and the
+/// known-id set at POST time — so closing the sheet mid-boot lets the create
+/// run to completion and reload the grid.
+@Riverpod()
+class OrbsTabController extends _$OrbsTabController {
+  /// The sessions API (the per-card session count, the wizard's project
+  /// picker, the opened structured view), bound by the tab; `null` when there
+  /// is no bridge to count against.
+  SessionsRepository? _sessions;
+
+  /// The in-flight create's epoch (issue #96, #97): bumped on every wizard
+  /// opened and captured at POST time, so a create completing after a newer
+  /// wizard superseded it is stale and is guarded out. `0` when no wizard is
+  /// tracked. The state itself lives on the tab-scoped [orbCreationProvider]
+  /// (the sheet renders it, the tab keeps it alive); this counter only tracks
+  /// the POST's lifetime, which is the part that must outlive the sheet.
+  int _creationEpoch = 0;
+
+  /// The orb ids the list knew when the create POST went out (issue #96): an
+  /// `orb.boot` event for an id outside this set is the orb being created (its
+  /// id is minted by the bridge, unknowable up front).
+  Set<String> _knownAtPost = const {};
+
+  /// Set once the provider disposes, so an in-flight load or action never
+  /// writes to a disposed provider (which would throw).
+  bool _disposed = false;
+
+  @override
+  OrbsTabState build() {
+    // The repository (if any) is read once for the initial in-flight flag;
+    // `ref.read` keeps this notifier from re-building when a re-entry re-seeds
+    // the repository (the tab's own listener re-points and re-fetches instead).
+    final hasRepository = ref.read(orbsProvider) != null;
+    // No structural disposal of the creation: it is its own provider
+    // ([orbCreationProvider]) with its own `ref.onDispose`, and the tab's
+    // keep-alive listen drops its last listener when the tab unmounts.
+    ref.onDispose(() => _disposed = true);
+    // No bridge → the tab shows its "no bridge" state and never loads, so the
+    // in-flight flags stay false. With a bridge → the tab's (deferred, see the
+    // tab's [initState]) initial load is in flight, so show the spinner for the
+    // gap rather than flashing the load-failure state.
+    return OrbsTabState(
+      orbs: null,
+      sessionCounts: const {},
+      error: null,
+      loading: hasRepository,
+      loadInFlight: false,
+      rebuildBusy: false,
+      stopping: const {},
+      waking: const {},
+      creatingSession: const {},
+      updating: const {},
+      deleting: const {},
+      freshStating: const {},
+      highlight: null,
+    );
+  }
+
+  bool get _alive => !_disposed;
+
+  void _update(OrbsTabState Function(OrbsTabState) update) {
+    if (!_alive) return;
+    state = update(state);
+  }
+
+  /// Binds (or clears) the sessions API the tab built at the repository's base
+  /// (issue #96): the per-card session count and the wizard's project picker
+  /// read through it. The repository itself is read from [orbsProvider]; only
+  /// the sibling sessions client is bound here, so a re-entry that moves the
+  /// base re-points it too.
+  void bindSessions(SessionsRepository? sessions) {
+    _sessions = sessions;
+  }
+
+  /// The cold fetch of the cards (spec §2.2): the orb list with the PR
+  /// enrichment, plus the per-orb session count from the shared list. The
+  /// count is decorative — a sessions failure must not blank the cards. A
+  /// second concurrent cold fetch is wasted work (a stage-change event may
+  /// arrive mid-load), so it is guarded out.
+  Future<void> load() async {
+    final repository = ref.read(orbsProvider);
+    if (!_alive || repository == null || state.loadInFlight) return;
+    // The previous load's error is masked while loading (the tab shows its
+    // spinner while a load is in flight), so the start update only flips the
+    // in-flight flags. The error is only ever shown while `orbs` is `null`
+    // (before the first successful load), where it starts `null` — so there is
+    // no stale error to clear (the same the Docker tab's load does).
+    _update((s) => s.copyWith(loading: true, loadInFlight: true));
+    try {
+      final orbs = await repository.list(includePr: true);
+      Map<String, int> counts = const {};
+      final sessions = _sessions;
+      if (sessions != null) {
+        try {
+          final rows = await sessions.list();
+          final byOrb = <String, int>{};
+          for (final row in rows) {
+            final orb = row.orb;
+            if (orb != null) byOrb[orb] = (byOrb[orb] ?? 0) + 1;
+          }
+          counts = byOrb;
+        } catch (_) {
+          // The count is decoration; the cards stand without it.
+        }
+      }
+      if (!_alive) return;
+      _update(
+        (s) => s.copyWith(
+          orbs: orbs,
+          sessionCounts: counts,
+          loading: false,
+          loadInFlight: false,
+        ),
+      );
+    } on OrbsRepositoryError catch (e) {
+      if (!_alive) return;
+      _update(
+        (s) => s.copyWith(
+          error: e.statusCode == 0
+              ? 'Cannot reach the bridge.'
+              : 'The bridge could not list orbs (status ${e.statusCode}).',
+          loading: false,
+          loadInFlight: false,
+        ),
+      );
+    } catch (_) {
+      if (!_alive) return;
+      _update(
+        (s) => s.copyWith(
+          error: 'Could not load the orb list.',
+          loading: false,
+          loadInFlight: false,
+        ),
+      );
+    }
+  }
+
+  /// Stop (issue #97, spec §2.5): the single trigger for every orb death
+  /// path, unguarded and lossless. The bridge blocks until the session move
+  /// and the stop are done (the card keeps its "stopping" state open over the
+  /// wait); afterwards the list re-fetches (the card is stopped). A re-issue
+  /// while stopping is a safe no-op (the guard returns `null`).
+  Future<OrbActionResult> stop(String id) async {
+    final repository = ref.read(orbsProvider);
+    if (repository == null || state.stopping.contains(id)) {
+      return const OrbActionResult();
+    }
+    _update((s) => s.copyWith(stopping: <String>{...s.stopping, id}));
+    try {
+      await repository.stop(id);
+      _update((s) => s.copyWith(stopping: s.stopping.difference({id})));
+      unawaited(load());
+      return const OrbActionResult(message: 'Orb stopped.');
+    } on OrbsRepositoryError catch (e) {
+      _update((s) => s.copyWith(stopping: s.stopping.difference({id})));
+      return OrbActionResult(message: 'Could not stop the orb: ${e.message}');
+    } catch (_) {
+      _update((s) => s.copyWith(stopping: s.stopping.difference({id})));
+      return const OrbActionResult(message: 'Could not stop the orb.');
+    }
+  }
+
+  /// Wake (issue #97, spec §2.4): re-runs the full start path on the same
+  /// container/volumes/state and removes the stop marker on success. Lossless:
+  /// the bridge blocks for the whole boot (the card keeps "Waking…"). A
+  /// re-issue while waking is a safe no-op.
+  Future<OrbActionResult> wake(String id) async {
+    final repository = ref.read(orbsProvider);
+    if (repository == null || state.waking.contains(id)) {
+      return const OrbActionResult();
+    }
+    _update((s) => s.copyWith(waking: <String>{...s.waking, id}));
+    try {
+      await repository.wake(id);
+      _update((s) => s.copyWith(waking: s.waking.difference({id})));
+      unawaited(load());
+      return const OrbActionResult(message: 'Orb woken.');
+    } on OrbCreateError catch (e) {
+      _update((s) => s.copyWith(waking: s.waking.difference({id})));
+      return OrbActionResult(
+        message: 'Could not wake the orb: ${e.details ?? e.code}',
+      );
+    } on OrbsRepositoryError catch (e) {
+      _update((s) => s.copyWith(waking: s.waking.difference({id})));
+      return OrbActionResult(message: 'Could not wake the orb: ${e.message}');
+    } catch (_) {
+      _update((s) => s.copyWith(waking: s.waking.difference({id})));
+      return const OrbActionResult(message: 'Could not wake the orb.');
+    }
+  }
+
+  /// The broken orb's start-with-fresh-state (issue #102, spec §9.4): a normal
+  /// wake over a fresh opencode state db — the workspace is kept, the in-orb
+  /// sessions are lost. The bridge blocks for the boot (the card keeps
+  /// "Starting…"). A re-issue is a safe no-op.
+  Future<OrbActionResult> freshState(String id) async {
+    final repository = ref.read(orbsProvider);
+    if (repository == null || state.freshStating.contains(id)) {
+      return const OrbActionResult();
+    }
+    _update((s) => s.copyWith(freshStating: <String>{...s.freshStating, id}));
+    try {
+      await repository.startWithFreshState(id);
+      _update((s) => s.copyWith(freshStating: s.freshStating.difference({id})));
+      unawaited(load());
+      return const OrbActionResult(message: 'Orb started with fresh state.');
+    } on OrbCreateError catch (e) {
+      _update((s) => s.copyWith(freshStating: s.freshStating.difference({id})));
+      return OrbActionResult(
+        message: 'Could not start with fresh state: ${e.details ?? e.code}',
+      );
+    } on OrbsRepositoryError catch (e) {
+      _update((s) => s.copyWith(freshStating: s.freshStating.difference({id})));
+      return OrbActionResult(
+        message: 'Could not start with fresh state: ${e.message}',
+      );
+    } catch (_) {
+      _update((s) => s.copyWith(freshStating: s.freshStating.difference({id})));
+      return const OrbActionResult(
+        message: 'Could not start with fresh state.',
+      );
+    }
+  }
+
+  /// New session on the orb (issue #97, spec §9.1/§9.5): the bridge creates
+  /// the session in the orb's workspace on the running service. On success the
+  /// list re-loads and the created session is returned for the tab to open in
+  /// the structured view; a failure returns its snackbar message. A re-issue
+  /// is a safe no-op.
+  Future<OrbActionResult> newSession(String id) async {
+    final repository = ref.read(orbsProvider);
+    if (repository == null || state.creatingSession.contains(id)) {
+      return const OrbActionResult();
+    }
+    _update(
+      (s) => s.copyWith(creatingSession: <String>{...s.creatingSession, id}),
+    );
+    try {
+      final session = await repository.createSessionOnOrb(id);
+      _update(
+        (s) => s.copyWith(creatingSession: s.creatingSession.difference({id})),
+      );
+      unawaited(load());
+      if (!_alive) return const OrbActionResult();
+      return OrbActionResult(session: session);
+    } on OrbCreateError catch (e) {
+      _update(
+        (s) => s.copyWith(creatingSession: s.creatingSession.difference({id})),
+      );
+      return OrbActionResult(
+        message: 'Could not create the session: ${e.details ?? e.code}',
+      );
+    } on OrbsRepositoryError catch (e) {
+      _update(
+        (s) => s.copyWith(creatingSession: s.creatingSession.difference({id})),
+      );
+      return OrbActionResult(
+        message: 'Could not create the session: ${e.message}',
+      );
+    } catch (_) {
+      _update(
+        (s) => s.copyWith(creatingSession: s.creatingSession.difference({id})),
+      );
+      return const OrbActionResult(message: 'Could not create the session.');
+    }
+  }
+
+  /// The per-orb image update (issue #98, spec §2.8): the bridge recreates the
+  /// container on the current image over the same volumes — lossless and never
+  /// forced (the card keeps "Updating…"); a running orb comes back running. A
+  /// re-issue is a safe no-op.
+  Future<OrbActionResult> update(String id) async {
+    final repository = ref.read(orbsProvider);
+    if (repository == null || state.updating.contains(id)) {
+      return const OrbActionResult();
+    }
+    _update((s) => s.copyWith(updating: <String>{...s.updating, id}));
+    try {
+      await repository.update(id);
+      _update((s) => s.copyWith(updating: s.updating.difference({id})));
+      unawaited(load());
+      return const OrbActionResult(message: 'Orb updated.');
+    } on OrbCreateError catch (e) {
+      _update((s) => s.copyWith(updating: s.updating.difference({id})));
+      return OrbActionResult(
+        message: 'Could not update the orb: ${e.details ?? e.code}',
+      );
+    } on OrbsRepositoryError catch (e) {
+      _update((s) => s.copyWith(updating: s.updating.difference({id})));
+      return OrbActionResult(message: 'Could not update the orb: ${e.message}');
+    } catch (_) {
+      _update((s) => s.copyWith(updating: s.updating.difference({id})));
+      return const OrbActionResult(message: 'Could not update the orb.');
+    }
+  }
+
+  /// The force delete (issue #98, spec §2.7): the bridge's protected deletion
+  /// with `force: true` — the human override of the guard. Removes the
+  /// container, the workspace and data volumes, and the state dir. A refusal
+  /// anyway (or a wire failure) is its snackbar message. A re-issue is a safe
+  /// no-op.
+  Future<OrbActionResult> forceDelete(String id) async {
+    final repository = ref.read(orbsProvider);
+    if (repository == null || state.deleting.contains(id)) {
+      return const OrbActionResult();
+    }
+    _update((s) => s.copyWith(deleting: <String>{...s.deleting, id}));
+    try {
+      await repository.delete(id, force: true);
+      _update((s) => s.copyWith(deleting: s.deleting.difference({id})));
+      unawaited(load());
+      return const OrbActionResult(message: 'Orb deleted.');
+    } on OrbsRepositoryError catch (e) {
+      _update((s) => s.copyWith(deleting: s.deleting.difference({id})));
+      return OrbActionResult(message: 'Could not delete the orb: ${e.message}');
+    } catch (_) {
+      _update((s) => s.copyWith(deleting: s.deleting.difference({id})));
+      return const OrbActionResult(message: 'Could not delete the orb.');
+    }
+  }
+
+  /// The explicit orphan cleanup (spec §2.2 — never auto-deleted): the bridge
+  /// removes the orphan's labeled volumes and state dir. A re-issue is a safe
+  /// no-op.
+  Future<OrbActionResult> cleanOrphan(String id) async {
+    final repository = ref.read(orbsProvider);
+    if (repository == null) return const OrbActionResult();
+    try {
+      await repository.deleteOrphan(id);
+      if (_alive) unawaited(load());
+      return const OrbActionResult(message: 'Orphan cleaned up.');
+    } catch (_) {
+      return const OrbActionResult(message: 'Could not clean up the orphan.');
+    }
+  }
+
+  /// The global image rebuild (spec §5.3, #92): the tag lands in a snackbar.
+  /// Guarded against a re-issue while the build is in flight.
+  Future<String?> rebuildImage() async {
+    final repository = ref.read(orbsProvider);
+    if (repository == null || state.rebuildBusy) return null;
+    _update((s) => s.copyWith(rebuildBusy: true));
+    try {
+      final tag = await repository.rebuildImage();
+      _update((s) => s.copyWith(rebuildBusy: false));
+      if (!_alive) return null;
+      return tag.isEmpty ? 'Image rebuild finished.' : 'Image rebuilt: $tag';
+    } catch (_) {
+      _update((s) => s.copyWith(rebuildBusy: false));
+      if (!_alive) return null;
+      return 'Could not rebuild the image.';
+    }
+  }
+
+  /// Opens the create-orb wizard (issue #96, spec §9.3): a fresh
+  /// [OrbCreationState] on the tab-scoped [orbCreationProvider] (the bottom
+  /// sheet renders it through `ref.watch`) and a new epoch, so a create
+  /// completing after this wizard superseded it is guarded out. Closing the
+  /// sheet mid-boot keeps the create alive: the POST is tracked here, and the
+  /// tab keeps the provider alive.
+  void beginCreation() {
+    _creationEpoch++;
+    _knownAtPost = const {};
+    ref.read(orbCreationProvider.notifier).reset();
+  }
+
+  /// The wizard's submit: the create POST is fired and tracked here (not in
+  /// the sheet) so closing the sheet mid-boot keeps the creation alive. The
+  /// bridge mints the orb id, so the set of known ids is captured now, at POST
+  /// time — the first `orb.boot` event for an unknown id is the new orb.
+  void startCreation(String projectId, String name) {
+    final repository = ref.read(orbsProvider);
+    if (repository == null || _creationEpoch == 0) return;
+    final rows = state.orbs;
+    _knownAtPost = rows == null
+        ? const <String>{}
+        : <String>{for (final row in rows) row.id};
+    unawaited(_create(repository, _creationEpoch, projectId, name));
+  }
+
+  Future<void> _create(
+    OrbsRepository repository,
+    int epoch,
+    String projectId,
+    String name,
+  ) async {
+    final creation = ref.read(orbCreationProvider.notifier);
+    try {
+      final record = await repository.create(projectId, name);
+      if (!_alive || epoch != _creationEpoch) return;
+      creation.ready(record);
+      _clearCreation();
+      unawaited(load());
+    } on OrbCreateError catch (error) {
+      if (!_alive || epoch != _creationEpoch) return;
+      creation.failed(createError: error);
+      _clearCreation();
+      unawaited(load());
+    } catch (error) {
+      if (!_alive || epoch != _creationEpoch) return;
+      creation.failed(message: '$error');
+      _clearCreation();
+      unawaited(load());
+    }
+  }
+
+  void _clearCreation() {
+    _creationEpoch = 0;
+    _knownAtPost = const {};
+  }
+
+  /// An `orb.boot` line off the stream (issue #96, spec §8): when a wizard is
+  /// tracked and the line's orb id is not one the list knew at POST time, the
+  /// line is the new orb's staged boot log and feeds the wizard's sheet.
+  void appendBootLog(String id, String line) {
+    if (_creationEpoch == 0 || _knownAtPost.contains(id)) return;
+    ref.read(orbCreationProvider.notifier).appendLog(line);
+  }
+
+  /// The one-shot highlight (the session → orb navigation, spec §9.2): the orb
+  /// id whose card to highlight. `null` clears it (a tap on the highlighted
+  /// card, or a new target replacing it).
+  void setHighlight(String? highlight) {
+    if (state.highlight == highlight) return;
+    _update((s) => s.copyWith(highlight: highlight));
+  }
+}
+
+/// The Orbs tab's per-tab data state (see [OrbsTabController]): the fetched
+/// orb cards and the per-orb session counts, each load's in-flight flag and
+/// last error, and the per-action in-flight sets (the cards render their
+/// busy labels from them). Immutable, with [copyWith], so the notifier's
+/// updates are plain `state = state.copyWith(...)` and the tab re-renders from
+/// `ref.watch`.
+class OrbsTabState {
+  const OrbsTabState({
+    required this.orbs,
+    required this.sessionCounts,
+    required this.error,
+    required this.loading,
+    required this.loadInFlight,
+    required this.rebuildBusy,
+    required this.stopping,
+    required this.waking,
+    required this.creatingSession,
+    required this.updating,
+    required this.deleting,
+    required this.freshStating,
+    required this.highlight,
+  });
+
+  /// The fetched cards, `null` until the first successful load.
+  final List<OrbRecord>? orbs;
+
+  /// The session counts per orb id (from the shared list, cold path).
+  final Map<String, int> sessionCounts;
+
+  /// The last load failure, if any.
+  final String? error;
+
+  /// True while a load is in flight (the spinner).
+  final bool loading;
+
+  /// True while a load is actually running (a stage-change event may arrive
+  /// mid-load; a second concurrent cold fetch is wasted work).
+  final bool loadInFlight;
+
+  /// True while the image rebuild is in flight.
+  final bool rebuildBusy;
+
+  /// The orb ids whose Stop is in flight (issue #97).
+  final Set<String> stopping;
+
+  /// The orb ids whose Wake is in flight (issue #97).
+  final Set<String> waking;
+
+  /// The orb ids whose New session create is in flight (issue #97).
+  final Set<String> creatingSession;
+
+  /// The orb ids whose per-orb update is in flight (issue #98).
+  final Set<String> updating;
+
+  /// The orb ids whose force delete is in flight (issue #98).
+  final Set<String> deleting;
+
+  /// The orb ids whose fresh-state start is in flight (issue #102).
+  final Set<String> freshStating;
+
+  /// The orb id to highlight (the session → orb navigation, spec §9.2).
+  final String? highlight;
+
+  OrbsTabState copyWith({
+    List<OrbRecord>? orbs,
+    Map<String, int>? sessionCounts,
+    String? error,
+    bool? loading,
+    bool? loadInFlight,
+    bool? rebuildBusy,
+    Set<String>? stopping,
+    Set<String>? waking,
+    Set<String>? creatingSession,
+    Set<String>? updating,
+    Set<String>? deleting,
+    Set<String>? freshStating,
+    // `highlight` uses a sentinel so a tap (or a replaced target) can clear it
+    // to `null`; `??` would keep the previous id.
+    Object? highlight = _clearSentinel,
+  }) => OrbsTabState(
+    orbs: orbs ?? this.orbs,
+    sessionCounts: sessionCounts ?? this.sessionCounts,
+    error: error ?? this.error,
+    loading: loading ?? this.loading,
+    loadInFlight: loadInFlight ?? this.loadInFlight,
+    rebuildBusy: rebuildBusy ?? this.rebuildBusy,
+    stopping: stopping ?? this.stopping,
+    waking: waking ?? this.waking,
+    creatingSession: creatingSession ?? this.creatingSession,
+    updating: updating ?? this.updating,
+    deleting: deleting ?? this.deleting,
+    freshStating: freshStating ?? this.freshStating,
+    highlight: highlight == _clearSentinel
+        ? this.highlight
+        : highlight as String?,
+  );
+}
+
+/// The [copyWith] sentinel marking an explicit clear of a nullable field to
+/// `null` (the highlight, on a tap), distinct from "leave it unchanged".
+const Object _clearSentinel = Object();

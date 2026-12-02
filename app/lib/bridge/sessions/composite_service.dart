@@ -1,11 +1,11 @@
-import '../../model/command.dart';
-import '../../model/message.dart';
-import '../../model/permission.dart';
-import '../../model/question.dart';
-import '../../model/session_detail.dart';
-import '../orb/orb_upstreams.dart';
-import 'opencode_http_service.dart';
-import 'opencode_service.dart';
+import '../../sessions/model/command.dart';
+import '../../sessions/model/message.dart';
+import '../../sessions/model/permission.dart';
+import '../../sessions/model/question.dart';
+import '../../sessions/model/session_detail.dart';
+import '../core/opencode/opencode_http_service.dart';
+import '../core/opencode/opencode_service.dart';
+import '../events/orb_upstream_source.dart';
 
 /// The aggregate [OpencodeService] over the shared host service and every
 /// running orb (issue #95, spec §7.2): the app cannot tell an orb session

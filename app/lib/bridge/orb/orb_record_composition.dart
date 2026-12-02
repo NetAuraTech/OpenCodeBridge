@@ -23,8 +23,8 @@
 
 import 'dart:convert';
 
-import '../../model/orb.dart';
-import 'orb_state_machine.dart';
+import '../../orbs/model/orb.dart';
+import '../../orbs/model/orb_state_machine.dart';
 
 /// Composes the record of ONE labeled container from its raw facts.
 ///

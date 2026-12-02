@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'paths.dart';
+import '../core/host_paths.dart';
 
 /// The bridge's persisted `sessionID -> position` map (issue #237): the
 /// user-controlled display order of the home list, kept in the app-owned file

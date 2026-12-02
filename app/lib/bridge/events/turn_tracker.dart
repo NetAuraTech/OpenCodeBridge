@@ -1,9 +1,10 @@
 import 'dart:async';
 
 import 'bridge_event.dart';
-import 'event_frame.dart';
+import '../../sessions/model/event_frame.dart';
 import 'event_hub.dart';
-import 'opencode_event_types.dart';
+import 'turn_tracker_contract.dart';
+import '../../sessions/model/opencode_event_types.dart';
 
 /// The bridge's per-session turn state, re-derived from the unified event
 /// stream (issue #164): which sessions are running a turn right now, and —
@@ -29,7 +30,7 @@ import 'opencode_event_types.dart';
 /// when it carries out a stop: a running turn carries the in-flight message
 /// id into the `session.turn.cancelled` event; an idle session is not
 /// reported at all.
-class TurnTracker implements EventConnection {
+class TurnTracker implements EventConnection, TurnTrackerContract {
   final Completer<void> _done = Completer<void>();
   final Map<String, _Turn> _turns = {};
 
@@ -37,10 +38,12 @@ class TurnTracker implements EventConnection {
   Future<void> get done => _done.future;
 
   /// Whether [sessionID] is running a turn right now.
+  @override
   bool isRunning(String sessionID) => _turns[sessionID]?.running ?? false;
 
   /// The assistant message id in flight for [sessionID]'s running turn, or
   /// `null` when the turn is idle or no message has been named yet.
+  @override
   String? inFlightMessageID(String sessionID) => _turns[sessionID]?.messageID;
 
   @override

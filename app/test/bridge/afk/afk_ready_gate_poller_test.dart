@@ -6,6 +6,7 @@ import 'package:opencodebridge/bridge/afk/afk_ready_gate_poller.dart';
 import 'package:opencodebridge/bridge/afk/afk_store.dart';
 import 'package:opencodebridge/bridge/afk/github_reader.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
+import 'package:opencodebridge/bridge/events/event_publisher.dart';
 
 /// A fake [GitHubReader] keyed by the repo it was built for — the poller's
 /// per-project seam: each armed repo gets its own reader (built from its own
@@ -132,7 +133,7 @@ void main() {
         );
         return readerFor(repo);
       },
-      emitEvent: payloads.add,
+      emitEvent: FunctionEventPublisher(payloads.add),
       pollInterval: const Duration(milliseconds: 5),
     );
     return poller!;
@@ -408,7 +409,7 @@ void main() {
         armedRepos: () => armed,
         repoDirectories: () async => Map.of(directories),
         readerFor: (repo, checkout) => readerFor(repo),
-        emitEvent: payloads.add,
+        emitEvent: FunctionEventPublisher(payloads.add),
         pollInterval: const Duration(milliseconds: 5),
       );
       await poller!.pollOnce();

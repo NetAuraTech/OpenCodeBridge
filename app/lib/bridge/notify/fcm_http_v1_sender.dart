@@ -4,7 +4,7 @@ import 'package:googleapis_auth/auth_io.dart';
 import 'package:http/http.dart' as http;
 
 import 'fcm_sender.dart';
-import 'firebase_service_account.dart';
+import '../../notify/model/firebase_service_account.dart';
 
 /// One FCM HTTP v1 delivery failure (the spec's fallback sender).
 class FcmSendError implements Exception {

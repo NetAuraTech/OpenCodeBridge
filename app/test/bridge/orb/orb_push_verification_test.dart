@@ -15,7 +15,7 @@
 // hook says the push failed is settled `push_unverified` too (acceptance #3).
 //
 // The repro drives the real `OrbTaskService` settle path (the single
-// `_check` → `_settle` route) over a scripted `SessionsBackend` and a scripted
+// `_check` → `_settle` route) over a scripted `SessionsRepository` and a scripted
 // [OrbService] seam whose `remoteBranchTip` answers the remote probe exactly
 // like the real one: the 40-hex sha when the branch is on the remote, `null`
 // when it is not. No docker, no HTTP, no subprocess.
@@ -26,14 +26,14 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_task_service.dart';
-import 'package:opencodebridge/bridge/sessions/backend.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_service.dart';
+import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
-import 'package:opencodebridge/model/message.dart';
-import 'package:opencodebridge/model/orb.dart';
-import 'package:opencodebridge/model/permission.dart';
-import 'package:opencodebridge/model/session.dart';
-import 'package:opencodebridge/model/session_detail.dart';
+import 'package:opencodebridge/sessions/model/message.dart';
+import 'package:opencodebridge/orbs/model/orb.dart';
+import 'package:opencodebridge/sessions/model/permission.dart';
+import 'package:opencodebridge/sessions/model/session.dart';
+import 'package:opencodebridge/sessions/model/session_detail.dart';
 
 const _project = OpencodeProject(
   id: 'prj_1',
@@ -109,9 +109,9 @@ class _FakeOpencode extends OpencodeService {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-/// The scripted [SessionsBackend]: the home-list rows (the caller) and the
+/// The scripted [SessionsRepository]: the home-list rows (the caller) and the
 /// fake opencode service.
-class _FakeBackend extends SessionsBackend {
+class _FakeBackend extends SessionsRepository {
   _FakeBackend(this.opencode)
     : super(service: opencode, orderStore: _InMemoryOrderStore());
 

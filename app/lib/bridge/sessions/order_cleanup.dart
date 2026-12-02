@@ -1,9 +1,9 @@
 import 'dart:async';
 
 import '../events/bridge_event.dart';
-import '../events/event_frame.dart';
-import '../events/event_hub.dart';
-import '../events/opencode_event_types.dart';
+import '../../sessions/model/event_frame.dart';
+import '../core/http/event_connection.dart';
+import '../../sessions/model/opencode_event_types.dart';
 import 'order_store.dart';
 
 /// The bridge-internal listener that keeps the order store honest (issue

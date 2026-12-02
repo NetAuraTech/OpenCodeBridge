@@ -2,10 +2,10 @@ import 'dart:async';
 
 import '../../notify/deep_link.dart';
 import '../events/bridge_event.dart';
-import '../events/event_frame.dart';
-import '../events/event_hub.dart';
-import '../events/opencode_event_types.dart';
-import '../sessions/cancel_dedup.dart';
+import '../../sessions/model/event_frame.dart';
+import '../core/http/event_connection.dart';
+import '../../sessions/model/opencode_event_types.dart';
+import '../../sessions/model/cancel_dedup.dart';
 import '../../notify/notify_kind.dart';
 import 'notify_service.dart';
 

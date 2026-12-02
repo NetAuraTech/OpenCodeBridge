@@ -16,7 +16,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/bridge/docker/docker_backend.dart';
+import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
@@ -60,7 +60,7 @@ Future<void> _until(
 
 void main() {
   test('smoke #120: keyring token injection + push marker, live', () async {
-    final docker = DockerBackend.hostCli();
+    final docker = DockerRepository.hostCli();
     final gitBinary = findHostGit();
     final ghBinary = findHostGh();
     if (docker == null || gitBinary == null || ghBinary == null) {

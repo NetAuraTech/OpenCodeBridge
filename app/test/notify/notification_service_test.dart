@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/notify/deep_link.dart';
 import 'package:opencodebridge/notify/notification_service.dart';
 import 'package:opencodebridge/notify/notify_kind.dart';
-import 'package:opencodebridge/settings/app_settings.dart';
+import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// A tapped notification's data payload: the deep link under `link`.
@@ -13,11 +13,11 @@ RemoteMessage _message(String id) =>
     RemoteMessage(data: {'link': DeepLink.sessionUri(id).toString()});
 
 void main() {
-  late AppSettings settings;
+  late SettingsRepository settings;
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
-    settings = await AppSettings.load();
+    settings = await SettingsRepository.load();
   });
 
   NotificationService makeService() => NotificationService(

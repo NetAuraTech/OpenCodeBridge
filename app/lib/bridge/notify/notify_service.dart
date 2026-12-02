@@ -1,5 +1,6 @@
 import 'delivery_policy.dart';
 import 'fcm_sender.dart';
+import 'notify_service_contract.dart';
 import '../../notify/notify_kind.dart';
 
 /// The bridge's push dispatch (issue #24): the device registry and the
@@ -40,7 +41,7 @@ import '../../notify/notify_kind.dart';
 /// HTTP v1 fallback when `OPENCODEBRIDGE_FCM_TRANSPORT=http`, a fake in
 /// tests). [close] releases that sender; [deviceCount] and [enabledKinds]
 /// are observability reads of the registry.
-class NotifyService {
+class NotifyService implements NotifyServiceContract {
   NotifyService({required this.sender});
 
   /// The FCM transport (the Admin SDK by default; the raw HTTP v1 fallback
@@ -65,6 +66,7 @@ class NotifyService {
   }
 
   /// Releases the sender (the bridge's `stop`).
+  @override
   Future<void> close() => sender.close();
 
   /// The delivery channels of one device's push: a single
@@ -133,6 +135,7 @@ class NotifyService {
   /// a delivery failure on one device does not stop the rest. Returns how
   /// many devices' sends **landed**. [highPriority] marks a "look now" push
   /// (spec #376, T5: the AFK run's two moments).
+  @override
   Future<int> send(
     NotifyKind kind, {
     required String title,

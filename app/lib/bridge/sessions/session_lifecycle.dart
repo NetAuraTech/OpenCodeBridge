@@ -1,5 +1,6 @@
 import '../events/bridge_event.dart';
-import '../events/turn_tracker.dart';
+import '../events/event_publisher.dart';
+import '../events/turn_tracker_contract.dart';
 
 /// The bridge's session-lifecycle module (issue #251, C1 of the turn-outcome
 /// series): it owns the **outcome decisions** of a session's per-session
@@ -9,7 +10,7 @@ import '../events/turn_tracker.dart';
 /// the cancel route used to own:
 ///
 /// - the turn-tracker read (is the session running a turn, and which message
-///   is in flight — the [TurnTracker] state re-derived from the event stream);
+///   is in flight — the turn-tracker state re-derived from the event stream);
 /// - the service cancel (the interrupt);
 /// - the bridge-native `session.turn.cancelled` emission.
 ///
@@ -31,15 +32,17 @@ class SessionLifecycle {
   /// and the turn is left running for the retry.
   final Future<void> Function(String id) serviceCancel;
 
-  /// The bridge's per-session turn state (issue #164), or `null` without an
-  /// event hub. Without it the module cannot tell a running turn from an idle
-  /// session, so a cancel never reports a running turn (it still cancels).
-  final TurnTracker? turnTracker;
+  /// The bridge's per-session turn state (issue #164, read through the
+  /// events domain's [TurnTrackerContract] — not its `TurnTracker`
+  /// implementation, ticket #463), or `null` without an event hub. Without it
+  /// the module cannot tell a running turn from an idle session, so a cancel
+  /// never reports a running turn (it still cancels).
+  final TurnTrackerContract? turnTracker;
 
   /// Fan a verbatim `data:` payload out to every watcher (the event hub's
   /// `emit`), or `null` without a hub (a cancel then performs the service
   /// cancel but reports nothing to the stream).
-  final void Function(String rawPayload)? emit;
+  final EventPublisher? emit;
 
   /// Cancel [id]'s running turn (issue #158) and decide its outcome.
   ///
@@ -65,7 +68,7 @@ class SessionLifecycle {
       // The in-flight message id, when there is one, rides along.
       final data = <String, Object?>{'sessionID': id};
       if (inFlight != null) data['messageID'] = inFlight;
-      emit?.call(bridgeEvent(type: BridgeEventType.turnCancelled, data: data));
+      emit?.emit(bridgeEvent(type: BridgeEventType.turnCancelled, data: data));
       return CancelOutcome(reported: true, messageID: inFlight);
     }
     // An idle session's cancel is a no-op outcome: nothing is emitted.

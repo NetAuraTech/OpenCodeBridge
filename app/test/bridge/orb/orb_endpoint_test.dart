@@ -4,15 +4,14 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
-import 'package:opencodebridge/bridge/docker/docker_backend.dart';
-import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
+import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
-import 'package:opencodebridge/bridge/sessions/backend.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_service.dart';
+import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
-import 'package:opencodebridge/bridge/sessions/paths.dart';
-import 'package:opencodebridge/model/orb.dart';
-import 'package:opencodebridge/model/session.dart';
+import 'package:opencodebridge/bridge/core/host_paths.dart';
+import 'package:opencodebridge/orbs/model/orb.dart';
+import 'package:opencodebridge/sessions/model/session.dart';
 
 Future<(int, String)> _get(Uri base, String path) async {
   final client = HttpClient();
@@ -75,14 +74,14 @@ bool _hostHasDockerCli() {
 }
 
 /// On a host that publishes a shared opencode service descriptor the bridge
-/// default builds a real sessions backend, so the 503 path is not observable
+/// default builds a real sessions repository, so the 503 path is not observable
 /// there: the test marks itself skipped and returns true.
 bool _hostHasServiceDescriptor() {
   if (File('${homeDirectory()}/.local/state/opencode/service.json')
       .existsSync()) {
     markTestSkipped(
       'the host publishes a shared opencode service descriptor, so the '
-      'bridge default builds a real sessions backend',
+      'bridge default builds a real sessions repository',
     );
     return true;
   }
@@ -302,7 +301,7 @@ void main() {
       orbs = _FakeOrbs();
       server = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         ),
@@ -491,7 +490,7 @@ void main() {
       if (_hostHasDockerCli()) return;
       final bare = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         ),
@@ -521,7 +520,7 @@ void main() {
       orbs = _FakeOrbs();
       server = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         ),
@@ -624,7 +623,7 @@ void main() {
       if (_hostHasDockerCli()) return;
       final bare = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         ),
@@ -653,7 +652,7 @@ void main() {
       orbs = _FakeOrbs();
       server = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         ),
@@ -755,7 +754,7 @@ void main() {
       if (_hostHasDockerCli()) return;
       final bare = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         ),
@@ -797,7 +796,7 @@ void main() {
   });
 
   group('opencode_unavailable (issue #93)', () {
-    test('503 without a sessions backend', () async {
+    test('503 without a sessions repository', () async {
       if (_hostHasServiceDescriptor()) return;
       final bare = await BridgeServer.start(port: 0, orbs: _FakeOrbs());
       try {
@@ -845,7 +844,7 @@ void main() {
       orbs = _FakeOrbs();
       server = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         ),
@@ -1107,7 +1106,7 @@ void main() {
       if (_hostHasDockerCli()) return;
       final bare = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         ),
@@ -1145,7 +1144,7 @@ void main() {
       orbs = _FakeOrbs();
       server = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         ),
@@ -1316,7 +1315,7 @@ void main() {
       if (_hostHasDockerCli()) return;
       final bare = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         ),
@@ -1334,7 +1333,7 @@ void main() {
       }
     });
 
-    test('503 opencode_unavailable without a sessions backend', () async {
+    test('503 opencode_unavailable without a sessions repository', () async {
       if (_hostHasServiceDescriptor()) return;
       final bare = await BridgeServer.start(port: 0, orbs: orbs);
       try {
@@ -1387,7 +1386,7 @@ void main() {
       orbs = _FakeOrbs();
       server = await BridgeServer.start(
         port: 0,
-        sessions: SessionsBackend(
+        sessions: SessionsRepository(
           service: service,
           orderStore: _InMemoryOrderStore(),
         ),
@@ -1481,7 +1480,7 @@ void main() {
 }
 
 /// An in-memory [SessionOrderStore] for tests that construct a
-/// [SessionsBackend] but never touch the order store (issue #271: the store
+/// [SessionsRepository] but never touch the order store (issue #271: the store
 /// is required at construction). It keeps the positions in memory, never the
 /// app-owned file, so a test's store does not leak onto the host.
 class _InMemoryOrderStore implements SessionOrderStore {

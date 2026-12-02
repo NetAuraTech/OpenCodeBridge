@@ -5,12 +5,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/afk/afk_component.dart';
 import 'package:opencodebridge/bridge/afk/afk_rules.dart';
 import 'package:opencodebridge/bridge/afk/afk_session_manager.dart';
-import 'package:opencodebridge/bridge/afk/afk_settings.dart';
+import 'package:opencodebridge/afk/model/afk_settings.dart';
 import 'package:opencodebridge/bridge/afk/afk_store.dart';
-import 'package:opencodebridge/bridge/sessions/backend.dart';
+import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
-import 'package:opencodebridge/bridge/sessions/opencode_service.dart';
-import 'package:opencodebridge/model/command.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
+import 'package:opencodebridge/sessions/model/command.dart';
 
 /// A scripted [OpencodeService] for the AFK tests: it records create
 /// arguments and answers create/probe/projects from scripted state. The rest
@@ -98,13 +98,13 @@ void main() {
   late Directory dir;
   late File storeFile;
   late _FakeService service;
-  late SessionsBackend backend;
+  late SessionsRepository backend;
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('oc-afk-component');
     storeFile = File('${dir.path}/afk.json');
     service = _FakeService();
-    backend = SessionsBackend(
+    backend = SessionsRepository(
       service: service,
       orderStore: _InMemoryOrderStore(),
     );
