@@ -394,7 +394,13 @@ class LiveSession extends _$LiveSession {
       if (previous != next) _listenToStreams();
     });
     _listenToStreams();
-    unawaited(_loadInitial());
+    // The initial load is a side effect, not build work: its synchronous
+    // prefix (the `client == null` branch) calls `_notify`, which reads the
+    // provider's own `state` — illegal during `build`. Defer it to a
+    // microtask so it runs after `build` has returned its initial value
+    // (the codebase's idiom for post-build side effects, cf. the tab
+    // controllers).
+    scheduleMicrotask(() => unawaited(_loadInitial()));
     return 0;
   }
 

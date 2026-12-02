@@ -31,7 +31,8 @@ import 'package:opencodebridge/settings/settings_providers.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:opencodebridge/ui/deep_link_target.dart';
 import 'package:opencodebridge/sessions/presentation/sessions_tab.dart';
-import 'package:opencodebridge/ui/structured_view.dart';
+import 'package:opencodebridge/sessions/presentation/structured/structured_session_panel.dart';
+import 'package:opencodebridge/sessions/presentation/structured/structured_session_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _one = Session(

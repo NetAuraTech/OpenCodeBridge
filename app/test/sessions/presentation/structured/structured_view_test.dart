@@ -7,6 +7,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_http_service.dart';
 import 'package:opencodebridge/sessions/events_client.dart';
@@ -17,7 +18,11 @@ import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
-import 'package:opencodebridge/ui/structured_view.dart';
+import 'package:opencodebridge/sessions/sessions_providers.dart';
+import 'package:opencodebridge/sessions/presentation/structured/compaction_pane.dart';
+import 'package:opencodebridge/sessions/presentation/structured/structured_session_panel.dart';
+import 'package:opencodebridge/sessions/presentation/structured/structured_session_screen.dart';
+import 'package:opencodebridge/settings/settings_providers.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _zero = TokenUsage(
@@ -573,6 +578,39 @@ class _PagedClient extends _FakeClient {
   }
 }
 
+/// The paged client at the view's real page size (the bounded-window tests,
+/// issue #468): the same pagination as the #124 `_PagedClient`
+/// (newest-first, int-parsed cursor, the page reversed to chronological),
+/// recording every fetch — (cursor, page length, the page's oldest id) — so
+/// a test can assert WHICH page a fetch served.
+class _WindowedClient extends _FakeClient {
+  _WindowedClient(this.history) : super(details: const [_detail0]);
+
+  final List<SessionMessage> history;
+
+  static const int pageSize = 50;
+
+  /// Every `getMessagesPage` call, in order.
+  final List<(String?, int, String?)> fetches = [];
+
+  @override
+  Future<MessagePage> getMessagesPage(
+    String id, {
+    int limit = 50,
+    String? cursor,
+  }) async {
+    final offset = cursor == null ? 0 : int.parse(cursor);
+    final newestFirst = history.reversed.toList();
+    final slice = newestFirst.skip(offset).take(pageSize).toList();
+    final next = offset + pageSize < history.length
+        ? '${offset + pageSize}'
+        : null;
+    fetches.add((cursor, slice.length, slice.last.id));
+    // The page is chronological within itself (the real endpoint's contract).
+    return MessagePage(messages: slice.reversed.toList(), nextCursor: next);
+  }
+}
+
 /// Replays the captured fixture [path] (issue #154's probe) through the REAL
 /// bridge parser (`OpencodeHttpService`), so the view under test reads exactly
 /// what the bridge would serve from the opencode service's raw `/message` read
@@ -664,6 +702,33 @@ class _RetryReplayClient extends _FakeClient {
   }
 }
 
+/// A fake shared event source for the view tests (ADR-0011: the old panel
+/// constructor's `events`/`gaps` streams map onto the app-level
+/// [eventsSourceProvider]): the notifier subscribes to its [events] /
+/// [gaps]; [connect] / [disconnect] / [reconnect] are no-ops (the test's
+/// StreamController owns the stream's lifetime).
+class _FakeEventsSource implements EventSource {
+  _FakeEventsSource(this._events, [this._gaps]);
+
+  final Stream<BridgeEvent> _events;
+  final Stream<SessionGap>? _gaps;
+
+  @override
+  Stream<BridgeEvent> get events => _events;
+
+  @override
+  Stream<SessionGap> get gaps => _gaps ?? const Stream.empty();
+
+  @override
+  Future<void> connect() async {}
+
+  @override
+  Future<void> disconnect() async {}
+
+  @override
+  Future<void> reconnect() async {}
+}
+
 Future<StreamController<BridgeEvent>> _pump(
   WidgetTester tester, {
   required _FakeClient client,
@@ -673,23 +738,38 @@ Future<StreamController<BridgeEvent>> _pump(
   void Function()? exitApp,
   String Function()? osLabel,
   bool wireEvents = true,
+  SettingsRepository? settings,
 }) async {
   final events = StreamController<BridgeEvent>.broadcast();
   await tester.pumpWidget(
-    MaterialApp(
-      home: StructuredSessionScreen(
-        sessionId: 'ses_1',
-        title: 'external session',
-        client: client,
-        // [wireEvents] false opens the view with NO event stream (the
-        // durable-first render path, issue #157): the state comes from the
-        // initial reads alone.
-        events: wireEvents ? events.stream : null,
-        gaps: gaps,
-        imageReader: imageReader,
-        clock: clock ?? DateTime.now,
-        exitApp: exitApp,
-        osLabel: osLabel,
+    ProviderScope(
+      // The app-level data-layer providers (ADR-0011): the fake repository
+      // and the fake shared SSE source map one-to-one onto the
+      // constructor-injection fakes the old panel took. [wireEvents] false is
+      // the durable-first render path (issue #157): a source that emits
+      // NOTHING (the old `events: null`), so the state comes from the initial
+      // reads alone. The override set is constant across re-pumps (riverpod
+      // forbids changing its length on a live ProviderScope; a test that
+      // re-pumps with a different source updates it in place, and the
+      // notifier's ref.listen re-subscribes to the new one).
+      overrides: [
+        sessionsProvider.overrideWithValue(client),
+        eventsSourceProvider.overrideWithValue(
+          wireEvents
+              ? _FakeEventsSource(events.stream, gaps)
+              : _FakeEventsSource(const Stream.empty()),
+        ),
+        if (settings != null) appSettingsProvider.overrideWithValue(settings),
+      ],
+      child: MaterialApp(
+        home: StructuredSessionScreen(
+          sessionId: 'ses_1',
+          title: 'external session',
+          imageReader: imageReader,
+          clock: clock,
+          exitApp: exitApp,
+          osLabel: osLabel,
+        ),
       ),
     ),
   );
@@ -714,31 +794,37 @@ Future<StreamController<BridgeEvent>> _pumpEmbedded(
   final events = StreamController<BridgeEvent>.broadcast();
   var visible = true;
   await tester.pumpWidget(
-    MaterialApp(
-      home: StatefulBuilder(
-        builder: (context, setState) => Scaffold(
-          body: Row(
-            children: [
-              const SizedBox(width: 200, child: Text('list pane')),
-              if (visible || !hideWhenClosed)
-                Expanded(
-                  child: StructuredSessionPanel(
-                    sessionId: 'ses_1',
-                    title: 'external session',
-                    client: client,
-                    events: events.stream,
-                    onNewSession: () => calls?.add('new-session'),
-                    onClose: wired
-                        ? () {
-                            calls?.add('close');
-                            if (hideWhenClosed) {
-                              setState(() => visible = false);
+    ProviderScope(
+      overrides: [
+        sessionsProvider.overrideWithValue(client),
+        eventsSourceProvider.overrideWithValue(
+          _FakeEventsSource(events.stream),
+        ),
+      ],
+      child: MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) => Scaffold(
+            body: Row(
+              children: [
+                const SizedBox(width: 200, child: Text('list pane')),
+                if (visible || !hideWhenClosed)
+                  Expanded(
+                    child: StructuredSessionPanel(
+                      sessionId: 'ses_1',
+                      title: 'external session',
+                      onNewSession: () => calls?.add('new-session'),
+                      onClose: wired
+                          ? () {
+                              calls?.add('close');
+                              if (hideWhenClosed) {
+                                setState(() => visible = false);
+                              }
                             }
-                          }
-                        : null,
+                          : null,
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -775,16 +861,22 @@ class _ThemedRootState extends State<_ThemedRoot> {
     theme: ThemeData.light(),
     darkTheme: ThemeData.dark(),
     themeMode: widget.settings.themeMode,
-    home: StructuredSessionScreen(
-      sessionId: 'ses_1',
-      title: 'external session',
-      client: widget.client,
-      events: widget.events,
-      settings: widget.settings,
-      onThemeModeChanged: () {
-        widget.onThemeModeChanged();
-        setState(() {});
-      },
+    home: ProviderScope(
+      overrides: [
+        sessionsProvider.overrideWithValue(widget.client),
+        eventsSourceProvider.overrideWithValue(
+          _FakeEventsSource(widget.events),
+        ),
+        appSettingsProvider.overrideWithValue(widget.settings),
+      ],
+      child: StructuredSessionScreen(
+        sessionId: 'ses_1',
+        title: 'external session',
+        onThemeModeChanged: () {
+          widget.onThemeModeChanged();
+          setState(() {});
+        },
+      ),
     ),
   );
 }
@@ -1172,13 +1264,19 @@ void main() {
         final events = await _pump(tester, client: client);
         // A fixed clock: the live footer's duration stays put across pumps.
         await tester.pumpWidget(
-          MaterialApp(
-            home: StructuredSessionScreen(
-              sessionId: 'ses_1',
-              title: 'external session',
-              client: client,
-              events: events.stream,
-              clock: () => DateTime.fromMillisecondsSinceEpoch(200000),
+          ProviderScope(
+            overrides: [
+              sessionsProvider.overrideWithValue(client),
+              eventsSourceProvider.overrideWithValue(
+                _FakeEventsSource(events.stream),
+              ),
+            ],
+            child: MaterialApp(
+              home: StructuredSessionScreen(
+                sessionId: 'ses_1',
+                title: 'external session',
+                clock: () => DateTime.fromMillisecondsSinceEpoch(200000),
+              ),
             ),
           ),
         );
@@ -4412,6 +4510,352 @@ void main() {
     });
   });
 
+  // The bounded history window (issue #468, behavior change #3) driven
+  // through the REAL widget: the live notifier's window, its cursor chain,
+  // and its reseeded live maps — the flat sliding_window_test pins the pure
+  // window at its own seam, these pin the behavior the view delivers.
+  group('StructuredSessionScreen bounded history window (issue #468, behavior change #3)', () {
+    /// The 250-message paged history: five pages of 50 (the view's real
+    /// page size), the newest page carrying the current turn (its opener
+    /// `idle`, the prompt, the answer, and the closing `idle` at its tail)
+    /// so the bounded turn read stops after one page and the four older
+    /// pages are exactly the evictable lazy-load territory.
+    List<SessionMessage> history() => [
+      for (var i = 0; i < 246; i++)
+        SessionMessage(
+          id: 'm$i',
+          role: i.isEven ? 'user' : 'assistant',
+          text: 'm$i',
+          created: i * 1000,
+        ),
+      const SessionMessage(id: 'opener', role: 'idle', created: 246000),
+      SessionMessage(
+        id: 'prompt',
+        role: 'user',
+        text: 'prompt',
+        created: 247000,
+      ),
+      SessionMessage(
+        id: 'answer',
+        role: 'assistant',
+        text: 'answer',
+        created: 248000,
+      ),
+      const SessionMessage(id: 'closer', role: 'idle', created: 249000),
+    ];
+
+    /// The message list's scroll position (the reversed chat list's anchor
+    /// is offset 0, the newest message).
+    ScrollPosition position(WidgetTester tester) => tester
+        .state<ScrollableState>(
+          find
+              .descendant(
+                of: find.byType(ListView),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        )
+        .position;
+
+    /// The window's length as the host renders it: the chat list's
+    /// `ListView.builder` item count (its sliver delegate's `childCount`;
+    /// the window is never empty here, so the count is the message count).
+    int windowLength(WidgetTester tester) {
+      final sliver = tester.widget<SliverList>(
+        find
+            .descendant(
+              of: find.byType(ListView),
+              matching: find.byType(SliverList),
+            )
+            .first,
+      );
+      return (sliver.delegate as SliverChildBuilderDelegate).childCount!;
+    }
+
+    /// Pulls in every older page: repeatedly jumps to the oldest end —
+    /// each edge pull fetches the next older page — until the history is
+    /// exhausted.
+    Future<void> pullToOldest(
+      WidgetTester tester,
+      _WindowedClient client,
+    ) async {
+      var fetches = client.fetches.length;
+      for (;;) {
+        final pos = position(tester);
+        pos.jumpTo(pos.maxScrollExtent);
+        await tester.pumpAndSettle();
+        if (client.fetches.length == fetches) return;
+        fetches = client.fetches.length;
+      }
+    }
+
+    /// Sweeps the list from the oldest end to the newest and collects
+    /// every history row's text, oldest first: at each stop the rows in
+    /// view are recorded in screen order (the oldest at the bottom of the
+    /// viewport in the reversed list, so descending top coordinate), a row
+    /// is recorded once, when it first comes into view.
+    Future<List<String>> sweepRows(WidgetTester tester) async {
+      final pos = position(tester);
+      pos.jumpTo(pos.maxScrollExtent);
+      await tester.pumpAndSettle();
+      final pattern = RegExp(r'^m\d+$|^prompt$|^answer$');
+      final rows = <String>[];
+      final seen = <String>{};
+      var pixels = pos.maxScrollExtent;
+      while (true) {
+        pos.jumpTo(pixels.clamp(0, pos.maxScrollExtent));
+        await tester.pumpAndSettle();
+        final visible = <(double, String)>[];
+        for (final text in tester.widgetList<Text>(find.byType(Text))) {
+          // The row content renders as rich text (the markdown body): the
+          // plain `data` is null, the text lives in the span.
+          final data = text.data ?? text.textSpan?.toPlainText();
+          if (data == null) continue;
+          final row = data.trim();
+          if (!pattern.hasMatch(row)) continue;
+          if (seen.contains(row)) continue;
+          visible.add((tester.getTopLeft(find.byWidget(text)).dy, row));
+        }
+        // The coordinate is only the sort key: oldest first.
+        visible.sort((a, b) => b.$1.compareTo(a.$1));
+        for (final entry in visible) {
+          seen.add(entry.$2);
+          rows.add(entry.$2);
+        }
+        if (pixels < 100) break;
+        pixels -= 100;
+      }
+      return rows;
+    }
+
+    testWidgets('(a) eviction drops whole pages from the oldest end only', (
+      tester,
+    ) async {
+      final client = _WindowedClient(history());
+      await _pump(tester, client: client);
+      await pullToOldest(tester, client);
+      // The whole history is loaded: five pages of 50.
+      expect(windowLength(tester), 250);
+      expect(client.fetches, hasLength(5));
+
+      // The reader is back at the newest end: the at-bottom evict.
+      position(tester).jumpTo(0);
+      await tester.pumpAndSettle();
+
+      // Exactly one page — the OLDEST 50 — is gone; never more, never
+      // less, never from the newest end.
+      expect(windowLength(tester), 200);
+      // The newest end is intact, on screen at the anchor.
+      expect(find.text('m245'), findsOneWidget);
+      expect(find.text('prompt'), findsOneWidget);
+      expect(find.text('answer'), findsOneWidget);
+
+      // The evicted content is exactly the oldest page: scrolling back up
+      // re-fetches it — and only it — with the restored cursor.
+      position(tester).jumpTo(position(tester).maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(client.fetches.last, ('200', 50, 'm0'));
+      expect(windowLength(tester), 250);
+      // The prepend grew the oldest end below the reader: scroll there —
+      // no further fetch (the cursor chain is exhausted: 6 fetches total,
+      // the re-fetch is the sixth).
+      position(tester).jumpTo(position(tester).maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(client.fetches, hasLength(6));
+      expect(find.text('m0'), findsOneWidget);
+    });
+
+    testWidgets('(b) no eviction while the reader is scrolled up', (
+      tester,
+    ) async {
+      final client = _WindowedClient(history());
+      final events = await _pump(tester, client: client);
+      await pullToOldest(tester, client);
+      expect(windowLength(tester), 250);
+      // The reader is at the oldest end: not at the newest end.
+      expect(
+        find.byKey(const ValueKey('structured-jump-to-end')),
+        findsOneWidget,
+      );
+
+      // Live growth at the newest end while the reader reads the older
+      // pages: a new in-flight assistant message and its first delta.
+      events.add(
+        _event(
+          'session.text.delta',
+          aggregateID: 'ses_1',
+          data: const {'assistantMessageID': 'live1', 'delta': 'streamed'},
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // The append is in the window (251) and NO page was evicted under
+      // the scrolled-up reader (it would be 201 if it had been).
+      expect(windowLength(tester), 251);
+      // The reader's oldest content is still in place.
+      expect(find.text('m0'), findsOneWidget);
+      // No re-fetch was involved.
+      expect(client.fetches, hasLength(5));
+    });
+
+    testWidgets(
+      '(c) scrolling up into evicted territory re-fetches identical content',
+      (tester) async {
+        final client = _WindowedClient(history());
+        await _pump(tester, client: client);
+        await pullToOldest(tester, client);
+        expect(windowLength(tester), 250);
+        // The whole history, oldest first, as it reads now.
+        final before = await sweepRows(tester);
+        expect(before, hasLength(248)); // 246 m-rows + prompt + answer
+
+        // The reader returns to the newest end: the evict.
+        position(tester).jumpTo(0);
+        await tester.pumpAndSettle();
+        expect(windowLength(tester), 200);
+
+        // Scrolling back up into the evicted territory: the lazy load
+        // re-fetches with the restored cursor (the evicted page's
+        // handle).
+        position(tester).jumpTo(position(tester).maxScrollExtent);
+        await tester.pumpAndSettle();
+        expect(client.fetches, hasLength(6));
+        expect(client.fetches.last, ('200', 50, 'm0'));
+
+        // The reloaded content is identical: the same rows, the same
+        // order — the accepted change is a short reload, never a change
+        // of content. (m0's presence is pinned by the equality: it is in
+        // `before` and the sweep re-reads it at the oldest end. The sweep
+        // ends at the anchor, where the at-bottom evict is expected, so
+        // only the newest-end row is asserted on screen afterwards.)
+        expect(await sweepRows(tester), before);
+        expect(find.text('m245'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      '(d) the window bounds the list to the newest 200 plus the read region',
+      (tester) async {
+        final client = _WindowedClient(history());
+        await _pump(tester, client: client);
+        // The turn alone: under the bound (the newest page, 50 rows).
+        expect(windowLength(tester), 50);
+
+        // Scrolled up: the bound (200) plus the read region (the 50 the
+        // reader pulled in beyond it).
+        await pullToOldest(tester, client);
+        expect(windowLength(tester), 250);
+
+        // Back at the newest end: evicted to exactly the bound — never
+        // the whole history, never below.
+        position(tester).jumpTo(0);
+        await tester.pumpAndSettle();
+        expect(windowLength(tester), 200);
+        // The bound keeps the NEWEST 200: the newest end sits at the
+        // anchor.
+        expect(find.text('m245'), findsOneWidget);
+        expect(find.text('answer'), findsOneWidget);
+
+        // The bound is stable across a further evict/refetch cycle: pull
+        // one page up, return to the end, and the window lands on 200
+        // again.
+        position(tester).jumpTo(position(tester).maxScrollExtent);
+        await tester.pumpAndSettle();
+        expect(windowLength(tester), 250);
+        position(tester).jumpTo(0);
+        await tester.pumpAndSettle();
+        expect(windowLength(tester), 200);
+      },
+    );
+
+    testWidgets(
+      '(e) the live maps and compaction marker stay consistent across eviction',
+      (tester) async {
+        final client = _WindowedClient(history());
+        final events = await _pump(tester, client: client);
+        await pullToOldest(tester, client);
+        expect(windowLength(tester), 250);
+
+        // Back to the newest end: the evict (the oldest page drops, every
+        // position shifts).
+        position(tester).jumpTo(0);
+        await tester.pumpAndSettle();
+        expect(windowLength(tester), 200);
+
+        // A live update of an assistant row near the newest end (visible
+        // at the anchor) across the eviction: the re-indexed id→index map
+        // must land both deltas on 'm245' at its SHIFTED position — a
+        // stale index would either crash or corrupt another row.
+        events.add(
+          _event(
+            'session.text.delta',
+            aggregateID: 'ses_1',
+            data: const {'assistantMessageID': 'm245', 'delta': '+d1'},
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('m245+d1'), findsOneWidget);
+
+        events.add(
+          _event(
+            'session.text.delta',
+            aggregateID: 'ses_1',
+            data: const {'assistantMessageID': 'm245', 'delta': '+d2'},
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('m245+d1+d2'), findsOneWidget);
+        // No other row was touched (a stale index would have replaced
+        // one):
+        expect(find.text('m244'), findsOneWidget);
+        expect(find.text('m245+d1'), findsNothing);
+
+        // The compaction marker appends at the newest end and survives
+        // the evict the flush triggers: exactly one marker, in place.
+        events.add(
+          _event(
+            'session.compaction.delta',
+            aggregateID: 'ses_1',
+            data: const {'text': 'compacting'},
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(CompactionPane), findsOneWidget);
+        expect(windowLength(tester), 151);
+
+        // The evicted page comes back: the lazy load re-fetches the next
+        // loaded page's handle (cursor '150' — the flush evict dropped the
+        // m50 page too, so the restored window re-reads from there), and
+        // the reseed re-derives the maps against the restored window.
+        position(tester).jumpTo(position(tester).maxScrollExtent);
+        await tester.pumpAndSettle();
+        expect(client.fetches.last, ('150', 50, 'm50'));
+        expect(windowLength(tester), 201);
+
+        // Back at the newest end: the at-bottom evict trims the window to
+        // 151 again, and the marker — at the newest end — re-projects:
+        // one pane, the shifted rows intact.
+        position(tester).jumpTo(0);
+        await tester.pumpAndSettle();
+        expect(windowLength(tester), 151);
+        expect(find.byType(CompactionPane), findsOneWidget);
+        expect(find.text('m245+d1+d2'), findsOneWidget);
+
+        // And the re-derived id→index map lands a further delta on the
+        // shifted row — not the stale index's.
+        events.add(
+          _event(
+            'session.text.delta',
+            aggregateID: 'ses_1',
+            data: const {'assistantMessageID': 'm245', 'delta': '+d3'},
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('m245+d1+d2+d3'), findsOneWidget);
+      },
+    );
+  });
+
   group('StructuredSessionScreen `/` command menu (issue #46)', () {
     testWidgets('typing / at the start opens the menu with the built-ins', (
       tester,
@@ -5037,13 +5481,19 @@ void main() {
       );
       final events = StreamController<BridgeEvent>.broadcast();
       await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData.dark(),
-          home: StructuredSessionScreen(
-            sessionId: 'ses_1',
-            title: 'external session',
-            client: client,
-            events: events.stream,
+        ProviderScope(
+          overrides: [
+            sessionsProvider.overrideWithValue(client),
+            eventsSourceProvider.overrideWithValue(
+              _FakeEventsSource(events.stream),
+            ),
+          ],
+          child: MaterialApp(
+            theme: ThemeData.dark(),
+            home: StructuredSessionScreen(
+              sessionId: 'ses_1',
+              title: 'external session',
+            ),
           ),
         ),
       );
@@ -6836,28 +7286,34 @@ void main() {
         String sessionId = 'ses_a';
         String title = 'alpha';
         await tester.pumpWidget(
-          MaterialApp(
-            home: StatefulBuilder(
-              builder: (context, setState) => Scaffold(
-                body: Column(
-                  children: [
-                    Expanded(
-                      child: StructuredSessionPanel(
-                        sessionId: sessionId,
-                        title: title,
-                        client: client,
-                        events: events.stream,
+          ProviderScope(
+            overrides: [
+              sessionsProvider.overrideWithValue(client),
+              eventsSourceProvider.overrideWithValue(
+                _FakeEventsSource(events.stream),
+              ),
+            ],
+            child: MaterialApp(
+              home: StatefulBuilder(
+                builder: (context, setState) => Scaffold(
+                  body: Column(
+                    children: [
+                      Expanded(
+                        child: StructuredSessionPanel(
+                          sessionId: sessionId,
+                          title: title,
+                        ),
                       ),
-                    ),
-                    TextButton(
-                      key: const ValueKey('switch'),
-                      onPressed: () => setState(() {
-                        sessionId = 'ses_b';
-                        title = 'beta';
-                      }),
-                      child: const Text('switch'),
-                    ),
-                  ],
+                      TextButton(
+                        key: const ValueKey('switch'),
+                        onPressed: () => setState(() {
+                          sessionId = 'ses_b';
+                          title = 'beta';
+                        }),
+                        child: const Text('switch'),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
