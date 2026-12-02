@@ -59,9 +59,16 @@ import 'core/http/router.dart';
 /// The embedded bridge (ADR-0001): a localhost-only HTTP server that is the
 /// single API the app consumes, in every mode and on every machine.
 ///
-/// This slice exposes the health endpoint plus the sessions endpoints of
-/// spec section 5 (#1 `GET /api/sessions`, #2 `POST /api/sessions` + the
-/// `GET /api/projects` fill-in †, #4 `DELETE /api/sessions/{id}`).
+/// The thin composition root (ADR-0010, ticket #463): it owns the server
+/// plumbing, the production construction order and environment defaults of
+/// every domain ([start] + the `_defaultX` statics), and the documented
+/// dispatch order concatenating the per-domain route tables ([_buildRoutes]).
+/// No route table, handler, or domain business logic lives here — each is in
+/// its owning domain (verified: the domain `RouteTable`s, all handlers, and
+/// the domain services live in their domains). "Thin" is defined by that
+/// content, not a line count: the ADR-0010-mandated construction order +
+/// environment defaults dominate the size (re-baselined by ticket #491 — see
+/// the re-baseline note in `docs/execution/bridge-root-p8b-dag-audit.md`).
 class BridgeServer {
   BridgeServer._(
     this._plumbing,
