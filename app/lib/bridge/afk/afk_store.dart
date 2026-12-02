@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import '../sessions/paths.dart';
+import '../core/host_paths.dart';
 
 /// A stored run row (spec #376, reshaped by #407): one issue the Ready-gate
 /// poller admitted to the AFK run store, and the machine state the run

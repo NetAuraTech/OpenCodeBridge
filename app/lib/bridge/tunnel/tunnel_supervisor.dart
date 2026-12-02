@@ -2,9 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import '../../tunnel/model/tunnel_report.dart';
+import '../core/host_process.dart';
 import 'cloudflared_binary.dart';
 import 'cloudflared_config.dart';
-import 'port_holder.dart';
 import 'tunnel_api.dart';
 import 'tunnel_metrics.dart';
 import 'tunnel_preconditions.dart';
@@ -40,22 +40,6 @@ typedef PidAlive = bool Function(int pid);
 /// Scrapes the child's metrics on [port] and returns the registered edge
 /// connections, `null` when the endpoint cannot be scraped.
 typedef MetricsScraper = Future<int?> Function(int port);
-
-/// Sends a signal to the pid on the host.
-Future<bool> hostKillPid(int pid, ProcessSignal signal) async {
-  if (!Platform.isLinux) return false;
-  try {
-    return Process.killPid(pid, signal);
-  } catch (_) {
-    return false;
-  }
-}
-
-/// Whether the process [pid] is alive on the host.
-bool hostPidAlive(int pid) {
-  if (!Platform.isLinux) return false;
-  return Directory('$procPath$pid').existsSync();
-}
 
 /// Scrapes `cloudflared_tunnel_ha_connections` from the metrics endpoint on
 /// [port].

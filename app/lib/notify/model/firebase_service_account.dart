@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import '../../bridge/sessions/paths.dart';
+import '../../bridge/core/host_paths.dart';
 
 /// The bridge's Firebase service account (issue #24, the setup step): the
 /// JSON file the Firebase Console download, app-owned at

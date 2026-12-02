@@ -8,109 +8,11 @@ import '../events/bridge_event.dart';
 import '../events/event_publisher.dart';
 import 'docker_repository_contract.dart';
 
-/// The result of one short docker CLI invocation (the list and the
-/// start/stop/restart actions).
-class DockerCliResult {
-  const DockerCliResult({
-    required this.exitCode,
-    required this.stdout,
-    required this.stderr,
-  });
-
-  final int exitCode;
-  final String stdout;
-  final String stderr;
-}
-
-/// Runs one docker CLI argv and waits for it to exit (the short commands).
-/// [workingDirectory] is the child's working directory (the `docker compose`
-/// commands need it to resolve their compose file); `null` inherits the
-/// bridge's, as the plain `docker` commands do.
-typedef DockerRunner = Future<DockerCliResult> Function(
-  List<String> argv, {
-  String? workingDirectory,
-});
-
-/// One spawned docker CLI child (the streaming commands: `docker logs`,
-/// `docker events`).
-class DockerProcess {
-  const DockerProcess({
-    required this.stdout,
-    required this.stderr,
-    required this.exitCode,
-    required this.kill,
-  });
-
-  /// The child's stdout, UTF-8 decoded, split into lines.
-  final Stream<String> stdout;
-
-  /// The child's stderr, UTF-8 decoded, split into lines.
-  final Stream<String> stderr;
-
-  /// Completes with the child's exit code once it exits.
-  final Future<int> exitCode;
-
-  /// Terminates the child (best-effort).
-  final Future<void> Function() kill;
-}
-
-/// Spawns one docker CLI argv as a child (the streaming commands).
-/// [workingDirectory] is the child's working directory; `null` inherits the
-/// bridge's (the streaming commands never set one).
-typedef DockerSpawner = Future<DockerProcess> Function(
-  List<String> argv, {
-  String? workingDirectory,
-});
-
-/// The container does not exist on the host (the docker CLI's `No such
-/// container` / `No such object`).
-class DockerNotFoundError implements Exception {
-  const DockerNotFoundError(this.name);
-
-  final String name;
-
-  @override
-  String toString() => 'DockerNotFoundError($name)';
-}
-
-/// Docker cannot be reached: the daemon is down, or the docker CLI failed
-/// some other way.
-class DockerUnavailableError implements Exception {
-  const DockerUnavailableError(this.detail);
-
-  final String detail;
-
-  @override
-  String toString() => 'DockerUnavailableError($detail)';
-}
-
-/// No docker-compose file in the project directory, so the compose project is
-/// unknown (a compose action addressed a directory that has no compose file).
-class ComposeNotFoundError implements Exception {
-  const ComposeNotFoundError(this.detail);
-
-  final String detail;
-
-  @override
-  String toString() => 'ComposeNotFoundError($detail)';
-}
-
-/// The container's live log stream (issue #21), one CLI child.
-class DockerLogStream {
-  DockerLogStream._(this._process);
-
-  final DockerProcess _process;
-
-  /// The log lines, one per event, in order.
-  Stream<String> get lines => _process.stdout;
-
-  /// The CLI child's exit code (the stream ends when it completes).
-  Future<int> get exitCode => _process.exitCode;
-
-  /// Terminates the CLI child (the bridge calls it when the request's client
-  /// disconnects).
-  Future<void> close() => _process.kill();
-}
+// The docker CLI seam types and the cross-domain docker exceptions
+// (ticket #463, the P8b DAG audit) live in the domain's contract — the type
+// plus its meaning, not the shell-out that produces it — so a sibling domain
+// imports the contract, never this implementation, to use them.
+export 'docker_repository_contract.dart';
 
 /// The bridge's Docker repository (issue #21): it shells out to the host docker
 /// CLI and exposes the
@@ -239,7 +141,7 @@ class DockerRepository implements DockerRepositoryContract {
       throw _cliError(name, probe.stderr);
     }
     final process = await _spawn(['logs', if (follow) '--follow', name]);
-    return DockerLogStream._(process);
+    return DockerLogStream(process);
   }
 
   /// The compose files the bridge looks for in a repo root, in priority order

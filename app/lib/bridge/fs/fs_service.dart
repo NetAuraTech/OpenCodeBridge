@@ -4,6 +4,13 @@
 /// (ADR-0002): the Linux adapter parses the host's mount table and stats
 /// directories; a future Windows adapter is a new implementation of this
 /// seam.
+library;
+
+// The pure `isAbsolutePath` predicate moved to the bridge's core path home
+// (ticket #463) — re-exported so the fs domain's own surface (and its tests)
+// keep resolving it through this file.
+export '../core/host_paths.dart' show isAbsolutePath;
+
 abstract class FsService {
   /// The host's drives (the picker's top level), sorted.
   Future<List<String>> drives();
@@ -32,10 +39,3 @@ class FsError implements Exception {
 /// [notFound] to a 404, [permissionDenied] to a 403, and [alreadyExists] to
 /// a 409.
 enum FsErrorKind { badPath, notFound, permissionDenied, alreadyExists }
-
-final RegExp _windowsDrive = RegExp(r'^[A-Za-z]:[\\/]');
-
-/// Whether [path] is absolute on a host the bridge runs on: POSIX
-/// (`/…`) or a Windows drive-letter form (`C:\…` or `C:/…`).
-bool isAbsolutePath(String path) =>
-    path.startsWith('/') || _windowsDrive.hasMatch(path);

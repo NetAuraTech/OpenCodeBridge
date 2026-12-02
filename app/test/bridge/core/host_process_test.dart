@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/bridge/tunnel/port_holder.dart';
+import 'package:opencodebridge/bridge/core/host_process.dart';
 
 /// The pid of the test process (dart:io has no current-pid API;
 /// `/proc/self` is a symlink to `/proc/<pid>`).

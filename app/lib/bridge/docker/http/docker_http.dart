@@ -15,7 +15,7 @@ import '../../../docker/model/compose_project.dart';
 import '../../../docker/model/container.dart';
 import '../../core/http/router.dart';
 import '../../core/opencode/opencode_service.dart';
-import '../../events/event_hub.dart';
+import '../../core/http/event_connection.dart';
 import '../../sessions/sessions_repository_contract.dart';
 import '../docker_repository.dart';
 import '../docker_repository_contract.dart';
