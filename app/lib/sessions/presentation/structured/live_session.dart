@@ -63,10 +63,10 @@ import '../../../sessions/sessions_repository.dart';
 import '../../../settings/settings_providers.dart';
 import '../../../settings/settings_repository.dart';
 import '../../../ui/clipboard_image.dart';
-import '../../../ui/message_plain_text.dart';
-import '../../../ui/process_ports.dart';
-import '../../../ui/prompt_menu.dart';
-import '../../../ui/slash_commands.dart';
+import 'message_plain_text.dart';
+import 'process_ports.dart';
+import 'prompt_menu.dart';
+import 'slash_commands.dart';
 import 'sliding_window.dart';
 
 part 'live_session.g.dart';

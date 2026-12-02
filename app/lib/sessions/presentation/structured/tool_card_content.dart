@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import '../sessions/model/message.dart';
+import '../../model/message.dart';
 
 /// The display content of one tool card (issue #265, the S6a expand): the
 /// ONE derivation of what a tool card shows — the header, the patch (with

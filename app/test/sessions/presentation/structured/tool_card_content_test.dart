@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
-import 'package:opencodebridge/ui/tool_card_content.dart';
+import 'package:opencodebridge/sessions/presentation/structured/tool_card_content.dart';
 
 /// The tool card's display content (issue #265, the S6a expand), tested
 /// flat: derive the content of one `ToolCall`, assert the values — no

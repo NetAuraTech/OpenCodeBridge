@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/ui/diff_view.dart';
+import 'package:opencodebridge/sessions/presentation/structured/diff_view.dart';
 
 void main() {
   group('DiffView.parse', () {

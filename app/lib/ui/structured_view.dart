@@ -23,13 +23,13 @@ import '../sessions/model/turn_active.dart';
 import '../sessions/model/turn_stats.dart';
 import '../settings/settings_repository.dart';
 import 'clipboard_image.dart';
-import 'diff_view.dart';
-import 'permission_banner.dart';
-import 'process_ports.dart';
-import 'prompt_menu.dart';
-import 'question_panel.dart';
-import 'slash_commands.dart';
-import 'tool_card_content.dart';
+import '../sessions/presentation/structured/diff_view.dart';
+import '../sessions/presentation/structured/permission_banner.dart';
+import '../sessions/presentation/structured/process_ports.dart';
+import '../sessions/presentation/structured/prompt_menu.dart';
+import '../sessions/presentation/structured/question_panel.dart';
+import '../sessions/presentation/structured/slash_commands.dart';
+import '../sessions/presentation/structured/tool_card_content.dart';
 
 /// The clipboard-image contract the view's `imageReader` port and the
 /// structured-view tests consume (issue #72) now lives in its own module

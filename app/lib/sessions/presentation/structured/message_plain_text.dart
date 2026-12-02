@@ -5,7 +5,7 @@
 // row widget (the rendered body's copy source) need it, and it depends only on
 // the pure models + the tool-card content derivation, never on the view.
 
-import '../sessions/model/message.dart';
+import '../../model/message.dart';
 import 'tool_card_content.dart';
 
 /// The message's full text as plain text (issue #198): the content the
