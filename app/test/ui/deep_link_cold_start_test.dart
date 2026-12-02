@@ -1,25 +1,42 @@
+// Copyright 2026 OpenCodeBridge Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Cold-start deep links land on the right tab and are consumed exactly
+// once (the #451 shell-threading contract). These tests mirror the shell's
+// provider-based deep-link wiring — the one-time cold-start read plus the
+// live `ref.listen` in the shell, each tab opening its target from the
+// provider and clearing it through `consume` — with scripted clients, and
+// check that the back arrow of the opened view returns to the list
+// underneath.
+//
+// The shell pumps under ONE test-owned container — the flat single-container
+// shape of the production app: the tab-scoped controllers are global
+// providers, so the source overrides must live on the same container they
+// read from.
+
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/sessions/events_client.dart';
+import 'package:flutter_test/flutter_test.dart';
+
 import 'package:opencodebridge/docker/docker_providers.dart';
 import 'package:opencodebridge/docker/docker_repository.dart';
-import 'package:opencodebridge/sessions/sessions_providers.dart';
-import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
+import 'package:opencodebridge/docker/presentation/docker_tab.dart';
+import 'package:opencodebridge/notify/deep_link.dart';
+import 'package:opencodebridge/notify/deep_link_target.dart';
+import 'package:opencodebridge/orbs/model/project.dart';
+import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
-import 'package:opencodebridge/orbs/model/project.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
-import 'package:opencodebridge/notify/deep_link.dart';
-import 'package:opencodebridge/ui/deep_link_target.dart';
 import 'package:opencodebridge/sessions/presentation/sessions_tab.dart';
-import 'package:opencodebridge/docker/presentation/docker_tab.dart';
+import 'package:opencodebridge/sessions/sessions_providers.dart';
+import 'package:opencodebridge/sessions/sessions_repository.dart';
 
 /// The scripted bridge API for the cold-start tests (issue #24).
 final _bridge = Uri.parse('http://bridge.test/');
@@ -118,101 +135,79 @@ class _FakeEventsSource implements EventSource {
 }
 
 /// The shell's deep-link wiring (the app's one, issue #287): the app holds
-/// a [DeepLinkTarget] (the stable owner) and feeds it from the service's
-/// stream (`deepLinks.listen(target.apply)`); the shell listens to the
-/// model to switch the tab, and each tab reads its target from the model
-/// and clears it through [DeepLinkTarget.consume] when it opens it.
-class _Shell extends StatefulWidget {
+/// the [deepLinkTargetProvider] notifier (the stable owner) and feeds it
+/// from the service's stream (`links.listen(target.apply)`); the shell
+/// listens to the provider to switch the tab, and each tab reads its target
+/// from the provider and clears it through [DeepLinkTarget.consume] when it
+/// opens it.
+class _Shell extends ConsumerStatefulWidget {
   const _Shell({required this.links});
 
   final Stream<DeepLink> links;
 
   @override
-  State<_Shell> createState() => _ShellState();
+  ConsumerState<_Shell> createState() => _ShellState();
 }
 
-class _ShellState extends State<_Shell> {
+class _ShellState extends ConsumerState<_Shell> {
   int _tab = 0;
-
-  final _FakeSessionsRepository _sessions = _FakeSessionsRepository();
-
-  final _FakeDockerClient _docker = _FakeDockerClient();
-
-  final _FakeEventsSource _sessionEvents = _FakeEventsSource();
-
-  final _FakeEventsSource _dockerEvents = _FakeEventsSource();
-
-  /// The stable owner (the app's [DeepLinkTarget], issue #287): held by
-  /// this state across the test, fed from the raw stream, read by the tabs.
-  late final DeepLinkTarget _target = DeepLinkTarget();
 
   StreamSubscription<DeepLink>? _links;
 
   @override
   void initState() {
     super.initState();
-    // The app's wiring: the service's stream feeds the model.
-    _links = widget.links.listen(_target.apply);
-    // The shell's wiring: listen to the model to switch the tab.
-    _target.addListener(_onDeepLinkTarget);
-  }
-
-  void _onDeepLinkTarget() {
-    final target = _target.target;
-    if (target == null) return;
-    setState(() => _tab = target.isSession ? 0 : 1);
+    // The app's wiring: the service's stream feeds the notifier.
+    _links = widget.links.listen(
+      ref.read(deepLinkTargetProvider.notifier).apply,
+    );
+    // The shell's cold-start wiring: one-time read of a buffered link.
+    final coldStart = ref.read(deepLinkTargetProvider);
+    if (coldStart != null) _tab = coldStart.isSession ? 0 : 1;
   }
 
   @override
   void dispose() {
-    _target.removeListener(_onDeepLinkTarget);
     _links?.cancel();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    body: IndexedStack(
-      index: _tab,
-      children: [
-        // The Sessions tab now reads its repositories from the app-level
-        // providers (issue #467): the scripted fakes map onto the overrides
-        // (fs/orbs stay unseeded — these tests do not use them).
-        ProviderScope(
-          overrides: [
-            sessionsProvider.overrideWithValue(_sessions),
-            eventsSourceProvider.overrideWithValue(_sessionEvents),
-          ],
-          child: SessionsTab(deepLinks: _target),
-        ),
-        // The Docker tab now reads its repository and its event source from
-        // the app-level providers (ADR-0011, issue #467): the scripted fakes
-        // map onto the overrides (the access provider stays unseeded —
-        // server-less, no login).
-        ProviderScope(
-          overrides: [
-            dockerProvider.overrideWithValue(_docker),
-            eventsSourceProvider.overrideWithValue(_dockerEvents),
-          ],
-          child: DockerTab(deepLinks: _target),
-        ),
-      ],
-    ),
-  );
+  Widget build(BuildContext context) {
+    // The shell's live wiring: the provider's change switches the tab.
+    ref.listen(deepLinkTargetProvider, (previous, next) {
+      if (next == null) return;
+      setState(() => _tab = next.isSession ? 0 : 1);
+    });
+    return Scaffold(
+      body: IndexedStack(
+        index: _tab,
+        children: const [SessionsTab(), DockerTab()],
+      ),
+    );
+  }
 }
 
-/// The cold-start tap (issue #24): the tapped notification is delivered to
-/// the deep-link stream before the UI subscribes (it is buffered until the
-/// shell attaches its listener). These tests mirror the shell's deep-link
-/// wiring with scripted clients and check that the back arrow of the opened
-/// view returns to the list underneath.
 void main() {
   testWidgets(
     'a session link opened from cold: opens the session in the detail pane '
     'while the list stays visible (issue #131)',
     (tester) async {
       final links = StreamController<DeepLink>();
-      await tester.pumpWidget(MaterialApp(home: _Shell(links: links.stream)));
+      final container = ProviderContainer(
+        overrides: [
+          sessionsProvider.overrideWithValue(_FakeSessionsRepository()),
+          dockerProvider.overrideWithValue(_FakeDockerClient()),
+          eventsSourceProvider.overrideWithValue(_FakeEventsSource()),
+        ],
+      );
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(home: _Shell(links: links.stream)),
+        ),
+      );
       links.add(DeepLink.session('ses_1'));
       await tester.pumpAndSettle();
 
@@ -226,6 +221,9 @@ void main() {
       expect(find.text('fix the flaky test'), findsWidgets);
       expect(find.text('1 session'), findsOneWidget);
       expect(find.byTooltip('Back'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      container.dispose();
     },
   );
 
@@ -233,7 +231,20 @@ void main() {
     tester,
   ) async {
     final links = StreamController<DeepLink>();
-    await tester.pumpWidget(MaterialApp(home: _Shell(links: links.stream)));
+    final container = ProviderContainer(
+      overrides: [
+        sessionsProvider.overrideWithValue(_FakeSessionsRepository()),
+        dockerProvider.overrideWithValue(_FakeDockerClient()),
+        eventsSourceProvider.overrideWithValue(_FakeEventsSource()),
+      ],
+    );
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(home: _Shell(links: links.stream)),
+      ),
+    );
     links.add(DeepLink.container('probe'));
     await tester.pumpAndSettle();
 
@@ -244,5 +255,8 @@ void main() {
     await tester.tap(find.byTooltip('Back'));
     await tester.pumpAndSettle();
     expect(find.text('alpine'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    container.dispose();
   });
 }

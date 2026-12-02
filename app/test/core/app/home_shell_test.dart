@@ -7,21 +7,21 @@ import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/core/net/connection_monitor.dart';
 import 'package:opencodebridge/notify/deep_link.dart';
+import 'package:opencodebridge/notify/deep_link_target.dart';
 import 'package:opencodebridge/notify/notification_service.dart';
 import 'package:opencodebridge/settings/settings_providers.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
-import 'package:opencodebridge/ui/deep_link_target.dart';
 import 'package:opencodebridge/core/app/home_shell.dart';
 import 'package:opencodebridge/orbs/presentation/orbs_tab.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// The app's deep-link wiring (issue #287), as a widget: the app holds a
-/// [DeepLinkTarget] (the stable owner) and feeds it from the service's
-/// tapped-link stream (`deepLinks.listen(target.apply)`), cancelling the
-/// feed on dispose. Owned by a widget (not the test body) because a
-/// test-body subscription to the service's live broadcast stream trips the
-/// `flutter_test` harness at teardown; the original stream-subscribing shell
-/// owned its subscription the same way.
+/// The app's deep-link wiring (issue #287), as a widget: the app feeds the
+/// one-shot deep-link target from the service's tapped-link stream
+/// (`deepLinks.listen(target.apply)`), cancelling the feed on dispose. Owned
+/// by a widget (not the test body) because a test-body subscription to the
+/// service's live broadcast stream trips the `flutter_test` harness at
+/// teardown; the original stream-subscribing shell owned its subscription the
+/// same way. [target] is the kept-alive provider's notifier (issue #469).
 class _FeedWiring extends StatefulWidget {
   const _FeedWiring({
     required this.service,
@@ -133,48 +133,47 @@ void main() {
         'target without crashing', (tester) async {
       // The bug seen on a real device (the red screen after the Cloudflare
       // Access login): the shell's deep-link stream came from the
-      // NotificationService, and a remounted shell (a rebuild that
-      // unmounts and re-inflates the HomeShell) re-listened the same stream
-      // object in `initState`. The stream had to be re-listenable, or the
-      // second `listen` threw `Bad state: Stream has already been listened
-      // to.` and the whole tree was replaced by the red error screen.
-      // (issue #287) The one-shot now lives on a [DeepLinkTarget] the app
-      // holds across remounts: the shell re-reads the model on the mount
-      // and re-attaches to it — a re-attach can never throw.
+      // NotificationService, and a remounted shell (a rebuild that unmounts
+      // and re-inflates the HomeShell) re-listened the same stream object in
+      // `initState`. The stream had to be re-listenable, or the second
+      // `listen` threw `Bad state: Stream has already been listened to.` and
+      // the whole tree was replaced by the red error screen. (issue #287)
+      // The one-shot now lives on a kept-alive provider the app holds across
+      // remounts: the shell re-reads it on the mount and re-attaches — a
+      // re-attach can never throw.
       SharedPreferences.setMockInitialValues({});
       final settings = await SettingsRepository.load();
       final monitor = ConnectionMonitor(probe: (Uri uri) async => false);
       monitor.connect(() => Uri.parse('http://127.0.0.1:1/api/health'));
       // A real service (no `start()`, so no FCM / no timers) whose tapped
-      // links feed the model, as the app wires it.
+      // links feed the provider, as the app wires it.
       final notifications = NotificationService(
         settings: settings,
         bridgeBase: Uri.parse('http://127.0.0.1:1/'),
       );
-      final deepLinks = DeepLinkTarget();
-
-      Widget pumpShell() => ProviderScope(
+      final container = ProviderContainer(
         overrides: [appSettingsProvider.overrideWithValue(settings)],
+      );
+      final target = container.read(deepLinkTargetProvider.notifier);
+
+      Widget pumpShell() => UncontrolledProviderScope(
+        container: container,
         child: MaterialApp(
           home: _FeedWiring(
             service: notifications,
-            target: deepLinks,
-            child: HomeShell(
-              monitor: monitor,
-              mode: AppMode.client,
-              deepLinks: deepLinks,
-            ),
+            target: target,
+            child: HomeShell(monitor: monitor, mode: AppMode.client),
           ),
         ),
       );
 
-      // First mount: the shell attaches to the model.
+      // First mount: the shell attaches to the provider.
       await tester.pumpWidget(pumpShell());
       await tester.pump();
       expect(tester.takeException(), isNull);
       expect(find.text('Sessions'), findsWidgets);
 
-      // Unmount, then remount the shell with the very same model (the
+      // Unmount, then remount the shell with the very same provider (the
       // service is still in hand). Without the stable owner this was the
       // red error screen.
       await tester.pumpWidget(const SizedBox());
@@ -185,6 +184,7 @@ void main() {
 
       await tester.pumpWidget(const SizedBox());
       monitor.dispose();
+      container.dispose();
     });
 
     testWidgets('an external deep link opens the URL in the browser and '
@@ -197,17 +197,19 @@ void main() {
       final settings = await SettingsRepository.load();
       final monitor = ConnectionMonitor(probe: (Uri uri) async => false);
       monitor.connect(() => Uri.parse('http://127.0.0.1:1/api/health'));
-      final deepLinks = DeepLinkTarget();
+      final container = ProviderContainer(
+        overrides: [appSettingsProvider.overrideWithValue(settings)],
+      );
+      final target = container.read(deepLinkTargetProvider.notifier);
       final opened = <Uri>[];
 
       await tester.pumpWidget(
-        ProviderScope(
-          overrides: [appSettingsProvider.overrideWithValue(settings)],
+        UncontrolledProviderScope(
+          container: container,
           child: MaterialApp(
             home: HomeShell(
               monitor: monitor,
               mode: AppMode.client,
-              deepLinks: deepLinks,
               onExternalOpen: (url) async => opened.add(url),
             ),
           ),
@@ -220,16 +222,17 @@ void main() {
 
       // A tapped PR push: an external link (the PR's GitHub URL).
       const pr = 'https://github.com/o/r/pull/41';
-      deepLinks.apply(DeepLink.external(pr));
+      target.apply(DeepLink.external(pr));
       await tester.pump();
 
       // The URL was handed to the external opener, and the one-shot is
       // cleared (so a later identical link is a new event).
       expect(opened, [Uri.parse(pr)]);
-      expect(deepLinks.target, isNull);
+      expect(container.read(deepLinkTargetProvider), isNull);
 
       await tester.pumpWidget(const SizedBox());
       monitor.dispose();
+      container.dispose();
     });
 
     testWidgets('an external deep link without an opener is ignored (no '
@@ -240,39 +243,39 @@ void main() {
       final settings = await SettingsRepository.load();
       final monitor = ConnectionMonitor(probe: (Uri uri) async => false);
       monitor.connect(() => Uri.parse('http://127.0.0.1:1/api/health'));
-      final deepLinks = DeepLinkTarget();
+      final container = ProviderContainer(
+        overrides: [appSettingsProvider.overrideWithValue(settings)],
+      );
+      final target = container.read(deepLinkTargetProvider.notifier);
 
       await tester.pumpWidget(
-        ProviderScope(
-          overrides: [appSettingsProvider.overrideWithValue(settings)],
+        UncontrolledProviderScope(
+          container: container,
           child: MaterialApp(
-            home: HomeShell(
-              monitor: monitor,
-              mode: AppMode.client,
-              deepLinks: deepLinks,
-            ),
+            home: HomeShell(monitor: monitor, mode: AppMode.client),
           ),
         ),
       );
       await tester.pump();
 
-      deepLinks.apply(DeepLink.external('https://github.com/o/r/pull/41'));
+      target.apply(DeepLink.external('https://github.com/o/r/pull/41'));
       await tester.pump();
       expect(tester.takeException(), isNull);
-      expect(deepLinks.target, isNull);
+      expect(container.read(deepLinkTargetProvider), isNull);
 
       await tester.pumpWidget(const SizedBox());
       monitor.dispose();
+      container.dispose();
     });
 
     testWidgets('a deep link survives a shell remount with the same '
         'service', (tester) async {
-      // The one-shot lives on a [DeepLinkTarget] the app holds across
+      // The one-shot lives on a kept-alive provider the app holds across
       // remounts (issue #287): a link delivered through the service while
       // the shell is up must not be dropped when the shell is unmounted and
       // remounted with the same service — the remounted shell re-reads the
-      // model (landing on the right tab) and the model still carries the
-      // target for its tab to open on its next load.
+      // provider (landing on the right tab) and the provider still carries
+      // the target for its tab to open on its next load.
       SharedPreferences.setMockInitialValues({});
       final settings = await SettingsRepository.load();
       final monitor = ConnectionMonitor(probe: (Uri uri) async => false);
@@ -281,19 +284,18 @@ void main() {
         settings: settings,
         bridgeBase: Uri.parse('http://127.0.0.1:1/'),
       );
-      final deepLinks = DeepLinkTarget();
-
-      Widget pumpShell() => ProviderScope(
+      final container = ProviderContainer(
         overrides: [appSettingsProvider.overrideWithValue(settings)],
+      );
+      final target = container.read(deepLinkTargetProvider.notifier);
+
+      Widget pumpShell() => UncontrolledProviderScope(
+        container: container,
         child: MaterialApp(
           home: _FeedWiring(
             service: notifications,
-            target: deepLinks,
-            child: HomeShell(
-              monitor: monitor,
-              mode: AppMode.client,
-              deepLinks: deepLinks,
-            ),
+            target: target,
+            child: HomeShell(monitor: monitor, mode: AppMode.client),
           ),
         ),
       );
@@ -304,7 +306,7 @@ void main() {
 
       // The shell is up (the Sessions tab by default). A tapped
       // notification targeting a container is delivered through the service
-      // (the feed applies it to the model, the shell switches the tab).
+      // (the feed applies it to the provider, the shell switches the tab).
       await tester.pumpWidget(pumpShell());
       await tester.pump();
       expect(selectedTab(), 0);
@@ -317,24 +319,31 @@ void main() {
       await tester.pump();
 
       // The shell switched to the Docker tab for the container target, and
-      // the model carries it.
+      // the provider carries it.
       expect(selectedTab(), 2);
-      expect(deepLinks.target, DeepLink.container('probe'));
+      expect(
+        container.read(deepLinkTargetProvider),
+        DeepLink.container('probe'),
+      );
 
       // Unmount, then remount the shell with the same service (and the
-      // model the app holds with it): no dropped link, no red screen.
+      // provider the app holds with it): no dropped link, no red screen.
       await tester.pumpWidget(const SizedBox());
       await tester.pumpWidget(pumpShell());
       await tester.pump();
       expect(tester.takeException(), isNull);
 
-      // The remounted shell re-read the model (its tab is back on Docker)
+      // The remounted shell re-read the provider (its tab is back on Docker)
       // and the target is still on it for the tab to open.
       expect(selectedTab(), 2);
-      expect(deepLinks.target, DeepLink.container('probe'));
+      expect(
+        container.read(deepLinkTargetProvider),
+        DeepLink.container('probe'),
+      );
 
       await tester.pumpWidget(const SizedBox());
       monitor.dispose();
+      container.dispose();
     });
   });
 }

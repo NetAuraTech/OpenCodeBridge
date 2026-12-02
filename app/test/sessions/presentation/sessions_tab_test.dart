@@ -27,9 +27,9 @@ import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/notify/deep_link.dart';
+import 'package:opencodebridge/notify/deep_link_target.dart';
 import 'package:opencodebridge/settings/settings_providers.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
-import 'package:opencodebridge/ui/deep_link_target.dart';
 import 'package:opencodebridge/sessions/presentation/sessions_tab.dart';
 import 'package:opencodebridge/sessions/presentation/structured/structured_session_panel.dart';
 import 'package:opencodebridge/sessions/presentation/structured/structured_session_screen.dart';
@@ -484,7 +484,6 @@ Future<_FakeSessionsRepository> _pumpTab(
   _FakeFsClient? fs,
   _FakeOrbsRepository? orbs,
   ValueChanged<String>? onOrbChipTapped,
-  DeepLinkTarget? deepLinks,
   FutureOr<void> Function()? onOpenSettings,
   SettingsRepository? settings,
   AppMode? mode,
@@ -512,7 +511,6 @@ Future<_FakeSessionsRepository> _pumpTab(
         home: Scaffold(
           body: SessionsTab(
             onOrbChipTapped: onOrbChipTapped,
-            deepLinks: deepLinks,
             onOpenSettings: onOpenSettings,
             mode: mode,
             onAfkChanged: onAfkChanged,
@@ -537,7 +535,6 @@ Future<_FakeSessionsRepository> _pumpTabNarrow(
   _FakeEventsSource? events,
   _FakeFsClient? fs,
   _FakeOrbsRepository? orbs,
-  DeepLinkTarget? deepLinks,
   SettingsRepository? settings,
 }) async {
   final client = _FakeSessionsRepository(rows: List<Session>.of(rows));
@@ -552,9 +549,7 @@ Future<_FakeSessionsRepository> _pumpTabNarrow(
         orbsProvider.overrideWithValue(orbs ?? _FakeOrbsRepository()),
         appSettingsProvider.overrideWithValue(settings),
       ],
-      child: MaterialApp(
-        home: Scaffold(body: SessionsTab(deepLinks: deepLinks)),
-      ),
+      child: MaterialApp(home: Scaffold(body: SessionsTab())),
     ),
   );
   await tester.pump();
@@ -1180,27 +1175,27 @@ void main() {
           final fs = _FakeFsClient();
           final orbs = _FakeOrbsRepository();
           final events = _FakeEventsSource();
-          DeepLinkTarget? model;
-          // The target arrives on the model (issue #287): the tab reads it
-          // from there and clears it when it opens it.
-          Future<void> pump(String? target) {
-            final m = DeepLinkTarget();
-            if (target != null) m.apply(DeepLink.session(target));
-            model = m;
+          final container = ProviderContainer(
+            overrides: [
+              sessionsProvider.overrideWithValue(client),
+              eventsSourceProvider.overrideWithValue(events),
+              fsProvider.overrideWithValue(fs),
+              orbsProvider.overrideWithValue(orbs),
+            ],
+          );
+          final target = container.read(deepLinkTargetProvider.notifier);
+          // The target arrives on the kept-alive provider (issue #287): the
+          // tab reads it from there and clears it when it opens it. It is
+          // applied before the pump — the old tree is still mounted, so the
+          // tab's existing listener fires on the change.
+          Future<void> pump(String? link) {
+            if (link != null) target.apply(DeepLink.session(link));
             return tester.pumpWidget(
-              ProviderScope(
-                overrides: [
-                  sessionsProvider.overrideWithValue(client),
-                  eventsSourceProvider.overrideWithValue(events),
-                  fsProvider.overrideWithValue(fs),
-                  orbsProvider.overrideWithValue(orbs),
-                ],
+              UncontrolledProviderScope(
+                container: container,
                 child: MaterialApp(
                   home: Scaffold(
-                    body: SessionsTab(
-                      key: const ValueKey('sessions-tab'),
-                      deepLinks: model,
-                    ),
+                    body: SessionsTab(key: const ValueKey('sessions-tab')),
                   ),
                 ),
               ),
@@ -1213,12 +1208,15 @@ void main() {
           await pump('ses_3');
           await tester.pumpAndSettle();
 
-          // The tab consumed the target: the model is clear.
-          expect(model?.target, isNull);
+          // The tab consumed the target: the provider is clear.
+          expect(container.read(deepLinkTargetProvider), isNull);
           expect(find.byType(StructuredSessionPanel), findsOneWidget);
           expect(find.byKey(const ValueKey('sessions-list')), findsOneWidget);
           expect(find.byType(StructuredSessionScreen), findsNothing);
           expect(find.text('docker logs'), findsWidgets);
+
+          await tester.pumpWidget(const SizedBox());
+          container.dispose();
         },
       );
 
@@ -2204,27 +2202,27 @@ void main() {
             tester.view.reset();
             final client = _FakeSessionsRepository(rows: [_one, _three]);
             final events = _FakeEventsSource();
-            DeepLinkTarget? model;
-            // The target arrives on the model (issue #287): the tab reads
-            // it from there and clears it when it opens it.
-            Future<void> pump(String? target) {
-              final m = DeepLinkTarget();
-              if (target != null) m.apply(DeepLink.session(target));
-              model = m;
+            final container = ProviderContainer(
+              overrides: [
+                sessionsProvider.overrideWithValue(client),
+                eventsSourceProvider.overrideWithValue(events),
+                fsProvider.overrideWithValue(_FakeFsClient()),
+                orbsProvider.overrideWithValue(_FakeOrbsRepository()),
+              ],
+            );
+            final target = container.read(deepLinkTargetProvider.notifier);
+            // The target arrives on the kept-alive provider (issue #287):
+            // the tab reads it from there and clears it when it opens it. It
+            // is applied before the pump — the old tree is still mounted, so
+            // the tab's existing listener fires on the change.
+            Future<void> pump(String? link) {
+              if (link != null) target.apply(DeepLink.session(link));
               return tester.pumpWidget(
-                ProviderScope(
-                  overrides: [
-                    sessionsProvider.overrideWithValue(client),
-                    eventsSourceProvider.overrideWithValue(events),
-                    fsProvider.overrideWithValue(_FakeFsClient()),
-                    orbsProvider.overrideWithValue(_FakeOrbsRepository()),
-                  ],
+                UncontrolledProviderScope(
+                  container: container,
                   child: MaterialApp(
                     home: Scaffold(
-                      body: SessionsTab(
-                        key: const ValueKey('sessions-tab'),
-                        deepLinks: model,
-                      ),
+                      body: SessionsTab(key: const ValueKey('sessions-tab')),
                     ),
                   ),
                 ),
@@ -2243,8 +2241,11 @@ void main() {
             await tester.pumpAndSettle();
             expect(find.byType(StructuredSessionPanel), findsOneWidget);
             expect(find.byKey(const ValueKey('unread-ses_1')), findsNothing);
-            // The deep link was consumed: the model is clear.
-            expect(model?.target, isNull);
+            // The deep link was consumed: the provider is clear.
+            expect(container.read(deepLinkTargetProvider), isNull);
+
+            await tester.pumpWidget(const SizedBox());
+            container.dispose();
           }
         },
       );

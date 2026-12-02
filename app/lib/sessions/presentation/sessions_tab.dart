@@ -12,7 +12,8 @@ import '../../fs/fs_providers.dart';
 import '../../fs/fs_repository.dart';
 import '../../settings/settings_providers.dart';
 import '../../settings/settings_repository.dart';
-import '../../ui/deep_link_target.dart';
+import '../../notify/deep_link.dart';
+import '../../notify/deep_link_target.dart';
 import 'structured/structured_session_panel.dart';
 import '../events_client.dart';
 import '../model/session.dart';
@@ -83,7 +84,6 @@ const Duration kDrawerSlideDuration = Duration(milliseconds: 200);
 class SessionsTab extends ConsumerStatefulWidget {
   const SessionsTab({
     super.key,
-    this.deepLinks,
     this.onOpenSettings,
     this.onThemeModeChanged,
     this.onOrbChipTapped,
@@ -91,15 +91,6 @@ class SessionsTab extends ConsumerStatefulWidget {
     this.onAfkChanged,
     this.repoIdentity,
   });
-
-  /// The one-shot deep-link target (issues #24, #287): the model a tapped
-  /// notification's link landed on — the session to open in the structured
-  /// view when the target is one; `null` when this device has no push
-  /// registration (or the target is a container, the Docker tab's). The tab
-  /// reads it from the model (not from a widget parameter) and clears it
-  /// through [DeepLinkTarget.consume] when it opens it, so a later identical
-  /// link is a new event.
-  final DeepLinkTarget? deepLinks;
 
   /// Opens the app's Settings tab (the structured view's `/settings`
   /// command, issue #46); the shell provides it. `null` leaves `/settings`
@@ -250,31 +241,15 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     _accessListener = access;
   }
 
-  @override
-  void didUpdateWidget(covariant SessionsTab oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    // The deep-link target (issue #24) is read from the model (issue
-    // #287): it arrives as a model change, which lands here as a widget
-    // update during the build phase — open it after the frame so the open
-    // never happens mid-build (a push mid-build corrupts the navigator's
-    // history, leaving the view with no route back to the list).
-    final target = widget.deepLinks?.target;
-    if (target != null && target.isSession) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _openDeepLink();
-      });
-    }
-  }
-
-  /// Opens the model's deep-link target when it is a session (issue #24):
-  /// the detail pane (issue #131), whose banner shows the pending
+  /// Opens the provider's deep-link target when it is a session (issue
+  /// #24): the detail pane (issue #131), whose banner shows the pending
   /// permission. No-op when there is no session target or the list has not
-  /// loaded yet — then the model keeps holding the target (it is a stable
+  /// loaded yet — then the provider keeps holding the target (it is a stable
   /// owner, issue #287) and the next successful load opens it (the tab's
   /// load-count listener calls back here). The consume lands in
   /// [_openDeepLinkRow], the moment the row is actually opened.
   void _openDeepLink() {
-    final target = widget.deepLinks?.target;
+    final target = ref.read(deepLinkTargetProvider);
     // A container target is the Docker tab's to open (spec §2): this tab
     // neither opens it nor consumes it, whatever its own list's load state.
     if (target == null || !target.isSession) return;
@@ -284,7 +259,7 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   }
 
   void _openDeepLinkRow(String id, List<Session> rows) {
-    widget.deepLinks?.consume();
+    ref.read(deepLinkTargetProvider.notifier).consume();
     final row = rows.where((session) => session.id == id).firstOrNull;
     if (row == null) return; // The session is gone (deleted in the meantime).
     _selectSession(row);
@@ -420,6 +395,17 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     ) {
       if (previous?.loadCount == next.loadCount) return;
       _openDeepLink();
+    });
+    // The deep-link target (issue #24): it arrives as a provider change
+    // (issue #287) — open it after the frame so the open never happens
+    // mid-build (a push mid-build corrupts the navigator's history, leaving
+    // the view with no route back to the list). A container target is the
+    // Docker tab's to open, not this tab's.
+    ref.listen<DeepLink?>(deepLinkTargetProvider, (previous, next) {
+      if (next == null || !next.isSession) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openDeepLink();
+      });
     });
     final state = ref.watch(sessionsTabControllerProvider);
     final client = _client;

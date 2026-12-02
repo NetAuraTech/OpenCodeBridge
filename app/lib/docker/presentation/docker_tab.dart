@@ -8,7 +8,7 @@ import '../../access/access_service.dart';
 import '../../bridge/events/bridge_event.dart';
 import '../../sessions/events_client.dart';
 import '../../sessions/sessions_providers.dart';
-import '../../ui/deep_link_target.dart';
+import '../../notify/deep_link_target.dart';
 import '../docker_providers.dart';
 import '../docker_repository.dart';
 import '../model/container.dart';
@@ -43,16 +43,7 @@ import 'compose_section.dart';
 /// login reconnection is the app root's (issue #41); the tab re-fetches its
 /// views.
 class DockerTab extends ConsumerStatefulWidget {
-  const DockerTab({super.key, this.deepLinks});
-
-  /// The one-shot deep-link target (issues #24, #287): the model a tapped
-  /// notification's link landed on — the container to open in its detail
-  /// when the target is one; `null` when this device has no push
-  /// registration (or the target is a session, the Sessions tab's). The tab
-  /// reads it from the model (not from a widget parameter) and clears it
-  /// through [DeepLinkTarget.consume] when it opens it, so a later identical
-  /// link is a new event.
-  final DeepLinkTarget? deepLinks;
+  const DockerTab({super.key});
 
   @override
   ConsumerState<DockerTab> createState() => DockerTabState();
@@ -125,13 +116,14 @@ class DockerTabState extends ConsumerState<DockerTab>
     ref.read(dockerTabControllerProvider.notifier).refreshAll();
   }
 
-  /// Opens the model's deep-link target when it is a container (issue #24):
-  /// its detail. No-op when there is no container target or the list has not
-  /// loaded yet — then the model keeps holding the target (it is a stable
-  /// owner, issue #287) and the next successful load opens it. The consume
-  /// lands in [_openDeepLinkRow], the moment the detail is actually pushed.
+  /// Opens the provider's deep-link target when it is a container (issue
+  /// #24): its detail. No-op when there is no container target or the list
+  /// has not loaded yet — then the provider keeps holding the target (it is a
+  /// stable owner, issue #287) and the next successful load opens it. The
+  /// consume lands in [_openDeepLinkRow], the moment the detail is actually
+  /// pushed.
   void _openDeepLink() {
-    final target = widget.deepLinks?.target;
+    final target = ref.read(deepLinkTargetProvider);
     if (target == null) return;
     final rows = ref.read(dockerTabControllerProvider).rows;
     if (rows == null) return; // The load is in flight: it opens it.
@@ -139,7 +131,7 @@ class DockerTabState extends ConsumerState<DockerTab>
   }
 
   void _openDeepLinkRow(String name, List<DockerContainer> rows) {
-    widget.deepLinks?.consume();
+    ref.read(deepLinkTargetProvider.notifier).consume();
     final row = rows.where((container) => container.name == name).firstOrNull;
     if (row == null) return; // The container is gone (removed in the meantime).
     unawaited(_openDetail(row));
@@ -216,11 +208,12 @@ class DockerTabState extends ConsumerState<DockerTab>
     });
     final repository = ref.watch(dockerProvider);
     final state = ref.watch(dockerTabControllerProvider);
-    // The deep-link target is read from the model (issue #287): it arrives
-    // as a model change, which lands here as a widget update during the build
-    // phase — open it after the frame so the [Navigator.push] below never
-    // happens mid-build. Guarded so it is scheduled once.
-    final target = widget.deepLinks?.target;
+    // The deep-link target is read from the provider (issue #287): it is
+    // re-checked on every build (the target may arrive while the rows are
+    // still loading, and the rows may land after it) — open it after the
+    // frame so the [Navigator.push] below never happens mid-build. Guarded
+    // so it is scheduled once.
+    final target = ref.watch(deepLinkTargetProvider);
     if (target != null &&
         target.isContainer &&
         state.rows != null &&
