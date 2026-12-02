@@ -161,6 +161,11 @@ class LiveSession extends _$LiveSession {
   // ── The live state (the former State fields) ─────────────────────────────
   SessionDetail? _detail;
 
+  /// The loaded session detail (endpoint 5), or `null` until the initial
+  /// load lands: the header's cost bar reads it directly (its cost, tokens,
+  /// context limit, model, agent, and outcome).
+  SessionDetail? get detail => _detail;
+
   /// The cancel capability (issue #165, ticket #2): the loaded detail's
   /// `canCancel`, true until a detail says the routed service lacks the
   /// interrupt route.
