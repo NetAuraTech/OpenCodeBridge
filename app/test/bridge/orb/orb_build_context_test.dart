@@ -146,7 +146,7 @@ void main() {
     const expectedPins = [
       'NODE_VERSION=22.14.0',
       'NPM_VERSION=10.9.2',
-      'PHP_VERSION=8.3',
+      'PHP_VERSION=8.5',
       'FLUTTER_VERSION=3.50.1',
       'REDIS_VERSION=7.4.0',
       'POSTGRES_VERSION=16',
@@ -155,6 +155,7 @@ void main() {
       'GIT_VERSION=2.43',
       'OPENCODE_VERSION=2.2.7',
       'GH_VERSION=2.103.3',
+      'RUST_VERSION=1.100.1',
     ];
 
     test('the surfaced toolchain is the Dockerfile ARG defaults', () {
@@ -199,7 +200,7 @@ void main() {
         'BASE_IMAGE=ubuntu:24.04',
         'NODE_VERSION=22.14.0',
         'NPM_VERSION=10.9.2',
-        'PHP_VERSION=8.3',
+        'PHP_VERSION=8.5',
         'FLUTTER_VERSION=3.50.1',
         'REDIS_VERSION=7.4.0',
         'POSTGRES_VERSION=16',
@@ -207,6 +208,8 @@ void main() {
         'MAILHOG_VERSION=1.0.1',
         'GIT_VERSION=2.43',
         'OPENCODE_VERSION=2.2.7',
+        'GH_VERSION=2.103.3',
+        'RUST_VERSION=1.100.1',
       ]) {
         expect(dockerfile, contains('ARG $arg'), reason: 'missing pin: $arg');
       }
