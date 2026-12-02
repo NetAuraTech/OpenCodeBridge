@@ -20,6 +20,7 @@ import 'fs/linux_fs_service.dart';
 import 'notify/fcm_sender.dart';
 import 'notify/http/notify_http.dart';
 import '../notify/model/firebase_service_account.dart';
+import 'notify/notify_reload.dart';
 import 'notify/notify_service.dart';
 import 'notify/push_dispatcher.dart';
 import 'events/llama_speed_feed.dart';
@@ -778,116 +779,68 @@ class BridgeServer {
   }
 
   /// Rebuilds the push dispatch after the service-account file changed
-  /// (issue #24, the Settings save): closes the live [NotifyService] and
-  /// its event-hub dispatcher, then re-runs [_defaultNotify] from the file
-  /// on disk ([path] or the standard resolution, like [start]'s
-  /// `notifyCredential`). With a valid service account, push goes live on
-  /// the running bridge (no restart); without one, the device-token
-  /// endpoint reports `notify_unconfigured` again. [senderFactory]
-  /// overrides the default FCM transport (tests).
+  /// (issue #24, the Settings save): delegates the close-old/rebuild
+  /// orchestration to the notify domain ([notifyReload]) — the fresh pair
+  /// comes from the root's [_defaultNotify] (ADR-0010: the default
+  /// construction stays in the root, handed in as the factory) and the root
+  /// swaps its two live fields. With a valid service account, push goes live
+  /// on the running bridge (no restart); without one, the device-token
+  /// endpoint reports `notify_unconfigured` again. [senderFactory] overrides
+  /// the default FCM transport (tests). The task service's push fallback
+  /// (issue #212, #260) reads [_notify] at push time through its injected
+  /// closure, so a completion settling after this reload pushes through the
+  /// new sender automatically — the bridge no longer re-points a mutable
+  /// field on the task service.
   Future<void> reloadNotify({
     String? path,
     Future<FcmSender> Function(FirebaseServiceAccount)? senderFactory,
-  }) async {
-    final dispatcher = _pushDispatcher;
-    if (dispatcher != null) {
-      _events?.remove(dispatcher);
-      await dispatcher.close();
-    }
-    await _notify?.close();
+  }) {
+    final hub = _events;
     final afk = _afk;
-    final (service, newDispatcher) = await BridgeServer._defaultNotify(
-      _sessions,
-      _events,
-      path: path,
-      senderFactory: senderFactory,
-      // The failure push's deep-link (spec #376, T5; per repo by
-      // spec #407, T3): read live, as at start.
-      afkSession: afk == null ? null : afkSessionResolver(afk),
-    );
-    _notify = service;
-    _pushDispatcher = newDispatcher;
-    // The task service's push fallback (issue #212, #260) reads [_notify] at
-    // push time through its injected closure, so a completion settling after
-    // this reload pushes through the new sender automatically — the bridge
-    // no longer re-points a mutable field on the task service.
+    return notifyReload(
+      service: _notify,
+      dispatcher: _pushDispatcher,
+      detach: hub?.remove,
+      build: () => BridgeServer._defaultNotify(
+        _sessions,
+        hub,
+        path: path,
+        senderFactory: senderFactory,
+        // The failure push's deep-link (spec #376, T5; per repo by
+        // spec #407, T3): read live, as at start.
+        afkSession: afk == null ? null : afkSessionResolver(afk),
+      ),
+    ).then((result) {
+      _notify = result.$1;
+      _pushDispatcher = result.$2;
+    });
   }
 
-  // --------------------------------------------------------------------------
-  // The AFK subsystem's in-process surface (spec #376, T1; per repo by
-  // spec #407, T3).
-  //
-  // The bridge runs in the app's process in server mode, so the app talks to
-  // this surface directly — there is no HTTP endpoint for AFK. The app hands
-  // the current persisted settings to the bridge at startup and on every
-  // change ([updateAfKSettings]); a changed cap is effective from the next
-  // orb spawn and a changed model from the next AFK session creation.
-  //
-  // [updateAfKSettings] is the whole surface: it holds the values live and
-  // arms the **newly armed** repos — the diff of the old and new `armedRepos`
-  // sets, so each repo that entered the set gets its session ensured
-  // (create or reuse, idempotent) and its id stored, while the repos that
-  // leave it are left alone (their session and stored id outlive a disarm —
-  // a re-arm reuses them, no duplicate). The in-process handoff shape is
-  // unchanged (one call on startup and on change).
-
   /// The AFK subsystem's live settings (the values the app last handed the
-  /// bridge). The per-repo arming (the set of armed repo identities), the
-  /// parallel-orbs cap, and the model.
+  /// bridge): the per-repo arming (the set of armed repo identities), the
+  /// parallel-orbs cap, and the model — delegated to the component's held
+  /// settings.
   AfkSettings get afkSettings => _afk?.settings ?? const AfkSettings();
 
-  /// The in-process notification the app calls at startup and on every AFK
-  /// setting change in Settings: the new values are held live, so the next
-  /// orb spawn reads the new cap and the next AFK session creation reads the
-  /// new model (no restart). The **newly armed** repos (those the new
-  /// `armedRepos` set adds over the old one) have their sessions ensured
-  /// (create or reuse, idempotent — the fresh-agent handoff) and their ids
-  /// stored; the repos that leave the set are left alone (the session and
-  /// the stored id outlive a disarm, so a re-arm reuses them — no duplicate).
-  /// A no-op session-wise when this bridge has no AFK component (no shared
-  /// opencode service). Returns the ensured session ids, one per newly armed
-  /// repo in the new set's order (empty when nothing was newly armed, and
-  /// `null` ids where a repo's checkout could not be resolved yet).
-  Future<List<String?>> updateAfKSettings(AfkSettings settings) async {
+  /// The in-process AFK settings notification (spec #376, T1; per repo by
+  /// spec #407, T3): the app calls it at bridge startup and on every AFK
+  /// setting change in Settings (the bridge runs in the app's process in
+  /// server mode, so there is no HTTP endpoint). The runtime — the arming
+  /// diff, the poller's live re-sync, and the per-repo fresh-agent bootstrap —
+  /// lives in the AFK domain ([afkApplySettings]); the root keeps only this
+  /// call site. A no-op session-wise when this bridge has no AFK component
+  /// (no shared opencode service). Returns the ensured session ids, one per
+  /// newly armed repo in the new set's order (empty when nothing was newly
+  /// armed, and `null` ids where a repo's checkout could not be resolved yet).
+  Future<List<String?>> updateAfKSettings(AfkSettings settings) {
     final component = _afk;
-    if (component == null) return const [];
-    // The arming diff: the repos the new set adds over the old one, in the
-    // new set's (persisted) order. Repos that leave the set are left alone —
-    // their session and stored id outlive a disarm.
-    final oldRepos = component.settings.armedRepos;
-    final newlyArmed = settings.armedRepos
-        .where((repo) => !oldRepos.contains(repo))
-        .toList(growable: false);
-    component.updateSettings(settings);
-    // The Ready gate's admission poller follows the arming live (spec #376,
-    // T2; per-repo arming by #407, T1): start when a repo is armed, stop
-    // when none is.
-    _afkPoller?.syncArmed(settings.armedRepos.isNotEmpty);
-    // The run service does not follow the arming live (spec #376, user
-    // story #24): its pass runs for the life of the bridge and its
-    // new-work steps read the arming live through [isArmed] — a disarm
-    // gates new feeds and re-dispatches while the in-flight runs finish to
-    // their PR or failure. No destructive stop here.
-    final runs = _afkRuns;
-    final ids = <String?>[];
-    for (final repo in newlyArmed) {
-      // The fresh-agent handoff, per repo (spec #376, T6; scoped by
-      // spec #407, T3): the arming ensures the repo's session (create or
-      // reuse, idempotent). When it was **just created** — a wiped store's
-      // first arm of the repo, or a session the service lost (a normal
-      // host-service restart reuses the stored id: `id == before`) — the
-      // run service sends **the repo's** bootstrap feed (that repo's
-      // in-flight runs from the store) so the recreated agent reconciles
-      // with its own tracker. A reused session sends no bootstrap (no
-      // recreation, no re-bootstrap).
-      final before = component.store.sessionIdFor(repo);
-      final id = await component.ensureSession(repo);
-      if (id != null && id != before && runs != null) {
-        await runs.bootstrap(repo);
-      }
-      ids.add(id);
-    }
-    return ids;
+    if (component == null) return Future.value(const <String?>[]);
+    return afkApplySettings(
+      component,
+      settings,
+      poller: _afkPoller,
+      runs: _afkRuns,
+    );
   }
 
   /// Where the bridge listens, e.g. `http://127.0.0.1:48201/`.
