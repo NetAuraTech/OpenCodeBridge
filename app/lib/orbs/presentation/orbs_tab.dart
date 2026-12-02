@@ -12,6 +12,7 @@ import '../../sessions/sessions_providers.dart';
 import '../../sessions/sessions_repository.dart';
 import '../../sessions/presentation/structured/structured_session_screen.dart';
 import '../../sessions/model/session.dart';
+import '../orb_creation.dart';
 import '../orbs_providers.dart';
 import '../orbs_repository.dart';
 import 'new_orb_sheet.dart';
@@ -29,12 +30,14 @@ import 'orb_card.dart';
 /// app-level kept-alive [orbsProvider] (replacing the hand-rolled `client`
 /// threading and the `apiBase` / `auth` / `access` constructor params), and its
 /// per-tab state (the fetched cards, the per-orb session counts, the load
-/// flags, the per-action in-flight sets, the in-flight creation, and the
-/// highlight) from the tab-scoped [orbsTabControllerProvider] (replacing the
-/// hand-rolled `_orbs` / `_sessionCounts` / `_loading` / `_error` / … fields
-/// and the `_stoppingIds` / `_wakingIds` / … in-flight sets). The
-/// constructor-injection fakes the tests used map one-to-one onto overrides of
-/// those providers.
+/// flags, the per-action in-flight sets, and the highlight) from the tab-scoped
+/// [orbsTabControllerProvider] (replacing the hand-rolled `_orbs` /
+/// `_sessionCounts` / `_loading` / `_error` / … fields and the `_stoppingIds`
+/// / `_wakingIds` / … in-flight sets). The in-flight create-orb wizard is the
+/// tab-scoped autoDispose [orbCreationProvider] (the bottom sheet renders it
+/// through `ref.watch`; the tab keeps it alive with a no-op listen, so closing
+/// the sheet mid-boot keeps the creation alive). The constructor-injection
+/// fakes the tests used map one-to-one onto overrides of those providers.
 ///
 /// The event stream (spec §8) is the sessions domain's shared source (issue
 /// #467): the app-level kept-alive [eventsSourceProvider] — one SSE connection
@@ -182,15 +185,15 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
   }
 
   /// The FAB: open the create-orb wizard (spec §9.3) as a bottom sheet. The
-  /// creation is owned at the tab scope (the [orbsTabControllerProvider]), so
-  /// closing the sheet mid-boot lets the creation run to completion.
+  /// creation is owned at the tab scope (the [orbCreationProvider] the tab
+  /// keeps alive), so closing the sheet mid-boot lets the creation run to
+  /// completion.
   void _openWizard() {
-    final creation = _controller.beginCreation();
+    _controller.beginCreation();
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       builder: (context) => NewOrbSheet(
-        creation: creation,
         sessions: _sessions,
         onStart: (projectId, name) =>
             _controller.startCreation(projectId, name),
@@ -261,6 +264,11 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
         }
       });
     });
+    // The tab keeps the in-flight creation alive (tab scope, issue #96): a
+    // no-op listen — the tab re-renders on nothing, but the provider outlives
+    // the sheet, so closing it mid-boot lets the create run to completion.
+    // The sheet is the provider's only watcher.
+    ref.listen<OrbCreationState>(orbCreationProvider, (previous, next) {});
     final repository = ref.watch(orbsProvider);
     final state = ref.watch(orbsTabControllerProvider);
     if (repository == null) {
