@@ -150,9 +150,13 @@ abstract class _$Orbs extends $Notifier<OrbsRepository?> {
 ///
 /// The plain [OrbsRepository] is read through the app-level [orbsProvider];
 /// this notifier owns the tab's data state and the loads/actions that
-/// populate and mutate it. The in-flight **creation** is a controller field
-/// (an [OrbCreation] the sheet renders through a [ListenableBuilder], so the
-/// staged boot log re-renders the sheet alone, not the grid behind it).
+/// populate and mutate it. The in-flight **creation** lives on the tab-scoped
+/// autoDispose [orbCreationProvider] (the sheet renders it through
+/// `ref.watch`, so the staged boot log re-renders the sheet alone, not the
+/// grid behind it); this controller keeps only its bookkeeping — the
+/// creation's epoch (a new wizard supersedes an in-flight one) and the
+/// known-id set at POST time — so closing the sheet mid-boot lets the create
+/// run to completion and reload the grid.
 
 @ProviderFor(OrbsTabController)
 final orbsTabControllerProvider = OrbsTabControllerProvider._();
@@ -170,9 +174,13 @@ final orbsTabControllerProvider = OrbsTabControllerProvider._();
 ///
 /// The plain [OrbsRepository] is read through the app-level [orbsProvider];
 /// this notifier owns the tab's data state and the loads/actions that
-/// populate and mutate it. The in-flight **creation** is a controller field
-/// (an [OrbCreation] the sheet renders through a [ListenableBuilder], so the
-/// staged boot log re-renders the sheet alone, not the grid behind it).
+/// populate and mutate it. The in-flight **creation** lives on the tab-scoped
+/// autoDispose [orbCreationProvider] (the sheet renders it through
+/// `ref.watch`, so the staged boot log re-renders the sheet alone, not the
+/// grid behind it); this controller keeps only its bookkeeping — the
+/// creation's epoch (a new wizard supersedes an in-flight one) and the
+/// known-id set at POST time — so closing the sheet mid-boot lets the create
+/// run to completion and reload the grid.
 final class OrbsTabControllerProvider
     extends $NotifierProvider<OrbsTabController, OrbsTabState> {
   /// The Orbs tab's per-tab state (ADR-0011, tab scope): the fetched orb cards
@@ -188,9 +196,13 @@ final class OrbsTabControllerProvider
   ///
   /// The plain [OrbsRepository] is read through the app-level [orbsProvider];
   /// this notifier owns the tab's data state and the loads/actions that
-  /// populate and mutate it. The in-flight **creation** is a controller field
-  /// (an [OrbCreation] the sheet renders through a [ListenableBuilder], so the
-  /// staged boot log re-renders the sheet alone, not the grid behind it).
+  /// populate and mutate it. The in-flight **creation** lives on the tab-scoped
+  /// autoDispose [orbCreationProvider] (the sheet renders it through
+  /// `ref.watch`, so the staged boot log re-renders the sheet alone, not the
+  /// grid behind it); this controller keeps only its bookkeeping — the
+  /// creation's epoch (a new wizard supersedes an in-flight one) and the
+  /// known-id set at POST time — so closing the sheet mid-boot lets the create
+  /// run to completion and reload the grid.
   OrbsTabControllerProvider._()
     : super(
         from: null,
@@ -218,7 +230,7 @@ final class OrbsTabControllerProvider
   }
 }
 
-String _$orbsTabControllerHash() => r'079d33f0f9ed9dd216a75e622bb0dca46fc6b091';
+String _$orbsTabControllerHash() => r'4e80afd74943214846caee4804cdc5ca3469e668';
 
 /// The Orbs tab's per-tab state (ADR-0011, tab scope): the fetched orb cards
 /// and the per-orb session counts — the data the grid renders — plus each
@@ -233,9 +245,13 @@ String _$orbsTabControllerHash() => r'079d33f0f9ed9dd216a75e622bb0dca46fc6b091';
 ///
 /// The plain [OrbsRepository] is read through the app-level [orbsProvider];
 /// this notifier owns the tab's data state and the loads/actions that
-/// populate and mutate it. The in-flight **creation** is a controller field
-/// (an [OrbCreation] the sheet renders through a [ListenableBuilder], so the
-/// staged boot log re-renders the sheet alone, not the grid behind it).
+/// populate and mutate it. The in-flight **creation** lives on the tab-scoped
+/// autoDispose [orbCreationProvider] (the sheet renders it through
+/// `ref.watch`, so the staged boot log re-renders the sheet alone, not the
+/// grid behind it); this controller keeps only its bookkeeping — the
+/// creation's epoch (a new wizard supersedes an in-flight one) and the
+/// known-id set at POST time — so closing the sheet mid-boot lets the create
+/// run to completion and reload the grid.
 
 abstract class _$OrbsTabController extends $Notifier<OrbsTabState> {
   OrbsTabState build();

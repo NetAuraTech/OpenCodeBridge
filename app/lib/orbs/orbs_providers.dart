@@ -82,9 +82,13 @@ class OrbActionResult {
 ///
 /// The plain [OrbsRepository] is read through the app-level [orbsProvider];
 /// this notifier owns the tab's data state and the loads/actions that
-/// populate and mutate it. The in-flight **creation** is a controller field
-/// (an [OrbCreation] the sheet renders through a [ListenableBuilder], so the
-/// staged boot log re-renders the sheet alone, not the grid behind it).
+/// populate and mutate it. The in-flight **creation** lives on the tab-scoped
+/// autoDispose [orbCreationProvider] (the sheet renders it through
+/// `ref.watch`, so the staged boot log re-renders the sheet alone, not the
+/// grid behind it); this controller keeps only its bookkeeping — the
+/// creation's epoch (a new wizard supersedes an in-flight one) and the
+/// known-id set at POST time — so closing the sheet mid-boot lets the create
+/// run to completion and reload the grid.
 @Riverpod()
 class OrbsTabController extends _$OrbsTabController {
   /// The sessions API (the per-card session count, the wizard's project
@@ -92,10 +96,13 @@ class OrbsTabController extends _$OrbsTabController {
   /// is no bridge to count against.
   SessionsRepository? _sessions;
 
-  /// The create in flight (issue #96, #97): the wizard's sheet renders it, and
-  /// the create's POST future is tracked against it, so closing the sheet
-  /// mid-boot keeps the creation alive. `null` when no create is in flight.
-  OrbCreation? _creation;
+  /// The in-flight create's epoch (issue #96, #97): bumped on every wizard
+  /// opened and captured at POST time, so a create completing after a newer
+  /// wizard superseded it is stale and is guarded out. `0` when no wizard is
+  /// tracked. The state itself lives on the tab-scoped [orbCreationProvider]
+  /// (the sheet renders it, the tab keeps it alive); this counter only tracks
+  /// the POST's lifetime, which is the part that must outlive the sheet.
+  int _creationEpoch = 0;
 
   /// The orb ids the list knew when the create POST went out (issue #96): an
   /// `orb.boot` event for an id outside this set is the orb being created (its
@@ -112,10 +119,10 @@ class OrbsTabController extends _$OrbsTabController {
     // `ref.read` keeps this notifier from re-building when a re-entry re-seeds
     // the repository (the tab's own listener re-points and re-fetches instead).
     final hasRepository = ref.read(orbsProvider) != null;
-    ref.onDispose(() {
-      _disposed = true;
-      _creation?.dispose();
-    });
+    // No structural disposal of the creation: it is its own provider
+    // ([orbCreationProvider]) with its own `ref.onDispose`, and the tab's
+    // keep-alive listen drops its last listener when the tab unmounts.
+    ref.onDispose(() => _disposed = true);
     // No bridge → the tab shows its "no bridge" state and never loads, so the
     // in-flight flags stay false. With a bridge → the tab's (deferred, see the
     // tab's [initState]) initial load is in flight, so show the spinner for the
@@ -433,14 +440,16 @@ class OrbsTabController extends _$OrbsTabController {
     }
   }
 
-  /// Opens the create-orb wizard's state (issue #96, spec §9.3): a fresh
-  /// [OrbCreation] the tab hands to the bottom sheet, tracked here so closing
-  /// the sheet mid-boot keeps the creation alive. Returns the instance so the
-  /// sheet can render it through a [ListenableBuilder].
-  OrbCreation beginCreation() {
-    final creation = OrbCreation();
-    _creation = creation;
-    return creation;
+  /// Opens the create-orb wizard (issue #96, spec §9.3): a fresh
+  /// [OrbCreationState] on the tab-scoped [orbCreationProvider] (the bottom
+  /// sheet renders it through `ref.watch`) and a new epoch, so a create
+  /// completing after this wizard superseded it is guarded out. Closing the
+  /// sheet mid-boot keeps the create alive: the POST is tracked here, and the
+  /// tab keeps the provider alive.
+  void beginCreation() {
+    _creationEpoch++;
+    _knownAtPost = const {};
+    ref.read(orbCreationProvider.notifier).reset();
   }
 
   /// The wizard's submit: the create POST is fired and tracked here (not in
@@ -449,34 +458,34 @@ class OrbsTabController extends _$OrbsTabController {
   /// time — the first `orb.boot` event for an unknown id is the new orb.
   void startCreation(String projectId, String name) {
     final repository = ref.read(orbsProvider);
-    final creation = _creation;
-    if (repository == null || creation == null) return;
+    if (repository == null || _creationEpoch == 0) return;
     final rows = state.orbs;
     _knownAtPost = rows == null
         ? const <String>{}
         : <String>{for (final row in rows) row.id};
-    unawaited(_create(repository, creation, projectId, name));
+    unawaited(_create(repository, _creationEpoch, projectId, name));
   }
 
   Future<void> _create(
     OrbsRepository repository,
-    OrbCreation creation,
+    int epoch,
     String projectId,
     String name,
   ) async {
+    final creation = ref.read(orbCreationProvider.notifier);
     try {
       final record = await repository.create(projectId, name);
-      if (!_alive || _creation != creation) return;
+      if (!_alive || epoch != _creationEpoch) return;
       creation.ready(record);
       _clearCreation();
       unawaited(load());
     } on OrbCreateError catch (error) {
-      if (!_alive || _creation != creation) return;
+      if (!_alive || epoch != _creationEpoch) return;
       creation.failed(createError: error);
       _clearCreation();
       unawaited(load());
     } catch (error) {
-      if (!_alive || _creation != creation) return;
+      if (!_alive || epoch != _creationEpoch) return;
       creation.failed(message: '$error');
       _clearCreation();
       unawaited(load());
@@ -484,17 +493,16 @@ class OrbsTabController extends _$OrbsTabController {
   }
 
   void _clearCreation() {
-    _creation = null;
+    _creationEpoch = 0;
     _knownAtPost = const {};
   }
 
-  /// An `orb.boot` line off the stream (issue #96, spec §8): when a create is
-  /// in flight and the line's orb id is not one the list knew at POST time,
-  /// the line is the new orb's staged boot log and feeds the wizard's sheet.
+  /// An `orb.boot` line off the stream (issue #96, spec §8): when a wizard is
+  /// tracked and the line's orb id is not one the list knew at POST time, the
+  /// line is the new orb's staged boot log and feeds the wizard's sheet.
   void appendBootLog(String id, String line) {
-    final creation = _creation;
-    if (creation == null || _knownAtPost.contains(id)) return;
-    creation.appendLog(line);
+    if (_creationEpoch == 0 || _knownAtPost.contains(id)) return;
+    ref.read(orbCreationProvider.notifier).appendLog(line);
   }
 
   /// The one-shot highlight (the session → orb navigation, spec §9.2): the orb

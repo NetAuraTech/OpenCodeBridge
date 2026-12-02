@@ -19,10 +19,12 @@ library;
 
 import 'dart:io';
 
+import '../../afk/model/afk_settings.dart';
 import '../../afk/model/repo_identity.dart';
 import '../core/opencode/opencode_service.dart';
 import '../sessions/sessions_repository_contract.dart';
 import 'afk_component.dart';
+import 'afk_ready_gate_poller.dart';
 import 'afk_run_service.dart';
 import 'github_reader.dart';
 
@@ -154,4 +156,77 @@ Future<AfkLiveness> afkLiveness(
     afkOrbsInFlight: afkOrbsInFlight,
     sessionActive: sessionActive,
   );
+}
+
+/// The AFK subsystem's in-process settings handoff (spec #376, T1; per repo by
+/// spec #407, T3): the runtime the app triggers at bridge startup and on every
+/// AFK setting change. The bridge runs in the app's process in server mode, so
+/// the app calls this in-process (there is no HTTP endpoint for AFK); a changed
+/// cap is effective from the next orb spawn and a changed model from the next
+/// AFK session creation.
+///
+/// It holds the new [settings] live on [component] and arms the **newly
+/// armed** repos — the diff of the old and new `armedRepos` sets — so each
+/// repo that entered the set gets its session ensured (create or reuse,
+/// idempotent) and its id stored, while the repos that leave it are left alone
+/// (their session and stored id outlive a disarm — a re-arm reuses them, no
+/// duplicate). The in-process handoff shape is unchanged (one call on startup
+/// and on change).
+///
+/// [poller] (the Ready-gate admission poller) follows the arming live —
+/// started when any repo is armed, stopped when none is (spec #376, T2;
+/// per-repo arming by #407, T1). [runs] (the per-repo run service) does not
+/// follow the arming live: its pass runs for the life of the bridge and its
+/// new-work steps read the arming live — a disarm gates new feeds and
+/// re-dispatches while the in-flight runs finish to their PR or failure (user
+/// story #24); there is no destructive stop here. For each newly armed repo
+/// whose session was **just created** — a wiped store's first arm of the repo,
+/// or a session the service lost (a normal host-service restart reuses the
+/// stored id, so `id == before` and no bootstrap) — [runs.bootstrap] sends
+/// **that repo's** bootstrap feed (its in-flight runs from the store) so the
+/// recreated agent reconciles with its own tracker.
+///
+/// Returns the ensured session ids, one per newly armed repo in the new set's
+/// order (empty when nothing was newly armed, and `null` ids where a repo's
+/// checkout could not be resolved yet).
+Future<List<String?>> afkApplySettings(
+  AfkComponent component,
+  AfkSettings settings, {
+  AfkReadyGatePoller? poller,
+  AfkRunService? runs,
+}) async {
+  // The arming diff: the repos the new set adds over the old one, in the new
+  // set's (persisted) order. Repos that leave the set are left alone — their
+  // session and stored id outlive a disarm.
+  final oldRepos = component.settings.armedRepos;
+  final newlyArmed = settings.armedRepos
+      .where((repo) => !oldRepos.contains(repo))
+      .toList(growable: false);
+  component.updateSettings(settings);
+  // The Ready gate's admission poller follows the arming live (spec #376,
+  // T2; per-repo arming by #407, T1): start when a repo is armed, stop when
+  // none is.
+  poller?.syncArmed(settings.armedRepos.isNotEmpty);
+  // The run service does not follow the arming live (spec #376, user story
+  // #24): its pass runs for the life of the bridge and its new-work steps
+  // read the arming live through [AfkComponent.isArmed] — no destructive
+  // stop here.
+  final ids = <String?>[];
+  for (final repo in newlyArmed) {
+    // The fresh-agent handoff, per repo (spec #376, T6; scoped by spec #407,
+    // T3): the arming ensures the repo's session (create or reuse,
+    // idempotent). When it was **just created** — a wiped store's first arm
+    // of the repo, or a session the service lost (a normal host-service
+    // restart reuses the stored id: `id == before`) — the run service sends
+    // **the repo's** bootstrap feed so the recreated agent reconciles with
+    // its own tracker. A reused session sends no bootstrap (no recreation,
+    // no re-bootstrap).
+    final before = component.store.sessionIdFor(repo);
+    final id = await component.ensureSession(repo);
+    if (id != null && id != before && runs != null) {
+      await runs.bootstrap(repo);
+    }
+    ids.add(id);
+  }
+  return ids;
 }

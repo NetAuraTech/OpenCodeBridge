@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../sessions/sessions_repository.dart';
@@ -11,20 +12,15 @@ import '../orb_creation.dart';
 /// stays open while the orb boots, the card appears in the grid behind it.
 ///
 /// One piece of the Orbs tab's presentation (issue #466's decomposition): it
-/// renders the tab-scoped [OrbCreation] (the in-flight creation the tab owns,
-/// so closing the sheet mid-boot keeps the creation alive) through a
-/// [ListenableBuilder], and fires the create POST back at the tab (which tracks
-/// it) through [onStart]. The project picker reads through the [sessions]
-/// client the tab bound.
-class NewOrbSheet extends StatefulWidget {
-  const NewOrbSheet({
-    super.key,
-    required this.creation,
-    required this.sessions,
-    required this.onStart,
-  });
-
-  final OrbCreation creation;
+/// renders the tab-scoped [OrbCreationState] (the in-flight creation the tab
+/// keeps alive, so closing the sheet mid-boot keeps it) through
+/// `ref.watch(orbCreationProvider)` — the sheet is the provider's only
+/// watcher, so the staged boot log re-renders the sheet alone, not the grid
+/// behind it — and fires the create POST back at the tab (which tracks it)
+/// through [onStart]. The project picker reads through the [sessions] client
+/// the tab bound.
+class NewOrbSheet extends ConsumerStatefulWidget {
+  const NewOrbSheet({super.key, required this.sessions, required this.onStart});
 
   /// The sessions API (the wizard's project picker, the bridge's project list).
   final SessionsRepository? sessions;
@@ -34,10 +30,10 @@ class NewOrbSheet extends StatefulWidget {
   final void Function(String projectId, String name) onStart;
 
   @override
-  State<NewOrbSheet> createState() => _NewOrbSheetState();
+  ConsumerState<NewOrbSheet> createState() => _NewOrbSheetState();
 }
 
-class _NewOrbSheetState extends State<NewOrbSheet> {
+class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
   final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
   final TextEditingController _nameController = TextEditingController();
 
@@ -79,72 +75,69 @@ class _NewOrbSheetState extends State<NewOrbSheet> {
   void _submit() {
     final form = _formKey.currentState;
     if (form == null || !form.validate()) return;
-    final creation = widget.creation;
-    final projectId = creation.projectId;
+    final projectId = ref.read(orbCreationProvider).projectId;
     final name = _nameController.text.trim();
     if (projectId == null || name.isEmpty) return;
-    creation.setName(name);
-    creation.start();
+    ref.read(orbCreationProvider.notifier)
+      ..setName(name)
+      ..start();
     widget.onStart(projectId, name);
   }
 
   @override
   Widget build(BuildContext context) {
-    final creation = widget.creation;
-    return ListenableBuilder(
-      listenable: creation,
-      builder: (context, _) {
-        return Padding(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.viewInsetsOf(context).bottom,
-          ),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(context).height * 0.7,
-            ),
-            child: SingleChildScrollView(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
+    // The tab-scoped wizard state (issue #96): the sheet is the provider's
+    // only watcher, so the staged boot log re-renders this sheet alone.
+    final creation = ref.watch(orbCreationProvider);
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.7,
+        ),
+        child: SingleChildScrollView(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
                   children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'New orb',
-                            style: Theme.of(context).textTheme.titleMedium
-                                ?.copyWith(fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                        IconButton(
-                          key: const ValueKey('orb-sheet-close'),
-                          icon: const Icon(Icons.close),
-                          tooltip: 'Close',
-                          onPressed: () => Navigator.of(context).pop(),
-                        ),
-                      ],
+                    Expanded(
+                      child: Text(
+                        'New orb',
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w600),
+                      ),
                     ),
-                    const SizedBox(height: 8),
-                    switch (creation.phase) {
-                      CreationPhase.form => _form(),
-                      CreationPhase.boot => _boot(creation),
-                      CreationPhase.ready => _ready(creation),
-                      CreationPhase.failed => _failed(creation),
-                    },
+                    IconButton(
+                      key: const ValueKey('orb-sheet-close'),
+                      icon: const Icon(Icons.close),
+                      tooltip: 'Close',
+                      onPressed: () => Navigator.of(context).pop(),
+                    ),
                   ],
                 ),
-              ),
+                const SizedBox(height: 8),
+                switch (creation.phase) {
+                  CreationPhase.form => _form(),
+                  CreationPhase.boot => _boot(creation),
+                  CreationPhase.ready => _ready(creation),
+                  CreationPhase.failed => _failed(creation),
+                },
+              ],
             ),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 
   /// The form phase: the project pick + the orb name, then "Create & boot".
   Widget _form() {
+    final creation = ref.watch(orbCreationProvider);
+    final notifier = ref.read(orbCreationProvider.notifier);
     return Form(
       key: _formKey,
       autovalidateMode: AutovalidateMode.onUserInteraction,
@@ -186,9 +179,9 @@ class _NewOrbSheetState extends State<NewOrbSheet> {
                   ChoiceChip(
                     key: ValueKey('orb-project-${project.id}'),
                     label: Text(project.name),
-                    selected: widget.creation.projectId == project.id,
+                    selected: creation.projectId == project.id,
                     onSelected: (_) =>
-                        widget.creation.selectProject(project.id, project.name),
+                        notifier.selectProject(project.id, project.name),
                   ),
               ],
             ),
@@ -209,7 +202,7 @@ class _NewOrbSheetState extends State<NewOrbSheet> {
             textCapitalization: TextCapitalization.none,
             autocorrect: false,
             decoration: const InputDecoration(labelText: 'Orb name'),
-            onChanged: widget.creation.setName,
+            onChanged: notifier.setName,
             validator: (value) {
               final name = (value ?? '').trim();
               if (name.isEmpty) return 'Give the orb a name.';
@@ -222,7 +215,7 @@ class _NewOrbSheetState extends State<NewOrbSheet> {
             alignment: Alignment.centerRight,
             child: FilledButton(
               key: const ValueKey('create-orb'),
-              onPressed: widget.creation.projectId == null || _projects == null
+              onPressed: creation.projectId == null || _projects == null
                   ? null
                   : _submit,
               child: const Text('Create & boot'),
@@ -236,7 +229,7 @@ class _NewOrbSheetState extends State<NewOrbSheet> {
   /// The boot phase: the live staged boot log in the sheet while the POST
   /// blocks for the whole boot — the sheet stays open, the card appears in the
   /// grid behind it.
-  Widget _boot(OrbCreation creation) {
+  Widget _boot(OrbCreationState creation) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -267,7 +260,7 @@ class _NewOrbSheetState extends State<NewOrbSheet> {
 
   /// The ready phase: the create's POST answered 201, the card is running
   /// behind the sheet.
-  Widget _ready(OrbCreation creation) {
+  Widget _ready(OrbCreationState creation) {
     final record = creation.record;
     return Column(
       children: [
@@ -305,7 +298,7 @@ class _NewOrbSheetState extends State<NewOrbSheet> {
 
   /// The failed phase: the wire refusal (taken name, up-front refusal) or the
   /// failed boot with its log tail.
-  Widget _failed(OrbCreation creation) {
+  Widget _failed(OrbCreationState creation) {
     final error = creation.error;
     final message = error?.details ?? creation.failure;
     final lines = creation.logLines.isEmpty

@@ -167,11 +167,26 @@ the route shape test passes unchanged (51 entries).
 - **Root-only injection holds**: the composition root is the only place a
   concrete of one domain is built and handed to another.
 - The monolith is gone: no route table, handler, or path definition in the
-  root; `bridge_server.dart` is 1337 lines (was 1441 at P8b start) and its
-  remainder is honest — the `start()` orchestration, the `_defaultX`
-  production construction, `reloadNotify`, the AFK in-process surface, and
-  `_armTasksWhenBackendResolves` — kept centralized by design (one explicit
-  dispatch order, one construction order).
+  root; `bridge_server.dart` is 1297 lines (was 1337 at this audit's writing,
+  1441 at P8b start) and its remainder is honest — the `start()` orchestration,
+  the `_defaultX` production construction, `_buildRoutes` + its dispatch-order
+  doc, `_armTasksWhenBackendResolves`, and `stop()` — kept centralized by
+  design (one explicit dispatch order, one construction order).
+- **Re-baseline note (ticket #491).** The map's original "~400–600 lines"
+  target predates the measurement of the ADR-0010-mandated content: the
+  construction order + environment defaults alone are ~750 lines (`start()`
+  ~408 + the `_defaultX` statics ~340 + `_buildRoutes` 51), so the 600-line
+  ceiling was unreachable without violating the ADR (extracting ADR-mandated
+  content would move the construction order out of the one place that owns it).
+  "Thin" is therefore re-baselined by **content**, not a line count: no
+  routes/handlers/domain business logic in the root (verified — the domain
+  `RouteTable`s, all handlers, and the domain services live in their domains),
+  and the root stays the only concrete-injection site. The residual glue that
+  was **not** ADR-mandated construction was moved out of the root in #491: the
+  AFK in-process runtime (the arming diff, the poller re-sync, and the
+  per-repo bootstrap) into `afk/afk_wiring.dart` (`afkApplySettings`), and the
+  notify reload orchestration into `notify/notify_reload.dart`
+  (`notifyReload`). The root lands at 1297 lines after #491.
 - Verification: the repo's single local verification command green (analyze
   clean, format clean, test suite at the clean-base signature — the only
   failure is `test/ui/focus_inherited_descendant_test.dart`, issue #429, the
