@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import '../sessions/paths.dart';
+import '../core/host_paths.dart';
 import 'bridge_event.dart';
 
 /// The bridge's local-llama.cpp speed feed.

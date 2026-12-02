@@ -4,9 +4,8 @@ import 'dart:io';
 import 'afk/afk_component.dart';
 import 'afk/afk_ready_gate_poller.dart';
 import 'afk/afk_run_service.dart';
+import 'afk/afk_wiring.dart';
 import '../afk/model/afk_settings.dart';
-import 'afk/github_reader.dart';
-import '../afk/model/repo_identity.dart';
 import 'docker/docker_repository.dart';
 import 'docker/http/docker_http.dart';
 import 'events/bridge_event.dart';
@@ -18,7 +17,6 @@ import 'events/orb_upstream_source.dart';
 import 'fs/fs_service.dart';
 import 'fs/http/fs_http.dart';
 import 'fs/linux_fs_service.dart';
-import 'notify/fcm_http_v1_sender.dart';
 import 'notify/fcm_sender.dart';
 import 'notify/http/notify_http.dart';
 import '../notify/model/firebase_service_account.dart';
@@ -31,7 +29,7 @@ import 'health.dart';
 import 'sessions/sessions_repository.dart';
 import 'sessions/composite_service.dart';
 import 'sessions/http/sessions_http.dart';
-import 'sessions/paths.dart';
+import 'core/host_paths.dart';
 import 'core/opencode/opencode_cli.dart';
 import 'core/opencode/opencode_http_service.dart';
 import 'core/opencode/opencode_service_boot.dart';
@@ -481,7 +479,7 @@ class BridgeServer {
         // stored session at push time, so a (re-)arming is picked up without
         // a rebuild. `null` (no AFK session stored for the repo) ⇒ the
         // failure push is not sent (there is nowhere to go).
-        afkSession: BridgeServer._afkSessionResolver(afkComponent),
+        afkSession: afkSessionResolver(afkComponent),
       );
     }
     final tunnelSupervisor = tunnel;
@@ -513,10 +511,10 @@ class BridgeServer {
     // surface for the events).
     //
     // The per-repo `gh` reader builder the AFK consumers read each repo's
-    // tracker through (spec #407) — [BridgeServer._afkReaderFor], one
+    // tracker through (spec #407) — [afkReaderFor], one
     // [GhGitHubReader] per checkout directory — is shared by the Ready-gate
     // poller and the run service. The two name only their own repo-set
-    // argument for [BridgeServer._afkRepoDirectories] (the poller: the armed
+    // argument for [afkRepoDirectories] (the poller: the armed
     // repos — admission is new work; the run service: the armed repos plus
     // the repos that still hold rows, so a disarm never strands an in-flight
     // run).
@@ -525,11 +523,9 @@ class BridgeServer {
         : AfkReadyGatePoller(
             store: afkComponent.store,
             armedRepos: () => afkComponent.settings.armedRepos,
-            repoDirectories: () => BridgeServer._afkRepoDirectories(
-              afkComponent.settings.armedRepos,
-              backend,
-            ),
-            readerFor: BridgeServer._afkReaderFor,
+            repoDirectories: () =>
+                afkRepoDirectories(afkComponent.settings.armedRepos, backend),
+            readerFor: afkReaderFor,
             emitEvent: eventHub,
           );
     // The AFK run service (spec #376, T3; **per repo** by spec #407, T4):
@@ -548,6 +544,15 @@ class BridgeServer {
     // + the row's repo's AFK session's active state (the sessions repository,
     // per repo) — through this closure; not the service inbox. Built only
     // when there is an event hub (no SSE surface otherwise).
+    // The run service's liveness reads the two bridge-side facts live through
+    // [afkLiveness]: the AFK-attributed orbs in flight (the task service's
+    // persisted fact — the host total, any repo's AFK orb keeps a row live),
+    // read through a closure the root supplies over the **live** task service
+    // ([taskService], re-armed as the backend resolves, issue #211 — the
+    // closure reads the current service, and the helper never names the orb
+    // domain's task-service type), plus the row's repo's AFK session's active
+    // state (the sessions repository's contract, per repo) — not the service
+    // inbox. Built only when there is an event hub (no SSE surface otherwise).
     final afkRuns = eventHub == null
         ? null
         : AfkRunService(
@@ -556,11 +561,11 @@ class BridgeServer {
             // outlive it, the run keeps going): the armed repos **plus** the
             // repos that still hold rows in the store (the poller's wiring
             // stays armed-only — admission is new work).
-            repoDirectories: () => BridgeServer._afkRepoDirectories({
+            repoDirectories: () => afkRepoDirectories({
               ...afkComponent.settings.armedRepos,
               for (final run in afkComponent.store.allRuns()) run.ownerRepo,
             }, backend),
-            readerFor: BridgeServer._afkReaderFor,
+            readerFor: afkReaderFor,
             store: afkComponent.store,
             sessions: CompositeAfkSessions(
               component: afkComponent,
@@ -571,8 +576,12 @@ class BridgeServer {
             // the row's repo in the live armed set — arming B never feeds
             // A's idle runs, a disarm of A never strands A's in-flight runs.
             isArmed: (repo) => afkComponent.isArmed(repo),
-            liveness: (repo) =>
-                _afkLiveness(afkComponent, taskService, backend, repo),
+            liveness: (repo) => afkLiveness(
+              afkComponent,
+              (ids) => taskService?.afkOrbsInFlight(ids) ?? 0,
+              backend,
+              repo,
+            ),
           );
     final bridge = BridgeServer._(
       plumbing,
@@ -706,124 +715,6 @@ class BridgeServer {
   /// [BridgeServerPlumbing.listenOnHostIp]).
   Future<void> _listenOnHostIp() => _plumbing.listenOnHostIp(hostDockerHostIp);
 
-  /// The per-repo `gh` reader builder the AFK consumers share (spec #407):
-  /// one [GhGitHubReader] per checkout [directory] — the reader runs every
-  /// `gh` call from the repo's own checkout directory (no more bridge-cwd
-  /// reads, the #405 incident's class of bug). The [repo] is the row's / the
-  /// pass's repo identity (named for the seam's shape); the real reader reads
-  /// the repo's tracker from its [directory]. Shared by the Ready-gate
-  /// poller and the run service (the two AFK consumers of the per-repo
-  /// reader wiring).
-  static GitHubReader _afkReaderFor(String repo, String directory) =>
-      GhGitHubReader(workingDirectory: Directory(directory));
-
-  /// The per-repo checkout directories the AFK consumers read from (spec
-  /// #407, T2): the shared checkout resolution ([resolveRepoDirectories]) over
-  /// the given [repos] identities — for each, the **first list-order project**
-  /// whose checkout resolves to that identity (via [repoIdentityOf], the one
-  /// fact that also pins the session's home), mapped to its canonical
-  /// directory. A repo identity with no matching project (a closed checkout)
-  /// is simply absent from the map — the consumer then leaves that repo's work
-  /// inert for the tick, and the next pass picks it up again once the project
-  /// reappears. `backend == null` (no shared opencode service) means no
-  /// project list, hence no resolvable directories (all repos inert); a failed
-  /// project-list read degrades to the same empty map (no resolvable
-  /// directories this tick, never a throw). The resolution is re-run on each
-  /// pass (the project list is cheap and a checkout can be closed/reopened at
-  /// runtime), so a closed checkout drops out until it returns.
-  ///
-  /// The call sites name their own repo set: the Ready-gate poller resolves
-  /// the armed repos (admission is new work), the run service resolves the
-  /// armed repos **plus** the repos that still hold rows in the store (a
-  /// disarm must not strand the in-flight runs' directories, spec #407).
-  static Future<Map<String, String>> _afkRepoDirectories(
-    Set<String> repos,
-    SessionsRepository? backend,
-  ) async {
-    if (backend == null || repos.isEmpty) return const {};
-    final List<OpencodeProject> projects;
-    try {
-      projects = await backend.service.projects();
-    } catch (_) {
-      return const {}; // No project list: no resolvable directories this tick.
-    }
-    return resolveRepoDirectories(repos, projects);
-  }
-
-  /// The failure push's deep-link resolver (spec #376, T5; per repo by
-  /// spec #407, T3): the closure hands [AfkComponent.sessionIdFor] the repo
-  /// identity carried by the `afk.failed` event's data, so the push
-  /// deep-links the **failed run's repo's** AFK session, read live (a
-  /// (re-)arming is picked up without a rebuild). `null` for the repo ⇒ no
-  /// stored session ⇒ the failure push is not sent (there is nowhere to go).
-  static Future<String?> Function(String repo) _afkSessionResolver(
-    AfkComponent afk,
-  ) =>
-      (repo) => Future<String?>.value(afk.sessionIdFor(repo));
-
-  /// The AFK liveness facts **for [repo]** (spec #376, T6; reshaped by #407
-  /// T5, and **per repo** by #407 T4), read live at reconciliation time:
-  /// the **AFK-attributed orbs in flight** (the task service's persisted
-  /// fact — the creating task's caller session held against the store's
-  /// disarming-stable AFK session ids, the attribution set) plus **the
-  /// repo's AFK session's active state** (the repo's stored id in the
-  /// sessions repository's active set). The run service's startup
-  /// reconciliation ORs the two ([AfkLiveness.any]); a `dispatched` run is
-  /// live while either holds, non-live + no narration + no PR is lost.
-  ///
-  /// The two facts have different scopes (spec #407, T4): the orbs-in-flight
-  /// counter is the **host total** across all repos (an AFK-attributed orb
-  /// from **any** repo keeps every row live — the attribution set is global,
-  /// T5), while the session-active fact is **per repo** (the row's repo's
-  /// session active, not any session): a row of repo A is live while A's
-  /// session is active even if B's is inactive, and vice-versa.
-  ///
-  /// Not the service inbox (spec #376, T6): the two bridge-side facts only.
-  /// Inert on a failed read (no task service, no backend, no stored session
-  /// id): the answer degrades to no-liveness (the reconciliation then reads
-  /// the run's narration/PR to decide lost vs. on-its-way), never a throw.
-  static Future<AfkLiveness> _afkLiveness(
-    AfkComponent afk,
-    OrbTaskService? tasks,
-    SessionsRepository? backend,
-    String repo,
-  ) async {
-    // The AFK session ids (the store's disarming-stable set, spec #407 T5:
-    // a disarm never deletes a stored session id, so a disarmed repo's
-    // in-flight orb still counts until it settles). The orbs-in-flight
-    // counter is held against this global set (the host total — the
-    // attribution set, T5), not against the single repo's id.
-    final ids = afk.store.allSessionIds();
-    if (ids.isEmpty) return const AfkLiveness.none();
-    var orbsInFlight = 0;
-    if (tasks != null) {
-      try {
-        orbsInFlight = tasks.afkOrbsInFlight(ids);
-      } catch (_) {
-        orbsInFlight = 0; // A failed read degrades to no orbs in flight.
-      }
-    }
-    // The session-active fact is per repo: [repo]'s stored id in the
-    // backend's active set (a failed read, or no stored id for the repo,
-    // degrades to inactive — the other repo's active session does not count
-    // for this repo's rows, spec #407 T4).
-    final repoId = afk.store.sessionIdFor(repo);
-    var sessionActive = false;
-    if (repoId != null && backend != null) {
-      try {
-        sessionActive = (await backend.service.activeSessionIds()).contains(
-          repoId,
-        );
-      } catch (_) {
-        sessionActive = false; // A failed read degrades to inactive.
-      }
-    }
-    return AfkLiveness(
-      afkOrbsInFlight: orbsInFlight,
-      sessionActive: sessionActive,
-    );
-  }
-
   /// The default push dispatch (issue #24): the Firebase service account
   /// from the app-owned config (or `GOOGLE_APPLICATION_CREDENTIALS`), the
   /// Admin-SDK sender (the raw FCM HTTP v1 API stays the fallback,
@@ -850,7 +741,7 @@ class BridgeServer {
   }) async {
     final account = FirebaseServiceAccount.tryLoad(path: path);
     if (account == null) return (null, null);
-    final sender = await (senderFactory ?? _defaultSenderFactory)(account);
+    final sender = await (senderFactory ?? defaultFcmSender)(account);
     final service = NotifyService(sender: sender);
     // The push body's label: the light identity read (issue #272's
     // [OpencodeService.probe] — the same `GET /api/session/{id}` the detail
@@ -886,18 +777,6 @@ class BridgeServer {
     return (service, dispatcher);
   }
 
-  /// The default FCM transport (issue #24): the Admin SDK, with the raw FCM
-  /// HTTP v1 API as the fallback (`OPENCODEBRIDGE_FCM_TRANSPORT=http`).
-  static Future<FcmSender> _defaultSenderFactory(
-    FirebaseServiceAccount account,
-  ) async {
-    final transport = Platform.environment['OPENCODEBRIDGE_FCM_TRANSPORT'];
-    if (transport == 'http') {
-      return FcmHttpV1Sender.forServiceAccount(account);
-    }
-    return FirebaseAdminFcmSender.forServiceAccount(account);
-  }
-
   /// Rebuilds the push dispatch after the service-account file changed
   /// (issue #24, the Settings save): closes the live [NotifyService] and
   /// its event-hub dispatcher, then re-runs [_defaultNotify] from the file
@@ -924,7 +803,7 @@ class BridgeServer {
       senderFactory: senderFactory,
       // The failure push's deep-link (spec #376, T5; per repo by
       // spec #407, T3): read live, as at start.
-      afkSession: afk == null ? null : _afkSessionResolver(afk),
+      afkSession: afk == null ? null : afkSessionResolver(afk),
     );
     _notify = service;
     _pushDispatcher = newDispatcher;
@@ -1359,10 +1238,49 @@ class BridgeServer {
   /// method→path→closure table the request path dispatches through
   /// ([_route] → [RouteTable.dispatch]).
   ///
-  /// **The table mirrors the if-chain's order exactly** — a fixed path is
-  /// matched before the parameterised matchers that would otherwise read its
-  /// bare path as an id — so behaviour is unchanged. Each entry names the
-  /// route and captures the bridge's live components in its handler closure
+  /// **The dispatch order — the one explicit, documented sequence (v1.0.0,
+  /// ticket #463, the bridge camp's final ticket).** This table concatenates
+  /// the per-domain [RouteTable]s in exactly this order, and no other. The
+  /// order is load-bearing, not cosmetic: a bare fixed path is matched before
+  /// the parameterised session matchers, which would otherwise read it as a
+  /// session id. It is pinned by the route shape test
+  /// (`test/bridge/core/http/router_test.dart`, "the table has a pinned
+  /// shape" — 51 entries, the no-method-filter command catch-all last):
+  ///
+  ///  1. **events** — the unified event stream (endpoint 14, `GET
+  ///     /api/events`, spec §8): the one long-lived SSE stream every consumer
+  ///     listens to; a fixed path, first in the sequence.
+  ///  2. **notify** — the push registration (`POST /api/notify/device-token`,
+  ///     issue #24): a bare fixed path that must dispatch before the session
+  ///     matchers (else read as a session id).
+  ///  3. **health** — the reachability report (`GET /api/health`): cross-
+  ///     domain (no owning domain), so the route lives in the HTTP core
+  ///     (`core/http/health_http.dart`); a bare fixed path.
+  ///  4. **fs** — the "New project" file-picker (issue #54): bare fixed
+  ///     paths, before the session matchers.
+  ///  5. **docker** — the container/compose endpoints (issue #21): bare list
+  ///     paths, before the session matchers.
+  ///  6. **orb** — the image rebuild, the orb create/list, the spawn surface,
+  ///     the agent-facing orb controls, the protected deletion, and the
+  ///     lifecycle actions (issues #92/#93/#99): bare fixed paths, before the
+  ///     session matchers.
+  ///  7. **tunnel** — the supervisor + assisted-setup endpoints (issues
+  ///     #22/#34/#37): bare fixed paths, before the session matchers.
+  ///  8. **sessions** — LAST (spec section 5 + the `/` command menu, issue
+  ///     #46): its home-list + project reads (`GET /api/sessions`,
+  ///     `GET /api/projects`) are bare list paths, so they dispatch before
+  ///     the session-id matchers *within* the sessions domain; and the
+  ///     per-session command catch-all (no method filter, the command menu's
+  ///     fallthrough) is the very last entry — the ordering invariant the
+  ///     shape test pins.
+  ///
+  /// Reordering, inserting, or re-splicing a domain changes the dispatch
+  /// order: that is a route-shape change the pinned test will catch. Each
+  /// splice below is one numbered line of this sequence (its short pointer
+  /// names the domain and its place); the full rationale lives here, not
+  /// eight times in the splices.
+  ///
+  /// Each entry captures the bridge's live components in its handler closure
   /// (the mutable ones — [_notify], [_tasks] — are read per request, so a
   /// [reloadNotify] or a task-service re-arm is visible to the running table
   /// without a re-build). Adding or renaming a route is one entry here plus
@@ -1385,56 +1303,34 @@ class BridgeServer {
     final tunnelSetup = _tunnelSetupService;
     final dockerLogKeepAlive = _dockerLogKeepAlive;
     return RouteTable([
-      // The unified event stream (endpoint 14, `GET /api/events`, spec §8):
-      // the one long-lived SSE stream every consumer listens to. The route
-      // lives in the events domain's HTTP module (v1.0.0, ticket #456): the
-      // table is spliced here in place, so the dispatch order is unchanged.
+      // 1/8 — events (the unified event stream, endpoint 14; see the
+      // dispatch-order doc on [_buildRoutes]).
       ...eventsRouteTable(events).entries,
-      // The notify domain's routes (issue #24): the push registration,
-      // before the session matchers (a bare list path would otherwise read
-      // as a session id to them). The routes live in the notify domain's
-      // HTTP module (v1.0.0, ticket #459): the table is spliced here in
-      // place, so the dispatch order is unchanged. The live [_notify] is
-      // read per request (the Settings-save reload).
+      // 2/8 — notify (push registration, issue #24; before the session
+      // matchers — see the dispatch-order doc on [_buildRoutes]).
       ...notifyRouteTable(() => _notify).entries,
-      // The health endpoint (`GET /api/health`): the reachability of the
-      // bridge itself, the opencode service, and Docker. Cross-domain — no
-      // owning domain — the route lives in the HTTP core's module
-      // (v1.0.0, ticket #462): the table is spliced here in place, so the
-      // dispatch order is unchanged.
+      // 3/8 — health (`GET /api/health`; cross-domain, route in the HTTP
+      // core — see the dispatch-order doc on [_buildRoutes]).
       ...healthRouteTable(health).entries,
 
-      // The "New project" file-picker's fs endpoints (issue #54), before the
-      // session matchers (a bare path would otherwise read as a session id to
-      // them). The routes live in the filesystem domain's HTTP module
-      // (v1.0.0, ticket #455): the table is spliced here in place, so the
-      // dispatch order is unchanged.
+      // 4/8 — fs ("New project" file-picker, issue #54; before the session
+      // matchers — see the dispatch-order doc on [_buildRoutes]).
       ...fsRouteTable(fs).entries,
-      // The docker endpoints (issue #21), before the session matchers (a bare
-      // list path would otherwise read as a session id to them). The routes
-      // live in the docker domain's HTTP module (v1.0.0, ticket #455): the
-      // table is spliced here in place, so the dispatch order is unchanged.
+      // 5/8 — docker (issue #21; before the session matchers — see the
+      // dispatch-order doc on [_buildRoutes]).
       ...dockerRouteTable(docker, sessions, dockerLogKeepAlive).entries,
-      // The orb endpoints (the shared-base-image rebuild, the orb
-      // create/list, the spawn surface, the agent-facing orb controls, the
-      // protected deletion, and the orb lifecycle actions), before the
-      // session matchers (a bare list path would otherwise read as a session
-      // id to them). The routes live in the orb domain's HTTP module
-      // (v1.0.0, ticket #462): the table is spliced here in place, so the
-      // dispatch order is unchanged. The live [_tasks] is read per request
-      // (the task-service re-arm, issue #211).
+      // 6/8 — orb (image rebuild / create-list / spawn / agent controls /
+      // deletion / lifecycle, issues #92/#93/#99; before the session matchers
+      // — see the dispatch-order doc on [_buildRoutes]). The live [_tasks] is
+      // read per request (the task-service re-arm, issue #211).
       ...orbRouteTable(orb, sessions, orbs, () => _tasks).entries,
-      // The tunnel endpoints (issue #22, and the assisted setup of issue #34
-      // and the login of issue #37), before the session matchers (a bare list
-      // path would otherwise read as a session id to them). The routes live in
-      // the tunnel domain's HTTP module (v1.0.0, ticket #456): the table is
-      // spliced here in place, so the dispatch order is unchanged.
+      // 7/8 — tunnel (supervisor + assisted setup, issues #22/#34/#37; before
+      // the session matchers — see the dispatch-order doc on [_buildRoutes]).
       ...tunnelRouteTable(tunnel, tunnelSetup).entries,
-      // The sessions domain's routes (spec section 5 + the `/` command menu, issue #46):
-      // the home-list + project reads, the create, the structured-view reads and
-      // writes, the per-session command menu and its fallthrough. The routes live
-      // in the sessions domain's HTTP module (v1.0.0, ticket #457): the table is
-      // spliced here in place, so the dispatch order is unchanged.
+      // 8/8 — sessions (LAST — spec section 5 + the `/` command menu, issue
+      // #46; its bare list paths precede its own session-id matchers, and the
+      // command catch-all is the final entry — see the dispatch-order doc on
+      // [_buildRoutes]).
       ...sessionsRouteTable(sessions, events, orbs, lifecycle).entries,
     ]);
   }

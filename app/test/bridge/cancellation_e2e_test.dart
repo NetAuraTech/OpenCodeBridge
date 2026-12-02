@@ -12,7 +12,7 @@ import 'package:opencodebridge/bridge/sessions/sessions_repository.dart'
 import 'package:opencodebridge/bridge/sessions/composite_service.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
-import 'package:opencodebridge/bridge/sessions/paths.dart';
+import 'package:opencodebridge/bridge/core/host_paths.dart';
 import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/sessions/model/message.dart';

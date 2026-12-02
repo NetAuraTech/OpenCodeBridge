@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 
-import '../sessions/paths.dart';
+import '../core/host_paths.dart';
 
 /// The spawn surface's global opencode agent tools (issue #99, spec §8.1):
 /// the TypeScript file behind `orb_spawn` and `orb_wait`, embedded in the

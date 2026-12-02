@@ -8,7 +8,7 @@ import '../../../sessions/model/permission.dart';
 import '../../../sessions/model/question.dart';
 import '../../../sessions/model/session_detail.dart';
 import 'opencode_service.dart';
-import '../../sessions/paths.dart';
+import '../host_paths.dart';
 
 /// The real [OpencodeService]: HTTP over the shared opencode service, using
 /// the service's Basic auth. The bridge holds these credentials and never

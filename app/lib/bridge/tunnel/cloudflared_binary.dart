@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import '../sessions/paths.dart';
+import '../core/host_paths.dart';
 
 /// The app-managed cloudflared binary (ADR-0002): a pinned version,
 /// downloaded into the app's own directory, updated with the app.

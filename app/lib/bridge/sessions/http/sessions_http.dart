@@ -12,12 +12,11 @@ import 'dart:io';
 
 import '../../core/http/router.dart';
 import '../../core/opencode/opencode_service.dart';
-import '../../docker/docker_repository.dart';
+import '../../docker/docker_repository_contract.dart';
 import '../../events/bridge_event.dart';
 import '../../events/event_publisher.dart';
-import '../../fs/fs_service.dart';
-import '../../orb/orb_image_builder.dart';
-import '../../orb/orb_service.dart';
+import '../../core/host_paths.dart';
+import '../../orb/orb_move_contract.dart';
 import '../../../sessions/model/command.dart';
 import '../../../sessions/model/permission.dart';
 import '../../../sessions/model/question.dart';
@@ -85,7 +84,7 @@ const String pluginsPath = '/api/plugins';
 RouteTable sessionsRouteTable(
   SessionsRepository? sessions,
   EventPublisher? events,
-  OrbService? orbs,
+  OrbMoveContract? orbs,
   SessionLifecycle? lifecycle,
 ) => RouteTable([
   // The home-list endpoint (spec section 5, endpoint 1).
@@ -1224,7 +1223,7 @@ Future<void> _handleMoveToOrb(
   HttpRequest request,
   String session,
   SessionsRepository? sessions,
-  OrbService? orbs,
+  OrbMoveContract? orbs,
 ) async {
   final response = request.response;
   if (orbs == null) {

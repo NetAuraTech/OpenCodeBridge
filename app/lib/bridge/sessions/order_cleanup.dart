@@ -2,7 +2,7 @@ import 'dart:async';
 
 import '../events/bridge_event.dart';
 import '../../sessions/model/event_frame.dart';
-import '../events/event_hub.dart';
+import '../core/http/event_connection.dart';
 import '../../sessions/model/opencode_event_types.dart';
 import 'order_store.dart';
 

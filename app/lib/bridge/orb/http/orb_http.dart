@@ -16,8 +16,8 @@ import 'dart:io';
 import '../../../sessions/model/command.dart';
 import '../../core/http/router.dart';
 import '../../core/opencode/opencode_service.dart';
-import '../../docker/docker_repository.dart';
-import '../../sessions/sessions_repository.dart';
+import '../../docker/docker_repository_contract.dart';
+import '../../sessions/sessions_repository_contract.dart';
 import '../orb_image_builder.dart';
 import '../orb_service.dart';
 import '../orb_task_service.dart';
@@ -64,7 +64,7 @@ const String orbExportPath = '/api/orb/export';
 /// protected deletion, and the orb lifecycle actions, in dispatch order.
 /// Built over the domain's live components — the image [OrbImageBuilder]
 /// (`null` when this machine has no docker CLI, in which case the rebuild
-/// endpoint reports `docker_unavailable`), the [SessionsRepository] (the
+/// endpoint reports `docker_unavailable`), the [SessionsRepositoryContract] (the
 /// create's project resolution; `null` when this machine has no shared
 /// opencode service), the [OrbService] (create/list/delete/actions), and the
 /// task service (the spawn surface) read per request through [tasks] (the
@@ -74,7 +74,7 @@ const String orbExportPath = '/api/orb/export';
 /// bridge without re-building the table.
 RouteTable orbRouteTable(
   OrbImageBuilder? orb,
-  SessionsRepository? sessions,
+  SessionsRepositoryContract? sessions,
   OrbService? orbs,
   OrbTaskService? Function() tasks,
 ) => RouteTable([
@@ -248,7 +248,7 @@ Future<void> _handleOrbImageRebuild(
 /// carries the ephemeral-URL descriptor.
 Future<void> _handleOrbCreate(
   HttpRequest request,
-  SessionsRepository? sessions,
+  SessionsRepositoryContract? sessions,
   OrbService? orbs,
 ) async {
   final response = request.response;

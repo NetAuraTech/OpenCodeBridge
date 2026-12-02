@@ -3,7 +3,7 @@ import 'dart:async';
 import '../../notify/deep_link.dart';
 import '../events/bridge_event.dart';
 import '../../sessions/model/event_frame.dart';
-import '../events/event_hub.dart';
+import '../core/http/event_connection.dart';
 import '../../sessions/model/opencode_event_types.dart';
 import '../../sessions/model/cancel_dedup.dart';
 import '../../notify/notify_kind.dart';

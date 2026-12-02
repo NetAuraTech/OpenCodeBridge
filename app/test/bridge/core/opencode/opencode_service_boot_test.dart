@@ -7,8 +7,7 @@ import 'package:opencodebridge/bridge/core/opencode/opencode_binary.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_cli.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_http_service.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service_boot.dart';
-import 'package:opencodebridge/bridge/tunnel/port_holder.dart';
-import 'package:opencodebridge/bridge/tunnel/tunnel_supervisor.dart';
+import 'package:opencodebridge/bridge/core/host_process.dart';
 
 /// A fake opencode child (the `opencode serve` process): controllable
 /// stdout/stderr (the `server listening on …` / `server password …` lines),

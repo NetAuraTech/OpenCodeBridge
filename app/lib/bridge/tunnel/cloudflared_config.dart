@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:yaml/yaml.dart';
 
-import '../sessions/paths.dart';
+import '../core/host_paths.dart';
 
 /// The app-owned tunnel config, `~/.config/opencodebridge/cloudflared.yml`
 /// (ADR-0002): written by the user once during the guided setup, spawned
