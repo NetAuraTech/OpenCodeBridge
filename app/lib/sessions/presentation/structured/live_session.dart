@@ -21,10 +21,14 @@
 //   - `widget.events/gaps`→ the shared `eventsSourceProvider`'s source (one SSE
 //     connection for the whole app, issue #467);
 //   - `widget.settings`   → `ref.read(appSettingsProvider)`;
-//   - `widget.onNewSession / onOpenSettings / onClose / onThemeModeChanged`
-//     and `widget.clock / exitApp / osLabel` → bound by the view through
-//     [LiveSession.bind] (a test's constructor-injection fake maps onto a
-//     provider override, the existing ADR-0011 convention);
+//   - `widget.onNewSession / onClose` and `widget.clock / exitApp / osLabel`
+//     → bound by the view through [LiveSession.bind] (a test's
+//     constructor-injection fake maps onto a provider override, the existing
+//     ADR-0011 convention); `widget.onOpenSettings` and
+//     `widget.onThemeModeChanged` → the app-level providers (issue #469):
+//     `/settings` lands on the Settings tab through
+//     [homeNavigationProvider.openSettings], `/themes` hands the re-theme to
+//     [appActionsProvider].onThemeModeChanged;
 //   - `mounted`           → [_alive] (the provider's disposed guard);
 //   - `setState(...)`     → mutate the field(s), then [_notify] (a render
 //     version bump the view watches, the Riverpod analog of the whole-panel
@@ -62,6 +66,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../bridge/events/bridge_event.dart';
 import '../../../core/app/app_info.dart';
+import '../../../core/app/app_providers.dart';
 import '../../../sessions/events_client.dart';
 import '../../../sessions/events_decode.dart';
 import '../../../sessions/model/command.dart';
@@ -77,7 +82,7 @@ import '../../../sessions/sessions_providers.dart';
 import '../../../sessions/sessions_repository.dart';
 import '../../../settings/settings_providers.dart';
 import '../../../settings/settings_repository.dart';
-import '../../../ui/clipboard_image.dart';
+import '../../../core/ui/clipboard_image.dart';
 import 'message_plain_text.dart';
 import 'process_ports.dart';
 import 'prompt_menu.dart';
@@ -106,9 +111,7 @@ class LiveSession extends _$LiveSession {
   void Function()? _exitApp;
   String Function()? _osLabel;
   FutureOr<void> Function()? _onNewSession;
-  FutureOr<void> Function()? _onOpenSettings;
   FutureOr<void> Function()? _onClose;
-  VoidCallback? _onThemeModeChanged;
 
   // The view-bound, context-bound ports (the notifier has no BuildContext, so
   // the pieces that need one are bound here as closures that already capture
@@ -137,9 +140,7 @@ class LiveSession extends _$LiveSession {
     void Function()? exitApp,
     String Function()? osLabel,
     FutureOr<void> Function()? onNewSession,
-    FutureOr<void> Function()? onOpenSettings,
     FutureOr<void> Function()? onClose,
-    VoidCallback? onThemeModeChanged,
     Future<T?>? Function<T extends Object>(
       String title,
       List<T> items,
@@ -155,9 +156,7 @@ class LiveSession extends _$LiveSession {
     if (exitApp != null) _exitApp = exitApp;
     if (osLabel != null) _osLabel = osLabel;
     if (onNewSession != null) _onNewSession = onNewSession;
-    if (onOpenSettings != null) _onOpenSettings = onOpenSettings;
     if (onClose != null) _onClose = onClose;
-    if (onThemeModeChanged != null) _onThemeModeChanged = onThemeModeChanged;
     if (pick != null) _pickPort = pick;
     if (snackBar != null) _snackBarPort = snackBar;
     if (dialog != null) _dialogPort = dialog;
@@ -176,6 +175,24 @@ class LiveSession extends _$LiveSession {
   SessionsRepository? get _client => ref.read(sessionsProvider);
   EventSource? get _source => ref.read(eventsSourceProvider);
   SettingsRepository? get _settings => ref.read(appSettingsProvider);
+
+  /// The two app-level command ports (issue #469 — no bound callback):
+  /// instance members here (not on the `LiveSessionCommands` extension, which
+  /// cannot touch the protected `ref`) so the extension's command dispatch
+  /// can call them.
+  ///
+  /// `/settings`: close the view, then land on the Settings tab through the
+  /// app-level navigation provider.
+  Future<void> openSettingsTab() async {
+    await _onClose?.call();
+    ref.read(homeNavigationProvider.notifier).openSettings();
+  }
+
+  /// `/themes`: re-theme the whole app live through the app-level actions;
+  /// `null` is a no-op (the choice stays persisted).
+  void themeModeChanged() {
+    ref.read(appActionsProvider).onThemeModeChanged?.call();
+  }
 
   // ── The live state (the former State fields) ─────────────────────────────
   SessionDetail? _detail;

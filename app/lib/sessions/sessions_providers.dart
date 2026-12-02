@@ -5,6 +5,8 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../afk/model/repo_identity.dart';
 import '../../core/app/app_mode.dart';
+// Hide the `AppMode` notifier class: this file only wants the enum.
+import '../../core/app/app_providers.dart' hide AppMode;
 import '../../orbs/model/orb.dart';
 import '../../orbs/model/project.dart';
 import '../../orbs/orbs_providers.dart';
@@ -188,17 +190,6 @@ class SessionsTabController extends _$SessionsTabController {
   /// refresh).
   final Map<String, String?> _afkIdentitiesByDir = {};
 
-  /// The app's mode (spec #407, T6): the per-project AFK arm toggle is **server
-  /// mode only** — the bridge (and the AFK system it runs) is local to this
-  /// machine; in client mode there is nothing to arm here. Bound by the tab
-  /// ([bindAfk]); `null` leaves the toggle absent (the safe default).
-  AppMode? _mode;
-
-  /// Hands the AFK settings to the in-process bridge on every arming change
-  /// (spec #407, T6; the existing `onAfkChanged` path, server mode). Bound by
-  /// the tab ([bindAfk]); `null` makes the toggle's handoff a no-op.
-  void Function()? _onAfkChanged;
-
   /// Resolves a checkout directory's repo identity (spec #407, T1):
   /// `owner/repo` from the checkout's `origin` remote, `null` on any failure =
   /// not armable. Bound by the tab ([bindAfk]); `null` uses the default git
@@ -241,19 +232,14 @@ class SessionsTabController extends _$SessionsTabController {
     state = update(state);
   }
 
-  /// Binds the app-level AFK context the arm toggle reads (spec #407, T6):
-  /// the app's mode (server mode only), the change callback (the existing
-  /// `onAfkChanged` path), and the git-identity resolver (the production
-  /// default when absent). Fields only — legal mid-build, so the tab calls it
-  /// from its [initState] and on every build, and a re-armed shell (a mode
-  /// change, a new resolver) re-points without a rebuild race.
-  void bindAfk({
-    AppMode? mode,
-    void Function()? onAfkChanged,
-    Future<String?> Function(Directory)? repoIdentity,
-  }) {
-    _mode = mode;
-    _onAfkChanged = onAfkChanged;
+  /// Binds the git-identity resolver the arm toggle's identity resolution
+  /// reads (spec #407, T1; the production default when absent). The app's
+  /// mode (the arm toggle is **server mode only**) and the change callback
+  /// (the in-process bridge re-hand) are the app-level providers (issue
+  /// #469): [appModeProvider] and [appActionsProvider]. Field only — legal
+  /// mid-build, so the tab calls it from its [initState] and on every build,
+  /// and a re-armed shell (a new resolver) re-points without a rebuild race.
+  void bindAfk({Future<String?> Function(Directory)? repoIdentity}) {
     _repoIdentity = repoIdentity;
   }
 
@@ -611,9 +597,10 @@ class SessionsTabController extends _$SessionsTabController {
   /// when the group is not armable (no resolvable `origin`, or not in server
   /// mode) — the row then shows no toggle at all.
   Future<AfkArmState?> afkArmState(String projectId) async {
-    // Server mode only: the bridge (and the AFK system it runs) is local to
-    // this machine; in client mode there is nothing here to arm.
-    if (_mode != AppMode.server) return null;
+    // Server mode only (issue #469: the mode is the app-level provider, not a
+    // bound field): the bridge (and the AFK system it runs) is local to this
+    // machine; in client mode there is nothing here to arm.
+    if (ref.read(appModeProvider).mode != AppMode.server) return null;
     final settings = ref.read(appSettingsProvider);
     if (settings == null) return null;
     final identity = await _afkIdentityOfProject(projectId);
@@ -646,7 +633,9 @@ class SessionsTabController extends _$SessionsTabController {
     // Persist (a fresh install / disarm lands on the empty set, which the
     // store stores as the absent key).
     settings.afkArmedRepos = next;
-    _onAfkChanged?.call();
+    // Hand the fresh settings to the in-process bridge through the app-level
+    // actions (issue #469): `null` in client mode, a no-op then.
+    ref.read(appActionsProvider).onAfkChanged?.call();
   }
 
   /// The reads that follow a successful list load (spec §9.2's orb chips and

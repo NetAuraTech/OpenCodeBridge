@@ -9,6 +9,9 @@ import 'package:opencodebridge/access/access_service.dart';
 import 'package:opencodebridge/access/model/token.dart';
 import 'package:opencodebridge/access/access_token_store.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
+// `hide AppMode`: the providers file carries a notifier class with the enum's
+// name; this file wants the enum only.
+import 'package:opencodebridge/core/app/app_providers.dart' hide AppMode;
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/bridge/sessions/sessions_repository.dart'
     as bridge_sessions;
@@ -27,9 +30,9 @@ import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/notify/deep_link.dart';
+import 'package:opencodebridge/notify/deep_link_target.dart';
 import 'package:opencodebridge/settings/settings_providers.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
-import 'package:opencodebridge/ui/deep_link_target.dart';
 import 'package:opencodebridge/sessions/presentation/sessions_tab.dart';
 import 'package:opencodebridge/sessions/presentation/structured/structured_session_panel.dart';
 import 'package:opencodebridge/sessions/presentation/structured/structured_session_screen.dart';
@@ -483,9 +486,6 @@ Future<_FakeSessionsRepository> _pumpTab(
   AccessService? access,
   _FakeFsClient? fs,
   _FakeOrbsRepository? orbs,
-  ValueChanged<String>? onOrbChipTapped,
-  DeepLinkTarget? deepLinks,
-  FutureOr<void> Function()? onOpenSettings,
   SettingsRepository? settings,
   AppMode? mode,
   VoidCallback? onAfkChanged,
@@ -499,7 +499,10 @@ Future<_FakeSessionsRepository> _pumpTab(
     ProviderScope(
       // The tab reads its data layer from the app-level kept-alive providers
       // (issue #467); the constructor-injection fakes map one-to-one onto
-      // overrides of those providers.
+      // overrides of those providers. The mode entry and the root's
+      // imperative actions (issue #469 — the old `mode` / `onAfkChanged`
+      // params) do the same; a `null` mode or callback is a no-op, as the
+      // bag's null tolerance matches the old null param.
       overrides: [
         sessionsProvider.overrideWithValue(client),
         eventsSourceProvider.overrideWithValue(events ?? _FakeEventsSource()),
@@ -507,18 +510,13 @@ Future<_FakeSessionsRepository> _pumpTab(
         orbsProvider.overrideWithValue(orbs ?? _FakeOrbsRepository()),
         appSettingsProvider.overrideWithValue(settings),
         accessSessionProvider.overrideWithValue(access),
+        appModeProvider.overrideWithValue(AppModeEntry(mode: mode)),
+        appActionsProvider.overrideWithValue(
+          AppActionsBag(onAfkChanged: onAfkChanged),
+        ),
       ],
       child: MaterialApp(
-        home: Scaffold(
-          body: SessionsTab(
-            onOrbChipTapped: onOrbChipTapped,
-            deepLinks: deepLinks,
-            onOpenSettings: onOpenSettings,
-            mode: mode,
-            onAfkChanged: onAfkChanged,
-            repoIdentity: repoIdentity,
-          ),
-        ),
+        home: Scaffold(body: SessionsTab(repoIdentity: repoIdentity)),
       ),
     ),
   );
@@ -537,7 +535,6 @@ Future<_FakeSessionsRepository> _pumpTabNarrow(
   _FakeEventsSource? events,
   _FakeFsClient? fs,
   _FakeOrbsRepository? orbs,
-  DeepLinkTarget? deepLinks,
   SettingsRepository? settings,
 }) async {
   final client = _FakeSessionsRepository(rows: List<Session>.of(rows));
@@ -552,9 +549,7 @@ Future<_FakeSessionsRepository> _pumpTabNarrow(
         orbsProvider.overrideWithValue(orbs ?? _FakeOrbsRepository()),
         appSettingsProvider.overrideWithValue(settings),
       ],
-      child: MaterialApp(
-        home: Scaffold(body: SessionsTab(deepLinks: deepLinks)),
-      ),
+      child: MaterialApp(home: Scaffold(body: SessionsTab())),
     ),
   );
   await tester.pump();
@@ -1180,27 +1175,27 @@ void main() {
           final fs = _FakeFsClient();
           final orbs = _FakeOrbsRepository();
           final events = _FakeEventsSource();
-          DeepLinkTarget? model;
-          // The target arrives on the model (issue #287): the tab reads it
-          // from there and clears it when it opens it.
-          Future<void> pump(String? target) {
-            final m = DeepLinkTarget();
-            if (target != null) m.apply(DeepLink.session(target));
-            model = m;
+          final container = ProviderContainer(
+            overrides: [
+              sessionsProvider.overrideWithValue(client),
+              eventsSourceProvider.overrideWithValue(events),
+              fsProvider.overrideWithValue(fs),
+              orbsProvider.overrideWithValue(orbs),
+            ],
+          );
+          final target = container.read(deepLinkTargetProvider.notifier);
+          // The target arrives on the kept-alive provider (issue #287): the
+          // tab reads it from there and clears it when it opens it. It is
+          // applied before the pump — the old tree is still mounted, so the
+          // tab's existing listener fires on the change.
+          Future<void> pump(String? link) {
+            if (link != null) target.apply(DeepLink.session(link));
             return tester.pumpWidget(
-              ProviderScope(
-                overrides: [
-                  sessionsProvider.overrideWithValue(client),
-                  eventsSourceProvider.overrideWithValue(events),
-                  fsProvider.overrideWithValue(fs),
-                  orbsProvider.overrideWithValue(orbs),
-                ],
+              UncontrolledProviderScope(
+                container: container,
                 child: MaterialApp(
                   home: Scaffold(
-                    body: SessionsTab(
-                      key: const ValueKey('sessions-tab'),
-                      deepLinks: model,
-                    ),
+                    body: SessionsTab(key: const ValueKey('sessions-tab')),
                   ),
                 ),
               ),
@@ -1213,41 +1208,80 @@ void main() {
           await pump('ses_3');
           await tester.pumpAndSettle();
 
-          // The tab consumed the target: the model is clear.
-          expect(model?.target, isNull);
+          // The tab consumed the target: the provider is clear.
+          expect(container.read(deepLinkTargetProvider), isNull);
           expect(find.byType(StructuredSessionPanel), findsOneWidget);
           expect(find.byKey(const ValueKey('sessions-list')), findsOneWidget);
           expect(find.byType(StructuredSessionScreen), findsNothing);
           expect(find.text('docker logs'), findsWidgets);
+
+          await tester.pumpWidget(const SizedBox());
+          container.dispose();
         },
       );
 
-      testWidgets('onOpenSettings is wired through to the detail pane', (
-        tester,
-      ) async {
-        var opened = 0;
-        await _pumpTab(tester, rows: [_one], onOpenSettings: () => opened++);
+      testWidgets(
+        '/settings lands on the Settings tab through the navigation provider',
+        (tester) async {
+          // The tab alone (no shell): the panel's /settings command reports
+          // through the app-level navigation provider (issue #469 — no bound
+          // callback), so the test asserts on the provider's state.
+          final client = _FakeSessionsRepository(
+            rows: List<Session>.of([_one]),
+          );
+          final container = ProviderContainer(
+            overrides: [
+              sessionsProvider.overrideWithValue(client),
+              eventsSourceProvider.overrideWithValue(_FakeEventsSource()),
+              fsProvider.overrideWithValue(_FakeFsClient()),
+              orbsProvider.overrideWithValue(_FakeOrbsRepository()),
+              appSettingsProvider.overrideWithValue(null),
+              accessSessionProvider.overrideWithValue(null),
+              appModeProvider.overrideWithValue(const AppModeEntry()),
+              appActionsProvider.overrideWithValue(const AppActionsBag()),
+            ],
+          );
+          addTearDown(container.dispose);
+          await tester.pumpWidget(
+            UncontrolledProviderScope(
+              container: container,
+              child: MaterialApp(
+                // The tab writes the navigation state but never watches it —
+                // in production the shell is that listener. This consumer
+                // stands in for it, keeping the autoDispose provider alive
+                // until the test reads its state back.
+                home: Consumer(
+                  builder: (context, ref, _) {
+                    ref.watch(homeNavigationProvider);
+                    return const Scaffold(body: SessionsTab());
+                  },
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
 
-        await tester.tap(find.byKey(const ValueKey('session-ses_1')));
-        await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
 
-        // The panel is rendered with the onOpenSettings callback. Invoke the
-        // /settings path by typing the command (the panel's slash command
-        // flow: close then open settings).
-        final prompt = find.byKey(const ValueKey('structured-prompt-input'));
-        expect(prompt, findsOneWidget);
-        await tester.enterText(prompt, '/settings');
-        await tester.pump();
-        await tester.testTextInput.receiveAction(TextInputAction.done);
-        await tester.pumpAndSettle();
+          // The panel is up. Invoke the /settings path by typing the command
+          // (the panel's slash command flow: close then open settings).
+          final prompt = find.byKey(const ValueKey('structured-prompt-input'));
+          expect(prompt, findsOneWidget);
+          await tester.enterText(prompt, '/settings');
+          await tester.pump();
+          await tester.testTextInput.receiveAction(TextInputAction.done);
+          await tester.pumpAndSettle();
 
-        expect(opened, 1);
-        // /settings closes the detail view (deselects) then opens settings.
-        expect(
-          find.byKey(const ValueKey('sessions-detail-empty')),
-          findsOneWidget,
-        );
-      });
+          // /settings closed the detail view (deselects) and landed on the
+          // Settings tab through the provider.
+          expect(container.read(homeNavigationProvider).tab, 3);
+          expect(
+            find.byKey(const ValueKey('sessions-detail-empty')),
+            findsOneWidget,
+          );
+        },
+      );
     });
 
     group('collapsible sidebar (issue #132)', () {
@@ -1632,18 +1666,51 @@ void main() {
       testWidgets(
         'tapping the chip reports the orb id and does not open the row',
         (tester) async {
-          final tapped = <String>[];
-          await _pumpTab(
-            tester,
-            rows: [_orbOne],
-            orbs: _FakeOrbsRepository(orbs: [orb]),
-            onOrbChipTapped: tapped.add,
+          // The tab alone (no shell): the chip reports through the app-level
+          // navigation provider (issue #469 — no shell callback), so the test
+          // asserts on the provider's state.
+          final client = _FakeSessionsRepository(
+            rows: List<Session>.of([_orbOne]),
           );
+          final container = ProviderContainer(
+            overrides: [
+              sessionsProvider.overrideWithValue(client),
+              eventsSourceProvider.overrideWithValue(_FakeEventsSource()),
+              fsProvider.overrideWithValue(_FakeFsClient()),
+              orbsProvider.overrideWithValue(_FakeOrbsRepository(orbs: [orb])),
+              appSettingsProvider.overrideWithValue(null),
+              accessSessionProvider.overrideWithValue(null),
+              appModeProvider.overrideWithValue(const AppModeEntry()),
+              appActionsProvider.overrideWithValue(const AppActionsBag()),
+            ],
+          );
+          addTearDown(container.dispose);
+          await tester.pumpWidget(
+            UncontrolledProviderScope(
+              container: container,
+              child: MaterialApp(
+                // The tab writes the navigation state but never watches it —
+                // in production the shell is that listener. This consumer
+                // stands in for it, keeping the autoDispose provider alive
+                // until the test reads its state back.
+                home: Consumer(
+                  builder: (context, ref, _) {
+                    ref.watch(homeNavigationProvider);
+                    return const Scaffold(body: SessionsTab());
+                  },
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
 
           await tester.tap(find.byKey(const ValueKey('orb-chip-orb_1')));
           await tester.pump();
 
-          expect(tapped, ['orb_1']);
+          expect(
+            container.read(homeNavigationProvider),
+            const HomeNavigationState(tab: 1, orbHighlight: 'orb_1'),
+          );
           // The chip swallows the tap: the structured view did not open.
           expect(find.text('working in the orb'), findsOneWidget);
         },
@@ -2204,27 +2271,27 @@ void main() {
             tester.view.reset();
             final client = _FakeSessionsRepository(rows: [_one, _three]);
             final events = _FakeEventsSource();
-            DeepLinkTarget? model;
-            // The target arrives on the model (issue #287): the tab reads
-            // it from there and clears it when it opens it.
-            Future<void> pump(String? target) {
-              final m = DeepLinkTarget();
-              if (target != null) m.apply(DeepLink.session(target));
-              model = m;
+            final container = ProviderContainer(
+              overrides: [
+                sessionsProvider.overrideWithValue(client),
+                eventsSourceProvider.overrideWithValue(events),
+                fsProvider.overrideWithValue(_FakeFsClient()),
+                orbsProvider.overrideWithValue(_FakeOrbsRepository()),
+              ],
+            );
+            final target = container.read(deepLinkTargetProvider.notifier);
+            // The target arrives on the kept-alive provider (issue #287):
+            // the tab reads it from there and clears it when it opens it. It
+            // is applied before the pump — the old tree is still mounted, so
+            // the tab's existing listener fires on the change.
+            Future<void> pump(String? link) {
+              if (link != null) target.apply(DeepLink.session(link));
               return tester.pumpWidget(
-                ProviderScope(
-                  overrides: [
-                    sessionsProvider.overrideWithValue(client),
-                    eventsSourceProvider.overrideWithValue(events),
-                    fsProvider.overrideWithValue(_FakeFsClient()),
-                    orbsProvider.overrideWithValue(_FakeOrbsRepository()),
-                  ],
+                UncontrolledProviderScope(
+                  container: container,
                   child: MaterialApp(
                     home: Scaffold(
-                      body: SessionsTab(
-                        key: const ValueKey('sessions-tab'),
-                        deepLinks: model,
-                      ),
+                      body: SessionsTab(key: const ValueKey('sessions-tab')),
                     ),
                   ),
                 ),
@@ -2243,8 +2310,11 @@ void main() {
             await tester.pumpAndSettle();
             expect(find.byType(StructuredSessionPanel), findsOneWidget);
             expect(find.byKey(const ValueKey('unread-ses_1')), findsNothing);
-            // The deep link was consumed: the model is clear.
-            expect(model?.target, isNull);
+            // The deep link was consumed: the provider is clear.
+            expect(container.read(deepLinkTargetProvider), isNull);
+
+            await tester.pumpWidget(const SizedBox());
+            container.dispose();
           }
         },
       );

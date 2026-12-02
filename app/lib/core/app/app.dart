@@ -6,13 +6,14 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../access/access_providers.dart';
 import '../../access/access_service.dart';
-import '../../access/browser_opener.dart';
 import '../../access/access_token_store.dart';
-import 'app_mode.dart';
+import 'app_mode.dart' as mode;
+import 'app_providers.dart';
 import '../../bridge/bridge_server.dart';
 import '../../bridge/core/http/health_http.dart';
 import '../net/authenticated_http.dart';
 import '../net/connection_monitor.dart';
+import '../net/net_providers.dart';
 import '../../notify/deep_link.dart';
 import '../../notify/notification_service.dart';
 import '../../docker/docker_providers.dart';
@@ -29,8 +30,9 @@ import '../../tunnel/tunnel_repository.dart';
 import '../../settings/settings_providers.dart';
 import '../../settings/settings_repository.dart';
 import '../../sound/session_sound.dart';
+import '../../sound/sound_providers.dart';
 import 'tunnel_url.dart';
-import '../../ui/deep_link_target.dart';
+import '../../notify/deep_link_target.dart';
 import 'home_shell.dart';
 import 'mode_choice_screen.dart';
 
@@ -51,13 +53,17 @@ class OpenCodeBridgeApp extends StatefulWidget {
 
 class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     with WidgetsBindingObserver {
-  final ConnectionMonitor _monitor = ConnectionMonitor();
   SettingsRepository? _settings;
-  AppMode? _mode;
   BridgeServer? _bridge;
-  String? _serverError;
   AccessService? _access;
   NotificationService? _notifications;
+
+  /// The app-level connection monitor (issue #469): the kept-alive provider
+  /// owns the instance and its lifetime (its polling timer is cancelled in
+  /// the provider's [Ref.onDispose] when the container goes away), so the
+  /// root reads it through [connectionMonitorProvider] instead of holding a
+  /// field.
+  ConnectionMonitor get _monitor => _container.read(connectionMonitorProvider);
 
   /// The app-level Riverpod container (ADR-0011): the kept-alive home of the
   /// settings and the access session, which the presentation reads through
@@ -67,24 +73,13 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   /// is a later phase.
   late final ProviderContainer _container = ProviderContainer();
 
-  /// The one-shot deep-link target (issues #24, #287), held by the app
-  /// across shell remounts: the shell mounts and disposes freely (a
-  /// re-login, a reconnect), but a target set while it was away stays on
-  /// the model — the remounted shell re-reads it, and its tab opens it on
-  /// its next load. Created with the client entry (with the tunnel URL),
-  /// cleared on every re-entry.
-  DeepLinkTarget? _deepLinkTarget;
-
-  /// The subscription feeding the tapped-notification links into
-  /// [_deepLinkTarget] (the notify layer stays a source of [DeepLink]
-  /// values; the one-shot lives on the model).
+  /// The subscription feeding the tapped-notification links into the
+  /// one-shot deep-link target (issue #287): the notify layer stays a
+  /// source of [DeepLink] values; the one-shot lives on the kept-alive
+  /// `deepLinkTargetProvider`, which the shell mounts and disposes freely
+  /// (a re-login, a reconnect) re-reads — a target set while the shell was
+  /// away stays on the provider. Cleared on every re-entry.
   StreamSubscription<DeepLink>? _deepLinksSub;
-
-  /// The desktop session-sound service (issue #246), created once the
-  /// settings are loaded (its toggle reads them live). `null` until then;
-  /// the root re-aims it at the shared event source on every (re)seed
-  /// (see [eventsSourceProvider]).
-  SessionSoundService? _sounds;
 
   /// The desktop host: server or client at every launch.
   bool get _showsModeChoice => defaultTargetPlatform == TargetPlatform.linux;
@@ -93,10 +88,11 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   /// server mode, the tunnel URL from Settings in client mode, or `null` when
   /// the client mode has no tunnel URL yet (the repositories stay unbound).
   Uri? get _bridgeBase {
-    if (_mode == AppMode.server) {
+    final entry = _container.read(appModeProvider);
+    if (entry.mode == mode.AppMode.server) {
       return _bridge?.healthUri.replace(path: '/');
     }
-    if (_mode == AppMode.client) {
+    if (entry.mode == mode.AppMode.client) {
       final url = _settings?.tunnelUrl.trim() ?? '';
       if (url.isNotEmpty) return parseTunnelUrl(url);
     }
@@ -108,7 +104,8 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   /// provider re-reads the token on every request, so a repository seeded
   /// before the login completes still authenticates once it does.
   AuthHeaderProvider? get _authHeader {
-    if (_mode != AppMode.client) return null;
+    final entry = _container.read(appModeProvider);
+    if (entry.mode != mode.AppMode.client) return null;
     final access = _access;
     if (access == null) return null;
     return access.authorizationHeader;
@@ -156,13 +153,62 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     }
     // The desktop session sounds (issue #246): re-aimed at the shared source
     // — `null` (no bridge) is silence; the attach is idempotent per source.
-    unawaited(_sounds?.attach(_container.read(eventsSourceProvider)));
+    unawaited(
+      _container
+          .read(sessionSoundProvider)
+          ?.attach(_container.read(eventsSourceProvider)),
+    );
   }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // The root's imperative app actions (issue #469): bound once, before the
+    // boot can trigger a first build. The closures read the root's live
+    // fields at call time (a re-entry, a new notifications service), so the
+    // binding stays valid for the app's life; the presentation calls them
+    // through `ref.watch(appActionsProvider)` instead of a callback chain.
+    _container
+        .read(appActionsProvider.notifier)
+        .bind(
+          AppActionsBag(
+            onTunnelUrlCommitted: () {
+              final settings = _settings;
+              if (settings != null) _enter(settings, mode.AppMode.client);
+            },
+            onNotifyToggled: () {
+              unawaited(_notifications?.reregister());
+            },
+            onPushProjectCommitted: () {
+              final settings = _settings;
+              final access = _access;
+              if (settings == null || access == null) return;
+              _startNotifications(settings, access);
+            },
+            onServiceAccountCommitted: () {
+              // The Settings save already wrote the file; the running bridge
+              // picks it up without a restart (issue #24).
+              unawaited(_bridge?.reloadNotify());
+            },
+            onAfkChanged: () {
+              // The AFK setting already persisted in the Settings tab; hand the
+              // fresh values to the in-process bridge (spec #376, T1) — no
+              // restart. The next orb spawn reads the new cap, the next AFK
+              // session creation the new model, and a toggle-on (re-)ensures the
+              // session (create or reuse the one the service still has).
+              final settings = _settings;
+              if (settings == null) return;
+              unawaited(_bridge?.updateAfKSettings(settings.afk));
+            },
+            onThemeModeChanged: () {
+              // The choice is already persisted by whoever changed it (the
+              // Settings tab or the structured view's /themes); the rebuild
+              // re-themes from the same settings (issue #49).
+              if (mounted) setState(() {});
+            },
+          ),
+        );
     _boot();
   }
 
@@ -186,27 +232,32 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     if (!mounted) return;
     // The desktop session sounds (issue #246): the toggle is read from the
     // live settings on every event, so a change in Settings applies at once.
-    _sounds = SessionSoundService.live(() => settings.soundEvents);
+    // Bound on the kept-alive provider (issue #469) instead of a root field:
+    // its lifetime is the container's, and it is re-aimed by
+    // [_seedBridgeProviders] on every (re)seed.
+    _container
+        .read(sessionSoundProvider.notifier)
+        .bind(SessionSoundService.live(() => settings.soundEvents));
     // Seed the app-level settings provider (ADR-0011): the presentation
     // reads it from here instead of the shell threading the object down.
     _container.read(appSettingsProvider.notifier).bind(settings);
     setState(() => _settings = settings);
     if (!_showsModeChoice) {
-      await _enter(settings, AppMode.client);
+      await _enter(settings, mode.AppMode.client);
     }
   }
 
-  void _choose(AppMode mode) {
-    _enter(_settings!, mode);
+  void _choose(mode.AppMode chosen) {
+    _enter(_settings!, chosen);
   }
 
-  Future<void> _enter(SettingsRepository settings, AppMode mode) async {
+  Future<void> _enter(SettingsRepository settings, mode.AppMode chosen) async {
     // A re-entry makes a new client session: detach from the previous one,
     // and clear the access provider until this entry establishes a session
     // (server mode, or a client with no tunnel URL yet).
     _access?.removeListener(_onAccessState);
     _container.read(accessSessionProvider.notifier).bind(null);
-    if (mode == AppMode.server) {
+    if (chosen == mode.AppMode.server) {
       try {
         // The bridge is the tunnel's supervisor (ADR-0002): it starts the
         // cloudflared child after the port is bound, so a second instance
@@ -232,12 +283,24 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
         // this also ensures the AFK session (create or reuse the one the
         // service still has — the bridge's startup re-arm) and stores its id.
         unawaited(bridge.updateAfKSettings(settings.afk));
-        _serverError = null;
-        _mode = mode;
+        // Seed the app-level mode entry (issue #469): a successful server
+        // start — the presentation reads the mode and the local bridge URI
+        // from the provider instead of the root's fields.
+        _container
+            .read(appModeProvider.notifier)
+            .bind(AppModeEntry(mode: chosen, localBridgeUri: bridge.healthUri));
         _monitor.connect(() => bridge.healthUri);
       } catch (error) {
-        // E.g. the bridge port is already held by another instance.
-        _serverError = 'Could not start the bridge: $error';
+        // E.g. the bridge port is already held by another instance: the mode
+        // choice screen stays up (the mode is `null`) with the failure shown.
+        _container
+            .read(appModeProvider.notifier)
+            .bind(
+              AppModeEntry(
+                mode: null,
+                serverError: 'Could not start the bridge: $error',
+              ),
+            );
       }
       _access = null;
       _monitor.setAuth(null);
@@ -245,8 +308,13 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
       _notifications = null;
       _clearDeepLinkTarget();
     } else {
-      _mode = mode;
-      _serverError = null;
+      // Seed the app-level mode entry (issue #469): client — the local
+      // bridge URI is carried as-is (a previous server bridge's URI when a
+      // server entry ran before this one), exactly as the old root field
+      // held it.
+      _container
+          .read(appModeProvider.notifier)
+          .bind(AppModeEntry(mode: chosen, localBridgeUri: _bridge?.healthUri));
       final url = settings.tunnelUrl.trim();
       if (url.isEmpty) {
         _monitor.disconnect();
@@ -329,11 +397,11 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
       auth: session.authorizationHeader,
     );
     _notifications = notifications;
-    // The one-shot model for this device's taps (issue #287): a fresh one
-    // per push flow, and the tapped links feed it — the notify layer stays
-    // a source of [DeepLink] values, the one-shot lives on the model.
-    final target = DeepLinkTarget();
-    _deepLinkTarget = target;
+    // The one-shot deep-link target (issue #287): the tapped links feed the
+    // kept-alive provider — the notify layer stays a source of [DeepLink]
+    // values, the one-shot lives on the provider (cleared above by
+    // [_clearDeepLinkTarget]).
+    final target = _container.read(deepLinkTargetProvider.notifier);
     _deepLinksSub = notifications.deepLinks.listen(target.apply);
     unawaited(notifications.start());
     // The new service has a fresh deep-link target: rebuild HomeShell so it
@@ -343,13 +411,12 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   }
 
   /// Tears down this device's deep-link wiring (a re-entry, the tunnel URL
-  /// cleared, the app's dispose): the model's target is cleared, so a
+  /// cleared, the app's dispose): the provider's target is consumed, so a
   /// remounted shell never re-opens a stale link.
   void _clearDeepLinkTarget() {
     _deepLinksSub?.cancel();
     _deepLinksSub = null;
-    _deepLinkTarget?.consume();
-    _deepLinkTarget = null;
+    _container.read(deepLinkTargetProvider.notifier).consume();
   }
 
   /// The app's [MaterialApp] (issue #49): the theme follows the persisted
@@ -367,15 +434,18 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
         const Scaffold(body: Center(child: CircularProgressIndicator())),
       );
     }
-    final mode = _mode;
-    if (mode == null) {
+    final entry = _container.read(appModeProvider);
+    final chosen = entry.mode;
+    if (chosen == null) {
       return _showsModeChoice
           ? _materialApp(
               settings.themeMode,
-              ModeChoiceScreen(
-                settings: settings,
-                onSelected: _choose,
-                error: _serverError,
+              // The mode choice screen reads its inputs from the app-level
+              // providers (the persisted settings, the mode entry's server
+              // error, issue #469) — the app's container scopes it.
+              UncontrolledProviderScope(
+                container: _container,
+                child: ModeChoiceScreen(onSelected: _choose),
               ),
             )
           : _materialApp(
@@ -385,51 +455,12 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     }
     return _materialApp(
       settings.themeMode,
+      // The shell takes no params (issue #469): its dependencies are the
+      // app-level providers, and the root's imperative callbacks ride the
+      // kept-alive `appActionsProvider` (bound in `initState`).
       UncontrolledProviderScope(
         container: _container,
-        child: HomeShell(
-          monitor: _monitor,
-          mode: mode,
-          localBridgeUri: _bridge?.healthUri,
-          onTunnelUrlCommitted: () => _enter(settings, AppMode.client),
-          deepLinks: _deepLinkTarget,
-          // An AFK run's PR push deep-links to the PR's GitHub URL (spec #376,
-          // T5): open it in the external browser — the device's browser on
-          // Android, the desktop's default opener elsewhere. The opener is
-          // built at tap time (external links are rare) so no platform channel
-          // is touched at build.
-          onExternalOpen: (url) => defaultBrowserOpener()(url),
-          onNotifyToggled: () {
-            unawaited(_notifications?.reregister());
-          },
-          onPushProjectCommitted: () {
-            final settings = _settings;
-            final access = _access;
-            if (settings == null || access == null) return;
-            _startNotifications(settings, access);
-          },
-          onServiceAccountCommitted: () {
-            // The Settings save already wrote the file; the running bridge
-            // picks it up without a restart (issue #24).
-            unawaited(_bridge?.reloadNotify());
-          },
-          onAfkChanged: () {
-            // The AFK setting already persisted in the Settings tab; hand the
-            // fresh values to the in-process bridge (spec #376, T1) — no
-            // restart. The next orb spawn reads the new cap, the next AFK
-            // session creation the new model, and a toggle-on (re-)ensures the
-            // session (create or reuse the one the service still has).
-            final settings = _settings;
-            if (settings == null) return;
-            unawaited(_bridge?.updateAfKSettings(settings.afk));
-          },
-          onThemeModeChanged: () {
-            // The choice is already persisted by whoever changed it (the
-            // Settings tab or the structured view's /themes); the rebuild
-            // re-themes from the same settings (issue #49).
-            if (mounted) setState(() {});
-          },
-        ),
+        child: const HomeShell(),
       ),
     );
   }
@@ -437,12 +468,14 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _monitor.dispose();
+    // The deep-link target is consumed from the container, so it runs before
+    // the container is disposed (issue #469); the monitor's polling timer and
+    // the session-sound detach run in their providers' [Ref.onDispose], so
+    // the container's dispose alone tears them down.
+    _clearDeepLinkTarget();
     // The app-level providers go with the app (their kept-alive state is
     // dropped with the container).
     _container.dispose();
-    unawaited(_sounds?.detach());
-    _clearDeepLinkTarget();
     unawaited(_notifications?.stop());
     final bridge = _bridge;
     if (bridge != null) bridge.stop();

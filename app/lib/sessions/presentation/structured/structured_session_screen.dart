@@ -20,8 +20,6 @@ class StructuredSessionScreen extends StatelessWidget {
     required this.sessionId,
     required this.title,
     this.onNewSession,
-    this.onOpenSettings,
-    this.onThemeModeChanged,
     this.imageReader,
     this.clock,
     this.exitApp,
@@ -37,13 +35,6 @@ class StructuredSessionScreen extends StatelessWidget {
   /// The `/` menu's navigation commands (`/new`, `/sessions`, `/open`,
   /// `/clear`): the route closes and the app runs the flow.
   final FutureOr<void> Function()? onNewSession;
-
-  /// `/settings`: open the app's Settings tab.
-  final FutureOr<void> Function()? onOpenSettings;
-
-  /// Re-themes the whole app live after `/themes` persists the choice
-  /// (issue #49).
-  final VoidCallback? onThemeModeChanged;
 
   /// Reads the clipboard's image on Ctrl+V in the prompt bar (issue #72),
   /// or `null` for the default desktop-Linux reader (`xclip` / `wl-paste`).
@@ -67,9 +58,7 @@ class StructuredSessionScreen extends StatelessWidget {
         sessionId: sessionId,
         title: title,
         onNewSession: onNewSession,
-        onOpenSettings: onOpenSettings,
         onClose: () => Navigator.of(context).pop(),
-        onThemeModeChanged: onThemeModeChanged,
         imageReader: imageReader,
         clock: clock,
         exitApp: exitApp,

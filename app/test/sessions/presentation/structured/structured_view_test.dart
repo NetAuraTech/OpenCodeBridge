@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_http_service.dart';
+import 'package:opencodebridge/core/app/app_providers.dart';
 import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/sessions/model/command.dart';
@@ -868,14 +869,21 @@ class _ThemedRootState extends State<_ThemedRoot> {
           _FakeEventsSource(widget.events),
         ),
         appSettingsProvider.overrideWithValue(widget.settings),
+        // The /themes re-theme goes through the app-level actions (issue
+        // #469 — no bound callback): the override's callback records the
+        // call and re-runs this build, exactly like OpenCodeBridgeApp.
+        appActionsProvider.overrideWithValue(
+          AppActionsBag(
+            onThemeModeChanged: () {
+              widget.onThemeModeChanged();
+              setState(() {});
+            },
+          ),
+        ),
       ],
-      child: StructuredSessionScreen(
+      child: const StructuredSessionScreen(
         sessionId: 'ses_1',
         title: 'external session',
-        onThemeModeChanged: () {
-          widget.onThemeModeChanged();
-          setState(() {});
-        },
       ),
     ),
   );

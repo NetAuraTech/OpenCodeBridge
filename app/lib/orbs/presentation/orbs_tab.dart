@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../access/access_providers.dart';
 import '../../access/access_service.dart';
 import '../../bridge/events/bridge_event.dart';
+import '../../core/app/app_providers.dart';
 import '../../sessions/events_client.dart';
 import '../../sessions/sessions_providers.dart';
 import '../../sessions/sessions_repository.dart';
@@ -39,30 +40,21 @@ import 'orb_card.dart';
 /// #467): the app-level kept-alive [eventsSourceProvider] — one SSE connection
 /// for the whole app — and the tab only subscribes; the connection's lifetime
 /// is the provider's, never the tab's. The foreground / login reconnection is
-/// the app root's (issue #41); the tab re-fetches its list. The `sessions`
-/// parameter (a real [SessionsRepository] at the repository's base by default)
-/// stays the tab's own, for the per-card session count, the wizard's project
-/// picker, and the opened structured view.
+/// the app root's (issue #41); the tab re-fetches its list. The sessions API
+/// (the per-card session count, the wizard's project picker, the opened
+/// structured view) is the app-level kept-alive [sessionsProvider] (a real
+/// [SessionsRepository] at the repository's base as a fallback); tests
+/// override it.
+///
+/// The one-shot highlight (the session → orb navigation, spec §9.2) is the
+/// app-level autoDispose [homeNavigationProvider]'s `orbHighlight` (issue
+/// #469): it arrives when the user taps an orb chip in the Sessions tab, and
+/// the tab consumes it (clearing it through
+/// [HomeNavigation.highlightConsumed]) once the card is highlighted, so a
+/// later identical tap is a new event; tapping the highlighted card clears
+/// it again (the tab-scoped controller's highlight).
 class OrbsTab extends ConsumerStatefulWidget {
-  const OrbsTab({
-    super.key,
-    this.sessions,
-    this.highlight,
-    this.onHighlightConsumed,
-  });
-
-  /// The sessions API (the per-card session count, the wizard's project
-  /// picker, the opened structured view). Defaults to a real [SessionsRepository]
-  /// at the repository's base; tests inject a fake.
-  final SessionsRepository? sessions;
-
-  /// The one-shot highlight (the session → orb navigation, spec §9.2): the orb
-  /// id whose card to highlight, arriving when the user taps an orb chip in the
-  /// Sessions tab. Consumed through [onHighlightConsumed] (which the caller
-  /// uses to clear the target, so a later identical tap is a new event);
-  /// tapping the highlighted card clears it again.
-  final String? highlight;
-  final VoidCallback? onHighlightConsumed;
+  const OrbsTab({super.key});
 
   @override
   ConsumerState<OrbsTab> createState() => OrbsTabState();
@@ -99,8 +91,13 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
       // forbids during initState / build. The controller's [build] already
       // reports the load as in-flight (the spinner), so the microtask — the
       // first turn of the event loop, before the next frame — starts the load
-      // without a flash of the load-failure state.
-      final highlight = widget.highlight;
+      // without a flash of the load-failure state. The mount-path highlight
+      // (one already on the app-level navigation provider when the tab is
+      // built) is applied here, not consumed: the tab-scoped highlight is the
+      // tab's own to clear, and the app-level one-shot stays until the build's
+      // listener sees the change (a same-value mount is not a change, so no
+      // double-apply).
+      final highlight = ref.read(homeNavigationProvider).orbHighlight;
       scheduleMicrotask(() {
         if (!mounted) return;
         if (highlight != null) _controller.setHighlight(highlight);
@@ -130,26 +127,6 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
   }
 
   @override
-  void didUpdateWidget(covariant OrbsTab oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    final highlight = widget.highlight;
-    if (highlight != null && highlight != oldWidget.highlight) {
-      // The target arrives as a widget update, which runs during the build
-      // phase: the provider's state cannot be mutated mid-build, so the
-      // highlight is applied after the frame's microtask (before the next
-      // paint, so the card is bordered on the following frame), and the
-      // consumption is reported after the frame so the shell's setState never
-      // happens mid-build.
-      scheduleMicrotask(() {
-        if (mounted) _controller.setHighlight(highlight);
-      });
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) widget.onHighlightConsumed?.call();
-      });
-    }
-  }
-
-  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _accessListener?.removeListener(_onAccessState);
@@ -165,13 +142,16 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
     _accessListener = access;
   }
 
-  /// Binds (or clears) the sessions API the tab built at the repository's base
-  /// (issue #96): the per-card session count, the wizard's project picker, and
-  /// the opened structured view read through it. The repository itself comes
-  /// from [orbsProvider]; only the sibling sessions client is bound here.
+  /// Binds (or clears) the sessions API the tab counts against (issue #96):
+  /// the per-card session count, the wizard's project picker, and the opened
+  /// structured view read through it. The app-level kept-alive
+  /// [sessionsProvider] is the source (the root seeds it at the same base as
+  /// the orbs repository); the fallback builds a real [SessionsRepository]
+  /// at the orbs repository's base for an injection that binds the orbs side
+  /// only.
   void _bindSessions(OrbsRepository? repo) {
     _sessions =
-        widget.sessions ??
+        ref.read(sessionsProvider) ??
         (repo == null ? null : SessionsRepository(repo.base, auth: repo.auth));
     _controller.bindSessions(_sessions);
   }
@@ -262,6 +242,24 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
     });
     ref.listen<EventSource?>(eventsSourceProvider, (previous, next) {
       _attachEvents(next);
+    });
+    // The one-shot orb highlight (the session → orb navigation, spec §9.2):
+    // a new highlight on the app-level navigation provider is a chip tap.
+    // The listener runs during the build phase, so the highlight is applied
+    // after the frame's microtask (before the next paint, so the card is
+    // bordered on the following frame), and the consumption is reported after
+    // the frame (the provider's state is cleared then, never mid-build).
+    ref.listen<HomeNavigationState>(homeNavigationProvider, (previous, next) {
+      final highlight = next.orbHighlight;
+      if (highlight == null || highlight == previous?.orbHighlight) return;
+      scheduleMicrotask(() {
+        if (mounted) _controller.setHighlight(highlight);
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          ref.read(homeNavigationProvider.notifier).highlightConsumed();
+        }
+      });
     });
     final repository = ref.watch(orbsProvider);
     final state = ref.watch(orbsTabControllerProvider);

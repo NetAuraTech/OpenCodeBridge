@@ -7,7 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../core/net/authenticated_http.dart';
-import '../client/notify_client.dart';
+import 'notify_client.dart';
 import '../settings/settings_repository.dart';
 import 'deep_link.dart';
 import 'firebase_project.dart';
