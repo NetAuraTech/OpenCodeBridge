@@ -14,6 +14,10 @@ Default five-role vocabulary, each label equal to its role name. See `docs/agent
 
 Single-context layout: `GLOSSARY.md` at the root, ADRs in `docs/adr/`. See `docs/agents/domain.md`.
 
+## Architecture (v1.0.0)
+
+The app has **two halves, one boundary** (ADR-0010, *Decision*): the **embedded bridge** half (plain Dart, no UI framework) and the **client/UI** half. **Riverpod** is the state-management and dependency-injection mechanism of the **client half only** (ADR-0011, *Decision*); the bridge stays plain Dart. The boundary between the halves is **HTTP, in every mode and on every machine** — the rule ADR-0001 established (amended for the control/data-plane split) and ADR-0010 confirmed. The unified repository/service vocabulary the halves share, and the domain/core layout, are defined in ADR-0010 (*Decision*); its *Amendment* re-baselines what a "thin" root composition is. The v1.0.0 terms live in `GLOSSARY.md`.
+
 ## Verification
 
 Run the single local verification command — the fast local sequence (lockfile enforcement + analyze + format + test; CI's Linux release build is not part of it) — from the repo root before considering any change done:

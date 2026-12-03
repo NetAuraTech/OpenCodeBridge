@@ -195,32 +195,38 @@ push.
 
 ---
 
-## #498 — document the skip signature in the repo-root AGENTS.md
+## #498 — guard the orchestrator against auto-redispatch of a failed/dead orb
 
-**AC (brief)**: the root AGENTS.md `## Verification` section must document the
-new self-skip reason(s) introduced by this batch (e.g. engine-mismatch skips),
-in the existing "skips named by reason" style; a steering test should guard the
-documentation.
+> Corrected after the #500 merge: the section originally committed here
+> described documenting the new skip signature in AGENTS.md — that is #499's
+> scope (its documentation step). The ticket behind #498 is the
+> no-auto-redispatch guard below; `gh issue view 498` is the source of truth.
 
-**Files**
-- `AGENTS.md` (repo root, 37 lines): `## Verification` :17-31 — command :21,
-  invariant paragraph :23, skip list :25-31 (root bullets :27-30; non-root
-  bullet :31); `## Orb sandbox` :33-37.
-- New skip reasons belong as bullets in that list, in the family that fits the
-  triggering condition (root vs non-root).
-- Steering-test precedent: `test/steering/verification_signature_test.dart` and
-  `test/steering/orb_sandbox_section_test.dart` — they locate AGENTS.md by
-  candidate path and assert on section strings.
+**AC (brief, from the ticket)**: when an orb fails or dies, the orchestrator
+reports the cause and does NOT re-dispatch the same task on its own;
+re-dispatch only after explicit user confirmation (or the user's own
+re-launch). The rule is documented in the repo-root `AGENTS.md` steering so it
+is standing behavior, not a per-conversation choice. Retro finding (#473): the
+coordinator auto-redispatched a failed/died orb ~5 times during the v1.0.0 run.
+
+**Facts**
+- `AGENTS.md` (repo root, 41 lines post-#500): sections `Agent skills`,
+  `Architecture (v1.0.0)`, `Verification`, `## Orb sandbox` (:37-41) — the
+  nearest existing steering surface for orb behavior.
+- The "cause" the rule reports is machine-readable through the sibling
+  tickets' settles: #495 (model/provider unavailable → distinct settle +
+  recovery path) and #496 (dead-before-completion → distinct status +
+  last-known state). The tracker carries the Blocked-by link; it is why this
+  ticket is dispatched only after #495 + #496 are merged.
 
 **Traps / ambiguities**
-- The skip list is prose — a guard test can only assert presence of a stable
-  marker phrase; choose a phrase that is unlikely to be reworded.
-- The non-root bullet (:31) describes a whole *family* of environment-
-  conditional skips, not per-test bullets — a new env-conditional skip may need
-  a new bullet rather than an edit of that one.
-- `## Orb sandbox` (:35-36) mirrors the skip list ("the tests affected there
-  are the named self-skips") — if the new skips fire in the sandbox, both
-  sections must be updated together.
+- Do not conflate with the push-mismatch rule: a reported branch/sha that does
+  not reach the remote is re-dispatched to RE-PUSH (that rule stays) — the new
+  rule covers a task whose ORB failed or died, not a delivery mismatch.
+- The retro finding describes coordinator (agent) behavior. Verify in code
+  whether any bridge path re-dispatches automatically before writing code —
+  the steering rule is the deliverable either way; a code guard is needed only
+  if such a path exists.
 
 ---
 
