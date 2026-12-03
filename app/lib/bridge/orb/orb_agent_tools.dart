@@ -79,6 +79,9 @@ abstract class OrbAgentTools {
       // change (#352) shipped from it — kept in the union so an install
       // holding that exact version also refreshes (#352).
       '61460da818441d5f866993f4fc7708967e5478d38c315ec54237e668ac524e70',
+      // #495: the model-unavailable settle gains its recovery-path render
+      // line. The version every install holds before this change.
+      '8d5dc90a80a2892592bd70fa8ed1559fc0c34321fc407977c29851f8661557d2',
     },
   };
 
@@ -177,6 +180,11 @@ function describe(row) {
     // Issue #149: the orb exists but its agent cannot execute — nothing ran,
     // and the reason (the boot's own) is the answer.
     lines.push("", "Refused: this orb cannot run commands, so no work happened there.")
+  } else if (row.status === "model_unavailable") {
+    // Ticket #495: the model the task requested could not be applied to the
+    // orb's session, so nothing ran — the summary already carries the cause
+    // and the recovery path; name the actionable next step, not a bare fail.
+    lines.push("", "Model unavailable: the task was not dispatched. To recover, re-dispatch with a model the orb serves (or wake the orb first, if its service is down).")
   } else if (row.status === "running") {
     lines.push("", `Still running — no need to poll: this session receives a message when the task completes. To check in the same turn, call orb_wait with task_id "${row.id}".`)
   }

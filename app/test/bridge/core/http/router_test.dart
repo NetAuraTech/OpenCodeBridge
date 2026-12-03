@@ -282,7 +282,7 @@ void main() {
       // fixed path) changes it, so the table — not a chain — is what a route
       // change touches.
       final table = server.routes;
-      expect(table.entries.length, 51);
+      expect(table.entries.length, 52);
       // The order is load-bearing (a fixed path is matched before the
       // parameterised matchers that would read its bare path as an id, and the
       // per-session command catch-all reads the bare session subpath). The
@@ -320,6 +320,7 @@ void main() {
         ('POST', '/api/orb/spawn'),
         ('POST', '/api/orb/wait'),
         ('POST', '/api/orb/tasks'),
+        ('POST', '/api/orb/model-availability'),
         ('POST', '/api/orb/stop'),
         ('POST', '/api/orb/delete'),
         ('POST', '/api/orb/export'),
