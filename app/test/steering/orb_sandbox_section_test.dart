@@ -104,6 +104,11 @@ void main() {
       );
       expect(
         section,
+        contains('focus-inheritance'),
+        reason: 'the focus-inheritance engine-divergence self-skip is named',
+      );
+      expect(
+        section,
         isNot(contains('fail there')),
         reason: 'the stale "fail there" phrasing must not appear',
       );
