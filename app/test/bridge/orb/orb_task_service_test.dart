@@ -319,6 +319,38 @@ class _FakeOrbs implements OrbService {
   Future<String?> remoteBranchTip(String checkout, String branch) async =>
       remoteBranchTipResult;
 
+  /// The task service's dead-before-completion gate (issue #496): the raw
+  /// container status of the task's orb. Defaulted to `running` (the container
+  /// is up) so the gate passes and every pre-existing test settles through the
+  /// session path it always did; a death test points it at `exited`/`dead`.
+  /// [containerStateError] throws instead (docker down — a degraded read the
+  /// gate must treat as "cannot conclude", never "dead").
+  String? containerStateResult = 'running';
+  Object? containerStateError;
+  Map<String, String?>? containerStateTable;
+
+  /// The clean-stop marker the death gate reads (issue #496): `true` for a
+  /// deliberate stop (work moved to the host, not a death). Defaulted `false`
+  /// (no marker — a crash, or a never-stopped orb).
+  bool stoppedMarkerResult = false;
+  Map<String, bool>? stoppedMarkerTable;
+
+  @override
+  Future<String?> containerState(String id) async {
+    final error = containerStateError;
+    if (error != null) throw error;
+    final table = containerStateTable;
+    if (table != null) return table[id];
+    return containerStateResult;
+  }
+
+  @override
+  bool stoppedMarker(String id) {
+    final table = stoppedMarkerTable;
+    if (table != null) return table[id] ?? false;
+    return stoppedMarkerResult;
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -3148,6 +3180,279 @@ void main() {
       });
     },
   );
+
+  // ------------------------------------------------------------------------
+  // Dead before completion (issue #496): a task whose orb's container died
+  // before it settling settles the distinct `died` status (conclusive — no
+  // missing window), carrying the last known state; a clean stop is not a
+  // death; and the fleet-health read lists in-flight tasks with their
+  // current container state.
+  group('dead before completion (issue #496)', () {
+    /// Script a plain in-flight dispatch on the running orb `a1b2c3`, then
+    /// drop its session reads to 404 (the crashed orb's session is gone from
+    /// the routable composite) — the shape the death gate must settle before
+    /// the session path would (the 404 there is the host fallback,
+    /// inconclusive, and would otherwise leave the task `running` forever).
+    Future<OrbTask> dispatchThenCrash() async {
+      orbs.listResult = [_runningOrb()];
+      scriptDispatch();
+      final task = await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      // The container dies: its session read now 404s.
+      backend.opencode.detailError = const OpencodeServiceError(
+        404,
+        'no such session',
+      );
+      return task;
+    }
+
+    test('a crashed orb settles the task died, conclusive, with last known '
+        'state', () async {
+      final task = await dispatchThenCrash();
+      // The raw container status is gone (crashed, no clean-stop marker).
+      orbs.containerStateResult = 'exited';
+
+      await until(() => task.isDone);
+
+      expect(
+        task.status,
+        'died',
+        reason:
+            'a crashed orb is a distinct '
+            'state, not `failed` (a reported failure) and not `running` '
+            '(silence)',
+      );
+      expect(task.completed, isNotNull);
+      // The last known state is carried in the summary and on the record.
+      expect(task.summary, contains('died'));
+      expect(task.summary, contains('exited'));
+      expect(task.lastKnown, 'exited');
+      expect(task.lastKnownAt, isNotNull);
+      // The completion injection went out for the death, as for any settle.
+      await until(
+        () => backend.opencode.prompts.any((p) => p.$1 == 'ses_caller'),
+      );
+      expect(
+        backend.opencode.prompts.firstWhere((p) => p.$1 == 'ses_caller').$2,
+        contains('died'),
+      );
+    });
+
+    test('a dead (killed) container also settles died', () async {
+      final task = await dispatchThenCrash();
+      orbs.containerStateResult = 'dead';
+      await until(() => task.isDone);
+      expect(task.status, 'died');
+      expect(task.lastKnown, 'dead');
+    });
+
+    test('a clean stop (the stopped marker) is not a death: the task keeps '
+        'running', () async {
+      final task = await dispatchThenCrash();
+      // The container is exited, but the stop marked it clean: the work
+      // moved to the host, so this is not a dead-before-completion.
+      orbs.containerStateResult = 'exited';
+      orbs.stoppedMarkerResult = true;
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      expect(
+        task.isDone,
+        isFalse,
+        reason:
+            'a clean stop is not a death — the task must not settle '
+            '`died` (its work is preserved on the host)',
+      );
+      expect(task.status, 'running');
+    });
+
+    test('a crashed orb settles died even though the 404 path would hold it '
+        'running (the two paths are distinct)', () async {
+      final task = await dispatchThenCrash();
+      // The orb, now crashed (exited), is no longer routable, so the 404 the
+      // session read produces is the host fallback — the missing window would
+      // never count it and the task would sit `running` forever. The death
+      // gate settles it at once, conclusive, with no window. `until` gives up
+      // at 5 s — well under the 30 s missing window a conclusive-404 settle
+      // would need — so settling within it proves the death gate did it, not
+      // the window.
+      orbs.containerStateResult = 'exited';
+      await until(() => task.isDone);
+      expect(task.status, 'died');
+    });
+
+    test('docker down (container state unreadable) is never a death: the '
+        'task stays running', () async {
+      final task = await dispatchThenCrash();
+      // Docker is down: the container state cannot be read. The gate must
+      // treat that as "cannot conclude", never "dead", and the task keeps
+      // running (the 404 is the inconclusive host fallback).
+      orbs.containerStateError = const DockerUnavailableError('daemon down');
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      expect(task.isDone, isFalse);
+      expect(task.status, 'running');
+
+      // Docker recovers and the orb is truly crashed: the death settles.
+      orbs.containerStateError = null;
+      orbs.containerStateResult = 'exited';
+      await until(() => task.isDone);
+      expect(task.status, 'died');
+    });
+
+    test('a running container never settles by the death gate', () async {
+      orbs.listResult = [_runningOrb()];
+      scriptDispatch();
+      final task = await service.spawn(
+        task: 'healthy work',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      // The container is up the whole time; the task is never `died` by the
+      // gate (it has no outcome to settle on either).
+      orbs.containerStateResult = 'running';
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(task.status, 'running');
+      expect(task.status, isNot('died'));
+
+      // The turn ends normally: it settles on its outcome, not `died`.
+      backend.opencode.detailError = null;
+      backend.opencode.detailOf = (id) => _detail(id, outcome: 'succeeded');
+      await until(() => task.isDone);
+      expect(task.status, 'succeeded');
+    });
+
+    test(
+      'the died status survives a restart (the record persists it)',
+      () async {
+        final task = await dispatchThenCrash();
+        orbs.containerStateResult = 'exited';
+        await until(() => task.isDone);
+        expect(task.status, 'died');
+
+        final restarted = newService();
+        final reloaded = restarted.task(task.id);
+        expect(reloaded, isNotNull);
+        expect(reloaded!.status, 'died');
+        expect(reloaded.lastKnown, 'exited');
+        expect(reloaded.lastKnownAt, isNotNull);
+      },
+    );
+  });
+
+  group('the fleet-health read (issue #496)', () {
+    test('lists the in-flight task with its running state', () async {
+      orbs.listResult = [_runningOrb()];
+      scriptDispatch();
+      final task = await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      orbs.containerStateResult = 'running';
+
+      final rows = await service.fleet();
+
+      expect(rows, hasLength(1));
+      expect(rows.single.task.id, task.id);
+      expect(rows.single.task.status, 'running');
+      expect(rows.single.state, 'running');
+    });
+
+    test(
+      'settles and surfaces a crashed task as died with state dead',
+      () async {
+        orbs.listResult = [_runningOrb()];
+        scriptDispatch();
+        final task = await service.spawn(
+          task: 'do the thing',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+        // The container crashes before the task settles.
+        backend.opencode.detailError = const OpencodeServiceError(
+          404,
+          'no such session',
+        );
+        orbs.containerStateResult = 'exited';
+
+        final rows = await service.fleet();
+
+        // The death is settled (and surfaced) in the same read: the row is the
+        // just-settled `died` record with `state: dead`.
+        expect(rows, hasLength(1));
+        expect(rows.single.task.id, task.id);
+        expect(rows.single.task.status, 'died');
+        expect(rows.single.state, 'dead');
+        expect(rows.single.task.lastKnown, 'exited');
+        // The task is now settled (no longer in flight).
+        expect(task.isDone, isTrue);
+        expect(task.status, 'died');
+      },
+    );
+
+    test(
+      'surfaces a clean stop as state stopped with the task still running',
+      () async {
+        orbs.listResult = [_runningOrb()];
+        scriptDispatch();
+        final task = await service.spawn(
+          task: 'do the thing',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+        // A deliberate stop: the container is exited and the marker is set.
+        orbs.containerStateResult = 'exited';
+        orbs.stoppedMarkerResult = true;
+
+        final rows = await service.fleet();
+
+        expect(rows, hasLength(1));
+        expect(rows.single.task.id, task.id);
+        expect(
+          rows.single.task.status,
+          'running',
+          reason: 'a clean stop is not a death — the task keeps running',
+        );
+        expect(rows.single.state, 'stopped');
+      },
+    );
+
+    test('reports unknown when the container state cannot be read', () async {
+      orbs.listResult = [_runningOrb()];
+      scriptDispatch();
+      await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      // Docker down: the state read fails; the row says `unknown` (no
+      // conclusion), and the task stays running.
+      orbs.containerStateError = const DockerUnavailableError('daemon down');
+
+      final rows = await service.fleet();
+
+      expect(rows, hasLength(1));
+      expect(rows.single.state, 'unknown');
+      expect(rows.single.task.status, 'running');
+    });
+
+    test('a settled task is not in the fleet (in-flight only)', () async {
+      scriptCompletedTask(outcome: 'succeeded');
+      final task = await service.spawn(
+        task: 'done work',
+        wait: true,
+        callerSession: 'ses_caller',
+      );
+      expect(task.isDone, isTrue);
+
+      final rows = await service.fleet();
+
+      expect(rows, isEmpty);
+    });
+  });
 }
 
 /// An in-memory [SessionOrderStore] for the scripted [SessionsRepository]
