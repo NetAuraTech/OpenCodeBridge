@@ -106,7 +106,14 @@ class OrbTask {
   /// settled after the harness could not verify the push: the branch is not
   /// on the remote, the remote probe failed, or the orb's push-failed marker
   /// says the tip is not this turn's work. The report's summary carries the
-  /// `ls-remote` evidence and the positive path (re-dispatch).
+  /// `ls-remote` evidence and the positive path (re-dispatch). Or, before
+  /// the turn ever runs: `refused` (the orb's boot proved its agent cannot
+  /// execute — issue #149, the boot's own reason is the summary) or
+  /// `model_unavailable` (ticket #495): the spawn's model `setModel` failed
+  /// against the orb's service and the probe confirmed the model is not
+  /// served (or could not be applied) — the task was never dispatched, and
+  /// the summary carries the probe's cause and the recovery path
+  /// (re-dispatch with a model the orb serves, or wake the orb and retry).
   String status;
 
   /// The orb agent's final message (its summary of the work), captured at

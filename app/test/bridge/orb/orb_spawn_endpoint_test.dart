@@ -14,6 +14,7 @@ import 'package:opencodebridge/bridge/orb/orb_task_service.dart';
 import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
+import 'package:opencodebridge/sessions/model/command.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
@@ -76,6 +77,9 @@ class _FakeOpencode extends OpencodeService {
   /// through the backend's detailWithActive).
   Set<String> activeIds = {};
 
+  /// The per-orb model registry the availability probe reads (ticket #495).
+  List<ModelOption> listModelsResult = const [];
+
   @override
   Future<List<OpencodeProject>> projects() async => [_project];
 
@@ -101,6 +105,9 @@ class _FakeOpencode extends OpencodeService {
 
   @override
   Future<List<SessionMessage>> getMessages(String id) async => messagesResult;
+
+  @override
+  Future<List<ModelOption>> listModels() async => listModelsResult;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -223,10 +230,17 @@ class _FakeOrbs implements OrbService {
   /// shell refusal creates none (issue #149).
   String? createSessionOrbId;
 
+  /// The orb's current `server password` (spec §7.1): the model-availability
+  /// probe's tests script it to a non-empty value so a running, url-carrying
+  /// orb passes the live-upstream gate. `null` (the default) is what the
+  /// bridge's startup descriptor derivation reads in these tests — no orb
+  /// actually runs, so it never gates anything.
+  String? passwordResult;
+
   /// The composite event service's descriptor derivation reaches this at
   /// startup (bridge defaults); no orb actually runs in these tests.
   @override
-  Future<String?> lastPassword(String id) async => null;
+  Future<String?> lastPassword(String id) async => passwordResult;
 
   /// The startup recovery (issue #102) and the lifecycle pass (#115) run at
   /// bridge startup/stop; no orb actually runs in these tests.
@@ -263,6 +277,13 @@ void main() {
   late File tasksFile;
   late _FakeOrbs orbs;
   late _FakeBackend backend;
+
+  /// The per-orb model client the task service's model probe builds
+  /// (ticket #495): the orb's own service, pointed at its url with its
+  /// derived password. These tests neither probe availability nor set a
+  /// model the orb rejects, so the client is never asked for a registry —
+  /// the composite's fake stands in for the per-orb service.
+  OpencodeService modelClient(Uri url, String password) => backend.opencode;
 
   setUp(() async {
     temp = await Directory.systemTemp.createTemp('orb-spawn-endpoint');
@@ -309,6 +330,7 @@ void main() {
         orbs: orbs,
         sessions: backend,
         file: tasksFile,
+        modelService: modelClient,
       );
       backend.opencode.detailOf = (id) => _detail(id);
       final server = await serverWith(tasks: tasks);
@@ -343,6 +365,7 @@ void main() {
           orbs: orbs,
           sessions: backend,
           file: tasksFile,
+          modelService: modelClient,
         );
         // No orb yet: the spawn creates one, threading the named branch.
         orbs.listResult = const [];
@@ -386,6 +409,7 @@ void main() {
         orbs: orbs,
         sessions: backend,
         file: tasksFile,
+        modelService: modelClient,
         pollInterval: const Duration(milliseconds: 5),
       );
       orbs.listResult = [
@@ -424,6 +448,7 @@ void main() {
         orbs: orbs,
         sessions: backend,
         file: tasksFile,
+        modelService: modelClient,
       );
       final server = await serverWith(tasks: tasks);
       try {
@@ -449,6 +474,7 @@ void main() {
         orbs: orbs,
         sessions: backend,
         file: tasksFile,
+        modelService: modelClient,
       );
       final server = await serverWith(tasks: tasks);
       try {
@@ -470,6 +496,7 @@ void main() {
         orbs: orbs,
         sessions: backend,
         file: tasksFile,
+        modelService: modelClient,
       );
       orbs.listResult = [
         OrbRecord(
@@ -512,6 +539,7 @@ void main() {
         orbs: orbs,
         sessions: backend,
         file: tasksFile,
+        modelService: modelClient,
       );
       // The turn never ends: the first task stays running.
       backend.opencode.detailOf = (id) => _detail(id);
@@ -554,6 +582,7 @@ void main() {
         orbs: orbs,
         sessions: backend,
         file: tasksFile,
+        modelService: modelClient,
       );
       orbs.listResult = [_runningOrb(id: 'a1b2c3', name: 'worker')];
       orbs.createResult = _runningOrb(id: 'b2c3d4', name: 'variant');
@@ -589,6 +618,7 @@ void main() {
         orbs: orbs,
         sessions: backend,
         file: tasksFile,
+        modelService: modelClient,
       );
       orbs.listResult = [
         _runningOrb(id: 'x1', name: 'alpha'),
@@ -633,6 +663,7 @@ void main() {
         orbs: orbs,
         sessions: backend,
         file: tasksFile,
+        modelService: modelClient,
       );
       final server = await serverWith(tasks: tasks);
       try {
@@ -652,6 +683,7 @@ void main() {
         orbs: orbs,
         sessions: backend,
         file: tasksFile,
+        modelService: modelClient,
       );
       final server = await serverWith(tasks: tasks);
       try {
@@ -667,6 +699,7 @@ void main() {
         orbs: orbs,
         sessions: backend,
         file: tasksFile,
+        modelService: modelClient,
         pollInterval: const Duration(milliseconds: 5),
         waitGrace: const Duration(milliseconds: 50),
       );
@@ -704,6 +737,7 @@ void main() {
           orbs: orbs,
           sessions: backend,
           file: tasksFile,
+          modelService: modelClient,
           pollInterval: const Duration(milliseconds: 5),
         );
         backend.opencode.detailOf = (id) => _detail(id);
@@ -745,6 +779,7 @@ void main() {
         orbs: orbs,
         sessions: backend,
         file: tasksFile,
+        modelService: modelClient,
       );
       backend.opencode.detailOf = (id) => _detail(id);
       final server = await serverWith(tasks: tasks);
@@ -776,6 +811,7 @@ void main() {
           orbs: orbs,
           sessions: backend,
           file: tasksFile,
+          modelService: modelClient,
           pollInterval: const Duration(milliseconds: 5),
         );
         orbs.listResult = const [];
@@ -824,6 +860,7 @@ void main() {
         orbs: orbs,
         sessions: backend,
         file: tasksFile,
+        modelService: modelClient,
       );
       backend.opencode.detailOf = (id) => _detail(id);
       final server = await serverWith(tasks: tasks);
@@ -857,6 +894,7 @@ void main() {
           orbs: orbs,
           sessions: backend,
           file: tasksFile,
+          modelService: modelClient,
         );
         // Issue #351: one orb runs one task, so the distinct live dispatches
         // land on distinct orbs (the attribution under test is unchanged).
@@ -966,6 +1004,7 @@ void main() {
         orbs: orbs,
         sessions: backend,
         file: tasksFile,
+        modelService: modelClient,
       );
       final server = await serverWith(tasks: tasks);
       try {
@@ -983,8 +1022,12 @@ void main() {
   });
 
   group('POST /api/orb/stop|delete|export (issue #100)', () {
-    OrbTaskService tasksService() =>
-        OrbTaskService(orbs: orbs, sessions: backend, file: tasksFile);
+    OrbTaskService tasksService() => OrbTaskService(
+      orbs: orbs,
+      sessions: backend,
+      file: tasksFile,
+      modelService: modelClient,
+    );
 
     test('an unknown orb reference is a 404', () async {
       final server = await serverWith(tasks: tasksService());
@@ -1112,6 +1155,217 @@ void main() {
         expect(status, 200);
         expect(jsonDecode(body)['path'], orbs.exportResult);
         expect(orbs.exportedId, 'a1b2c3');
+      } finally {
+        await server.stop();
+      }
+    });
+  });
+
+  group('POST /api/orb/model-availability (ticket #495)', () {
+    test('without a task service answers 503 opencode_unavailable', () async {
+      final server = await serverWith(tasks: null);
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/model-availability',
+          '{"orb": "worker", "model": {"id": "glm-4.7", "providerID": "zhipu"}}',
+        );
+        expect(status, 503);
+        expect(jsonDecode(body), {'error': 'opencode_unavailable'});
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test(
+      'a running orb serving the model answers 200 available:true',
+      () async {
+        final tasks = OrbTaskService(
+          orbs: orbs,
+          sessions: backend,
+          file: tasksFile,
+          modelService: modelClient,
+        );
+        // The orb passes the live-upstream gate: running + url + a password.
+        orbs.listResult = [_runningOrb()];
+        orbs.passwordResult = 'orb-secret';
+        // The probe reads the orb's own registry through the per-orb client.
+        backend.opencode.listModelsResult = [
+          const ModelOption(
+            id: 'glm-4.7',
+            providerId: 'zhipu',
+            name: 'GLM 4.7',
+            variants: ['high'],
+          ),
+        ];
+        final server = await serverWith(tasks: tasks);
+        try {
+          final (status, body) = await _postRaw(
+            server.baseUri,
+            '/api/orb/model-availability',
+            jsonEncode({
+              'orb': 'worker',
+              'model': {'id': 'glm-4.7', 'providerID': 'zhipu'},
+              'session': 'ses_caller',
+              'directory': '/home/dev/shop',
+            }),
+          );
+          expect(status, 200);
+          expect(jsonDecode(body), {'available': true});
+        } finally {
+          await server.stop();
+        }
+      },
+    );
+
+    test('a running orb that does not serve the model answers 200 '
+        'available:false with cause and recovery', () async {
+      final tasks = OrbTaskService(
+        orbs: orbs,
+        sessions: backend,
+        file: tasksFile,
+        modelService: modelClient,
+      );
+      orbs.listResult = [_runningOrb()];
+      orbs.passwordResult = 'orb-secret';
+      backend.opencode.listModelsResult = [
+        const ModelOption(
+          id: 'qwen-3.8',
+          providerId: 'amd',
+          name: 'Qwen 3.8',
+          variants: [],
+        ),
+      ];
+      final server = await serverWith(tasks: tasks);
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/model-availability',
+          jsonEncode({
+            'orb': 'worker',
+            'model': {'id': 'glm-4.7', 'providerID': 'zhipu'},
+            'session': 'ses_caller',
+            'directory': '/home/dev/shop',
+          }),
+        );
+        expect(status, 200);
+        final row = jsonDecode(body);
+        expect(row['available'], isFalse);
+        expect(row['cause'], contains("provider 'zhipu'"));
+        expect(row['cause'], contains("'glm-4.7'"));
+        expect(row['recovery'], contains('GET /api/model'));
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test(
+      'a stopped orb answers 200 available:false (no live service)',
+      () async {
+        final tasks = OrbTaskService(
+          orbs: orbs,
+          sessions: backend,
+          file: tasksFile,
+          modelService: modelClient,
+        );
+        // Stopped: the live-upstream gate yields no descriptor for it.
+        orbs.listResult = [
+          OrbRecord(
+            id: 'a1b2c3',
+            name: 'worker',
+            project: 'prj_1',
+            branch: 'orb/a1b2c3',
+            state: 'stopped',
+            created: '2026-01-01T00:00:00.000Z',
+          ),
+        ];
+        final server = await serverWith(tasks: tasks);
+        try {
+          final (status, body) = await _postRaw(
+            server.baseUri,
+            '/api/orb/model-availability',
+            jsonEncode({
+              'orb': 'worker',
+              'model': {'id': 'glm-4.7', 'providerID': 'zhipu'},
+              'session': 'ses_caller',
+              'directory': '/home/dev/shop',
+            }),
+          );
+          expect(status, 200);
+          final row = jsonDecode(body);
+          expect(row['available'], isFalse);
+          expect(row['cause'], contains('no live service'));
+          expect(row['recovery'], contains('wake the orb'));
+        } finally {
+          await server.stop();
+        }
+      },
+    );
+
+    test('an unknown orb reference answers 404 not_found', () async {
+      final tasks = OrbTaskService(
+        orbs: orbs,
+        sessions: backend,
+        file: tasksFile,
+        modelService: modelClient,
+      );
+      orbs.listResult = [_runningOrb()];
+      final server = await serverWith(tasks: tasks);
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/model-availability',
+          jsonEncode({
+            'orb': 'nope',
+            'model': {'id': 'glm-4.7', 'providerID': 'zhipu'},
+            'session': 'ses_caller',
+            'directory': '/home/dev/shop',
+          }),
+        );
+        expect(status, 404);
+        expect(jsonDecode(body), {'error': 'not_found'});
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('a body with no model answers 400 invalid_body', () async {
+      final tasks = OrbTaskService(
+        orbs: orbs,
+        sessions: backend,
+        file: tasksFile,
+        modelService: modelClient,
+      );
+      final server = await serverWith(tasks: tasks);
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/model-availability',
+          '{"orb": "worker"}',
+        );
+        expect(status, 400);
+        expect(jsonDecode(body), {'error': 'invalid_body'});
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('a body with no orb answers 400 invalid_body', () async {
+      final tasks = OrbTaskService(
+        orbs: orbs,
+        sessions: backend,
+        file: tasksFile,
+        modelService: modelClient,
+      );
+      final server = await serverWith(tasks: tasks);
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/model-availability',
+          '{"model": {"id": "glm-4.7", "providerID": "zhipu"}}',
+        );
+        expect(status, 400);
+        expect(jsonDecode(body), {'error': 'invalid_body'});
       } finally {
         await server.stop();
       }

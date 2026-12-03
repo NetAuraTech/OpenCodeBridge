@@ -645,6 +645,13 @@ class BridgeServer {
         file: File('${homeDirectory()}/.config/opencodebridge/tasks.json'),
         notifyProvider: () => bridge._notify,
         upstreams: orbUpstreams,
+        // The per-orb model client the spawn-settle probe and the model
+        // availability endpoint build (ticket #495): the same HTTP client the
+        // composites use, pointed at the orb's own ephemeral url with its
+        // derived password (spec §7.1) — the orb's registry, never the
+        // host-only one.
+        modelService: (url, password) =>
+            OpencodeHttpService(baseUrl: url, password: password),
         // The AFK parallel-orbs cap (issue #379, reshaped by spec #407 T5):
         // the spawn boundary reads the AFK attribution live — the set of
         // AFK session ids (every armed repo's stored session — the bridge's
@@ -923,6 +930,12 @@ class BridgeServer {
               // The shared live-upstream module (issue #278): the re-arm's
               // task service asks the same module the composites read.
               upstreams: upstreams,
+              // The per-orb model client (ticket #495): the same HTTP client
+              // the composites use, pointed at the orb's own ephemeral url
+              // with its derived password (spec §7.1) — the re-arm's task
+              // service probes the orb's registry, never the host-only one.
+              modelService: (url, password) =>
+                  OpencodeHttpService(baseUrl: url, password: password),
               // The AFK parallel-orbs cap (issue #379, spec #376 T4): read
               // live at each spawn, like the push fallback reads [_notify].
               afkGate: () => _afk?.spawnGate(),
