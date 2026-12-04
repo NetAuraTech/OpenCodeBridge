@@ -124,5 +124,11 @@ The data-access layer of a domain — its source of data (ADR-0010). Client side
 **Service**:
 A use case / business logic, present in both halves (ADR-0010). _Avoid_: controller, manager, handler
 
+**Domain**:
+The unit that owns everything for one concern (ADR-0010): the domains are sessions, orbs, docker, tunnel, notify, afk, access, settings, and filesystem (fs) — each one module holding its models, repository, service, and (client side) presentation — plus the cross-cutting **core** of support that belongs to no single domain. A change to one concern stays inside one domain.
+
+**Contract**:
+The narrow interface (a type) one domain exposes to its siblings: inter-domain dependencies are sanitized into contracts (ADR-0010) — a bridge domain that depends on a sibling depends on the sibling's contract, not its implementation, and the composition root injects the concrete, keeping the dependency graph acyclic. A domain's models are its serialized contract (one physical copy, both halves).
+
 **Core**:
 A cross-cutting home for support that belongs to no single domain (ADR-0010): on the bridge side the **core/HTTP** home (the generic router and server plumbing) and the **core/opencode** home (the host opencode-service dependency); on the client side the **client core** (`core/app` the app root composition, `core/net` the network core, `core/ui` the shared widgets and theme). _Avoid_: common, utils, shared (too generic)

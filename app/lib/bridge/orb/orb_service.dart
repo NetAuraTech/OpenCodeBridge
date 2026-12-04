@@ -3614,17 +3614,26 @@ class OrbService implements OrbMoveContract {
     }
   }
 
+  /// The raw `docker inspect State.Status` of the named [container] (the
+  /// one implementation is [containerState], issue #496 — this is the same
+  /// read under the container-name contract the lifecycle call sites hold:
+  /// `deleteGuard`, `export`, the boot wait). A missing container is a torn
+  /// read for these callers — they refuse orphans before reaching this
+  /// point — so it fails closed here instead of surfacing a `null` state.
+  /// Throws [DockerUnavailableError] when the daemon cannot be read.
   Future<String> _inspectState(String container) async {
-    final result = await run([
-      'inspect',
-      '--format',
-      '{{.State.Status}}',
-      container,
-    ]);
-    if (result.exitCode != 0) {
-      throw DockerUnavailableError(result.stderr.trim());
+    final id = container.startsWith('orb-')
+        ? container.substring(4)
+        : throw ArgumentError.value(
+            container,
+            'container',
+            'not an orb container (orb-<id>)',
+          );
+    final state = await containerState(id);
+    if (state == null) {
+      throw StateError('$container has no container (an orphan)');
     }
-    return result.stdout.trim();
+    return state;
   }
 
   /// The raw container status of the orb [id] (`running`, `created`, `exited`,
@@ -3638,7 +3647,8 @@ class OrbService implements OrbMoveContract {
   /// status. Throws [DockerUnavailableError] when the daemon cannot be read.
   ///
   /// One `docker inspect` (the status format doubles as the presence probe:
-  /// `inspect` exits 1 for a missing container, as [_record] relies on).
+  /// `inspect` exits 1 for a missing container, as [_record] relies on) —
+  /// the one implementation of the raw status read.
   Future<String?> containerState(String id) async {
     final result = await run([
       'inspect',

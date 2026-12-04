@@ -147,10 +147,12 @@ from the session-404 path, which already settles after a 60 s missing window.
 
 ## #497 — push-fallback hook hardening (embedded entrypoint)
 
-**AC (brief)**: the entrypoint's post-commit push hook must be hardened — branch
-contract, push-failed marker, and GH-config isolation must be robust to
-re-creation and env drift; tests must exercise the hook body without a real
-push.
+**AC (brief)**: every fresh orb derives the push branch from the current git
+state (the checked-out branch), using the env var only as a fallback when HEAD
+is detached — so a stale `ORB_BRANCH`/`ORB_ID` env can no longer redirect a
+commit to a stray branch. The change lives in the baked image/entrypoint (the
+source of the hook), not a per-sandbox patch. On a fresh orb, the first commit
+lands on the task-named branch on the remote (no stray branch, push verified).
 
 **Where it lives**
 - The entrypoint is an **embedded Dart string, not a repo file**:
