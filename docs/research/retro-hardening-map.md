@@ -1,5 +1,12 @@
 # Retro-hardening map — tickets #495–#502
 
+> **CLOSED — batch shipped.** This map served its purpose: all 8 tickets were
+> implemented, reviewed (two-axis review + fixes), and merged to `main` via the
+> batch PR #504 (squash `72b22e1`, CI green); issues #495–#502 closed. The
+> per-ticket line numbers below predate the merges — where they drift, the code
+> and the shipped diffs are the truth (the implementers were instructed the
+> same). Historical artifact: kept for the trail, not maintained.
+
 Map-depth research note for the 8-ticket retro-hardening batch, gathered while the
 working tree sits on branch `v1/retro-hardening`. Per ticket: brief acceptance
 criteria, exact files/functions + line numbers to touch, existing patterns to
