@@ -125,6 +125,108 @@ abstract class _$AppMode extends $Notifier<AppModeEntry> {
   }
 }
 
+/// The state of the app-owned bridge child process as the **user-facing
+/// bridge-down error surface** (issue #513, ADR-0013's crash policy) sees
+/// it: `null` when there is no server-mode child to go down (client mode,
+/// or the child is up), or when a relaunch is in flight (the relaunch owns
+/// the surface then — the spinner state), and a [BridgeDownError] when the
+/// child was up and is now unreachable, or when a relaunch failed.
+///
+/// The root owns the state (it is the only piece that knows the launcher's
+/// lifecycle and reads the connection monitor); the shell's banner reads it
+/// through `ref.watch(bridgeStatusProvider)`. A test's
+/// constructor-injection fake maps one-to-one onto an override:
+/// `bridgeStatusProvider.overrideWithValue(error)`.
+
+@ProviderFor(BridgeStatus)
+final bridgeStatusProvider = BridgeStatusProvider._();
+
+/// The state of the app-owned bridge child process as the **user-facing
+/// bridge-down error surface** (issue #513, ADR-0013's crash policy) sees
+/// it: `null` when there is no server-mode child to go down (client mode,
+/// or the child is up), or when a relaunch is in flight (the relaunch owns
+/// the surface then — the spinner state), and a [BridgeDownError] when the
+/// child was up and is now unreachable, or when a relaunch failed.
+///
+/// The root owns the state (it is the only piece that knows the launcher's
+/// lifecycle and reads the connection monitor); the shell's banner reads it
+/// through `ref.watch(bridgeStatusProvider)`. A test's
+/// constructor-injection fake maps one-to-one onto an override:
+/// `bridgeStatusProvider.overrideWithValue(error)`.
+final class BridgeStatusProvider
+    extends $NotifierProvider<BridgeStatus, BridgeDownError?> {
+  /// The state of the app-owned bridge child process as the **user-facing
+  /// bridge-down error surface** (issue #513, ADR-0013's crash policy) sees
+  /// it: `null` when there is no server-mode child to go down (client mode,
+  /// or the child is up), or when a relaunch is in flight (the relaunch owns
+  /// the surface then — the spinner state), and a [BridgeDownError] when the
+  /// child was up and is now unreachable, or when a relaunch failed.
+  ///
+  /// The root owns the state (it is the only piece that knows the launcher's
+  /// lifecycle and reads the connection monitor); the shell's banner reads it
+  /// through `ref.watch(bridgeStatusProvider)`. A test's
+  /// constructor-injection fake maps one-to-one onto an override:
+  /// `bridgeStatusProvider.overrideWithValue(error)`.
+  BridgeStatusProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'bridgeStatusProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$bridgeStatusHash();
+
+  @$internal
+  @override
+  BridgeStatus create() => BridgeStatus();
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(BridgeDownError? value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<BridgeDownError?>(value),
+    );
+  }
+}
+
+String _$bridgeStatusHash() => r'1d563d8ed26ba5c9809074ae7ef5b2cc527332f0';
+
+/// The state of the app-owned bridge child process as the **user-facing
+/// bridge-down error surface** (issue #513, ADR-0013's crash policy) sees
+/// it: `null` when there is no server-mode child to go down (client mode,
+/// or the child is up), or when a relaunch is in flight (the relaunch owns
+/// the surface then — the spinner state), and a [BridgeDownError] when the
+/// child was up and is now unreachable, or when a relaunch failed.
+///
+/// The root owns the state (it is the only piece that knows the launcher's
+/// lifecycle and reads the connection monitor); the shell's banner reads it
+/// through `ref.watch(bridgeStatusProvider)`. A test's
+/// constructor-injection fake maps one-to-one onto an override:
+/// `bridgeStatusProvider.overrideWithValue(error)`.
+
+abstract class _$BridgeStatus extends $Notifier<BridgeDownError?> {
+  BridgeDownError? build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref = this.ref as $Ref<BridgeDownError?, BridgeDownError?>;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<BridgeDownError?, BridgeDownError?>,
+              BridgeDownError?,
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, build);
+  }
+}
+
 /// The app-level, kept-alive home of the root's imperative app actions
 /// (issue #469): the [AppActionsBag] the presentation reads through
 /// `ref.watch(appActionsProvider)` instead of receiving the callbacks down

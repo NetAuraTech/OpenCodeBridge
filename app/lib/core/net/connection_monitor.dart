@@ -42,6 +42,13 @@ class ConnectionMonitor extends ChangeNotifier {
   /// The current link state.
   LinkState get state => _state;
 
+  /// The last probe's target: the URI the health probe last ran against
+  /// (issue #513): the bridge-down error surface reads it to tell the user
+  /// *which* bridge is unreachable, without owning a second probe. `null`
+  /// before the first probe and after [disconnect].
+  Uri? get lastProbedUri => _lastProbed;
+  Uri? _lastProbed;
+
   /// Begins polling the health URI that [healthUri] provides. Replaces any
   /// previous target; [healthUri] is read on every tick, so a target that
   /// follows a live setting (the client-mode tunnel URL) needs no rewiring.
@@ -74,15 +81,17 @@ class ConnectionMonitor extends ChangeNotifier {
   Future<void> _tick() async {
     final targetProvider = _target;
     if (targetProvider == null) return;
+    final target = targetProvider();
     bool reachable = false;
     try {
       final probe = _probe ?? (Uri uri) => _defaultProbe(uri, _auth);
-      reachable = await probe(targetProvider());
+      reachable = await probe(target);
     } catch (_) {
       reachable = false;
     }
     // Ignore the result if we disconnected meanwhile.
     if (targetProvider == _target) {
+      _lastProbed = target;
       _setState(reachable ? LinkState.connected : LinkState.disconnected);
     }
   }
