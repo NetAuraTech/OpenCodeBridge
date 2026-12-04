@@ -40,3 +40,9 @@ Skips are named by the reason that triggers them (what to look for, never a numb
 Dispatched orbs run a git clone of this repo at `/workspace`. The toolchain (pinned versions) is carried by the sandbox image definition and reported by the `orb_spawn` / `orb_wait` tool answers — single source; it is not restated here.
 The sandbox runs as **root**: the tests affected there are the named self-skips of the clean-base signature (including the focus-inheritance self-skip on the diverged sandbox engine), not failures — see the `## Verification` section above for the exact list and the canonical signature.
 Before merging any orb work, verify its branch actually reached the remote — see `docs/agents/orb-verify-remote-merge.md` (the orb's self-report is a claim, not a fact: `git ls-remote origin <branch>` after it reports done, before the merger is invoked).
+
+## Redispatch policy
+
+On an orb failure or death: **report the cause and wait** — do NOT re-dispatch the same task on your own. The machine-readable cause is carried by the settle statuses: `model_unavailable` (ticket #495 — the task was never dispatched onto the requested model; the summary carries the cause and the recovery path) and `died` (ticket #496 — the orb's container died before the task settled; the summary carries the last-known container state). Re-dispatch happens only after explicit user confirmation, or when the user re-launches the task themselves.
+
+Do not conflate this with the push-mismatch rule: a reported branch/sha that does not reach the remote is re-dispatched to RE-PUSH (a delivery mismatch — the standing merge-verification rule, `docs/agents/orb-verify-remote-merge.md`; the bridge's own push gate names the same recovery). A task whose orb failed or died is not a delivery mismatch — that rule is not license to re-dispatch it.
