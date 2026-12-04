@@ -242,6 +242,19 @@ class _FakeOrbs implements OrbService {
   @override
   Future<String?> lastPassword(String id) async => passwordResult;
 
+  /// The fleet-health read's container-state seam (issue #496): the raw
+  /// container status of the task's orb. Defaulted `running` (the container is
+  /// up) so the death gate passes and a plain dispatch lists as `running`; a
+  /// death test points it at `exited`.
+  String? containerStateResult = 'running';
+  bool stoppedMarkerResult = false;
+
+  @override
+  Future<String?> containerState(String id) async => containerStateResult;
+
+  @override
+  bool stoppedMarker(String id) => stoppedMarkerResult;
+
   /// The startup recovery (issue #102) and the lifecycle pass (#115) run at
   /// bridge startup/stop; no orb actually runs in these tests.
   @override
@@ -1011,6 +1024,120 @@ void main() {
         final (status, body) = await _postRaw(
           server.baseUri,
           '/api/orb/tasks',
+          '{"directory": "/nowhere"}',
+        );
+        expect(status, 200);
+        expect(jsonDecode(body), {'project': null, 'tasks': []});
+      } finally {
+        await server.stop();
+      }
+    });
+  });
+
+  group('POST /api/orb/fleet (issue #496)', () {
+    test('without a task service answers 503', () async {
+      final server = await serverWith(tasks: null);
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/fleet',
+          '{"directory": "/home/dev/shop"}',
+        );
+        expect(status, 503);
+        expect(jsonDecode(body), {'error': 'opencode_unavailable'});
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('lists the in-flight task with its running state', () async {
+      final tasks = OrbTaskService(
+        orbs: orbs,
+        sessions: backend,
+        file: tasksFile,
+        modelService: modelClient,
+      );
+      backend.opencode.detailOf = (id) => _detail(id);
+      final server = await serverWith(tasks: tasks);
+      try {
+        final (_, spawnBody) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          '{"task": "do the thing", "wait": false, "session": "ses_caller"}',
+        );
+        final id = jsonDecode(spawnBody)['id'] as String;
+        orbs.containerStateResult = 'running';
+
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/fleet',
+          '{"project": "prj_1"}',
+        );
+        expect(status, 200);
+        final row = jsonDecode(body);
+        expect(row['project'], 'prj_1');
+        expect(row['tasks'], hasLength(1));
+        expect(row['tasks'][0]['id'], id);
+        expect(row['tasks'][0]['status'], 'running');
+        expect(row['tasks'][0]['state'], 'running');
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('surfaces a crashed orb as died with state dead (the death settles '
+        'on the read)', () async {
+      final tasks = OrbTaskService(
+        orbs: orbs,
+        sessions: backend,
+        file: tasksFile,
+        modelService: modelClient,
+      );
+      backend.opencode.detailOf = (id) => _detail(id);
+      final server = await serverWith(tasks: tasks);
+      try {
+        final (_, spawnBody) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          '{"task": "do the thing", "wait": false, "session": "ses_caller"}',
+        );
+        final id = jsonDecode(spawnBody)['id'] as String;
+        // The container crashes (exited) before the task settles: its session
+        // read now 404s (the crashed orb is no longer routable).
+        backend.opencode.detailOf = (id) =>
+            throw const OpencodeServiceError(404, 'no such session');
+        orbs.containerStateResult = 'exited';
+
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/fleet',
+          '{"project": "prj_1"}',
+        );
+        expect(status, 200);
+        final row = jsonDecode(body);
+        expect(row['tasks'], hasLength(1));
+        expect(row['tasks'][0]['id'], id);
+        // The death is settled and surfaced in the same read.
+        expect(row['tasks'][0]['status'], 'died');
+        expect(row['tasks'][0]['state'], 'dead');
+        expect(row['tasks'][0]['lastKnown'], 'exited');
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('an unknown directory answers no tasks', () async {
+      final tasks = OrbTaskService(
+        orbs: orbs,
+        sessions: backend,
+        file: tasksFile,
+        modelService: modelClient,
+      );
+      final server = await serverWith(tasks: tasks);
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/fleet',
           '{"directory": "/nowhere"}',
         );
         expect(status, 200);

@@ -30,6 +30,8 @@ class OrbTask {
     this.textHash,
     this.dispatchId,
     this.toolchain,
+    this.lastKnown,
+    this.lastKnownAt,
   });
 
   /// The task's technical id (`task_<token>`): what `orb_wait` takes.
@@ -100,6 +102,20 @@ class OrbTask {
   /// written before the stamp existed.
   final List<String>? toolchain;
 
+  /// The last-known **container** state of the task's orb (issue #496): the
+  /// raw `docker inspect State.Status` (`running`, `created`, `exited`,
+  /// `dead`, …) read at the task's death settle — the "last known state" the
+  /// settle's summary carries so the coordinator can see *how* the orb died
+  /// (a crash-exit vs a kill) instead of only that it did. `null` on a record
+  /// that never died (or written before the stamp existed). Only a `died`
+  /// settle stamps it: a live task's container state is read on demand by the
+  /// fleet-health query and not persisted here.
+  String? lastKnown;
+
+  /// Epoch millis of the [lastKnown] read (issue #496): when the last-known
+  /// container state was observed. `null` with [lastKnown].
+  int? lastKnownAt;
+
   /// `running` until the orb session's turn ends, then the service's
   /// outcome: `succeeded`, `failed`, or `interrupted` — or `push_unverified`
   /// (issue #352, acceptance #2) when a turn that reported `succeeded`
@@ -114,6 +130,19 @@ class OrbTask {
   /// served (or could not be applied) — the task was never dispatched, and
   /// the summary carries the probe's cause and the recovery path
   /// (re-dispatch with a model the orb serves, or wake the orb and retry).
+  ///
+  /// Or `died` (issue #496): the task's orb container was observed
+  /// `exited`/`dead` **before the task settled** and the orb carries no
+  /// clean-stop marker — the container crashed, the in-orb session (and with
+  /// it any uncommitted, unpushed work) is gone, and no turn outcome can
+  /// ever arrive. It is distinct from `failed` (a turn that reported a
+  /// failure) and from the session-404 settle (a session the service reports
+  /// gone for a full missing window): a *gone container* is conclusive at
+  /// once, so a crashed orb's task settles here instead of sitting
+  /// `running` for the life of the bridge. The summary carries the
+  /// [lastKnown] container state and the positive path (re-dispatch or
+  /// report the lost work), and the record's [lastKnown]/[lastKnownAt] carry
+  /// the observed state and when it was read.
   String status;
 
   /// The orb agent's final message (its summary of the work), captured at
@@ -221,6 +250,11 @@ class OrbTask {
     // task whose push already went out must not be re-pushed).
     'deliveryOwed': deliveryOwed,
     'fallbackSent': fallbackSent,
+    // Only-when-present (issue #496): the last-known container state a `died`
+    // settle observed. A record that never died (or written before the stamp
+    // existed) carries neither, and the reader sees `null` for both.
+    if (lastKnown != null) 'lastKnown': lastKnown,
+    if (lastKnownAt != null) 'lastKnownAt': lastKnownAt,
   };
 
   factory OrbTask.fromJson(Object? json) {
@@ -253,6 +287,10 @@ class OrbTask {
       // The image's toolchain (issue #354), stamped at dispatch: read back
       // on reload, `null` on a record that predates the stamp.
       toolchain: (map['toolchain'] as List<Object?>?)?.cast<String>(),
+      // The last-known container state (issue #496): read back on reload,
+      // `null` on a record that never died (or predates the stamp).
+      lastKnown: map['lastKnown'] as String?,
+      lastKnownAt: (map['lastKnownAt'] as num?)?.toInt(),
       // The explicit delivery facts (issue #260); a new record carries them.
       // A record written before they existed carries only the old `notified`
       // fact (issue #212) — or neither (a pre-#212 one): a settled

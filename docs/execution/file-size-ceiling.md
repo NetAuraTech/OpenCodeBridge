@@ -29,8 +29,8 @@ inside its own domain"* (`docs/adr/0010-v1-0-0-domain-architecture.md`,
 Rationale: the "several-thousand-line monolith" boundary per ADR-0010, set
 just above the next-largest file on the clean base —
 `bridge/orb/orb_task_service.dart` at **1909** — so the set the test computes
-stays exactly the documented one (one re-baselined allowlist entry plus one
-flagged-debt file). The value is not tuned to the current tree; a new
+stays exactly the documented one (the re-baselined allowlist plus the
+flagged-debt list). The value is not tuned to the current tree; a new
 several-thousand-line file that crosses it fails the guard.
 
 The sizes on the clean base this is anchored to (re-verified against
@@ -67,13 +67,26 @@ The sizes on the clean base this is anchored to (re-verified against
   by the test on every run, but it does **not** fail the clean base — the
   ticket requires both "flagged" and "passes on the current clean base."
   Decomposing it is future work; this ticket flags it, it does not fix it.
+- `bridge/orb/orb_task_service.dart` (2189 after the #495/#496 features; 1909
+  on the clean base) — the bridge orb task domain service. It has **no**
+  re-baseline; it is named here as **pending decomposition** and reported by
+  the test on every run, but it does **not** fail. Rationale, recorded
+  verbatim from the #502 decision (made upstream for the #496 follow-up):
+  the file crossed the 2000-line ceiling as a direct consequence of two
+  legitimate batch features landing on top of its 1992-line state (the #495
+  model-availability settle and the #496 fleet/dead-before-completion settle);
+  it was already a documented watch candidate in
+  docs/execution/file-size-ceiling.md; the flagging mechanism with a
+  pending-decomposition reason is the exact precedent of
+  lib/bridge/orb/orb_service.dart (ADR-0010's named disease, no re-baseline).
+  Decomposition is future work, out of batch scope.
 
 **Semantics the guard encodes:** the test asserts that the *computed*
 over-threshold-and-unallowlisted set is a **subset** of the flagged-debt list
 — so a new, undocumented monster file fails the guard — but it does **not**
-hard-assert the set equals the list. If `orb_service.dart` is later
-decomposed under the threshold, the computed set shrinks and the test stays
-green. The documented debt stays visible via the test's printed output.
+hard-assert the set equals the list. If a flagged file is later decomposed
+under the threshold, the computed set shrinks and the test stays green. The
+documented debt stays visible via the test's printed output.
 
 ## Generated files
 
@@ -88,10 +101,12 @@ the generated one's.
 These sit below THRESHOLD today and are named so a future re-baseline review
 sees them; they do not fail the guard and need no action until they cross.
 
-- `bridge/orb/orb_task_service.dart` (1909) — the largest file below the
-  threshold and the one the threshold is set just above.
 - `bridge/core/opencode/opencode_http_service.dart` (1459)
 - `bridge/sessions/http/sessions_http.dart` (1417)
+
+(`bridge/orb/orb_task_service.dart` was the largest watch candidate — the one
+the threshold is set just above; it crossed the ceiling with the #495/#496
+features and moved to the flagged-debt list above.)
 
 ## Re-baseline pointers
 

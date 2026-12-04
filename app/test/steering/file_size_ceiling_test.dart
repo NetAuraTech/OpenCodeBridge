@@ -29,8 +29,8 @@ Directory _libDir() {
 /// THRESHOLD = 2000. Rationale: the "several-thousand-line monolith" boundary
 /// per ADR-0010, set just above the next-largest file on the clean base
 /// (1909, `bridge/orb/orb_task_service.dart`) so the set the test computes
-/// stays exactly the documented one (one re-baselined allowlist entry + one
-/// flagged-debt file). It is not tuned to the current tree; a new
+/// stays exactly the documented one (the re-baselined allowlist + the
+/// flagged-debt list). It is not tuned to the current tree; a new
 /// several-thousand-line file that crosses it will fail the test here.
 ///
 /// ALLOWLIST (documented re-baseline; does not fail):
@@ -50,12 +50,18 @@ Directory _libDir() {
 ///     monster file fails) but does NOT hard-assert the set equals the list:
 ///     if this file later decomposes under the threshold the set shrinks and
 ///     the test stays green.
+///   - `bridge/orb/orb_task_service.dart` (2189) — the bridge orb task
+///     domain service, the documented watch candidate the threshold was set
+///     just above (1909 on the clean base). It crossed the 2000-line ceiling
+///     with the #495/#496 retro-hardening features (batch of #491/#473
+///     retro); flagged with the same mechanism as `orb_service.dart` (no
+///     re-baseline), pending decomposition, out of batch scope. Full
+///     rationale, recorded verbatim: `docs/execution/file-size-ceiling.md`.
 ///
 /// GENERATED: the 13 `*.g.dart` Riverpod codegen files are excluded by
 /// EXTENSION, deliberately, not via the allowlist (see `kGeneratedSuffix`).
 ///
 /// WATCH CANDIDATES (near the ceiling, documented but NOT failing):
-///   - `bridge/orb/orb_task_service.dart` (1909)
 ///   - `bridge/core/opencode/opencode_http_service.dart` (1459)
 ///   - `bridge/sessions/http/sessions_http.dart` (1417)
 ///
@@ -72,6 +78,7 @@ const Set<String> kAllowlist = {
 /// (no re-baseline). Reported by the test; not allowed to grow silently.
 const Set<String> kFlaggedDebt = {
   'bridge/orb/orb_service.dart', // 3747 — no re-baseline; flagged by #502
+  'bridge/orb/orb_task_service.dart', // 2189 — crossed the 2000-line ceiling with the #495/#496 retro-hardening features (batch of #491/#473 retro); pending decomposition, no re-baseline
 };
 
 /// Riverpod codegen output; excluded by extension (13 files), not the allowlist.

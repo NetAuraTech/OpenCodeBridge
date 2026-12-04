@@ -1218,7 +1218,7 @@ class BridgeServer {
   /// the parameterised session matchers, which would otherwise read it as a
   /// session id. It is pinned by the route shape test
   /// (`test/bridge/core/http/router_test.dart`, "the table has a pinned
-  /// shape" — 51 entries, the no-method-filter command catch-all last):
+  /// shape" — 52 entries, the no-method-filter command catch-all last):
   ///
   ///  1. **events** — the unified event stream (endpoint 14, `GET
   ///     /api/events`, spec §8): the one long-lived SSE stream every consumer
@@ -1233,10 +1233,11 @@ class BridgeServer {
   ///     paths, before the session matchers.
   ///  5. **docker** — the container/compose endpoints (issue #21): bare list
   ///     paths, before the session matchers.
-  ///  6. **orb** — the image rebuild, the orb create/list, the spawn surface,
-  ///     the agent-facing orb controls, the protected deletion, and the
-  ///     lifecycle actions (issues #92/#93/#99): bare fixed paths, before the
-  ///     session matchers.
+  ///  6. **orb** — the image rebuild, the orb create/list, the spawn surface
+  ///     (dispatch, wait, recent tasks, the fleet-health read), the
+  ///     agent-facing orb controls, the protected deletion, and the
+  ///     lifecycle actions (issues #92/#93/#99/#496): bare fixed paths,
+  ///     before the session matchers.
   ///  7. **tunnel** — the supervisor + assisted-setup endpoints (issues
   ///     #22/#34/#37): bare fixed paths, before the session matchers.
   ///  8. **sessions** — LAST (spec section 5 + the `/` command menu, issue

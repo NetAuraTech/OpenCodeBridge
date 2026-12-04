@@ -2592,5 +2592,68 @@ void main() {
       expect(OrbService.githubRepo('github.com/acme/app'), isNull);
       expect(OrbService.githubRepo(''), isNull);
     });
+
+    // The dead-before-completion seam (issue #496): the raw container status
+    // the task service's fleet-health read and death gate read. One
+    // `docker inspect` (the status format doubles as the presence probe).
+    group('containerState (issue #496)', () {
+      test('answers the raw status for a running container', () async {
+        docker.stateResult = const DockerCliResult(
+          exitCode: 0,
+          stdout: 'running\n',
+          stderr: '',
+        );
+        final state = await service().containerState('a1b2c3');
+        expect(state, 'running');
+      });
+
+      test('answers the raw status for a dead container', () async {
+        docker.stateResult = const DockerCliResult(
+          exitCode: 0,
+          stdout: 'exited\n',
+          stderr: '',
+        );
+        final state = await service().containerState('a1b2c3');
+        expect(state, 'exited');
+      });
+
+      test('answers null for a missing container (an orphan)', () async {
+        // `docker inspect` exits 1 for a missing container: the orphan.
+        docker.stateResult = const DockerCliResult(
+          exitCode: 1,
+          stdout: '',
+          stderr: 'no such container',
+        );
+        final state = await service().containerState('a1b2c3');
+        expect(state, isNull);
+      });
+
+      test('throws for a daemon failure (not a missing container)', () async {
+        docker.stateResult = const DockerCliResult(
+          exitCode: 125,
+          stdout: '',
+          stderr: 'Cannot connect to the Docker daemon',
+        );
+        expect(
+          () => service().containerState('a1b2c3'),
+          throwsA(isA<DockerUnavailableError>()),
+        );
+      });
+
+      test('the container is named orb-<id>', () async {
+        docker.stateResult = const DockerCliResult(
+          exitCode: 0,
+          stdout: 'running\n',
+          stderr: '',
+        );
+        await service().containerState('a1b2c3');
+        // The one inspect, against the orb-<id> container.
+        final inspect = docker.runArgs.firstWhere(
+          (argv) => argv.first == 'inspect',
+        );
+        expect(inspect, contains('orb-a1b2c3'));
+        expect(inspect, contains('{{.State.Status}}'));
+      });
+    });
   });
 }
