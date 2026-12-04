@@ -7,7 +7,7 @@ A cross-platform app (Android first, desktop Linux) for viewing and controlling,
 ### The bridge
 
 **Bridge**:
-The HTTP service embedded in the desktop app (server mode) that is the single API the app consumes: sessions, Docker, events. The app talks only to the bridge, in every mode and on every machine.
+The HTTP service hosted as an app-owned child process of the app (server mode) that is the single API the app consumes: sessions, Docker, events. The app talks only to the bridge, in every mode and on every machine.
 _Avoid_: gateway, service (too generic), backend
 
 **Server mode**:

@@ -1,6 +1,6 @@
 # ADR-0002: Server mode process model — app-owned tunnel child, no autostart
 
-- **Status**: accepted (2026-10-28, ticket #11)
+- **Status**: accepted (2026-10-28, ticket #11) — **amended by ADR-0013**: the bridge itself moves from in-process to an app-owned child process (the app's third child); this ADR's tunnel ownership, lifecycle, and orphan handling stand unchanged.
 
 ## Context
 
