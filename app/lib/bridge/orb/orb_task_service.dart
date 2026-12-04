@@ -16,6 +16,7 @@ import '../notify/notify_service_contract.dart';
 import '../sessions/sessions_repository_contract.dart';
 import '../core/opencode/opencode_service.dart';
 import 'orb_embedded.dart';
+import 'orb_model_availability.dart';
 import 'orb_service.dart';
 import '../../orbs/model/orb_state_machine.dart';
 import '../events/orb_upstream_source.dart';
@@ -168,7 +169,14 @@ class OrbTaskFleetRow {
 /// a sibling's implementation:
 ///
 /// - **sessions** → the [SessionsRepositoryContract] (ticket #458) — done in
-///   that phase; the composition root wires the concrete repository.
+///   that phase; the composition root wires the concrete repository. The
+///   spawn's model read/set goes through its [SessionsRepositoryContract
+///   .service] seam, and the per-orb **model registry** the
+///   [modelAvailability] probe reads (ticket #495) is built through the
+///   [modelService] function seam — typed on the [OpencodeService] contract,
+///   the same contract the repository exposes; the composition root wires
+///   the concrete client (the orb's own, from its live-upstream descriptor),
+///   never a host-only registry.
 /// - **events** → the [OrbUpstreamSource] contract (ticket #456): this
 ///   service *asks* the source for the per-orb verdict, and the orb domain's
 ///   own [LiveOrbUpstreams] (`orb_upstreams.dart`) `implements` it — the
@@ -200,6 +208,7 @@ class OrbTaskService {
     required this.orbs,
     required this.sessions,
     required this.file,
+    required this.modelService,
     this.pollInterval = const Duration(seconds: 2),
     this.waitGrace = defaultWaitGrace,
     this.settleIdleWindow = defaultSettleIdleWindow,
@@ -233,6 +242,20 @@ class OrbTaskService {
   /// *asks* the module instead of re-deriving the composite's routing fact
   /// itself.
   final OrbUpstreamSource upstreams;
+
+  /// The per-orb model client builder (ticket #495): from the orb's live
+  /// upstream descriptor (its ephemeral service url, its derived password)
+  /// the builder returns an [OpencodeService] the probe's [modelAvailability]
+  /// reads the **per-orb** model registry through — `listModels()` on the
+  /// orb's own service, never the composite's host-only registry (which would
+  /// silently report the host's models for an orb). The composition root wires
+  /// the same HTTP client the composite uses (`OpencodeHttpService`), pointed
+  /// at the orb's url/password; the seam is typed on the [OpencodeService]
+  /// contract (v1.0.0, ADR-0010) so the orb domain never imports the
+  /// concrete HTTP implementation. Required: a spawn without it cannot settle
+  /// a `setModel` failure with its own per-orb cause, and the probe cannot be
+  /// answered at all.
+  final OpencodeService Function(Uri, String) modelService;
 
   /// The sessions backend (host and orb sessions alike, spec §7.2) — the
   /// domain's narrow [SessionsRepositoryContract] (ticket #458, ADR-0010),
@@ -626,13 +649,57 @@ class OrbTaskService {
     final session = await orbs.createSessionOnOrb(record.id);
 
     // The model: the caller's explicit one, else the calling session's
-    // (spec §8.2's default), best-effort.
+    // (spec §8.2's default). A `setModel` failure used to be swallowed here
+    // (the session kept its default) — the orchestrator then found out the
+    // work ran on the wrong model, if at all. Now it settles the spawn
+    // `model_unavailable` (ticket #495): the task is never dispatched onto a
+    // model the orb's service will not run, and the summary carries the
+    // probe's own per-orb cause + recovery path, so the answer is actionable
+    // instead of a silent default-model run.
     final effective = model ?? await _callerModel(callerSession);
     if (effective != null) {
       try {
         await sessions.service.setModel(session.id, effective);
       } catch (_) {
-        // A model the orb's service rejects: the session keeps its default.
+        final availability = await modelAvailability(record.id, effective);
+        // The registry says the model is served but the set still failed
+        // (a transient application failure): the cause/recovery are the
+        // probe's null pair, so name the transient fact directly. The
+        // dispatch can never run on the requested model, so it still
+        // settles — never re-dispatched onto the default.
+        final cause = availability.available
+            ? 'the model could not be applied to the orb\'s session (the '
+                  'registry serves it, but the set failed)'
+            : availability.cause!;
+        final recovery = availability.available
+            ? 're-dispatch the task'
+            : availability.recovery!;
+        final unavailable = OrbTask(
+          id: 'task_${_token()}',
+          orb: record.id,
+          project: record.project,
+          orbName: record.name,
+          branch: record.branch,
+          // The session WAS created: it stays idle on the orb's default
+          // model (an accepted minor leak — the task is not dispatched
+          // onto it, so nothing runs).
+          session: session.id,
+          callerSession: callerSession,
+          callerDirectory: callerDirectory,
+          callerOrb: await _hostOrbOf(callerSession ?? ''),
+          createdOrb: created,
+          task: task,
+          created: DateTime.now().millisecondsSinceEpoch,
+          status: 'model_unavailable',
+          summary: '$cause. To recover, $recovery.',
+          completed: DateTime.now().millisecondsSinceEpoch,
+          // The image's toolchain (issue #354): the answer carries it even
+          // on a refusal — it is a property of the image, not of the run.
+          toolchain: OrbEmbedded.toolchain,
+        );
+        _tasks.insert(0, unavailable);
+        _persist();
+        return unavailable;
       }
     }
 
@@ -1141,6 +1208,22 @@ class OrbTaskService {
       return null;
     }
   }
+
+  // ------------------------------------------------------------------------
+  // Model availability (ticket #495)
+
+  /// The per-orb model-availability verdict (ticket #495): can [orbId]'s own
+  /// opencode service run [model]?
+  ///
+  /// The derivation lives in the orb domain's model-availability module
+  /// ([modelAvailabilityFor], `orb_model_availability.dart`): it reads the
+  /// orb's own registry through the live-upstream descriptor and the per-orb
+  /// client [modelService] builds — never the composite's host-only
+  /// `listModels` (which would silently report the host's models for the
+  /// orb). The spawn's `setModel` settle and the HTTP probe both read this
+  /// one verdict; the probe settles nothing and throws nothing.
+  Future<ModelAvailability> modelAvailability(String orbId, ModelRef model) =>
+      modelAvailabilityFor(upstreams, modelService, orbId, model);
 
   // ------------------------------------------------------------------------
   // The spawn tree & permissions (issue #100, spec §8.4)

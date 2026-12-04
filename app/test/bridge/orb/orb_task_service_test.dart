@@ -131,6 +131,18 @@ class _FakeOpencode extends OpencodeService {
   /// Every `prompt` the fake received: (session id, text).
   final List<(String, String)> prompts = [];
 
+  /// The `setModel` failure the fake throws (the spawn-settle probe path,
+  /// ticket #495): the orb's service rejects the model's `POST .../model`.
+  Object? setModelError;
+
+  /// The per-orb model registry the probe reads through the composite's
+  /// [OpencodeService.listModels] (ticket #495): the running-orb scenario's
+  /// registry the spawn-settle test scripts.
+  List<ModelOption> listModelsResult = const [];
+
+  /// Script `listModels` to throw (ticket #495's unreadable-registry path).
+  Object? listModelsError;
+
   @override
   Future<List<OpencodeProject>> projects() async => [_project];
 
@@ -170,7 +182,19 @@ class _FakeOpencode extends OpencodeService {
 
   @override
   Future<void> setModel(String id, ModelRef model) async {
+    final error = setModelError;
+    if (error != null) throw error;
     setModelCall = model;
+  }
+
+  /// The per-orb model registry the probe reads (ticket #495): the running
+  /// orb's `GET /api/model` in the scenarios that script it. [listModelsError]
+  /// throws instead (the unreadable-registry path).
+  @override
+  Future<List<ModelOption>> listModels() async {
+    final error = listModelsError;
+    if (error != null) throw error;
+    return listModelsResult;
   }
 
   @override
@@ -415,6 +439,11 @@ void main() {
   late Set<String>? afkSessionIds;
   late int afkCap;
 
+  /// The (url, password) the probe's default model client was last built
+  /// with (ticket #495): the probe must query the orb's own service — its
+  /// live-upstream descriptor, never the host's.
+  (Uri, String)? modelServiceArgs;
+
   /// Every service a test builds (the completion watcher polls on its own):
   /// torn down with the temp dir, so no writer outlives it.
   final services = <OrbTaskService>[];
@@ -444,7 +473,9 @@ void main() {
     notifyHolders[service]!.service = pushNotify();
   }
 
-  OrbTaskService newService() {
+  OrbTaskService newService({
+    OpencodeService Function(Uri, String)? modelService,
+  }) {
     final holder = _NotifyHolder();
     final created = OrbTaskService(
       orbs: orbs,
@@ -455,6 +486,18 @@ void main() {
       settleIdleWindow: settleIdleWindow,
       settleMissingWindow: settleMissingWindow,
       notifyProvider: holder.provider,
+      // The per-orb model registry the probe reads (ticket #495): the test
+      // default captures the (url, password) the per-orb client was built
+      // with — the live-upstream descriptor the probe must use, the orb's
+      // own url and derived password, never the host's — and answers
+      // `listModels` with the composite's scripted registry. A test that
+      // needs its own client injects its own factory.
+      modelService:
+          modelService ??
+          (url, password) {
+            modelServiceArgs = (url, password);
+            return backend.opencode;
+          },
       // The AFK spawn-boundary gate (issue #379, reshaped to the set by
       // spec #407 T5): read live from the mutable test fields, so a test can
       // arm the cap, disarm it, and change the cap mid-run.
@@ -480,6 +523,7 @@ void main() {
     settleMissingWindow = const Duration(seconds: 30);
     afkSessionIds = null; // The cap is disengaged unless a test arms it.
     afkCap = 5;
+    modelServiceArgs = null;
     service = newService();
   });
 
@@ -3451,6 +3495,206 @@ void main() {
       final rows = await service.fleet();
 
       expect(rows, isEmpty);
+    });
+  });
+
+  group('model availability (ticket #495)', () {
+    test('a running orb serving the model is available (the probe reads '
+        'the orb\'s own service, not the host\'s)', () async {
+      orbs.listResult = [_runningOrb()];
+      backend.opencode.listModelsResult = [
+        const ModelOption(
+          id: 'glm-4.7',
+          providerId: 'zhipu',
+          name: 'GLM 4.7',
+          variants: ['high'],
+        ),
+      ];
+
+      final verdict = await service.modelAvailability(
+        'a1b2c3',
+        const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+      );
+
+      expect(verdict.available, isTrue);
+      expect(verdict.cause, isNull);
+      expect(verdict.recovery, isNull);
+      // The probe must query the orb's own service: the per-orb client is
+      // built from the live-upstream descriptor (the orb's url and derived
+      // password), never the host's registry (composite_service's
+      // host-only listModels would silently report the host's models).
+      expect(modelServiceArgs, (
+        Uri.parse('http://127.0.0.1:9999'),
+        'orb-secret',
+      ));
+    });
+
+    test('an orb without a live service is not available (not running, '
+        'no url, or no password line yet)', () async {
+      // Stopped: the live-upstream gate yields no descriptor.
+      orbs.listResult = [_stoppedOrb()];
+      final stopped = await service.modelAvailability(
+        'a1b2c3',
+        const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+      );
+      expect(stopped.available, isFalse);
+      expect(stopped.cause, contains('no live service'));
+      expect(stopped.recovery, contains('wake the orb'));
+      expect(modelServiceArgs, isNull);
+
+      // No password line yet (still booting): also no descriptor.
+      orbs.listResult = [_runningOrb()];
+      orbs.passwordResult = null;
+      final booting = await service.modelAvailability(
+        'a1b2c3',
+        const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+      );
+      expect(booting.available, isFalse);
+      expect(booting.cause, contains('no live service'));
+      expect(modelServiceArgs, isNull);
+    });
+
+    test('an unreadable orb registry is not available (the service is '
+        'unreachable)', () async {
+      orbs.listResult = [_runningOrb()];
+      backend.opencode.listModelsError = const OpencodeServiceError(
+        502,
+        'bad gateway',
+      );
+      final verdict = await service.modelAvailability(
+        'a1b2c3',
+        const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+      );
+      expect(verdict.available, isFalse);
+      expect(verdict.cause, contains('could not be read'));
+      expect(verdict.recovery, contains('re-dispatch'));
+      // The probe degraded to a value: it never threw.
+      expect(modelServiceArgs, isNotNull);
+    });
+
+    test('a model the orb\'s registry does not serve is not available '
+        '(the cause names the provider and the model)', () async {
+      orbs.listResult = [_runningOrb()];
+      backend.opencode.listModelsResult = [
+        const ModelOption(
+          id: 'qwen-3.8',
+          providerId: 'amd',
+          name: 'Qwen 3.8',
+          variants: [],
+        ),
+      ];
+
+      final verdict = await service.modelAvailability(
+        'a1b2c3',
+        const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+      );
+
+      expect(verdict.available, isFalse);
+      expect(verdict.cause, contains("provider 'zhipu'"));
+      expect(verdict.cause, contains("'glm-4.7'"));
+      expect(verdict.recovery, contains('GET /api/model'));
+    });
+
+    test('a client the per-orb descriptor cannot build is not available '
+        '(the factory failure degrades to a verdict)', () async {
+      orbs.listResult = [_runningOrb()];
+      final broken = newService(
+        modelService: (url, password) =>
+            throw const OpencodeServiceError(0, 'unreachable'),
+      );
+      try {
+        final verdict = await broken.modelAvailability(
+          'a1b2c3',
+          const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+        );
+        expect(verdict.available, isFalse);
+        expect(verdict.cause, contains('could not be read'));
+        expect(verdict.recovery, contains('re-dispatch'));
+      } finally {
+        broken.close();
+      }
+    });
+  });
+
+  group('the spawn-settle model failure (ticket #495)', () {
+    test('a setModel failure settles model_unavailable with the probe\'s '
+        'cause and recovery — the prompt is never dispatched', () async {
+      orbs.listResult = [_runningOrb()];
+      orbs.wakeResult = _runningOrb();
+      scriptDispatch();
+      backend.opencode.setModelError = const OpencodeServiceError(
+        400,
+        'the model was not found',
+      );
+      backend.opencode.listModelsResult = [
+        const ModelOption(
+          id: 'qwen-3.8',
+          providerId: 'amd',
+          name: 'Qwen 3.8',
+          variants: [],
+        ),
+      ];
+
+      final settled = await service.spawn(
+        task: 'do the thing',
+        model: const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+
+      expect(settled.status, 'model_unavailable');
+      // The summary is the probe's cause plus its recovery path, both
+      // naming the machine-distinguishable signal's human form.
+      expect(settled.summary, contains("provider 'zhipu' has no route"));
+      expect(settled.summary, contains("'glm-4.7'"));
+      expect(settled.summary, contains('re-dispatch'));
+      // The session WAS created (it stays idle on the orb's default model);
+      // the prompt was not delivered onto it.
+      expect(settled.session, 'ses_task');
+      expect(settled.completed, isNotNull);
+      expect(backend.opencode.prompts, isEmpty);
+      expect(backend.opencode.landed, isEmpty);
+      // The record is the persisted truth (a restarted bridge resumes it).
+      expect(service.task(settled.id), same(settled));
+      expect(
+        (jsonDecode(tasksFile.readAsStringSync()) as List).where(
+          (row) => row['id'] == settled.id,
+        ),
+        hasLength(1),
+      );
+    });
+
+    test('a transient setModel failure (the registry serves the model) '
+        'still settles model_unavailable — the dispatch can never run on '
+        'the requested model', () async {
+      orbs.listResult = [_runningOrb()];
+      orbs.wakeResult = _runningOrb();
+      scriptDispatch();
+      backend.opencode.setModelError = const OpencodeServiceError(
+        502,
+        'bad gateway',
+      );
+      // The model IS in the orb's registry: the set failed transiently.
+      backend.opencode.listModelsResult = [
+        const ModelOption(
+          id: 'glm-4.7',
+          providerId: 'zhipu',
+          name: 'GLM 4.7',
+          variants: [],
+        ),
+      ];
+
+      final settled = await service.spawn(
+        task: 'do the thing',
+        model: const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+
+      expect(settled.status, 'model_unavailable');
+      expect(settled.summary, contains('could not be applied'));
+      expect(settled.summary, contains('re-dispatch'));
+      expect(backend.opencode.prompts, isEmpty);
     });
   });
 }

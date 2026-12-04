@@ -270,6 +270,10 @@ void main() {
       pollInterval: const Duration(milliseconds: 10),
       settleIdleWindow: const Duration(milliseconds: 300),
       settleMissingWindow: const Duration(milliseconds: 300),
+      // The per-orb model client (ticket #495): these tests never probe the
+      // registry nor set a model the orb rejects, so the composite's fake
+      // stands in for the per-orb service.
+      modelService: (url, password) => backend.opencode,
     );
     services.add(created);
     return created;

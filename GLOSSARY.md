@@ -109,3 +109,20 @@ _Avoid_: enable, activate, arm the AFK agent (the system is per repo)
 **AFK settings**:
 The persisted settings that shape every armed repo's AFK agent: the model (a `provider/model` reference, empty = inherit the service's default) and the parallel-orb cap (the max concurrent AFK orbs across the repo's runs). Changed in the Settings tab's AFK section; a changed model applies from the next AFK session creation, a changed cap from the next orb spawn — no restart.
 _Avoid_: AFK config, agent settings
+
+### v1.0.0 architecture (the two halves, one boundary)
+
+**Two halves**:
+The two logical halves of the app in the v1.0.0 architecture (ADR-0010): the **embedded bridge** half (hosts the HTTP API; plain Dart, no UI framework) and the **client/UI** half (consumes that API). _Avoid_: front and back, tiers
+
+**One boundary**:
+The single boundary between the two halves — HTTP, in every mode and on every machine (ADR-0001, amended for the control/data-plane split; confirmed by ADR-0010). _Avoid_: split, seam
+
+**Repository**:
+The data-access layer of a domain — its source of data (ADR-0010). Client side: the per-domain API clients. Bridge side: the per-domain backends that wrap an external system (the opencode service, the docker CLI, cloudflared). _Avoid_: dao, accessor, gateway
+
+**Service**:
+A use case / business logic, present in both halves (ADR-0010). _Avoid_: controller, manager, handler
+
+**Core**:
+A cross-cutting home for support that belongs to no single domain (ADR-0010): on the bridge side the **core/HTTP** home (the generic router and server plumbing) and the **core/opencode** home (the host opencode-service dependency); on the client side the **client core** (`core/app` the app root composition, `core/net` the network core, `core/ui` the shared widgets and theme). _Avoid_: common, utils, shared (too generic)

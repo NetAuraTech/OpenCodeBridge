@@ -91,6 +91,27 @@ void main() {
       );
     });
 
+    test('names the root focus-inheritance engine-divergence self-skip with '
+        'its reason (#429/#499)', () {
+      expect(
+        section,
+        contains('focus-inheritance'),
+        reason:
+            'the focus-inheritance engine-divergence self-skip must be '
+            'named',
+      );
+      expect(
+        section,
+        contains('diverges from the committed Flutter'),
+        reason: 'the engine-divergence mechanism must be named',
+      );
+      expect(
+        section,
+        contains('engine-divergence artifact, not a regression'),
+        reason: 'the engine-divergence reason must be named',
+      );
+    });
+
     test('names the non-root environment-conditional skip family (docker CLI '
         'on PATH / shared opencode service descriptor)', () {
       expect(

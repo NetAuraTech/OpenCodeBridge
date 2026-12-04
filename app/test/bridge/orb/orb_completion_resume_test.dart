@@ -334,6 +334,10 @@ void main() {
             pollInterval: const Duration(milliseconds: 10),
             settleMissingWindow: const Duration(milliseconds: 300),
             settleIdleWindow: const Duration(milliseconds: 300),
+            // The per-orb model client (ticket #495): the same scripted per-orb
+            // service the composite's upstreamFactory returns. The probe is
+            // not exercised by this restart/re-watch repro.
+            modelService: (url, password) => orb,
           );
           services.add(service);
 

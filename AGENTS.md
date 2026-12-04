@@ -14,6 +14,10 @@ Default five-role vocabulary, each label equal to its role name. See `docs/agent
 
 Single-context layout: `GLOSSARY.md` at the root, ADRs in `docs/adr/`. See `docs/agents/domain.md`.
 
+## Architecture (v1.0.0)
+
+The app has **two halves, one boundary** (ADR-0010, *Decision*): the **embedded bridge** half (plain Dart, no UI framework) and the **client/UI** half. **Riverpod** is the state-management and dependency-injection mechanism of the **client half only** (ADR-0011, *Decision*); the bridge stays plain Dart. The boundary between the halves is **HTTP, in every mode and on every machine** — the rule ADR-0001 established (amended for the control/data-plane split) and ADR-0010 confirmed. The unified repository/service vocabulary the halves share, and the domain/core layout, are defined in ADR-0010 (*Decision*); its *Amendment* re-baselines what a "thin" root composition is. The v1.0.0 terms live in `GLOSSARY.md`.
+
 ## Verification
 
 Run the single local verification command — the fast local sequence (lockfile enforcement + analyze + format + test; CI's Linux release build is not part of it) — from the repo root before considering any change done:
@@ -28,10 +32,11 @@ Skips are named by the reason that triggers them (what to look for, never a numb
   - the permission-denial tests self-skip — *permission denial cannot be exercised as root* (a mode-000 dir is still listable and writable as root, so the denial branch is unreachable);
   - the entrypoint default-config and fallback tests self-skip when the sandbox exports `GH_CONFIG_DIR` / `ORB_BASE_BRANCH` / `ORB_BRANCH` — the variable is set in the parent environment and *leaks into the fake container*, so the default-config or `orb/<id>`-fallback assertion is no longer the one under test;
   - the throwaway-container state-dir delete test self-skip — *a recursive delete cannot fail as root*, so the `on FileSystemException` fallback is unreachable.
+  - the focus-inheritance widget test (issue #429) self-skips on the diverged sandbox engine — *the sandbox engine (3.47.8) diverges from the committed Flutter (3.50.1), so the `InheritedElement` descendant assert is an engine-divergence artifact, not a regression*; it still runs (and can fail) on CI / the host at the authoritative Flutter version.
 - **Non-root host — the environment-conditional skip family:** when a real *docker CLI on PATH* or a shared *opencode service descriptor* is present, the tests that would otherwise reach the docker / opencode fake seams self-skip, because the bridge builds a real backend there and the fake seam is no longer the one under test.
 
 ## Orb sandbox
 
 Dispatched orbs run a git clone of this repo at `/workspace`. The toolchain (pinned versions) is carried by the sandbox image definition and reported by the `orb_spawn` / `orb_wait` tool answers — single source; it is not restated here.
-The sandbox runs as **root**: the tests affected there are the named self-skips of the clean-base signature, not failures — see the `## Verification` section above for the exact list and the canonical signature.
+The sandbox runs as **root**: the tests affected there are the named self-skips of the clean-base signature (including the focus-inheritance self-skip on the diverged sandbox engine), not failures — see the `## Verification` section above for the exact list and the canonical signature.
 Before merging any orb work, verify its branch actually reached the remote — see `docs/agents/orb-verify-remote-merge.md` (the orb's self-report is a claim, not a fact: `git ls-remote origin <branch>` after it reports done, before the merger is invoked).
