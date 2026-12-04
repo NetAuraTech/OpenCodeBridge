@@ -1611,9 +1611,9 @@ class OrbTaskService {
   /// The raw container status of [target]'s orb for the death gate, or `null`
   /// when it cannot be read (docker down, a torn read, or an orphan): a
   /// degraded read is "cannot conclude", never "dead". Reading through
-  /// [OrbService.containerState] (the minimal seam extracted from
-  /// `_inspectState`) so the gate is testable without a docker daemon and is
-  /// keyed on the **raw** status, not the composed orb state.
+  /// [OrbService.containerState] (the one raw-status read, issue #496) so the
+  /// gate is testable without a docker daemon and is keyed on the **raw**
+  /// status, not the composed orb state.
   Future<String?> _containerStateForDeath(OrbTask target) async {
     try {
       return await orbs.containerState(target.orb);
