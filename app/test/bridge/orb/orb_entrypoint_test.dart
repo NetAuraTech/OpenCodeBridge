@@ -849,22 +849,23 @@ void main() {
 
   group('the first-start path (issue #93, kept intact)', () {
     test('a first start clones, installs the hook, then boots', () async {
-      // The bridge passes ORB_BRANCH at `docker create` (defaulting to
-      // `orb/<id>`); a sandbox that exports ORB_BRANCH leaks it into the fake
-      // container, where it overrides the `orb/<id>` fallback this test
-      // asserts. A property of the sandbox, not of the entrypoint: skip it.
-      if (Platform.environment.containsKey('ORB_BRANCH')) {
-        markTestSkipped(
-          'ORB_BRANCH is set in the parent environment and leaks into '
-          'the fake container',
-        );
-        return;
-      }
+      // Since #497 the push branch is derived at commit time, so the
+      // install-time hook body carries the derivation — `PUSH_BRANCH=` from
+      // `git symbolic-ref --short HEAD`, with the `${ORB_BRANCH:-orb/${ORB_ID}}`
+      // detached-HEAD fallback left literal — not a baked branch; the
+      // resolved-branch behavior is asserted by the issue-#497 branch-contract
+      // group. The derivation text is static, so a leaked ORB_BRANCH in the
+      // parent environment cannot invert this assertion (it would only change
+      // the fallback's value at commit time, which this test never observes):
+      // the former ORB_BRANCH self-skip guard went away with the baked-shape
+      // assertion it protected.
       final r = await h.run(firstStart: true);
       expect(r.exitCode, 0);
       expect(r.callsTo('git init').first, endsWith(h.workspace.path));
       final hook = File('${h.workspace.path}/.git/hooks/post-commit');
-      expect(hook.readAsStringSync(), contains('orb/testorb1'));
+      final hookBody = hook.readAsStringSync();
+      expect(hookBody, contains('PUSH_BRANCH='));
+      expect(hookBody, contains('git symbolic-ref --short HEAD'));
       expect(r.called('opencode'), isTrue);
     });
 
@@ -1214,17 +1215,14 @@ void main() {
     test(
       'a failed push marks the state dir and still fails the hook',
       () async {
-        // A sandbox that exports ORB_BRANCH leaks it into the fake
-        // container; the hook's push target (and the marker's branch line)
-        // is then the leaked branch, not the `orb/<id>` fallback this
-        // test asserts. A property of the sandbox, not of the hook: skip it.
-        if (Platform.environment.containsKey('ORB_BRANCH')) {
-          markTestSkipped(
-            'ORB_BRANCH is set in the parent environment and leaks into '
-            'the fake container',
-          );
-          return;
-        }
+        // Since #497 the marker names the push target through the literal
+        // `${PUSH_BRANCH}` placeholder (the hook evaluates it at commit
+        // time), not a baked branch name — and the only consumer of the
+        // marker is its EXISTENCE (`orb_state_machine.pushFailed`), which
+        // this test keeps asserting. The placeholder text is static, so a
+        // leaked ORB_BRANCH in the parent environment cannot invert this
+        // assertion: the former ORB_BRANCH self-skip guard went away with
+        // the baked-shape assertion it protected.
         final r = await h.run(firstStart: true);
         expect(r.exitCode, 0);
         final marker = File('${h.state.path}/push-failed');
@@ -1233,9 +1231,11 @@ void main() {
         final exit = await _runHook(h, pushExit: '1');
         // The hook still reports the failure to the committing agent.
         expect(exit, isNot(0));
-        // And the bridge-readable marker names the branch.
+        // And the bridge-readable marker exists and names the push-target
+        // placeholder (the resolved branch is the hook's own output). The
+        // raw string keeps `${...}` literal (no Dart interpolation).
         expect(marker.existsSync(), isTrue);
-        expect(marker.readAsStringSync(), contains('orb/testorb1'));
+        expect(marker.readAsStringSync(), contains(r'${PUSH_BRANCH}'));
       },
     );
 
