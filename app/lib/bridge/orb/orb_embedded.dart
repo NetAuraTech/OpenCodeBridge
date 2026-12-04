@@ -302,9 +302,13 @@ ENTRYPOINT ["/usr/local/bin/orb-entrypoint"]
   ///
   /// The env the bridge passes at `docker create` (spec §2.3): `ORB_ID`
   /// (the orb id — the volumes, the state dir, the labels, and the hook's
-  /// push refspec *fallback*), `ORB_BRANCH` (issue #353, the one branch
-  /// contract: the named branch the clone lands on and the hook pushes to —
-  /// the bridge always sets it, defaulting to the internal `orb/<id>`),
+  /// detached-HEAD push fallback, as `orb/<id>`), `ORB_BRANCH` (issue #353,
+  /// the one branch contract: the named branch the clone lands on — the
+  /// bridge always sets it, defaulting to the internal `orb/<id>`). Since
+  /// issue #497 the hook derives the push branch from git state (the
+  /// checked-out branch) and uses `ORB_BRANCH`/`ORB_ID` only as the
+  /// detached-HEAD fallback, so a stale `ORB_BRANCH` can no longer redirect
+  /// a fresh orb's first push to a stray branch.
   /// `ORB_REPO_URL` (the project's GitHub remote url, spec §4),
   /// `ORB_GIT_NAME`/`ORB_GIT_EMAIL` (the project checkout's git identity —
   /// repo-local first, global fallback — copied verbatim
@@ -330,9 +334,10 @@ ENTRYPOINT ["/usr/local/bin/orb-entrypoint"]
 #
 # Boot prep, in order (spec §6.1–§6.5):
 #   1. first start only: clone the project remote into the fresh workspace
-#      and install the post-commit hook that pushes the orb's branch
-#      (ORB_BRANCH, issue #353 — the named branch, defaulting to the
-#      internal orb/<id>) after every commit (spec §6.1);
+#      and install the post-commit hook that pushes the checked-out branch
+#      (issue #353 — the named branch; derived from git state at commit
+#      time, ORB_BRANCH as the detached-HEAD fallback, issue #497) after
+#      every commit (spec §6.1);
 #   2. every start: the container-local gitconfig (identity + the gh
 #      credential helper — spec §4), the staged gh credentials when the
 #      bridge staged them (issue #120), and the SSH known-hosts fallback;
@@ -398,13 +403,20 @@ if [ ! -d "$WORKSPACE/.git" ]; then
     else
         git -C "$WORKSPACE" checkout -f "$(git -C "$WORKSPACE" symbolic-ref --short refs/remotes/origin/HEAD)"
     fi
-    # The branch the clone lands on and the hook pushes to (issue #353, the
-    # one branch contract): the named branch the bridge passed as
-    # ORB_BRANCH, else the internal `orb/<id>` default. ORB_ID stays the
-    # technical id (the volumes, the state dir, the labels); the branch is
-    # what the remote carries, and the default never leaks as the reported
-    # artifact (the bridge reads `ocb.branch`, not the id).
-    PUSH_BRANCH=${ORB_BRANCH:-orb/${ORB_ID}}
+    # The branch the hook pushes to (issue #353, the one branch contract,
+    # hardened by issue #497): the hook derives it from git state at commit
+    # time — the checked-out branch (`git symbolic-ref --short HEAD`), with
+    # ORB_BRANCH (else the internal `orb/<id>` default) only as the
+    # detached-HEAD fallback. Deriving at commit time, not at install time,
+    # is the point: a stale ORB_BRANCH/ORB_ID env (the v1.0.0 #473 retro)
+    # used to redirect a fresh orb's first push to a stray branch, because
+    # the branch was baked in from env at install. ORB_ID stays the
+    # technical id (the volumes, the state dir, the labels); the checked-
+    # out branch is what the remote carries, and the internal default never
+    # leaks as the reported artifact (the bridge reads `ocb.branch`, not
+    # the id). The marker path is expanded now (the state dir is fixed for
+    # the orb); the $-references the hook must evaluate at commit time are
+    # escaped so they reach the hook body literally.
     hook="$WORKSPACE/.git/hooks/post-commit"
     # The push-failed marker (issue #120): a hook push that fails must not
     # leave the orb looking healthy — the branch is the return channel
@@ -416,10 +428,11 @@ if [ ! -d "$WORKSPACE/.git" ]; then
     # the bridge staged the gh credentials (the keyring host case, §4),
     # the hook carries their config dir itself.
     marker="$STATE_DIR/push-failed"
-    hook_body="if git push origin HEAD:refs/heads/${PUSH_BRANCH}; then
+    hook_body="PUSH_BRANCH=\$(git symbolic-ref --short HEAD 2>/dev/null || echo \"\${ORB_BRANCH:-orb/\${ORB_ID}}\")
+if git push origin HEAD:refs/heads/\${PUSH_BRANCH}; then
     rm -f '$marker'
 else
-    printf '%s\n' 'git push origin HEAD:refs/heads/${PUSH_BRANCH} failed -- the branch is not on the remote' | tee '$marker' >&2
+    printf '%s\n' 'git push origin HEAD:refs/heads/\${PUSH_BRANCH} failed -- the branch is not on the remote' | tee '$marker' >&2
     exit 1
 fi"
     printf '%s\n' '#!/bin/sh' > "$hook"
