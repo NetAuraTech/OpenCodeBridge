@@ -49,6 +49,29 @@ const String orbWaitPath = '/api/orb/wait';
 /// tool.
 const String orbTasksPath = '/api/orb/tasks';
 
+/// The fleet-health read (issue #496): `POST` with the body `{"project"?: "prj_1", "session"?: "seq_…", "directory"?: "…", "limit"?: <n>}` — the
+/// caller's in-flight orb tasks (not yet settled) with their orb's
+/// **current** container state (`running` / `dead` / `stopped` /
+/// `unknown`), so the coordinator can see which of its dispatched orbs are
+/// alive and which went silent — and a task whose orb died before settling
+/// is surfaced as the distinct `died` state (with its last known state) in
+/// the same read, instead of sitting `running` for the life of the bridge.
+/// The project filters the rows to the caller's project (resolved from the
+/// `project`/`session`/`directory` pair, as the recent-tasks read does);
+/// omitted is the human's read, unfiltered.
+const String orbFleetPath = '/api/orb/fleet';
+
+/// The spawn surface's per-orb model-availability probe (ticket #495):
+/// `POST` with the body carrying the `orb` reference (a name or id), the
+/// `model` reference (its id + provider id, optional variant), and the
+/// caller's `session` / `directory` — whether the named orb's own opencode
+/// service can run the model, read from the orb's registry (never the
+/// host's) through its live-upstream descriptor. The orchestrator's recovery
+/// path: before re-dispatching a task whose settle came back
+/// `model_unavailable` (or to check a model an orb is expected to serve),
+/// ask whether the orb will actually run it.
+const String orbModelAvailabilityPath = '/api/orb/model-availability';
+
 /// The spawn surface's agent-facing orb controls (issue #100, spec §8.4):
 /// `POST` with the body `{"orb": "<name>", "session"?: "…", "directory"?: "…", "force"?: true}`
 /// — the stop / delete / export of the orbs inside the calling agent's
@@ -60,8 +83,9 @@ const String orbExportPath = '/api/orb/export';
 
 /// The orb domain's route table (v1.0.0, ticket #462): the shared-base-image
 /// rebuild, the orb create and list, the spawn surface (dispatch, wait,
-/// recent tasks), the agent-facing orb controls (stop, delete, export), the
-/// protected deletion, and the orb lifecycle actions, in dispatch order.
+/// recent tasks, the fleet-health read, the model-availability probe), the
+/// agent-facing orb controls (stop, delete, export), the protected deletion,
+/// and the orb lifecycle actions, in dispatch order.
 /// Built over the domain's live components — the image [OrbImageBuilder]
 /// (`null` when this machine has no docker CLI, in which case the rebuild
 /// endpoint reports `docker_unavailable`), the [SessionsRepositoryContract] (the
@@ -109,6 +133,22 @@ RouteTable orbRouteTable(
     'POST',
     orbTasksPath,
     (request) => _handleOrbTasks(request, tasks()),
+  ),
+  // The fleet-health read (issue #496): the caller's in-flight orb tasks with
+  // their current container state, before the session matchers like the other
+  // bare paths (the live task service is read per request, as the tasks read).
+  RouteEntry.fixed(
+    'POST',
+    orbFleetPath,
+    (request) => _handleOrbFleet(request, tasks()),
+  ),
+  // The spawn surface's per-orb model-availability probe (ticket #495):
+  // the orchestrator's recovery path before re-dispatching a task whose
+  // settle came back `model_unavailable`.
+  RouteEntry.fixed(
+    'POST',
+    orbModelAvailabilityPath,
+    (request) => _handleOrbModelAvailability(request, tasks()),
   ),
   // The spawn surface's agent-facing orb controls (issue #100, spec §8.4):
   // the same lifecycle operations as the human's `/api/orbs/…` routes,
@@ -485,6 +525,139 @@ Future<void> _handleOrbTasks(HttpRequest request, OrbTaskService? tasks) async {
   } on OrbSpawnProjectError {
     response.statusCode = HttpStatus.badRequest;
     response.write(jsonEncode({'error': 'project_unknown'}));
+  }
+  await response.close();
+}
+
+/// The fleet-health read (issue #496): `POST /api/orb/fleet` with the body
+/// `{"project"?: "prj_1", "session"?: "seq_…", "directory"?: "…",
+/// "limit"?: number}` answers `{"project": "prj_1", "tasks": [row…]}`, where
+/// each row is an **in-flight** task (not yet settled) of the caller's
+/// project with its orb's **current** container state — the coordinator's
+/// one read for "which of my orbs are alive, and which went silent?".
+///
+/// A task whose orb died before it settling is surfaced in this read as the
+/// distinct `died` status (the settle the read forces) carrying its last
+/// known state — the caller can act (re-dispatch or report) instead of
+/// waiting on `running` forever. The project filter (as the recent-tasks
+/// read's) narrows to the caller's project; a `session` keeps only that
+/// session's own dispatches; `limit` (1..50, default 50) bounds the rows.
+/// No project resolves answers `{"project": null, "tasks": []}`.
+Future<void> _handleOrbFleet(HttpRequest request, OrbTaskService? tasks) async {
+  final response = request.response;
+  if (tasks == null) {
+    _unavailable(response);
+    await response.close();
+    return;
+  }
+  final body = await _jsonBody(request);
+  final limitField = body?['limit'];
+  final requested = limitField is num ? limitField.toInt() : 50;
+  final limit = requested < 1 || requested > 50 ? 50 : requested;
+  final caller = _stringField(body, 'session');
+  try {
+    final project = await tasks.recentProject(
+      project: _stringField(body, 'project'),
+      directory: _stringField(body, 'directory'),
+    );
+    // The live fleet read (in-flight tasks + their current container state,
+    // forcing the latest completion check so a death is settled, not
+    // reported stale).
+    final rows = await tasks.fleet();
+    final visible = [
+      for (final row in rows)
+        if ((project == null || row.task.project == project) &&
+            (caller == null ||
+                caller.isEmpty ||
+                row.task.callerSession == caller))
+          row,
+    ].take(limit);
+    response.statusCode = HttpStatus.ok;
+    response.write(
+      jsonEncode({
+        'project': project,
+        'tasks': [for (final row in visible) row.toJson()],
+      }),
+    );
+  } on OrbSpawnProjectError {
+    response.statusCode = HttpStatus.badRequest;
+    response.write(jsonEncode({'error': 'project_unknown'}));
+  }
+  await response.close();
+}
+
+/// The spawn surface's per-orb model-availability probe (ticket #495):
+/// `POST /api/orb/model-availability` with the body carrying the `orb`
+/// reference (a name or id), the `model` reference (its id + provider id,
+/// optional variant), and the caller's `session` / `directory` answers
+/// `{"available": bool, "cause"?: "…", "recovery"?: "…"}` — 200 with the
+/// verdict when the named orb can (or cannot) run the model, reading the
+/// **orb's own** registry through its live-upstream descriptor (the
+/// orchestrator must never be told the host's models for an orb). The `orb`
+/// reference resolves through the task service the same way the agent-facing
+/// controls do (the caller's project first, global on an unresolvable
+/// project; a `session` scopes the project lookup, a `directory` is the
+/// caller-lookup fallback).
+///
+/// Error shape: 503 `opencode_unavailable` when the task service is not
+/// armed; 400 `invalid_body` when the body carries no `orb` or no `model`;
+/// 404 `not_found` when the reference resolves to no orb; 409
+/// `orb_ambiguous` when a project-less name is taken in several projects;
+/// 502 `docker_unreachable` when the orb list read fails (docker down).
+Future<void> _handleOrbModelAvailability(
+  HttpRequest request,
+  OrbTaskService? tasks,
+) async {
+  final response = request.response;
+  if (tasks == null) {
+    _unavailable(response);
+    await response.close();
+    return;
+  }
+  final body = await _jsonBody(request);
+  final ref = _stringField(body, 'orb');
+  final model = _modelRef(body);
+  // ModelRef.fromJson is permissive (absent halves stay empty): an empty
+  // id or provider is not a reference the registry can match, so it is an
+  // invalid body, not a guaranteed-miss probe.
+  if (ref == null ||
+      ref.isEmpty ||
+      model == null ||
+      model.id.isEmpty ||
+      model.providerId.isEmpty) {
+    await _invalidBody(response);
+    return;
+  }
+  try {
+    final record = await tasks.resolveOrb(
+      ref,
+      callerSession: _stringField(body, 'session'),
+      callerDirectory: _stringField(body, 'directory'),
+    );
+    if (record == null) {
+      await _notFound(response);
+      return;
+    }
+    final verdict = await tasks.modelAvailability(record.id, model);
+    response.statusCode = HttpStatus.ok;
+    response.write(
+      jsonEncode({
+        'available': verdict.available,
+        if (verdict.cause != null) 'cause': verdict.cause,
+        if (verdict.recovery != null) 'recovery': verdict.recovery,
+      }),
+    );
+  } on OrbSpawnProjectError {
+    // resolveOrb already swallowed the project error for a global lookup;
+    // a leak here is a 400 for an unresolvable caller context.
+    response.statusCode = HttpStatus.badRequest;
+    response.write(jsonEncode({'error': 'project_unknown'}));
+  } on OrbAmbiguousError catch (e) {
+    response.statusCode = HttpStatus.conflict;
+    response.write(jsonEncode({'error': 'orb_ambiguous', 'orbs': e.names}));
+  } on DockerUnavailableError {
+    response.statusCode = HttpStatus.badGateway;
+    response.write(jsonEncode({'error': 'docker_unreachable'}));
   }
   await response.close();
 }

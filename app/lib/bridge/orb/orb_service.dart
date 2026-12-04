@@ -3614,18 +3614,62 @@ class OrbService implements OrbMoveContract {
     }
   }
 
+  /// The raw `docker inspect State.Status` of the named [container] (the
+  /// one implementation is [containerState], issue #496 — this is the same
+  /// read under the container-name contract the lifecycle call sites hold:
+  /// `deleteGuard`, `export`, the boot wait). A missing container is a torn
+  /// read for these callers — they refuse orphans before reaching this
+  /// point — so it fails closed here instead of surfacing a `null` state.
+  /// Throws [DockerUnavailableError] when the daemon cannot be read.
   Future<String> _inspectState(String container) async {
+    final id = container.startsWith('orb-')
+        ? container.substring(4)
+        : throw ArgumentError.value(
+            container,
+            'container',
+            'not an orb container (orb-<id>)',
+          );
+    final state = await containerState(id);
+    if (state == null) {
+      throw StateError('$container has no container (an orphan)');
+    }
+    return state;
+  }
+
+  /// The raw container status of the orb [id] (`running`, `created`, `exited`,
+  /// `dead`, …) — the one docker fact the task service's fleet-health read and
+  /// dead-before-completion settle need (issue #496). It is the **raw**
+  /// `docker inspect State.Status`, not the list's composed [OrbState] string
+  /// (`OrbState.compose` collapses `exited`/`dead` to `stopped`, so the
+  /// composed state cannot tell a dead-before-completion crash from a clean
+  /// stop). `null` when the orb has no container (an orphan — labeled volumes
+  /// without a container), the only "gone" that is not an `exited`/`dead`
+  /// status. Throws [DockerUnavailableError] when the daemon cannot be read.
+  ///
+  /// One `docker inspect` (the status format doubles as the presence probe:
+  /// `inspect` exits 1 for a missing container, as [_record] relies on) —
+  /// the one implementation of the raw status read.
+  Future<String?> containerState(String id) async {
     final result = await run([
       'inspect',
+      'orb-$id',
       '--format',
       '{{.State.Status}}',
-      container,
     ]);
     if (result.exitCode != 0) {
+      if (result.exitCode == 1) return null; // No such container: orphan.
       throw DockerUnavailableError(result.stderr.trim());
     }
     return result.stdout.trim();
   }
+
+  /// Whether the orb [id] carries the clean-stop marker (the stop's `stopped`
+  /// gate, spec §2.4/§2.5): `true` for a deliberate, session-moved stop,
+  /// `false` for a crash (the container died without the stop running) and for
+  /// a never-stopped orb. The task service's dead-before-completion settle
+  /// reads this (issue #496) so a clean stop — whose work was moved to the
+  /// host, not lost — is never reported as a death.
+  bool stoppedMarker(String id) => markers.stopped(id);
 
   Future<String> _fullLog(String container) async {
     final result = await run(['logs', container]);

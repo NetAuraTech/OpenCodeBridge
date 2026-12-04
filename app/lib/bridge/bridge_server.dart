@@ -645,6 +645,13 @@ class BridgeServer {
         file: File('${homeDirectory()}/.config/opencodebridge/tasks.json'),
         notifyProvider: () => bridge._notify,
         upstreams: orbUpstreams,
+        // The per-orb model client the spawn-settle probe and the model
+        // availability endpoint build (ticket #495): the same HTTP client the
+        // composites use, pointed at the orb's own ephemeral url with its
+        // derived password (spec §7.1) — the orb's registry, never the
+        // host-only one.
+        modelService: (url, password) =>
+            OpencodeHttpService(baseUrl: url, password: password),
         // The AFK parallel-orbs cap (issue #379, reshaped by spec #407 T5):
         // the spawn boundary reads the AFK attribution live — the set of
         // AFK session ids (every armed repo's stored session — the bridge's
@@ -923,6 +930,12 @@ class BridgeServer {
               // The shared live-upstream module (issue #278): the re-arm's
               // task service asks the same module the composites read.
               upstreams: upstreams,
+              // The per-orb model client (ticket #495): the same HTTP client
+              // the composites use, pointed at the orb's own ephemeral url
+              // with its derived password (spec §7.1) — the re-arm's task
+              // service probes the orb's registry, never the host-only one.
+              modelService: (url, password) =>
+                  OpencodeHttpService(baseUrl: url, password: password),
               // The AFK parallel-orbs cap (issue #379, spec #376 T4): read
               // live at each spawn, like the push fallback reads [_notify].
               afkGate: () => _afk?.spawnGate(),
@@ -1205,7 +1218,7 @@ class BridgeServer {
   /// the parameterised session matchers, which would otherwise read it as a
   /// session id. It is pinned by the route shape test
   /// (`test/bridge/core/http/router_test.dart`, "the table has a pinned
-  /// shape" — 51 entries, the no-method-filter command catch-all last):
+  /// shape" — 53 entries, the no-method-filter command catch-all last):
   ///
   ///  1. **events** — the unified event stream (endpoint 14, `GET
   ///     /api/events`, spec §8): the one long-lived SSE stream every consumer
@@ -1220,10 +1233,12 @@ class BridgeServer {
   ///     paths, before the session matchers.
   ///  5. **docker** — the container/compose endpoints (issue #21): bare list
   ///     paths, before the session matchers.
-  ///  6. **orb** — the image rebuild, the orb create/list, the spawn surface,
-  ///     the agent-facing orb controls, the protected deletion, and the
-  ///     lifecycle actions (issues #92/#93/#99): bare fixed paths, before the
-  ///     session matchers.
+  ///  6. **orb** — the image rebuild, the orb create/list, the model-
+  ///     availability probe (issue #495), the spawn surface (dispatch,
+  ///     wait, recent tasks, the fleet-health read), the agent-facing orb
+  ///     controls, the protected deletion, and the lifecycle actions
+  ///     (issues #92/#93/#99/#496): bare fixed paths, before the session
+  ///     matchers.
   ///  7. **tunnel** — the supervisor + assisted-setup endpoints (issues
   ///     #22/#34/#37): bare fixed paths, before the session matchers.
   ///  8. **sessions** — LAST (spec section 5 + the `/` command menu, issue

@@ -16,6 +16,7 @@ import '../notify/notify_service_contract.dart';
 import '../sessions/sessions_repository_contract.dart';
 import '../core/opencode/opencode_service.dart';
 import 'orb_embedded.dart';
+import 'orb_model_availability.dart';
 import 'orb_service.dart';
 import '../../orbs/model/orb_state_machine.dart';
 import '../events/orb_upstream_source.dart';
@@ -87,6 +88,49 @@ class _PushVerdict {
   final String note;
 }
 
+/// One in-flight task's live state for the fleet-health read (issue #496):
+/// the task's record (its `status`, `summary`, branch, …) plus [state] — the
+/// task's orb's **current** container state as the fleet read observed it.
+///
+/// [state] is one of:
+///
+/// - `running` — the orb's container is up (`running`, or still booting
+///   `created`): the task is in flight.
+/// - `dead` — the orb's container is `exited`/`dead` and the orb carries no
+///   clean-stop marker: the container crashed and the task settled `died` on
+///   this read (its [task] is already terminal — the row is included so the
+///   caller sees the death in the same read that reported it).
+/// - `stopped` — the orb was deliberately stopped (the clean-stop marker is
+///   set): the task's work moved to the host and the task stays `running`
+///   (not lost, not a death).
+/// - `unknown` — the container state could not be read (docker down, or the
+///   orb is gone from the list): no conclusion, the task stays `running`.
+class OrbTaskFleetRow {
+  const OrbTaskFleetRow({required this.task, required this.state});
+
+  /// The task's record (read through its live fields; a `dead` row's task is
+  /// the just-settled `died` record).
+  final OrbTask task;
+
+  /// The task's orb's current container state (see the class doc).
+  final String state;
+
+  Map<String, Object?> toJson() => {
+    'id': task.id,
+    'orb': task.orb,
+    'orbName': task.orbName,
+    'project': task.project,
+    'branch': task.branch,
+    'status': task.status,
+    'state': state,
+    'summary': task.summary,
+    if (task.lastKnown != null) 'lastKnown': task.lastKnown,
+    if (task.lastKnownAt != null) 'lastKnownAt': task.lastKnownAt,
+    'created': task.created,
+    if (task.completed != null) 'completed': task.completed,
+  };
+}
+
 /// The spawn surface's task service (issue #99 + #100, spec §8): what the
 /// bridge does behind the global `orb_spawn`/`orb_wait`/`orb_stop`/
 /// `orb_delete`/`orb_export` tools.
@@ -125,7 +169,14 @@ class _PushVerdict {
 /// a sibling's implementation:
 ///
 /// - **sessions** → the [SessionsRepositoryContract] (ticket #458) — done in
-///   that phase; the composition root wires the concrete repository.
+///   that phase; the composition root wires the concrete repository. The
+///   spawn's model read/set goes through its [SessionsRepositoryContract
+///   .service] seam, and the per-orb **model registry** the
+///   [modelAvailability] probe reads (ticket #495) is built through the
+///   [modelService] function seam — typed on the [OpencodeService] contract,
+///   the same contract the repository exposes; the composition root wires
+///   the concrete client (the orb's own, from its live-upstream descriptor),
+///   never a host-only registry.
 /// - **events** → the [OrbUpstreamSource] contract (ticket #456): this
 ///   service *asks* the source for the per-orb verdict, and the orb domain's
 ///   own [LiveOrbUpstreams] (`orb_upstreams.dart`) `implements` it — the
@@ -157,6 +208,7 @@ class OrbTaskService {
     required this.orbs,
     required this.sessions,
     required this.file,
+    required this.modelService,
     this.pollInterval = const Duration(seconds: 2),
     this.waitGrace = defaultWaitGrace,
     this.settleIdleWindow = defaultSettleIdleWindow,
@@ -190,6 +242,20 @@ class OrbTaskService {
   /// *asks* the module instead of re-deriving the composite's routing fact
   /// itself.
   final OrbUpstreamSource upstreams;
+
+  /// The per-orb model client builder (ticket #495): from the orb's live
+  /// upstream descriptor (its ephemeral service url, its derived password)
+  /// the builder returns an [OpencodeService] the probe's [modelAvailability]
+  /// reads the **per-orb** model registry through — `listModels()` on the
+  /// orb's own service, never the composite's host-only registry (which would
+  /// silently report the host's models for an orb). The composition root wires
+  /// the same HTTP client the composite uses (`OpencodeHttpService`), pointed
+  /// at the orb's url/password; the seam is typed on the [OpencodeService]
+  /// contract (v1.0.0, ADR-0010) so the orb domain never imports the
+  /// concrete HTTP implementation. Required: a spawn without it cannot settle
+  /// a `setModel` failure with its own per-orb cause, and the probe cannot be
+  /// answered at all.
+  final OpencodeService Function(Uri, String) modelService;
 
   /// The sessions backend (host and orb sessions alike, spec §7.2) — the
   /// domain's narrow [SessionsRepositoryContract] (ticket #458, ADR-0010),
@@ -583,13 +649,57 @@ class OrbTaskService {
     final session = await orbs.createSessionOnOrb(record.id);
 
     // The model: the caller's explicit one, else the calling session's
-    // (spec §8.2's default), best-effort.
+    // (spec §8.2's default). A `setModel` failure used to be swallowed here
+    // (the session kept its default) — the orchestrator then found out the
+    // work ran on the wrong model, if at all. Now it settles the spawn
+    // `model_unavailable` (ticket #495): the task is never dispatched onto a
+    // model the orb's service will not run, and the summary carries the
+    // probe's own per-orb cause + recovery path, so the answer is actionable
+    // instead of a silent default-model run.
     final effective = model ?? await _callerModel(callerSession);
     if (effective != null) {
       try {
         await sessions.service.setModel(session.id, effective);
       } catch (_) {
-        // A model the orb's service rejects: the session keeps its default.
+        final availability = await modelAvailability(record.id, effective);
+        // The registry says the model is served but the set still failed
+        // (a transient application failure): the cause/recovery are the
+        // probe's null pair, so name the transient fact directly. The
+        // dispatch can never run on the requested model, so it still
+        // settles — never re-dispatched onto the default.
+        final cause = availability.available
+            ? 'the model could not be applied to the orb\'s session (the '
+                  'registry serves it, but the set failed)'
+            : availability.cause!;
+        final recovery = availability.available
+            ? 're-dispatch the task'
+            : availability.recovery!;
+        final unavailable = OrbTask(
+          id: 'task_${_token()}',
+          orb: record.id,
+          project: record.project,
+          orbName: record.name,
+          branch: record.branch,
+          // The session WAS created: it stays idle on the orb's default
+          // model (an accepted minor leak — the task is not dispatched
+          // onto it, so nothing runs).
+          session: session.id,
+          callerSession: callerSession,
+          callerDirectory: callerDirectory,
+          callerOrb: await _hostOrbOf(callerSession ?? ''),
+          createdOrb: created,
+          task: task,
+          created: DateTime.now().millisecondsSinceEpoch,
+          status: 'model_unavailable',
+          summary: '$cause. To recover, $recovery.',
+          completed: DateTime.now().millisecondsSinceEpoch,
+          // The image's toolchain (issue #354): the answer carries it even
+          // on a refusal — it is a property of the image, not of the run.
+          toolchain: OrbEmbedded.toolchain,
+        );
+        _tasks.insert(0, unavailable);
+        _persist();
+        return unavailable;
       }
     }
 
@@ -1100,6 +1210,22 @@ class OrbTaskService {
   }
 
   // ------------------------------------------------------------------------
+  // Model availability (ticket #495)
+
+  /// The per-orb model-availability verdict (ticket #495): can [orbId]'s own
+  /// opencode service run [model]?
+  ///
+  /// The derivation lives in the orb domain's model-availability module
+  /// ([modelAvailabilityFor], `orb_model_availability.dart`): it reads the
+  /// orb's own registry through the live-upstream descriptor and the per-orb
+  /// client [modelService] builds — never the composite's host-only
+  /// `listModels` (which would silently report the host's models for the
+  /// orb). The spawn's `setModel` settle and the HTTP probe both read this
+  /// one verdict; the probe settles nothing and throws nothing.
+  Future<ModelAvailability> modelAvailability(String orbId, ModelRef model) =>
+      modelAvailabilityFor(upstreams, modelService, orbId, model);
+
+  // ------------------------------------------------------------------------
   // The spawn tree & permissions (issue #100, spec §8.4)
 
   /// The orb an agent-facing control call refers to: [ref] is an orb
@@ -1363,8 +1489,150 @@ class OrbTaskService {
     return null;
   }
 
+  /// The fleet-health read (issue #496): every **in-flight** task (not yet
+  /// settled) with its orb's **current** container state — the coordinator's
+  /// one answer to "which of my dispatched orbs are alive, and which went
+  /// silent?".
+  ///
+  /// Each row's [state] is the live read the fleet read makes of the orb's
+  /// container (the raw `docker inspect State.Status`, not the composed orb
+  /// state, which collapses a dead container to `stopped`): `running` (the
+  /// container is up), `dead` (it crashed — `exited`/`dead` with no
+  /// clean-stop marker), `stopped` (a deliberate stop — the work moved to the
+  /// host, the task keeps running), or `unknown` (the state could not be
+  /// read).
+  ///
+  /// The read is also the death-settle's **point**: a task whose container
+  /// died before it settling is settled `died` here (conclusively — a gone
+  /// container is not a transient 404, so no missing window), and the row
+  /// reports the just-settled `died` record with `state: dead` — the caller
+  /// learns of the death in the same read, instead of of the task sitting
+  /// `running` for the life of the bridge. The watcher settles the same way
+  /// on its own pace, so the settle is not exclusive to this read; this read
+  /// just forces the latest check so it never reports a death it has already
+  /// observed. A container that is up (`running`/`created`) is never settled
+  /// by this path — only a gone, unmarked one is.
+  Future<List<OrbTaskFleetRow>> fleet() async {
+    final rows = <OrbTaskFleetRow>[];
+    for (final task in List.of(_tasks)) {
+      if (task.isDone) continue; // In-flight only.
+      // Force the latest completion check — this is the death-settle's point
+      // (and runs the ordinary outcome/idle/missing checks too): a container
+      // that died before settling settles `died` here. A transient service
+      // failure leaves the task as it stands (the watcher retries).
+      try {
+        await _check(task);
+      } catch (_) {
+        // A transient service failure: report the task as it stands.
+      }
+      if (task.isDone && task.status != 'died') {
+        // It settled the ordinary way during this check (an outcome, the
+        // idle window, or the missing window): it is no longer in flight —
+        // the completion injection reports it, so the fleet read does not.
+        continue;
+      }
+      // In flight, or just died on this read (the death is the signal):
+      // report it with the orb's current container state.
+      rows.add(OrbTaskFleetRow(task: task, state: await _fleetStateOf(task)));
+    }
+    return rows;
+  }
+
+  /// The current container state of [task]'s orb for the fleet read (issue
+  /// #496), as a fleet state word. It reads the **raw** container status
+  /// (`OrbService.containerState`) — not the composed orb state — and
+  /// consults the clean-stop marker to separate a crash (`dead`) from a
+  /// deliberate stop (`stopped`). `unknown` when the state cannot be read
+  /// (docker down) or the orb has no container (an orphan — absent from the
+  /// list): a degraded or gone read must never claim the orb is up, and never
+  /// claim it dead either (that is the death settle's call).
+  Future<String> _fleetStateOf(OrbTask task) async {
+    String? status;
+    try {
+      status = await orbs.containerState(task.orb);
+    } catch (_) {
+      return 'unknown'; // Docker down (or a torn read): no conclusion.
+    }
+    if (status == null) {
+      return 'unknown'; // No container (an orphan): gone.
+    }
+    if (status == 'exited' || status == 'dead') {
+      // A gone container is conclusive: it is a death unless the stop marked
+      // it clean (the work then moved to the host, not lost).
+      return orbs.stoppedMarker(task.orb) ? 'stopped' : 'dead';
+    }
+    // `running`, `created` (booting), or any other up-but-not-gone status:
+    // the task is in flight.
+    return 'running';
+  }
+
+  /// The dead-before-completion settle (issue #496), the gate that runs first
+  /// in [_check]: settles [target] `died` when its orb's container is gone
+  /// (the raw status `exited`/`dead`) **and** the orb carries no clean-stop
+  /// marker — a crash, whose in-orb session (and any uncommitted, unpushed
+  /// work) is gone, so no turn outcome can ever arrive.
+  ///
+  /// Returns whether the task settled on this path. It is **conclusive** —
+  /// a gone container settles at once, with no missing window — unlike the
+  /// session-404 window [_check] then runs, which absorbs transient 404s and
+  /// the two paths are never conflated: a gone container is a death, a 404 is
+  /// (at most) a lost session the window paces. A clean stop (the marker set)
+  /// is **not** a death — the work moved to the host and the task keeps
+  /// running — so a marked orb passes. A container that is up, or whose state
+  /// cannot be read (docker down, an orphan), passes too: a degraded read must
+  /// never claim the orb is dead.
+  ///
+  /// The settle keys on the **container status and `completed == null`** (the
+  /// trap), not on the composed orb state alone: `OrbState.compose` collapses
+  /// `exited`/`dead` to `stopped`, which is exactly what a *clean* stop also
+  /// composes — the raw status plus the marker is what separates the two.
+  Future<bool> _settleIfDead(OrbTask target) async {
+    if (target.isDone) return false;
+    final state = await _containerStateForDeath(target);
+    if (state != 'exited' && state != 'dead') return false;
+    // A clean stop (the marker set) is not a death: the work moved to the
+    // host, so the task keeps running.
+    if (orbs.stoppedMarker(target.orb)) {
+      return false;
+    }
+    target.lastKnown = state;
+    target.lastKnownAt = DateTime.now().millisecondsSinceEpoch;
+    await _settle(
+      target,
+      'died',
+      'the orb ${target.orbName} died (container ${target.lastKnown}) before '
+          'the task settled — its session and any uncommitted, unpushed work '
+          'are lost. Re-dispatch the same task to redeliver it, or report the '
+          'lost work; nothing else will settle it.',
+    );
+    return true;
+  }
+
+  /// The raw container status of [target]'s orb for the death gate, or `null`
+  /// when it cannot be read (docker down, a torn read, or an orphan): a
+  /// degraded read is "cannot conclude", never "dead". Reading through
+  /// [OrbService.containerState] (the one raw-status read, issue #496) so the
+  /// gate is testable without a docker daemon and is keyed on the **raw**
+  /// status, not the composed orb state.
+  Future<String?> _containerStateForDeath(OrbTask target) async {
+    try {
+      return await orbs.containerState(target.orb);
+    } catch (_) {
+      return null; // Docker down (or a torn read): no conclusion.
+    }
+  }
+
   /// One completion check: when the orb session reports a turn outcome, the
   /// task completes — status, summary, PR, persistence, injection.
+  ///
+  /// The first, conclusive step is the dead-before-completion gate (issue
+  /// #496, [_settleIfDead]): a task whose orb's container is gone
+  /// (`exited`/`dead`, no clean-stop marker) settles `died` at once — before
+  /// any session read, because a gone container's session can never report an
+  /// outcome and the 404 it would produce is the host fallback (the orb is
+  /// no longer routable), which the window below would never count. The two
+  /// paths are distinct: a gone **container** settles `died` immediately; a
+  /// gone **session** (404) settles `failed` only after the missing window.
   ///
   /// A session that reports **no outcome** can still end its task (issue
   /// #169): opencode persists no `outcome` for a turn whose session was
@@ -1397,6 +1665,18 @@ class OrbTaskService {
   /// routable-orb window then settles).
   Future<void> _check(OrbTask target) async {
     if (target.isDone) return;
+    // The dead-before-completion gate (issue #496), first and conclusive: a
+    // gone container (the raw status `exited`/`dead`, read from the
+    // container — not the composed orb state, which collapses both to
+    // `stopped`) means the in-orb session and any uncommitted, unpushed work
+    // are gone, and no turn outcome can ever arrive. That is conclusive at
+    // once — it settles `died` immediately, with no missing window — unlike
+    // a session 404, which the window below still absorbs. A clean stop is
+    // not a death (its work moved to the host, and the task keeps running),
+    // so the gate skips a marked orb. A container that is up — or whose
+    // state cannot be read (docker down, an orphan) — passes straight to the
+    // session checks, which then decide as they did before this path existed.
+    if (await _settleIfDead(target)) return;
     final now = DateTime.now();
     final SessionDetail detail;
     try {

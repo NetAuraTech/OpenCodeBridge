@@ -206,15 +206,45 @@ if [ "$1" = "init" ]; then
     mkdir -p "$2/.git/hooks"
     exit 0
 fi
+is_push=0
+is_symref=0
+last=""
 for a in "$@"; do
+    last="$a"
     if [ "$a" = "push" ]; then
-        exit "${FAKE_GIT_PUSH_EXIT:-0}"
+        is_push=1
     fi
     if [ "$a" = "symbolic-ref" ]; then
-        echo "origin/main"
-        exit 0
+        is_symref=1
     fi
 done
+if [ "$is_push" = "1" ]; then
+    exit "${FAKE_GIT_PUSH_EXIT:-0}"
+fi
+if [ "$is_symref" = "1" ]; then
+    # Two lookups, two answers (issue #497): the entrypoint's default-branch
+    # lookup (`symbolic-ref --short refs/remotes/origin/HEAD`) returns the fake
+    # default branch; the hook's checked-out-branch lookup (`symbolic-ref
+    # --short HEAD`) returns the fake checked-out branch (FAKE_GIT_BRANCH), or
+    # fails like a real detached HEAD when FAKE_GIT_HEAD=detached — so the
+    # hook's detached-HEAD env fallback runs.
+    case "$last" in
+        refs/remotes/origin/HEAD)
+            echo "origin/main"
+            ;;
+        HEAD)
+            if [ "${FAKE_GIT_HEAD:-}" = "detached" ]; then
+                echo "fatal: HEAD is not a symbolic ref" >&2
+                exit 128
+            fi
+            echo "${FAKE_GIT_BRANCH:-main}"
+            ;;
+        *)
+            echo "origin/main"
+            ;;
+    esac
+    exit 0
+fi
 exit 0
 ''',
       'ssh-keyscan': r'''
@@ -382,6 +412,34 @@ exit 0
     final file = File('$dir/$name')..writeAsStringSync('#!/bin/sh\n$body');
     Process.runSync('chmod', ['+x', file.path]);
   }
+}
+
+/// Runs the installed hook the way git would: `sh <hook>` with the
+/// fake toolchain on PATH. [pushExit] scripts the fake `git push`;
+/// [hookEnv] adds env for the fakes (issue #497: `FAKE_GIT_BRANCH`
+/// scripts the checked-out branch the hook's `git symbolic-ref --short
+/// HEAD` lookup returns, `FAKE_GIT_HEAD=detached` scripts a detached
+/// HEAD so the hook's env fallback runs). The hook's push target is
+/// derived from git state at commit time, so a test that asserts a
+/// specific branch must set these explicitly — never rely on the
+/// parent environment leaking (it would invert the assertion).
+Future<int> _runHook(
+  _Harness h, {
+  String pushExit = '0',
+  Map<String, String> hookEnv = const {},
+}) async {
+  final result = await Process.run(
+    '/bin/sh',
+    ['${h.workspace.path}/.git/hooks/post-commit'],
+    environment: {
+      'PATH': '${h.bin.path}:${Platform.environment['PATH']!}',
+      'HOME': '${h.root.path}/home',
+      'FAKE_LOG': h.callLog.path,
+      'FAKE_GIT_PUSH_EXIT': pushExit,
+      ...hookEnv,
+    },
+  );
+  return result.exitCode;
 }
 
 void main() {
@@ -791,22 +849,23 @@ void main() {
 
   group('the first-start path (issue #93, kept intact)', () {
     test('a first start clones, installs the hook, then boots', () async {
-      // The bridge passes ORB_BRANCH at `docker create` (defaulting to
-      // `orb/<id>`); a sandbox that exports ORB_BRANCH leaks it into the fake
-      // container, where it overrides the `orb/<id>` fallback this test
-      // asserts. A property of the sandbox, not of the entrypoint: skip it.
-      if (Platform.environment.containsKey('ORB_BRANCH')) {
-        markTestSkipped(
-          'ORB_BRANCH is set in the parent environment and leaks into '
-          'the fake container',
-        );
-        return;
-      }
+      // Since #497 the push branch is derived at commit time, so the
+      // install-time hook body carries the derivation — `PUSH_BRANCH=` from
+      // `git symbolic-ref --short HEAD`, with the `${ORB_BRANCH:-orb/${ORB_ID}}`
+      // detached-HEAD fallback left literal — not a baked branch; the
+      // resolved-branch behavior is asserted by the issue-#497 branch-contract
+      // group. The derivation text is static, so a leaked ORB_BRANCH in the
+      // parent environment cannot invert this assertion (it would only change
+      // the fallback's value at commit time, which this test never observes):
+      // the former ORB_BRANCH self-skip guard went away with the baked-shape
+      // assertion it protected.
       final r = await h.run(firstStart: true);
       expect(r.exitCode, 0);
       expect(r.callsTo('git init').first, endsWith(h.workspace.path));
       final hook = File('${h.workspace.path}/.git/hooks/post-commit');
-      expect(hook.readAsStringSync(), contains('orb/testorb1'));
+      final hookBody = hook.readAsStringSync();
+      expect(hookBody, contains('PUSH_BRANCH='));
+      expect(hookBody, contains('git symbolic-ref --short HEAD'));
       expect(r.called('opencode'), isTrue);
     });
 
@@ -864,52 +923,167 @@ void main() {
     });
   });
 
-  group('the branch contract (issue #353)', () {
+  group('the branch contract (issue #353, hardened by issue #497)', () {
     // The one branch per orb: the task names the branch (the bridge passes
-    // ORB_BRANCH at `docker create`), the clone lands on it, and the
-    // post-commit hook pushes HEAD to it. `orb/<id>` is the internal default
-    // the bridge passes when the caller named no branch — it is a fallback
-    // value, never a second scheme.
+    // ORB_BRANCH at `docker create`), and the post-commit hook pushes HEAD
+    // to it — derived from git state at commit time (the checked-out
+    // branch), using ORB_BRANCH (else `orb/<id>`) only as the detached-HEAD
+    // fallback, so a stale ORB_BRANCH can no longer redirect a fresh orb's
+    // first push to a stray branch. Every relevant variable is set
+    // EXPLICITLY in the fake env (FAKE_GIT_BRANCH / FAKE_GIT_HEAD /
+    // ORB_BRANCH / ORB_ID — both the entrypoint's env and the hook's: the
+    // hook inherits the container's env in reality, and the harness
+    // replaces the hook's env wholesale, so an explicit map is the only
+    // faithful model), never left to the parent environment: the sandbox
+    // leaks ORB_BRANCH into the fake container, and these tests assert the
+    // checked-out branch wins, so an unset var would invert the assertion
+    // rather than the sandbox skip saving it.
 
-    test('the hook pushes to the named branch (ORB_BRANCH)', () async {
+    test('a checked-out branch wins over a stale ORB_BRANCH env', () async {
+      // The v1.0.0 #473 regression: a stale ORB_BRANCH/ORB_ID env redirected
+      // a fresh orb's first push to a stray branch. The clone lands on the
+      // checked-out branch (here 'v1/t497-post-commit-hook'); the hook must
+      // push to THAT, not the stale env — the stale env is present in the
+      // hook's env (the container's, as in reality), and the git-state
+      // derivation must still win.
+      const checkedOut = 'v1/t497-post-commit-hook';
+      const stale = 'stale-branch-497';
       final r = await h.run(
         firstStart: true,
-        env: {'ORB_BRANCH': 't353-branch-contract'},
+        env: {'ORB_BRANCH': stale, 'ORB_ID': 'testorb1'},
       );
       expect(r.exitCode, 0);
-      final hook = File('${h.workspace.path}/.git/hooks/post-commit');
-      final body = hook.readAsStringSync();
+      final exit = await _runHook(
+        h,
+        hookEnv: {
+          'FAKE_GIT_BRANCH': checkedOut,
+          'ORB_BRANCH': stale,
+          'ORB_ID': 'testorb1',
+        },
+      );
+      expect(exit, 0);
       expect(
-        body,
-        contains('refs/heads/t353-branch-contract'),
-        reason: 'the named branch is the hook\'s push target',
+        h.callCount('git push origin HEAD:refs/heads/$checkedOut'),
+        1,
+        reason: 'the checked-out branch is the push target',
       );
       expect(
-        body,
-        isNot(contains('orb/testorb1')),
-        reason: 'the internal orb/<id> default never appears as the target',
+        h.callCount('git push origin HEAD:refs/heads/$stale'),
+        0,
+        reason: 'the stale env can no longer redirect the push',
+      );
+      expect(
+        h.callCount('git push origin HEAD:refs/heads/orb/testorb1'),
+        0,
+        reason: 'nor the internal orb/<id> default',
+      );
+    });
+
+    test('a detached HEAD falls back to the env branch (ORB_BRANCH)', () async {
+      // Detached HEAD (e.g. a fresh clone right after `checkout -f`, before
+      // any commit): `git symbolic-ref --short HEAD` fails, so the hook
+      // falls back to the env branch. This is the legitimate use of
+      // ORB_BRANCH — as the detached-HEAD fallback, never as the primary
+      // source.
+      const envBranch = 't353-branch-contract';
+      final r = await h.run(
+        firstStart: true,
+        env: {'ORB_BRANCH': envBranch, 'ORB_ID': 'testorb1'},
+      );
+      expect(r.exitCode, 0);
+      final exit = await _runHook(
+        h,
+        hookEnv: {
+          'FAKE_GIT_HEAD': 'detached',
+          'ORB_BRANCH': envBranch,
+          'ORB_ID': 'testorb1',
+        },
+      );
+      expect(exit, 0);
+      expect(
+        h.callCount('git push origin HEAD:refs/heads/$envBranch'),
+        1,
+        reason: 'the detached-HEAD fallback pushes to the env branch',
       );
     });
 
     test(
-      'without ORB_BRANCH the hook falls back to the orb/<id> default',
+      'a detached HEAD with no ORB_BRANCH falls back to the orb/<id> default',
       () async {
-        // The bridge always passes ORB_BRANCH (it defaults to `orb/<id>`
-        // itself); the entrypoint's own fallback keeps the script standalone-
-        // runnable and is the contract's internal detail. A sandbox that
-        // exports ORB_BRANCH leaks it into the fake container, so the
-        // fallback is not the branch under test: skip it there.
-        if (Platform.environment.containsKey('ORB_BRANCH')) {
-          markTestSkipped(
-            'ORB_BRANCH is set in the parent environment and leaks into '
-            'the fake container',
-          );
-          return;
-        }
-        final r = await h.run(firstStart: true);
+        // The deepest fallback: detached HEAD and no env branch — the
+        // internal `orb/<id>` default. Both env vars are set explicitly
+        // (the container's env, as in reality): ORB_ID so the parent leak
+        // (the sandbox leaks ORB_ID too) cannot change the target, and
+        // ORB_BRANCH EMPTY to model "no ORB_BRANCH" — the runtime merges
+        // the parent's environment into an explicit `environment:` map, so
+        // an omitted var would leak the sandbox's ORB_BRANCH in and invert
+        // the assertion; the hook's `:-` treats the empty value as unset,
+        // exactly the state under test.
+        final r = await h.run(firstStart: true, env: {'ORB_ID': 'testorb1'});
         expect(r.exitCode, 0);
-        final hook = File('${h.workspace.path}/.git/hooks/post-commit');
-        expect(hook.readAsStringSync(), contains('refs/heads/orb/testorb1'));
+        final exit = await _runHook(
+          h,
+          hookEnv: {
+            'FAKE_GIT_HEAD': 'detached',
+            'ORB_ID': 'testorb1',
+            'ORB_BRANCH': '',
+          },
+        );
+        expect(exit, 0);
+        expect(
+          h.callCount('git push origin HEAD:refs/heads/orb/testorb1'),
+          1,
+          reason: 'the internal orb/<id> default is the last fallback',
+        );
+      },
+    );
+
+    test(
+      'a fresh first commit pushes to the task-named branch, verified',
+      () async {
+        // The AC's "no stray branch, push verified": on a fresh orb the
+        // first commit lands on the task-named branch on the remote. The
+        // clone checks out the remote's default branch (the entrypoint's
+        // first-start checkout — the seed/default-branch logic the
+        // first-start group tests); the first commit fires the hook, which
+        // pushes HEAD to the checked-out branch (derived from git state).
+        // The hook's env carries the container's ORB_BRANCH/ORB_ID, as in
+        // reality — but the derivation must not need them. A passing push
+        // clears any push-failed marker, so the push is verified.
+        const taskBranch = 'v1/t497-post-commit-hook';
+        final r = await h.run(
+          firstStart: true,
+          env: {'ORB_BRANCH': taskBranch, 'ORB_ID': 'testorb1'},
+        );
+        expect(r.exitCode, 0);
+        // The clone checked out the remote's default branch (the fake git
+        // answers the default-branch lookup with `origin/main`).
+        expect(
+          r.lastCallTo('git -C ${h.workspace.path} checkout'),
+          contains('origin/main'),
+          reason: 'the clone checks out the default branch',
+        );
+        // No push-failed marker before the first commit.
+        final marker = File('${h.state.path}/push-failed');
+        expect(marker.existsSync(), isFalse);
+        // The first commit fires the hook (the fake git is on PATH when the
+        // hook runs); the push lands on the checked-out branch.
+        final exit = await _runHook(
+          h,
+          hookEnv: {
+            'FAKE_GIT_BRANCH': taskBranch,
+            'ORB_BRANCH': taskBranch,
+            'ORB_ID': 'testorb1',
+          },
+        );
+        expect(exit, 0, reason: 'a verified push exits 0');
+        expect(
+          h.callCount('git push origin HEAD:refs/heads/$taskBranch'),
+          1,
+          reason: 'the first commit pushes to the checked-out branch',
+        );
+        // The push verified: the marker is (still) absent.
+        expect(marker.existsSync(), isFalse, reason: 'the push verified');
       },
     );
   });
@@ -1038,47 +1212,30 @@ void main() {
   });
 
   group('the post-commit push marker (issue #120)', () {
-    /// Runs the installed hook the way git would: `sh <hook>` with the
-    /// fake toolchain on PATH. [pushExit] scripts the fake `git push`.
-    Future<int> runHook(_Harness h, {String pushExit = '0'}) async {
-      final result = await Process.run(
-        '/bin/sh',
-        ['${h.workspace.path}/.git/hooks/post-commit'],
-        environment: {
-          'PATH': '${h.bin.path}:${Platform.environment['PATH']!}',
-          'HOME': '${h.root.path}/home',
-          'FAKE_LOG': h.callLog.path,
-          'FAKE_GIT_PUSH_EXIT': pushExit,
-        },
-      );
-      return result.exitCode;
-    }
-
     test(
       'a failed push marks the state dir and still fails the hook',
       () async {
-        // A sandbox that exports ORB_BRANCH leaks it into the fake
-        // container; the hook's push target (and the marker's branch line)
-        // is then the leaked branch, not the `orb/<id>` fallback this
-        // test asserts. A property of the sandbox, not of the hook: skip it.
-        if (Platform.environment.containsKey('ORB_BRANCH')) {
-          markTestSkipped(
-            'ORB_BRANCH is set in the parent environment and leaks into '
-            'the fake container',
-          );
-          return;
-        }
+        // Since #497 the marker names the push target through the literal
+        // `${PUSH_BRANCH}` placeholder (the hook evaluates it at commit
+        // time), not a baked branch name — and the only consumer of the
+        // marker is its EXISTENCE (`orb_state_machine.pushFailed`), which
+        // this test keeps asserting. The placeholder text is static, so a
+        // leaked ORB_BRANCH in the parent environment cannot invert this
+        // assertion: the former ORB_BRANCH self-skip guard went away with
+        // the baked-shape assertion it protected.
         final r = await h.run(firstStart: true);
         expect(r.exitCode, 0);
         final marker = File('${h.state.path}/push-failed');
         expect(marker.existsSync(), isFalse);
 
-        final exit = await runHook(h, pushExit: '1');
+        final exit = await _runHook(h, pushExit: '1');
         // The hook still reports the failure to the committing agent.
         expect(exit, isNot(0));
-        // And the bridge-readable marker names the branch.
+        // And the bridge-readable marker exists and names the push-target
+        // placeholder (the resolved branch is the hook's own output). The
+        // raw string keeps `${...}` literal (no Dart interpolation).
         expect(marker.existsSync(), isTrue);
-        expect(marker.readAsStringSync(), contains('orb/testorb1'));
+        expect(marker.readAsStringSync(), contains(r'${PUSH_BRANCH}'));
       },
     );
 
@@ -1086,10 +1243,10 @@ void main() {
       final r = await h.run(firstStart: true);
       expect(r.exitCode, 0);
       final marker = File('${h.state.path}/push-failed');
-      await runHook(h, pushExit: '1');
+      await _runHook(h, pushExit: '1');
       expect(marker.existsSync(), isTrue);
 
-      expect(await runHook(h, pushExit: '0'), 0);
+      expect(await _runHook(h, pushExit: '0'), 0);
       expect(marker.existsSync(), isFalse);
     });
   });

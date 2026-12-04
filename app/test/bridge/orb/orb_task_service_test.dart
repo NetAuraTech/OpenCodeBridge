@@ -131,6 +131,18 @@ class _FakeOpencode extends OpencodeService {
   /// Every `prompt` the fake received: (session id, text).
   final List<(String, String)> prompts = [];
 
+  /// The `setModel` failure the fake throws (the spawn-settle probe path,
+  /// ticket #495): the orb's service rejects the model's `POST .../model`.
+  Object? setModelError;
+
+  /// The per-orb model registry the probe reads through the composite's
+  /// [OpencodeService.listModels] (ticket #495): the running-orb scenario's
+  /// registry the spawn-settle test scripts.
+  List<ModelOption> listModelsResult = const [];
+
+  /// Script `listModels` to throw (ticket #495's unreadable-registry path).
+  Object? listModelsError;
+
   @override
   Future<List<OpencodeProject>> projects() async => [_project];
 
@@ -170,7 +182,19 @@ class _FakeOpencode extends OpencodeService {
 
   @override
   Future<void> setModel(String id, ModelRef model) async {
+    final error = setModelError;
+    if (error != null) throw error;
     setModelCall = model;
+  }
+
+  /// The per-orb model registry the probe reads (ticket #495): the running
+  /// orb's `GET /api/model` in the scenarios that script it. [listModelsError]
+  /// throws instead (the unreadable-registry path).
+  @override
+  Future<List<ModelOption>> listModels() async {
+    final error = listModelsError;
+    if (error != null) throw error;
+    return listModelsResult;
   }
 
   @override
@@ -319,6 +343,38 @@ class _FakeOrbs implements OrbService {
   Future<String?> remoteBranchTip(String checkout, String branch) async =>
       remoteBranchTipResult;
 
+  /// The task service's dead-before-completion gate (issue #496): the raw
+  /// container status of the task's orb. Defaulted to `running` (the container
+  /// is up) so the gate passes and every pre-existing test settles through the
+  /// session path it always did; a death test points it at `exited`/`dead`.
+  /// [containerStateError] throws instead (docker down — a degraded read the
+  /// gate must treat as "cannot conclude", never "dead").
+  String? containerStateResult = 'running';
+  Object? containerStateError;
+  Map<String, String?>? containerStateTable;
+
+  /// The clean-stop marker the death gate reads (issue #496): `true` for a
+  /// deliberate stop (work moved to the host, not a death). Defaulted `false`
+  /// (no marker — a crash, or a never-stopped orb).
+  bool stoppedMarkerResult = false;
+  Map<String, bool>? stoppedMarkerTable;
+
+  @override
+  Future<String?> containerState(String id) async {
+    final error = containerStateError;
+    if (error != null) throw error;
+    final table = containerStateTable;
+    if (table != null) return table[id];
+    return containerStateResult;
+  }
+
+  @override
+  bool stoppedMarker(String id) {
+    final table = stoppedMarkerTable;
+    if (table != null) return table[id] ?? false;
+    return stoppedMarkerResult;
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -383,6 +439,11 @@ void main() {
   late Set<String>? afkSessionIds;
   late int afkCap;
 
+  /// The (url, password) the probe's default model client was last built
+  /// with (ticket #495): the probe must query the orb's own service — its
+  /// live-upstream descriptor, never the host's.
+  (Uri, String)? modelServiceArgs;
+
   /// Every service a test builds (the completion watcher polls on its own):
   /// torn down with the temp dir, so no writer outlives it.
   final services = <OrbTaskService>[];
@@ -412,7 +473,9 @@ void main() {
     notifyHolders[service]!.service = pushNotify();
   }
 
-  OrbTaskService newService() {
+  OrbTaskService newService({
+    OpencodeService Function(Uri, String)? modelService,
+  }) {
     final holder = _NotifyHolder();
     final created = OrbTaskService(
       orbs: orbs,
@@ -423,6 +486,18 @@ void main() {
       settleIdleWindow: settleIdleWindow,
       settleMissingWindow: settleMissingWindow,
       notifyProvider: holder.provider,
+      // The per-orb model registry the probe reads (ticket #495): the test
+      // default captures the (url, password) the per-orb client was built
+      // with — the live-upstream descriptor the probe must use, the orb's
+      // own url and derived password, never the host's — and answers
+      // `listModels` with the composite's scripted registry. A test that
+      // needs its own client injects its own factory.
+      modelService:
+          modelService ??
+          (url, password) {
+            modelServiceArgs = (url, password);
+            return backend.opencode;
+          },
       // The AFK spawn-boundary gate (issue #379, reshaped to the set by
       // spec #407 T5): read live from the mutable test fields, so a test can
       // arm the cap, disarm it, and change the cap mid-run.
@@ -448,6 +523,7 @@ void main() {
     settleMissingWindow = const Duration(seconds: 30);
     afkSessionIds = null; // The cap is disengaged unless a test arms it.
     afkCap = 5;
+    modelServiceArgs = null;
     service = newService();
   });
 
@@ -3148,6 +3224,479 @@ void main() {
       });
     },
   );
+
+  // ------------------------------------------------------------------------
+  // Dead before completion (issue #496): a task whose orb's container died
+  // before it settling settles the distinct `died` status (conclusive — no
+  // missing window), carrying the last known state; a clean stop is not a
+  // death; and the fleet-health read lists in-flight tasks with their
+  // current container state.
+  group('dead before completion (issue #496)', () {
+    /// Script a plain in-flight dispatch on the running orb `a1b2c3`, then
+    /// drop its session reads to 404 (the crashed orb's session is gone from
+    /// the routable composite) — the shape the death gate must settle before
+    /// the session path would (the 404 there is the host fallback,
+    /// inconclusive, and would otherwise leave the task `running` forever).
+    Future<OrbTask> dispatchThenCrash() async {
+      orbs.listResult = [_runningOrb()];
+      scriptDispatch();
+      final task = await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      // The container dies: its session read now 404s.
+      backend.opencode.detailError = const OpencodeServiceError(
+        404,
+        'no such session',
+      );
+      return task;
+    }
+
+    test('a crashed orb settles the task died, conclusive, with last known '
+        'state', () async {
+      final task = await dispatchThenCrash();
+      // The raw container status is gone (crashed, no clean-stop marker).
+      orbs.containerStateResult = 'exited';
+
+      await until(() => task.isDone);
+
+      expect(
+        task.status,
+        'died',
+        reason:
+            'a crashed orb is a distinct '
+            'state, not `failed` (a reported failure) and not `running` '
+            '(silence)',
+      );
+      expect(task.completed, isNotNull);
+      // The last known state is carried in the summary and on the record.
+      expect(task.summary, contains('died'));
+      expect(task.summary, contains('exited'));
+      expect(task.lastKnown, 'exited');
+      expect(task.lastKnownAt, isNotNull);
+      // The completion injection went out for the death, as for any settle.
+      await until(
+        () => backend.opencode.prompts.any((p) => p.$1 == 'ses_caller'),
+      );
+      expect(
+        backend.opencode.prompts.firstWhere((p) => p.$1 == 'ses_caller').$2,
+        contains('died'),
+      );
+    });
+
+    test('a dead (killed) container also settles died', () async {
+      final task = await dispatchThenCrash();
+      orbs.containerStateResult = 'dead';
+      await until(() => task.isDone);
+      expect(task.status, 'died');
+      expect(task.lastKnown, 'dead');
+    });
+
+    test('a clean stop (the stopped marker) is not a death: the task keeps '
+        'running', () async {
+      final task = await dispatchThenCrash();
+      // The container is exited, but the stop marked it clean: the work
+      // moved to the host, so this is not a dead-before-completion.
+      orbs.containerStateResult = 'exited';
+      orbs.stoppedMarkerResult = true;
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      expect(
+        task.isDone,
+        isFalse,
+        reason:
+            'a clean stop is not a death — the task must not settle '
+            '`died` (its work is preserved on the host)',
+      );
+      expect(task.status, 'running');
+    });
+
+    test('a crashed orb settles died even though the 404 path would hold it '
+        'running (the two paths are distinct)', () async {
+      final task = await dispatchThenCrash();
+      // The orb, now crashed (exited), is no longer routable, so the 404 the
+      // session read produces is the host fallback — the missing window would
+      // never count it and the task would sit `running` forever. The death
+      // gate settles it at once, conclusive, with no window. `until` gives up
+      // at 5 s — well under the 30 s missing window a conclusive-404 settle
+      // would need — so settling within it proves the death gate did it, not
+      // the window.
+      orbs.containerStateResult = 'exited';
+      await until(() => task.isDone);
+      expect(task.status, 'died');
+    });
+
+    test('docker down (container state unreadable) is never a death: the '
+        'task stays running', () async {
+      final task = await dispatchThenCrash();
+      // Docker is down: the container state cannot be read. The gate must
+      // treat that as "cannot conclude", never "dead", and the task keeps
+      // running (the 404 is the inconclusive host fallback).
+      orbs.containerStateError = const DockerUnavailableError('daemon down');
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      expect(task.isDone, isFalse);
+      expect(task.status, 'running');
+
+      // Docker recovers and the orb is truly crashed: the death settles.
+      orbs.containerStateError = null;
+      orbs.containerStateResult = 'exited';
+      await until(() => task.isDone);
+      expect(task.status, 'died');
+    });
+
+    test('a running container never settles by the death gate', () async {
+      orbs.listResult = [_runningOrb()];
+      scriptDispatch();
+      final task = await service.spawn(
+        task: 'healthy work',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      // The container is up the whole time; the task is never `died` by the
+      // gate (it has no outcome to settle on either).
+      orbs.containerStateResult = 'running';
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(task.status, 'running');
+      expect(task.status, isNot('died'));
+
+      // The turn ends normally: it settles on its outcome, not `died`.
+      backend.opencode.detailError = null;
+      backend.opencode.detailOf = (id) => _detail(id, outcome: 'succeeded');
+      await until(() => task.isDone);
+      expect(task.status, 'succeeded');
+    });
+
+    test(
+      'the died status survives a restart (the record persists it)',
+      () async {
+        final task = await dispatchThenCrash();
+        orbs.containerStateResult = 'exited';
+        await until(() => task.isDone);
+        expect(task.status, 'died');
+
+        final restarted = newService();
+        final reloaded = restarted.task(task.id);
+        expect(reloaded, isNotNull);
+        expect(reloaded!.status, 'died');
+        expect(reloaded.lastKnown, 'exited');
+        expect(reloaded.lastKnownAt, isNotNull);
+      },
+    );
+  });
+
+  group('the fleet-health read (issue #496)', () {
+    test('lists the in-flight task with its running state', () async {
+      orbs.listResult = [_runningOrb()];
+      scriptDispatch();
+      final task = await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      orbs.containerStateResult = 'running';
+
+      final rows = await service.fleet();
+
+      expect(rows, hasLength(1));
+      expect(rows.single.task.id, task.id);
+      expect(rows.single.task.status, 'running');
+      expect(rows.single.state, 'running');
+    });
+
+    test(
+      'settles and surfaces a crashed task as died with state dead',
+      () async {
+        orbs.listResult = [_runningOrb()];
+        scriptDispatch();
+        final task = await service.spawn(
+          task: 'do the thing',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+        // The container crashes before the task settles.
+        backend.opencode.detailError = const OpencodeServiceError(
+          404,
+          'no such session',
+        );
+        orbs.containerStateResult = 'exited';
+
+        final rows = await service.fleet();
+
+        // The death is settled (and surfaced) in the same read: the row is the
+        // just-settled `died` record with `state: dead`.
+        expect(rows, hasLength(1));
+        expect(rows.single.task.id, task.id);
+        expect(rows.single.task.status, 'died');
+        expect(rows.single.state, 'dead');
+        expect(rows.single.task.lastKnown, 'exited');
+        // The task is now settled (no longer in flight).
+        expect(task.isDone, isTrue);
+        expect(task.status, 'died');
+      },
+    );
+
+    test(
+      'surfaces a clean stop as state stopped with the task still running',
+      () async {
+        orbs.listResult = [_runningOrb()];
+        scriptDispatch();
+        final task = await service.spawn(
+          task: 'do the thing',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+        // A deliberate stop: the container is exited and the marker is set.
+        orbs.containerStateResult = 'exited';
+        orbs.stoppedMarkerResult = true;
+
+        final rows = await service.fleet();
+
+        expect(rows, hasLength(1));
+        expect(rows.single.task.id, task.id);
+        expect(
+          rows.single.task.status,
+          'running',
+          reason: 'a clean stop is not a death — the task keeps running',
+        );
+        expect(rows.single.state, 'stopped');
+      },
+    );
+
+    test('reports unknown when the container state cannot be read', () async {
+      orbs.listResult = [_runningOrb()];
+      scriptDispatch();
+      await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      // Docker down: the state read fails; the row says `unknown` (no
+      // conclusion), and the task stays running.
+      orbs.containerStateError = const DockerUnavailableError('daemon down');
+
+      final rows = await service.fleet();
+
+      expect(rows, hasLength(1));
+      expect(rows.single.state, 'unknown');
+      expect(rows.single.task.status, 'running');
+    });
+
+    test('a settled task is not in the fleet (in-flight only)', () async {
+      scriptCompletedTask(outcome: 'succeeded');
+      final task = await service.spawn(
+        task: 'done work',
+        wait: true,
+        callerSession: 'ses_caller',
+      );
+      expect(task.isDone, isTrue);
+
+      final rows = await service.fleet();
+
+      expect(rows, isEmpty);
+    });
+  });
+
+  group('model availability (ticket #495)', () {
+    test('a running orb serving the model is available (the probe reads '
+        'the orb\'s own service, not the host\'s)', () async {
+      orbs.listResult = [_runningOrb()];
+      backend.opencode.listModelsResult = [
+        const ModelOption(
+          id: 'glm-4.7',
+          providerId: 'zhipu',
+          name: 'GLM 4.7',
+          variants: ['high'],
+        ),
+      ];
+
+      final verdict = await service.modelAvailability(
+        'a1b2c3',
+        const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+      );
+
+      expect(verdict.available, isTrue);
+      expect(verdict.cause, isNull);
+      expect(verdict.recovery, isNull);
+      // The probe must query the orb's own service: the per-orb client is
+      // built from the live-upstream descriptor (the orb's url and derived
+      // password), never the host's registry (composite_service's
+      // host-only listModels would silently report the host's models).
+      expect(modelServiceArgs, (
+        Uri.parse('http://127.0.0.1:9999'),
+        'orb-secret',
+      ));
+    });
+
+    test('an orb without a live service is not available (not running, '
+        'no url, or no password line yet)', () async {
+      // Stopped: the live-upstream gate yields no descriptor.
+      orbs.listResult = [_stoppedOrb()];
+      final stopped = await service.modelAvailability(
+        'a1b2c3',
+        const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+      );
+      expect(stopped.available, isFalse);
+      expect(stopped.cause, contains('no live service'));
+      expect(stopped.recovery, contains('wake the orb'));
+      expect(modelServiceArgs, isNull);
+
+      // No password line yet (still booting): also no descriptor.
+      orbs.listResult = [_runningOrb()];
+      orbs.passwordResult = null;
+      final booting = await service.modelAvailability(
+        'a1b2c3',
+        const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+      );
+      expect(booting.available, isFalse);
+      expect(booting.cause, contains('no live service'));
+      expect(modelServiceArgs, isNull);
+    });
+
+    test('an unreadable orb registry is not available (the service is '
+        'unreachable)', () async {
+      orbs.listResult = [_runningOrb()];
+      backend.opencode.listModelsError = const OpencodeServiceError(
+        502,
+        'bad gateway',
+      );
+      final verdict = await service.modelAvailability(
+        'a1b2c3',
+        const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+      );
+      expect(verdict.available, isFalse);
+      expect(verdict.cause, contains('could not be read'));
+      expect(verdict.recovery, contains('re-dispatch'));
+      // The probe degraded to a value: it never threw.
+      expect(modelServiceArgs, isNotNull);
+    });
+
+    test('a model the orb\'s registry does not serve is not available '
+        '(the cause names the provider and the model)', () async {
+      orbs.listResult = [_runningOrb()];
+      backend.opencode.listModelsResult = [
+        const ModelOption(
+          id: 'qwen-3.8',
+          providerId: 'amd',
+          name: 'Qwen 3.8',
+          variants: [],
+        ),
+      ];
+
+      final verdict = await service.modelAvailability(
+        'a1b2c3',
+        const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+      );
+
+      expect(verdict.available, isFalse);
+      expect(verdict.cause, contains("provider 'zhipu'"));
+      expect(verdict.cause, contains("'glm-4.7'"));
+      expect(verdict.recovery, contains('GET /api/model'));
+    });
+
+    test('a client the per-orb descriptor cannot build is not available '
+        '(the factory failure degrades to a verdict)', () async {
+      orbs.listResult = [_runningOrb()];
+      final broken = newService(
+        modelService: (url, password) =>
+            throw const OpencodeServiceError(0, 'unreachable'),
+      );
+      try {
+        final verdict = await broken.modelAvailability(
+          'a1b2c3',
+          const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+        );
+        expect(verdict.available, isFalse);
+        expect(verdict.cause, contains('could not be read'));
+        expect(verdict.recovery, contains('re-dispatch'));
+      } finally {
+        broken.close();
+      }
+    });
+  });
+
+  group('the spawn-settle model failure (ticket #495)', () {
+    test('a setModel failure settles model_unavailable with the probe\'s '
+        'cause and recovery — the prompt is never dispatched', () async {
+      orbs.listResult = [_runningOrb()];
+      orbs.wakeResult = _runningOrb();
+      scriptDispatch();
+      backend.opencode.setModelError = const OpencodeServiceError(
+        400,
+        'the model was not found',
+      );
+      backend.opencode.listModelsResult = [
+        const ModelOption(
+          id: 'qwen-3.8',
+          providerId: 'amd',
+          name: 'Qwen 3.8',
+          variants: [],
+        ),
+      ];
+
+      final settled = await service.spawn(
+        task: 'do the thing',
+        model: const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+
+      expect(settled.status, 'model_unavailable');
+      // The summary is the probe's cause plus its recovery path, both
+      // naming the machine-distinguishable signal's human form.
+      expect(settled.summary, contains("provider 'zhipu' has no route"));
+      expect(settled.summary, contains("'glm-4.7'"));
+      expect(settled.summary, contains('re-dispatch'));
+      // The session WAS created (it stays idle on the orb's default model);
+      // the prompt was not delivered onto it.
+      expect(settled.session, 'ses_task');
+      expect(settled.completed, isNotNull);
+      expect(backend.opencode.prompts, isEmpty);
+      expect(backend.opencode.landed, isEmpty);
+      // The record is the persisted truth (a restarted bridge resumes it).
+      expect(service.task(settled.id), same(settled));
+      expect(
+        (jsonDecode(tasksFile.readAsStringSync()) as List).where(
+          (row) => row['id'] == settled.id,
+        ),
+        hasLength(1),
+      );
+    });
+
+    test('a transient setModel failure (the registry serves the model) '
+        'still settles model_unavailable — the dispatch can never run on '
+        'the requested model', () async {
+      orbs.listResult = [_runningOrb()];
+      orbs.wakeResult = _runningOrb();
+      scriptDispatch();
+      backend.opencode.setModelError = const OpencodeServiceError(
+        502,
+        'bad gateway',
+      );
+      // The model IS in the orb's registry: the set failed transiently.
+      backend.opencode.listModelsResult = [
+        const ModelOption(
+          id: 'glm-4.7',
+          providerId: 'zhipu',
+          name: 'GLM 4.7',
+          variants: [],
+        ),
+      ];
+
+      final settled = await service.spawn(
+        task: 'do the thing',
+        model: const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+
+      expect(settled.status, 'model_unavailable');
+      expect(settled.summary, contains('could not be applied'));
+      expect(settled.summary, contains('re-dispatch'));
+      expect(backend.opencode.prompts, isEmpty);
+    });
+  });
 }
 
 /// An in-memory [SessionOrderStore] for the scripted [SessionsRepository]
