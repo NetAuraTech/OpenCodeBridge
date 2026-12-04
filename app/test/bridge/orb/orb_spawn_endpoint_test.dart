@@ -1055,6 +1055,7 @@ void main() {
         orbs: orbs,
         sessions: backend,
         file: tasksFile,
+        modelService: modelClient,
       );
       backend.opencode.detailOf = (id) => _detail(id);
       final server = await serverWith(tasks: tasks);
@@ -1090,6 +1091,7 @@ void main() {
         orbs: orbs,
         sessions: backend,
         file: tasksFile,
+        modelService: modelClient,
       );
       backend.opencode.detailOf = (id) => _detail(id);
       final server = await serverWith(tasks: tasks);
@@ -1129,6 +1131,7 @@ void main() {
         orbs: orbs,
         sessions: backend,
         file: tasksFile,
+        modelService: modelClient,
       );
       final server = await serverWith(tasks: tasks);
       try {
