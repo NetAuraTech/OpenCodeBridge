@@ -102,6 +102,39 @@ typedef BridgeProcessKiller = Future<void> Function(
   ProcessSignal signal,
 );
 
+/// The real [BridgeChild]: adapts the [Process] [Process.start] returned to
+/// the launcher's surface (a [Process] does not implement [BridgeChild] —
+/// Dart's nominal typing — so the adapter is explicit).
+class ProcessBridgeChild implements BridgeChild {
+  ProcessBridgeChild(this._process);
+
+  final Process _process;
+
+  @override
+  int get pid => _process.pid;
+
+  @override
+  Future<int> get exitCode => _process.exitCode;
+
+  @override
+  Stream<List<int>> get stdout => _process.stdout;
+
+  /// The SIGTERM of the ADR-0002 lifecycle (the result is discarded: the
+  /// launcher's escalation goes through the pid-based killer).
+  @override
+  void kill() {
+    _process.kill();
+  }
+}
+
+/// The real spawner: [Process.start] with the command argv (the executable
+/// first, the rest as arguments).
+Future<BridgeChild> spawnBridgeProcess(List<String> command) async {
+  return ProcessBridgeChild(
+    await Process.start(command.first, command.sublist(1)),
+  );
+}
+
 /// The real killer: `Process.killPid`, the launcher's own adapter (the
 /// bridge half's `hostKillPid` stays on the bridge side of the boundary).
 Future<void> hostKillBridgePid(int pid, ProcessSignal signal) async {
@@ -122,7 +155,7 @@ const Duration kBridgeKillGrace = Duration(seconds: 5);
 class ProcessBridgeLauncher implements BridgeLauncher {
   ProcessBridgeLauncher({
     this._command,
-    required this._spawner,
+    this._spawner = spawnBridgeProcess,
     this._killer = hostKillBridgePid,
     this.readyTimeout = kBridgeReadyTimeout,
     this.killGrace = kBridgeKillGrace,
@@ -219,9 +252,8 @@ class ProcessBridgeLauncher implements BridgeLauncher {
         final uri = parseBridgeReadyLine(line);
         if (uri != null && !completer.isCompleted) completer.complete(uri);
       },
-      onError: (Object error) => fail(
-        BridgeLaunchFailed('the bridge child stdout failed: $error'),
-      ),
+      onError: (Object error) =>
+          fail(BridgeLaunchFailed('the bridge child stdout failed: $error')),
     );
     child.exitCode.then(
       (code) => fail(

@@ -17,7 +17,10 @@ void main() {
     });
 
     test('a ready line with a trailing newline still parses', () {
-      expect(parseBridgeReadyLine('${bridgeReadyLine(healthUri)}\n'), healthUri);
+      expect(
+        parseBridgeReadyLine('${bridgeReadyLine(healthUri)}\n'),
+        healthUri,
+      );
     });
 
     test('a line that is not a ready line parses to null', () {
@@ -29,7 +32,10 @@ void main() {
       // `not a uri` carries spaces (unparseable); `foo` would parse as a
       // bare relative path — the contract only accepts a scheme+host URI,
       // the health URI shape the child reports.
-      expect(parseBridgeReadyLine('opencodebridge:bridge-ready not a uri'), isNull);
+      expect(
+        parseBridgeReadyLine('opencodebridge:bridge-ready not a uri'),
+        isNull,
+      );
       expect(parseBridgeReadyLine('opencodebridge:bridge-ready foo'), isNull);
       expect(parseBridgeReadyLine('opencodebridge:bridge-ready'), isNull);
     });

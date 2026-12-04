@@ -9,10 +9,11 @@ part 'app_providers.g.dart';
 /// The mode's facts (issue #469): the chosen mode ([AppModeEntry.mode],
 /// `null` until the root has made a choice — and the mode choice screen is
 /// up — or a server-mode start failed and the choice screen stays),
-/// [localBridgeUri] (where the embedded bridge listens in server mode;
-/// carried as-is in client mode, where it is the previous server bridge's
-/// URI if a server entry ran before it), and [serverError] (the last
-/// bridge-start failure the mode choice screen shows).
+/// [localBridgeUri] (where the app-owned bridge child process listens in
+/// server mode, issue #512; carried as-is in client mode, where it is the
+/// previous server bridge's URI if a server entry ran before it), and
+/// [serverError] (the last bridge-start failure the mode choice screen
+/// shows).
 ///
 /// The enum import is prefixed (`as app_mode`) because this library's
 /// notifier class carries the enum's name; the field's own name must not
@@ -69,8 +70,8 @@ class AppMode extends _$AppMode {
 /// The root's imperative app actions (issue #469): the callbacks the root
 /// keeps for its imperative boot — re-pointing the connection at a committed
 /// tunnel URL, the push re-registration / project commit / service-account
-/// commit, the AFK settings hand to the in-process bridge, and the live
-/// re-theme on a persisted choice change.
+/// commit, the AFK settings hand to the bridge child over the #511 HTTP
+/// handoffs, and the live re-theme on a persisted choice change.
 ///
 /// The bag is the kept-alive home of those callbacks: the root binds it once
 /// (its [AppActions.bind]) with closures that read its live fields at call
@@ -114,11 +115,12 @@ class AppActionsBag {
   /// command call it after the choice is persisted.
   final void Function()? onThemeModeChanged;
 
-  /// Hands the AFK settings to the in-process bridge on every change (spec
-  /// #376, T1, server mode): the next orb spawn reads the new cap, the next
-  /// AFK session creation the new model. The Settings tab's AFK section and
-  /// the Sessions tab's per-project arm toggle call it; `null` in client
-  /// mode (the bridge runs on the host, not here).
+  /// Hands the AFK settings to the bridge child process over the #511
+  /// `POST api/afk/settings` handoff on every change (spec #376, T1, server
+  /// mode): the next orb spawn reads the new cap, the next AFK session
+  /// creation the new model. The Settings tab's AFK section and the Sessions
+  /// tab's per-project arm toggle call it; `null` in client mode (the bridge
+  /// runs on the host, not here).
   final void Function()? onAfkChanged;
 }
 

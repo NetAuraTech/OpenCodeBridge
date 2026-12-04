@@ -93,26 +93,26 @@ void main() {
       await launcher.stop();
     });
 
-    test('start fails and escalates to SIGKILL when the child ignores SIGTERM', () async {
-      final child = _FakeChild(4244, diesOnKill: false);
-      final escalated = <ProcessSignal>[];
-      final launcher = ProcessBridgeLauncher(
-        command: ['bridge-child'],
-        spawner: (argv) async => child,
-        killer: (pid, signal) async => escalated.add(signal),
-        readyTimeout: const Duration(milliseconds: 200),
-        killGrace: const Duration(milliseconds: 100),
-      );
+    test(
+      'start fails and escalates to SIGKILL when the child ignores SIGTERM',
+      () async {
+        final child = _FakeChild(4244, diesOnKill: false);
+        final escalated = <ProcessSignal>[];
+        final launcher = ProcessBridgeLauncher(
+          command: ['bridge-child'],
+          spawner: (argv) async => child,
+          killer: (pid, signal) async => escalated.add(signal),
+          readyTimeout: const Duration(milliseconds: 200),
+          killGrace: const Duration(milliseconds: 100),
+        );
 
-      await expectLater(
-        launcher.start(),
-        throwsA(isA<BridgeLaunchFailed>()),
-      );
-      // The failure path terminated the child: SIGTERM first, then — when the
-      // child ignored it past the grace — SIGKILL through the pid killer.
-      expect(child.kills, 1);
-      expect(escalated, [ProcessSignal.sigkill]);
-    });
+        await expectLater(launcher.start(), throwsA(isA<BridgeLaunchFailed>()));
+        // The failure path terminated the child: SIGTERM first, then — when the
+        // child ignored it past the grace — SIGKILL through the pid killer.
+        expect(child.kills, 1);
+        expect(escalated, [ProcessSignal.sigkill]);
+      },
+    );
 
     test('stop signals the running child and is a no-op otherwise', () async {
       final child = _FakeChild(4245);
@@ -137,29 +137,32 @@ void main() {
       expect(child.kills, 1);
     });
 
-    test('start is idempotent: repeated and concurrent starts spawn once', () async {
-      var spawns = 0;
-      final child = _FakeChild(4246);
-      final launcher = ProcessBridgeLauncher(
-        command: ['bridge-child'],
-        spawner: (argv) async {
-          spawns++;
-          return child;
-        },
-      );
+    test(
+      'start is idempotent: repeated and concurrent starts spawn once',
+      () async {
+        var spawns = 0;
+        final child = _FakeChild(4246);
+        final launcher = ProcessBridgeLauncher(
+          command: ['bridge-child'],
+          spawner: (argv) async {
+            spawns++;
+            return child;
+          },
+        );
 
-      // Two starts in flight before the ready line: one spawn, one URI.
-      final first = launcher.start();
-      final second = launcher.start();
-      child.emit(bridgeReadyLine(health));
-      expect(await first, health);
-      expect(await second, health);
+        // Two starts in flight before the ready line: one spawn, one URI.
+        final first = launcher.start();
+        final second = launcher.start();
+        child.emit(bridgeReadyLine(health));
+        expect(await first, health);
+        expect(await second, health);
 
-      // A start after ready: the cached URI, no second spawn.
-      expect(await launcher.start(), health);
-      expect(spawns, 1);
-      await launcher.stop();
-    });
+        // A start after ready: the cached URI, no second spawn.
+        expect(await launcher.start(), health);
+        expect(spawns, 1);
+        await launcher.stop();
+      },
+    );
   });
 
   group('resolveBridgeChildCommand (issue #512)', () {
@@ -173,19 +176,22 @@ void main() {
       expect(command, ['dart', 'run', 'bin/bridge_main.dart']);
     });
 
-    test('a blank override falls through to the binary next to the executable', () {
-      final dir = Directory.systemTemp.createTempSync('ocb512');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      final binary = File(
-        '${dir.path}${Platform.pathSeparator}opencodebridge-bridge',
-      );
-      binary.writeAsStringSync('#!/bin/sh\n');
-      final command = resolveBridgeChildCommand(
-        environment: const {'OPENCODEBRIDGE_BRIDGE_COMMAND': '   '},
-        executablePath: '${dir.path}${Platform.pathSeparator}opencodebridge',
-      );
-      expect(command, [binary.path]);
-    });
+    test(
+      'a blank override falls through to the binary next to the executable',
+      () {
+        final dir = Directory.systemTemp.createTempSync('ocb512');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final binary = File(
+          '${dir.path}${Platform.pathSeparator}opencodebridge-bridge',
+        );
+        binary.writeAsStringSync('#!/bin/sh\n');
+        final command = resolveBridgeChildCommand(
+          environment: const {'OPENCODEBRIDGE_BRIDGE_COMMAND': '   '},
+          executablePath: '${dir.path}${Platform.pathSeparator}opencodebridge',
+        );
+        expect(command, [binary.path]);
+      },
+    );
 
     test('a missing binary fails with BridgeLaunchFailed', () {
       expect(
