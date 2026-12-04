@@ -282,7 +282,7 @@ void main() {
       // fixed path) changes it, so the table — not a chain — is what a route
       // change touches.
       final table = server.routes;
-      expect(table.entries.length, 53);
+      expect(table.entries.length, 55);
       // The order is load-bearing (a fixed path is matched before the
       // parameterised matchers that would read its bare path as an id, and the
       // per-session command catch-all reads the bare session subpath). The
@@ -339,6 +339,8 @@ void main() {
         ('GET', '/api/worktrees'),
         ('GET', '/api/plugins'),
         ('POST', '/api/notify/device-token'),
+        ('POST', '/api/notify/reload'),
+        ('POST', '/api/afk/settings'),
         ('GET', '/api/events'),
       ];
       for (final (method, path) in routes) {

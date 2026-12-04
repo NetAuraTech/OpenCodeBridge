@@ -279,7 +279,8 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
         );
         _bridge = bridge;
         // The AFK settings (spec #376, T1): the bridge is handed the persisted
-        // values at startup (in-process, no HTTP endpoint). When the arm is on,
+        // values at startup (in-process; the settings-sync HTTP endpoint of
+        // issue #511 drives the same runtime). When the arm is on,
         // this also ensures the AFK session (create or reuse the one the
         // service still has — the bridge's startup re-arm) and stores its id.
         unawaited(bridge.updateAfKSettings(settings.afk));

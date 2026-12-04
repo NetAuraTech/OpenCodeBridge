@@ -5,6 +5,7 @@ import 'afk/afk_component.dart';
 import 'afk/afk_ready_gate_poller.dart';
 import 'afk/afk_run_service.dart';
 import 'afk/afk_wiring.dart';
+import 'afk/http/afk_http.dart';
 import '../afk/model/afk_settings.dart';
 import 'docker/docker_repository.dart';
 import 'docker/http/docker_http.dart';
@@ -86,6 +87,8 @@ class BridgeServer {
     this._dockerLogKeepAlive,
     this._notify,
     this._pushDispatcher,
+    this._notifyCredential,
+    this._notifySenderFactory,
     this._lifecycle,
     this._opencodeBoot,
     this._afk,
@@ -189,6 +192,19 @@ class BridgeServer {
   /// live push dispatch or a hub.
   PushDispatcher? _pushDispatcher;
 
+  /// The service-account path pinned at start (issue #511): the notify
+  /// reload endpoint ([notifyReloadPath]) re-runs the start-time reload with
+  /// it, so the endpoint drives the same reload the in-process call does.
+  /// `null` in production (the standard resolution) — the endpoint then
+  /// reloads over the same default the app's in-process handoff uses.
+  final String? _notifyCredential;
+
+  /// The FCM sender factory pinned at start (issue #511): same as
+  /// [_notifyCredential] — the reload endpoint re-runs the start-time reload
+  /// with it. `null` in production (the default FCM transport).
+  final Future<FcmSender> Function(FirebaseServiceAccount)?
+  _notifySenderFactory;
+
   /// The session-lifecycle module (issue #251, C1 of the turn-outcome
   /// series): it owns the cancel's outcome decision — composing the
   /// per-session turn state ([TurnTracker], issue #164), the service cancel,
@@ -208,9 +224,8 @@ class BridgeServer {
   /// cap, the model, and the AFK session's create/reuse + stored id. Built on
   /// the backend when one exists (a machine without a shared opencode service
   /// has no host to place the AFK session on). The app hands it the persisted
-  /// settings at startup and on every change ([updateAfKSettings]) — in
-  /// process, no HTTP endpoint (the bridge runs in the app's process in
-  /// server mode).
+  /// settings at startup and on every change ([updateAfKSettings]); the
+  /// settings-sync HTTP endpoint (issue #511) drives the same in-process call.
   final AfkComponent? _afk;
 
   /// The AFK Ready gate's admission poller (spec #376, "The Ready gate and
@@ -467,7 +482,8 @@ class BridgeServer {
     // the backend (a machine without a shared opencode service has no host to
     // place the AFK session on, so the component degrades to `null`); the app
     // hands it the persisted settings at startup and on every change
-    // (in-process, no HTTP endpoint). Built here — before the push dispatch,
+    // (in-process; the settings-sync HTTP endpoint of issue #511 drives the
+    // same runtime). Built here — before the push dispatch,
     // whose terminal-failure push deep-links to the AFK session through it
     // (spec #376, T5) — so the dispatch's resolver reads it live.
     final afkComponent = afk ?? AfkComponent(backend: backend);
@@ -607,6 +623,11 @@ class BridgeServer {
       dockerLogKeepAlive,
       notifyService,
       pushDispatcher,
+      // The start-time notify reload inputs (issue #511): the reload
+      // endpoint re-runs the start-time reload with them (null in
+      // production — the standard resolution and the default transport).
+      notifyCredential,
+      notifySenderFactory,
       lifecycle,
       bootstrapOpencode,
       afkComponent,
@@ -838,14 +859,15 @@ class BridgeServer {
 
   /// The in-process AFK settings notification (spec #376, T1; per repo by
   /// spec #407, T3): the app calls it at bridge startup and on every AFK
-  /// setting change in Settings (the bridge runs in the app's process in
-  /// server mode, so there is no HTTP endpoint). The runtime — the arming
-  /// diff, the poller's live re-sync, and the per-repo fresh-agent bootstrap —
-  /// lives in the AFK domain ([afkApplySettings]); the root keeps only this
-  /// call site. A no-op session-wise when this bridge has no AFK component
-  /// (no shared opencode service). Returns the ensured session ids, one per
-  /// newly armed repo in the new set's order (empty when nothing was newly
-  /// armed, and `null` ids where a repo's checkout could not be resolved yet).
+  /// setting change in Settings; the settings-sync HTTP endpoint (issue
+  /// #511) drives the same call, so one runtime serves both. The runtime —
+  /// the arming diff, the poller's live re-sync, and the per-repo
+  /// fresh-agent bootstrap — lives in the AFK domain ([afkApplySettings]);
+  /// the root keeps only this call site. A no-op session-wise when this
+  /// bridge has no AFK component (no shared opencode service). Returns the
+  /// ensured session ids, one per newly armed repo in the new set's order
+  /// (empty when nothing was newly armed, and `null` ids where a repo's
+  /// checkout could not be resolved yet).
   Future<List<String?>> updateAfKSettings(AfkSettings settings) {
     final component = _afk;
     if (component == null) return Future.value(const <String?>[]);
@@ -1218,30 +1240,33 @@ class BridgeServer {
   /// the parameterised session matchers, which would otherwise read it as a
   /// session id. It is pinned by the route shape test
   /// (`test/bridge/core/http/router_test.dart`, "the table has a pinned
-  /// shape" — 53 entries, the no-method-filter command catch-all last):
+  /// shape" — 55 entries, the no-method-filter command catch-all last):
   ///
   ///  1. **events** — the unified event stream (endpoint 14, `GET
   ///     /api/events`, spec §8): the one long-lived SSE stream every consumer
   ///     listens to; a fixed path, first in the sequence.
   ///  2. **notify** — the push registration (`POST /api/notify/device-token`,
-  ///     issue #24): a bare fixed path that must dispatch before the session
+  ///     issue #24) and the Settings-save reload (`POST /api/notify/reload`,
+  ///     issue #511): bare fixed paths that must dispatch before the session
   ///     matchers (else read as a session id).
-  ///  3. **health** — the reachability report (`GET /api/health`): cross-
+  ///  3. **afk** — the AFK settings sync (`POST /api/afk/settings`, issue
+  ///     #511): bare fixed path, before the session matchers.
+  ///  4. **health** — the reachability report (`GET /api/health`): cross-
   ///     domain (no owning domain), so the route lives in the HTTP core
   ///     (`core/http/health_http.dart`); a bare fixed path.
-  ///  4. **fs** — the "New project" file-picker (issue #54): bare fixed
+  ///  5. **fs** — the "New project" file-picker (issue #54): bare fixed
   ///     paths, before the session matchers.
-  ///  5. **docker** — the container/compose endpoints (issue #21): bare list
+  ///  6. **docker** — the container/compose endpoints (issue #21): bare list
   ///     paths, before the session matchers.
-  ///  6. **orb** — the image rebuild, the orb create/list, the model-
+  ///  7. **orb** — the image rebuild, the orb create/list, the model-
   ///     availability probe (issue #495), the spawn surface (dispatch,
   ///     wait, recent tasks, the fleet-health read), the agent-facing orb
   ///     controls, the protected deletion, and the lifecycle actions
   ///     (issues #92/#93/#99/#496): bare fixed paths, before the session
   ///     matchers.
-  ///  7. **tunnel** — the supervisor + assisted-setup endpoints (issues
+  ///  8. **tunnel** — the supervisor + assisted-setup endpoints (issues
   ///     #22/#34/#37): bare fixed paths, before the session matchers.
-  ///  8. **sessions** — LAST (spec section 5 + the `/` command menu, issue
+  ///  9. **sessions** — LAST (spec section 5 + the `/` command menu, issue
   ///     #46): its home-list + project reads (`GET /api/sessions`,
   ///     `GET /api/projects`) are bare list paths, so they dispatch before
   ///     the session-id matchers *within* the sessions domain; and the
@@ -1253,7 +1278,7 @@ class BridgeServer {
   /// order: that is a route-shape change the pinned test will catch. Each
   /// splice below is one numbered line of this sequence (its short pointer
   /// names the domain and its place); the full rationale lives here, not
-  /// eight times in the splices.
+  /// nine times in the splices.
   ///
   /// Each entry captures the bridge's live components in its handler closure
   /// (the mutable ones — [_notify], [_tasks] — are read per request, so a
@@ -1278,31 +1303,44 @@ class BridgeServer {
     final tunnelSetup = _tunnelSetupService;
     final dockerLogKeepAlive = _dockerLogKeepAlive;
     return RouteTable([
-      // 1/8 — events (the unified event stream, endpoint 14; see the
+      // 1/9 — events (the unified event stream, endpoint 14; see the
       // dispatch-order doc on [_buildRoutes]).
       ...eventsRouteTable(events).entries,
-      // 2/8 — notify (push registration, issue #24; before the session
-      // matchers — see the dispatch-order doc on [_buildRoutes]).
-      ...notifyRouteTable(() => _notify).entries,
-      // 3/8 — health (`GET /api/health`; cross-domain, route in the HTTP
+      // 2/9 — notify (push registration, issue #24, and the Settings-save
+      // reload, issue #511; before the session matchers — see the
+      // dispatch-order doc on [_buildRoutes]). The reload closure re-runs
+      // the start-time reload with the start-pinned inputs (issue #511).
+      ...notifyRouteTable(
+        () => _notify,
+        () => reloadNotify(
+          path: _notifyCredential,
+          senderFactory: _notifySenderFactory,
+        ),
+      ).entries,
+      // 3/9 — afk (the AFK settings sync, issue #511; before the session
+      // matchers — see the dispatch-order doc on [_buildRoutes]). The
+      // update closure is the bridge's in-process handoff runtime — the
+      // endpoint and the app's handoff drive one runtime.
+      ...afkRouteTable(updateAfKSettings).entries,
+      // 4/9 — health (`GET /api/health`; cross-domain, route in the HTTP
       // core — see the dispatch-order doc on [_buildRoutes]).
       ...healthRouteTable(health).entries,
 
-      // 4/8 — fs ("New project" file-picker, issue #54; before the session
+      // 5/9 — fs ("New project" file-picker, issue #54; before the session
       // matchers — see the dispatch-order doc on [_buildRoutes]).
       ...fsRouteTable(fs).entries,
-      // 5/8 — docker (issue #21; before the session matchers — see the
+      // 6/9 — docker (issue #21; before the session matchers — see the
       // dispatch-order doc on [_buildRoutes]).
       ...dockerRouteTable(docker, sessions, dockerLogKeepAlive).entries,
-      // 6/8 — orb (image rebuild / create-list / spawn / agent controls /
+      // 7/9 — orb (image rebuild / create-list / spawn / agent controls /
       // deletion / lifecycle, issues #92/#93/#99; before the session matchers
       // — see the dispatch-order doc on [_buildRoutes]). The live [_tasks] is
       // read per request (the task-service re-arm, issue #211).
       ...orbRouteTable(orb, sessions, orbs, () => _tasks).entries,
-      // 7/8 — tunnel (supervisor + assisted setup, issues #22/#34/#37; before
+      // 8/9 — tunnel (supervisor + assisted setup, issues #22/#34/#37; before
       // the session matchers — see the dispatch-order doc on [_buildRoutes]).
       ...tunnelRouteTable(tunnel, tunnelSetup).entries,
-      // 8/8 — sessions (LAST — spec section 5 + the `/` command menu, issue
+      // 9/9 — sessions (LAST — spec section 5 + the `/` command menu, issue
       // #46; its bare list paths precede its own session-id matchers, and the
       // command catch-all is the final entry — see the dispatch-order doc on
       // [_buildRoutes]).

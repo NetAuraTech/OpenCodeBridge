@@ -11,8 +11,9 @@ import '../sessions/sessions_repository_contract.dart';
 /// of the AFK sessions.
 ///
 /// The app hands the component the current settings at bridge startup and
-/// notifies it in-process on change ([updateSettings]) — the bridge runs in
-/// the app's process in server mode, so there is no HTTP endpoint for this.
+/// notifies it in-process on change ([updateSettings] via the root); the
+/// settings-sync HTTP endpoint (issue #511) drives the same in-process
+/// runtime, so one runtime serves both the in-app handoff and the endpoint.
 /// The cap is effective from the next orb spawn (enforced at the spawn
 /// boundary, which reads [settings].parallelOrbs); the model is effective
 /// from the next AFK session creation ([ensureSession] reads it at creation
