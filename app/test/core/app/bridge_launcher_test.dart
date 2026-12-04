@@ -1,0 +1,206 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:opencodebridge/bridge/bridge_child_contract.dart';
+import 'package:opencodebridge/core/app/bridge_launcher.dart';
+
+/// The launcher's fake child: a controllable stdout, a completable exit, and
+/// a kill that terminates it (unless the test wants the grace escalation).
+class _FakeChild implements BridgeChild {
+  _FakeChild(this._pid, {this.diesOnKill = true});
+
+  final int _pid;
+
+  /// Whether `kill()` (the SIGTERM of the lifecycle) terminates the child.
+  final bool diesOnKill;
+
+  /// How many times the child was signalled with the SIGTERM of [kill].
+  var kills = 0;
+
+  final _stdout = StreamController<List<int>>();
+  final _exit = Completer<int>();
+
+  @override
+  int get pid => _pid;
+
+  @override
+  Future<int> get exitCode => _exit.future;
+
+  @override
+  Stream<List<int>> get stdout => _stdout.stream;
+
+  @override
+  bool kill() {
+    kills++;
+    if (diesOnKill) die(0);
+    return true;
+  }
+
+  /// Emits one stdout line, as the child's logs and ready line do: the real
+  /// child prints with `print`, so the line carries its trailing newline
+  /// (a `LineSplitter` holds unterminated content until stdout closes).
+  void emit(String line) => _stdout.add(utf8.encode('$line\n'));
+
+  /// Ends the child with [code] (an early exit, or the clean stop's end).
+  void die([int code = 0]) {
+    if (!_exit.isCompleted) _exit.complete(code);
+  }
+}
+
+void main() {
+  group('ProcessBridgeLauncher (issue #512)', () {
+    final health = Uri.parse('http://127.0.0.1:48201/api/health');
+
+    test('start returns the health URI the child announces', () async {
+      final child = _FakeChild(4242);
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async => child,
+        readyTimeout: const Duration(seconds: 5),
+      );
+
+      final started = launcher.start();
+      child.emit(bridgeReadyLine(health));
+
+      expect(await started, health);
+      await launcher.stop();
+    });
+
+    test('start fails when the child exits before its ready line', () async {
+      final child = _FakeChild(4243);
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async => child,
+        readyTimeout: const Duration(seconds: 5),
+      );
+
+      final started = launcher.start();
+      child.die(1);
+
+      await expectLater(
+        started,
+        throwsA(
+          isA<BridgeLaunchFailed>().having(
+            (e) => e.message,
+            'message',
+            contains('exited'),
+          ),
+        ),
+      );
+      // The failed start left nothing running: stop is a clean no-op.
+      await launcher.stop();
+    });
+
+    test(
+      'start fails and escalates to SIGKILL when the child ignores SIGTERM',
+      () async {
+        final child = _FakeChild(4244, diesOnKill: false);
+        final escalated = <ProcessSignal>[];
+        final launcher = ProcessBridgeLauncher(
+          command: ['bridge-child'],
+          spawner: (argv) async => child,
+          killer: (pid, signal) async => escalated.add(signal),
+          readyTimeout: const Duration(milliseconds: 200),
+          killGrace: const Duration(milliseconds: 100),
+        );
+
+        await expectLater(launcher.start(), throwsA(isA<BridgeLaunchFailed>()));
+        // The failure path terminated the child: SIGTERM first, then — when the
+        // child ignored it past the grace — SIGKILL through the pid killer.
+        expect(child.kills, 1);
+        expect(escalated, [ProcessSignal.sigkill]);
+      },
+    );
+
+    test('stop signals the running child and is a no-op otherwise', () async {
+      final child = _FakeChild(4245);
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async => child,
+      );
+
+      // Nothing running yet: stop must not throw and must not signal.
+      await launcher.stop();
+      expect(child.kills, 0);
+
+      final started = launcher.start();
+      child.emit(bridgeReadyLine(health));
+      await started;
+
+      await launcher.stop();
+      expect(child.kills, 1);
+
+      // Stopped: a second stop is a no-op (the child is gone, state cleared).
+      await launcher.stop();
+      expect(child.kills, 1);
+    });
+
+    test(
+      'start is idempotent: repeated and concurrent starts spawn once',
+      () async {
+        var spawns = 0;
+        final child = _FakeChild(4246);
+        final launcher = ProcessBridgeLauncher(
+          command: ['bridge-child'],
+          spawner: (argv) async {
+            spawns++;
+            return child;
+          },
+        );
+
+        // Two starts in flight before the ready line: one spawn, one URI.
+        final first = launcher.start();
+        final second = launcher.start();
+        child.emit(bridgeReadyLine(health));
+        expect(await first, health);
+        expect(await second, health);
+
+        // A start after ready: the cached URI, no second spawn.
+        expect(await launcher.start(), health);
+        expect(spawns, 1);
+        await launcher.stop();
+      },
+    );
+  });
+
+  group('resolveBridgeChildCommand (issue #512)', () {
+    test('the environment override wins, split on whitespace', () {
+      final command = resolveBridgeChildCommand(
+        environment: const {
+          'OPENCODEBRIDGE_BRIDGE_COMMAND': 'dart run bin/bridge_main.dart',
+        },
+        executablePath: '/opt/app/opencodebridge',
+      );
+      expect(command, ['dart', 'run', 'bin/bridge_main.dart']);
+    });
+
+    test(
+      'a blank override falls through to the binary next to the executable',
+      () {
+        final dir = Directory.systemTemp.createTempSync('ocb512');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final binary = File(
+          '${dir.path}${Platform.pathSeparator}opencodebridge-bridge',
+        );
+        binary.writeAsStringSync('#!/bin/sh\n');
+        final command = resolveBridgeChildCommand(
+          environment: const {'OPENCODEBRIDGE_BRIDGE_COMMAND': '   '},
+          executablePath: '${dir.path}${Platform.pathSeparator}opencodebridge',
+        );
+        expect(command, [binary.path]);
+      },
+    );
+
+    test('a missing binary fails with BridgeLaunchFailed', () {
+      expect(
+        () => resolveBridgeChildCommand(
+          environment: const {},
+          executablePath: '/nonexistent-opencodebridge-dir/app',
+        ),
+        throwsA(isA<BridgeLaunchFailed>()),
+      );
+    });
+  });
+}

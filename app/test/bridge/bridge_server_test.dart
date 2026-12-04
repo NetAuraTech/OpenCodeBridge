@@ -150,16 +150,55 @@ void main() {
       () async {
         // A second server-mode instance: the port is already bound (the first
         // instance). The conflict must surface at the bridge port bind,
-        // before any opencode service is spawned.
+        // before any opencode service is spawned — and before the tunnel is
+        // supervised (ADR-0013: a second instance must never spawn a second
+        // tunnel).
         final taken = await ServerSocket.bind('127.0.0.1', 0);
         try {
           final booter = _BootFake(dir).booter();
+          // A recording fake tunnel (the degraded-boot test's pattern): the
+          // binary is seeded so `ensure()` needs no download, and the config
+          // is valid — so the only thing that could keep the tunnel from
+          // spawning is the bind-first order, which is what this asserts.
+          final tunnelDir = await Directory('${dir.path}/cloudflared').create();
+          await File('${tunnelDir.path}/cloudflared')
+              .writeAsString('the binary');
+          await File('${tunnelDir.path}/version')
+              .writeAsString(CloudflaredBinary.pinnedVersion);
+          final configFile = File('${dir.path}/cloudflared.yml');
+          await configFile.writeAsString(
+            'tunnel: my-tunnel\n'
+            'credentials-file: ${dir.path}/creds.json\n'
+            'ingress:\n'
+            '  - hostname: bridge.example.com\n'
+            '    service: http://127.0.0.1:48201\n',
+          );
+          final tunnelSpawned = <List<String>>[];
+          final tunnel = TunnelSupervisor(
+            binary: CloudflaredBinary(dir: tunnelDir),
+            configFile: CloudflaredConfigFile(file: configFile),
+            spawner: (List<String> argv) async {
+              tunnelSpawned.add(argv);
+              return _NoopTunnelProcess();
+            },
+            // Nothing holds the metrics port (no real /proc probing in the
+            // test).
+            portHolder: (int port) async => null,
+          );
           await expectLater(
-            () =>
-                BridgeServer.start(port: taken.port, bootstrapOpencode: booter),
+            () => BridgeServer.start(
+              port: taken.port,
+              bootstrapOpencode: booter,
+              tunnel: tunnel,
+            ),
             throwsA(isA<SocketException>()),
           );
           expect(booter.result, isNull, reason: 'the boot never ran');
+          expect(
+            tunnelSpawned,
+            isEmpty,
+            reason: 'the tunnel never spawned (bind precedes supervision)',
+          );
         } finally {
           await taken.close();
         }

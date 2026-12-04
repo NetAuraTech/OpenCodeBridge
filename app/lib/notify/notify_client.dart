@@ -45,6 +45,34 @@ class NotifyClient {
       throw NotifyClientError(0, '$error');
     }
   }
+
+  /// Drives the Settings-save reload (issue #511): the bridge re-runs its
+  /// service-account reload (the same close-old/rebuild the in-process call
+  /// performs), so a saved credential goes live on the running bridge without
+  /// a restart. The endpoint reads no body — the reload needs none — and its
+  /// outcome is visible on the device-token endpoint afterwards, so this is
+  /// fire-and-forget at the call site (the next toggle change re-registers).
+  Future<void> reload() async {
+    try {
+      final response = await bridgeRequest(
+        sharedClientPool.forBase(_base),
+        'POST',
+        _base.replace(path: 'api/notify/reload'),
+        auth: _auth,
+      );
+      await response.drain<void>();
+      if (response.statusCode != HttpStatus.ok) {
+        throw NotifyClientError(
+          response.statusCode,
+          'the notify reload did not run',
+        );
+      }
+    } on NotifyClientError {
+      rethrow;
+    } catch (error) {
+      throw NotifyClientError(0, '$error');
+    }
+  }
 }
 
 /// One failed push registration (the bridge is unreachable — status 0 — or
