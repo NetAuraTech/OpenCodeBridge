@@ -51,6 +51,27 @@ flutter run -d linux   # desktop — shows the mode choice at launch
 
 The previous mode is preselected at every desktop launch. The small dot in the bottom navigation bar (right of the Settings item) is the connection indicator: green = the bridge's `GET /api/health` answers, red = disconnected, grey = connecting.
 
+### The bridge child process
+
+Since ADR-0013 (ticket #512), the bridge runs as an **app-owned child process**: launching the app in server mode spawns it (it owns the tunnel and the host opencode service), quitting the app stops it. The app resolves the bridge child command in this order:
+
+1. **`OPENCODEBRIDGE_BRIDGE_COMMAND`** (repo convention `OPENCODEBRIDGE_*`): when set, the child command is that space-separated argv (e.g. `dart run bin/bridge_main.dart`) — the development escape hatch for ad-hoc locations.
+2. **The `opencodebridge-bridge` binary next to the app executable** — the packaged resolution, and what the release bundle ships (see below).
+
+If neither yields a command, the mode-choice screen surfaces `Could not start the bridge: …`.
+
+**Development workflow** (app run from source): the app's resolution looks for the compiled binary next to the app executable, which a source run does not have — so compile it once into a stable location and point the override at it:
+
+```sh
+scripts/build-bridge.sh --dev   # compiles app/bin/bridge_main.dart and prints the export
+export OPENCODEBRIDGE_BRIDGE_COMMAND="$PWD/app/build/bridge/opencodebridge-bridge"
+cd app && flutter run -d linux  # the app starts the bridge child automatically
+```
+
+Or skip the compile entirely with `OPENCODEBRIDGE_BRIDGE_COMMAND="dart run bin/bridge_main.dart"` (from `app/`). Re-run `--dev` after a bridge source change: the compiled executable is a snapshot of the working tree at compile time.
+
+**Release bundle**: the release build compiles the bridge entry into the Linux bundle next to the app executable (`scripts/build-bridge.sh --release-bundle`, wired into `.github/workflows/release.yml`), stamped with the release version — `GET /api/health` then answers with that `version` as a freshness marker, so a bridge source change flows into the packaged behavior (a stale bundle would answer with the old version). The bundle stays a single artifact: launch → bridge + UI up, no toolchain needed at runtime. The bundle-launch smoke test is `app/test/manual/smoke514_manual.dart`.
+
 ### Tests
 
 The single local verification command (see [AGENTS.md](AGENTS.md)):

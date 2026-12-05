@@ -123,6 +123,18 @@ jobs:
         working-directory: app
         run: flutter build linux --release
 
+      # The bridge child ships inside the bundle (issue #514, ADR-0013's
+      # packaging constraint): the standalone entry is compiled into an
+      # executable placed next to the app executable, where the app's
+      # resolution finds it. The compiled child is stamped with the release
+      # version (--define=opencodebridge.version=...), served on GET
+      # /api/health — the freshness marker that proves a bridge source change
+      # flows into the packaged behavior (a stale bundle would answer with the
+      # old version). No toolchain is needed at runtime: the executable is a
+      # self-contained AOT snapshot, the bundle stays a single artifact.
+      - name: Build the bridge child into the bundle
+        run: scripts/build-bridge.sh --release-bundle --version "$VERSION" --bundle-dir app/build/linux/x64/release/bundle
+
       - name: Package tarball
         run: |
           mkdir -p artifacts
