@@ -524,10 +524,7 @@ void main() {
         final relaunchDone = tester.tap(find.text('Relaunch bridge'));
         await relaunchDone;
         await tester.pump();
-        expect(
-          find.textContaining('could not be relaunched'),
-          findsOneWidget,
-        );
+        expect(find.textContaining('could not be relaunched'), findsOneWidget);
         expect(find.text('Relaunch bridge'), findsOneWidget);
         // The launcher was asked to respawn exactly twice (start + the
         // failed relaunch): no retry loop behind the failure.
@@ -571,9 +568,7 @@ void main() {
         await tester.pumpWidget(
           OpenCodeBridgeApp(
             launcher: launcher,
-            overrides: [
-              connectionMonitorProvider.overrideWithValue(monitor),
-            ],
+            overrides: [connectionMonitorProvider.overrideWithValue(monitor)],
           ),
         );
         await tester.pump(); // settings load

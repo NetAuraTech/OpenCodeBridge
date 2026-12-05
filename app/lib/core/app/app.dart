@@ -491,10 +491,7 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
       _container
           .read(appModeProvider.notifier)
           .bind(
-            AppModeEntry(
-              mode: mode.AppMode.server,
-              localBridgeUri: healthUri,
-            ),
+            AppModeEntry(mode: mode.AppMode.server, localBridgeUri: healthUri),
           );
       // The connection monitor re-points at the fresh child and re-probes
       // now (the link recovers without waiting for the next tick).
@@ -510,12 +507,14 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
       // is missing): show the failure and return to the error state — no
       // hang, no infinite retry (the user can press Relaunch again).
       if (!mounted) return;
-      _container.read(bridgeStatusProvider.notifier).report(
-        BridgeDownError(
-          message: 'The bridge could not be relaunched: $error',
-          onRelaunch: relaunchBridge,
-        ),
-      );
+      _container
+          .read(bridgeStatusProvider.notifier)
+          .report(
+            BridgeDownError(
+              message: 'The bridge could not be relaunched: $error',
+              onRelaunch: relaunchBridge,
+            ),
+          );
     } finally {
       if (mounted) setState(() => _relaunching = false);
     }
