@@ -67,6 +67,56 @@ class AppMode extends _$AppMode {
   }
 }
 
+/// The state of the app-owned bridge child process as the **user-facing
+/// bridge-down error surface** (issue #513, ADR-0013's crash policy) sees
+/// it: `null` when there is no server-mode child to go down (client mode,
+/// or the child is up), or when a relaunch is in flight (the relaunch owns
+/// the surface then — the spinner state), and a [BridgeDownError] when the
+/// child was up and is now unreachable, or when a relaunch failed.
+///
+/// The root owns the state (it is the only piece that knows the launcher's
+/// lifecycle and reads the connection monitor); the shell's banner reads it
+/// through `ref.watch(bridgeStatusProvider)`. A test's
+/// constructor-injection fake maps one-to-one onto an override:
+/// `bridgeStatusProvider.overrideWithValue(error)`.
+@Riverpod(keepAlive: true)
+class BridgeStatus extends _$BridgeStatus {
+  @override
+  BridgeDownError? build() {
+    // Structural disposal: the kept-alive state drops with the container
+    // (the provider's value is gone with it; nothing to reset here — a
+    // `state` write inside `onDispose` is illegal in Riverpod 3).
+    return null;
+  }
+
+  /// Reports the bridge-down state of the server-mode child: `null` when the
+  /// child is up (or there is no child — client mode), the [BridgeDownError]
+  /// when it is down (crashed / killed, or a failed relaunch). The root
+  /// drives it from the connection monitor's flips and the relaunch's
+  /// outcome; a `null` report clears the banner.
+  void report(BridgeDownError? error) {
+    state = error;
+  }
+}
+
+/// The user-facing bridge-down error (issue #513): what the shell's banner
+/// shows when the app-owned bridge child process is unreachable — the crash
+/// policy ADR-0013 records (visible error + manual relaunch, no
+/// auto-respawn). [message] names the failure ("The bridge stopped
+/// answering", "The bridge could not be relaunched: …"); [onRelaunch] is
+/// the manual relaunch action the banner's button drives (the root's
+/// respawn path: spawn, wait for health, re-seed the providers).
+class BridgeDownError {
+  const BridgeDownError({required this.message, this.onRelaunch});
+
+  /// The user-facing error text.
+  final String message;
+
+  /// The manual relaunch action (the banner's button); `null` hides the
+  /// button (there is nothing to relaunch — client mode never shows this).
+  final Future<void> Function()? onRelaunch;
+}
+
 /// The root's imperative app actions (issue #469): the callbacks the root
 /// keeps for its imperative boot — re-pointing the connection at a committed
 /// tunnel URL, the push re-registration / project commit / service-account

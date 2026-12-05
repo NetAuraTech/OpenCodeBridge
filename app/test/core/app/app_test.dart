@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -240,6 +241,116 @@ void main() {
     );
 
     testWidgets(
+      'a died child shows the bridge-down error and the manual relaunch '
+      'recovers the shell without an app restart (issue #513)',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        SharedPreferences.setMockInitialValues({});
+
+        // Real HTTP against a real stand-in bridge (the child's counterpart):
+        // the test binding's HttpClient stub cannot serve the SSE stream, so
+        // the real loopback server stands in for the child process. The fake
+        // launcher fakes the child process itself: it starts up (announcing
+        // the stand-in's URI), then "dies" (the test closes the stand-in),
+        // and a relaunch respawns it (a fresh stand-in on a fresh port, bound
+        // before the tap — the tap's future runs inside a runAsync, so the
+        // fake launcher must not nest one).
+        final previousOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        final standIn = await _bindStandIn(tester);
+        var relaunches = 0;
+        // The fresh stand-in's URI, completed before the relaunch tap.
+        final freshUri = Completer<Uri>();
+        final launcher = _FakeLauncher(
+          healthUri: standIn.uri,
+          onRelaunch: () {
+            relaunches++;
+            return freshUri.future;
+          },
+        );
+        // The events source records what the root binds: the relaunch must
+        // re-seed it at the fresh child's base (the UI recovers without an
+        // app restart).
+        final eventsSource = _RecordingEventsSource();
+
+        try {
+          await tester.pumpWidget(
+            OpenCodeBridgeApp(
+              launcher: launcher,
+              overrides: [
+                eventsSourceProvider.overrideWith(() => eventsSource),
+              ],
+            ),
+          );
+          await tester.pump(); // settings load
+          await tester.tap(find.text('Start'));
+          await tester.pump();
+          await _deliverToStandIn(tester);
+
+          // The shell is up, connected to the child.
+          expect(find.text('Sessions'), findsWidgets);
+          expect(find.textContaining('bridge stopped answering'), findsNothing);
+
+          // The child dies: the stand-in closes. The connection monitor's
+          // probe fails on its next tick.
+          await tester.runAsync(() async {
+            sharedClientPool.forBase(standIn.uri).close(force: true);
+            await standIn.close();
+          });
+          // One health-probe interval passes: the monitor reports the link
+          // down, and the shell shows the visible bridge-down error.
+          await tester.pump(const Duration(seconds: 6));
+          await tester.pump();
+          expect(
+            find.textContaining('bridge stopped answering'),
+            findsOneWidget,
+          );
+          // The indicator alone is not the only signal (AC #1).
+          expect(find.text('Relaunch bridge'), findsOneWidget);
+
+          // The manual relaunch (AC #2): a fresh child is spawned, the health
+          // URI re-learned, the providers re-seeded — no app restart. The
+          // fresh stand-in is bound first (the real event loop), its URI
+          // resolved, then the tap runs the relaunch to completion.
+          final fresh = await _bindStandIn(tester);
+          freshUri.complete(fresh.uri);
+          final relaunchDone = tester.tap(find.text('Relaunch bridge'));
+          await tester.runAsync(() => relaunchDone);
+          await tester.pump();
+          await _deliverToStandIn(tester);
+
+          expect(launcher.startCalls, 2, reason: 'the relaunch respawned');
+          expect(relaunches, 1);
+          expect(eventsSource.bound, hasLength(2));
+          expect(eventsSource.bound.last, isNotNull);
+          // The error is gone, the shell recovered.
+          expect(find.textContaining('bridge stopped answering'), findsNothing);
+          expect(find.text('Sessions'), findsWidgets);
+
+          // No auto-respawn (AC #3, ADR-0013): the child is not restarted on
+          // its own — a manual relaunch is the only respawn path.
+          final startsBefore = launcher.startCalls;
+          await tester.pump(const Duration(seconds: 30));
+          expect(launcher.startCalls, startsBefore);
+
+          // Tear down: quit stops the (relaunched) child.
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+          expect(launcher.stopCalls, 1);
+          await tester.runAsync(() async {
+            sharedClientPool.forBase(fresh.uri).close(force: true);
+            await fresh.close();
+          });
+        } finally {
+          HttpOverrides.global = previousOverrides;
+        }
+
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+
+    testWidgets(
       'the AFK and service-account handoffs ride the #511 HTTP endpoints',
       (tester) async {
         debugDefaultTargetPlatformOverride = TargetPlatform.linux;
@@ -361,6 +472,129 @@ void main() {
       },
     );
 
+    testWidgets(
+      'a failed relaunch shows the failure and returns to the error state — '
+      'no hang, no infinite retry (issue #513)',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        SharedPreferences.setMockInitialValues({});
+
+        // No stand-in and no HttpOverrides tampering: the suite's stub
+        // answers the startup AFK POST with a 400 (swallowed by the handoff).
+        // The fake launcher's health URI is unreachable (port 1), the
+        // connection monitor is faked with a scriptable probe so the
+        // child-die flip is driven without real I/O, and the relaunch fails
+        // (the port is held / the binary is missing — [BridgeLaunchFailed]).
+        var alive = true;
+        final monitor = ConnectionMonitor(
+          interval: const Duration(milliseconds: 100),
+          probe: (Uri uri) async => alive,
+        );
+
+        final launcher = _FakeLauncher(
+          healthUri: Uri.parse('http://127.0.0.1:1/'),
+          // The relaunch fails (no onRelaunch script: the fake's second
+          // start throws [BridgeLaunchFailed]).
+        );
+        final eventsSource = _RecordingEventsSource();
+
+        await tester.pumpWidget(
+          OpenCodeBridgeApp(
+            launcher: launcher,
+            overrides: [
+              connectionMonitorProvider.overrideWithValue(monitor),
+              eventsSourceProvider.overrideWith(() => eventsSource),
+            ],
+          ),
+        );
+        await tester.pump(); // settings load
+        await tester.tap(find.text('Start'));
+        await tester.pump();
+        await tester.pump(); // the monitor's first probe (alive)
+
+        // The child dies: the probe fails, the error surface shows.
+        alive = false;
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump();
+        expect(find.textContaining('bridge stopped answering'), findsOneWidget);
+
+        // The relaunch fails: the failure is shown, and the error state is
+        // back (the button offered again — no hang, no infinite retry).
+        final relaunchDone = tester.tap(find.text('Relaunch bridge'));
+        await relaunchDone;
+        await tester.pump();
+        expect(find.textContaining('could not be relaunched'), findsOneWidget);
+        expect(find.text('Relaunch bridge'), findsOneWidget);
+        // The launcher was asked to respawn exactly twice (start + the
+        // failed relaunch): no retry loop behind the failure.
+        expect(launcher.startCalls, 2);
+
+        // The failure did not corrupt the mode: still server mode, the
+        // session source still bound (the shell never tore down).
+        final container = tester
+            .widget<UncontrolledProviderScope>(
+              find.byType(UncontrolledProviderScope),
+            )
+            .container;
+        expect(container.read(appModeProvider).mode, AppMode.server);
+
+        // Cancel the monitor's polling timer (the test owns the override's
+        // disposal; the container does not dispose it) before the
+        // pending-timer invariant check.
+        monitor.dispose();
+
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+
+    testWidgets(
+      'client mode never shows the bridge-down surface (issue #513)',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        SharedPreferences.setMockInitialValues({});
+
+        // Client mode: no local bridge to relaunch. The monitor's probe
+        // fails (no tunnel URL configured — the shell's "no bridge" state),
+        // and the surface must stay absent: the error banner is a
+        // server-mode-only signal.
+        final monitor = ConnectionMonitor(
+          interval: const Duration(milliseconds: 100),
+          probe: (Uri uri) async => false,
+        );
+        final launcher = _FakeLauncher();
+
+        await tester.pumpWidget(
+          OpenCodeBridgeApp(
+            launcher: launcher,
+            overrides: [connectionMonitorProvider.overrideWithValue(monitor)],
+          ),
+        );
+        await tester.pump(); // settings load
+
+        // Choose client and start: the shell is up, disconnected (no tunnel
+        // URL), and the bridge-down surface never shows.
+        await tester.tap(find.text('Client'));
+        await tester.pump();
+        await tester.tap(find.text('Start'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        expect(find.text('Sessions'), findsWidgets);
+        expect(find.textContaining('bridge stopped answering'), findsNothing);
+        expect(find.text('Relaunch bridge'), findsNothing);
+        // The launcher was never started: client mode starts no child.
+        expect(launcher.startCalls, 0);
+
+        // Cancel the monitor's polling timer (the test owns the override's
+        // disposal; the container does not dispose it).
+        monitor.dispose();
+
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+
     testWidgets('the System theme follows the OS brightness while running', (
       tester,
     ) async {
@@ -406,14 +640,23 @@ void main() {
 /// A [BridgeLauncher] fake: records the start/stop counts, returns a fixed
 /// health URI (or throws the fixed failure). The tests inject it through
 /// [OpenCodeBridgeApp.launcher].
+///
+/// [onRelaunch] (issue #513): called on every [start] after the first — the
+/// respawn path a manual relaunch drives. Its answer replaces the announced
+/// health URI (a fresh child on a fresh port); `null` makes the relaunch
+/// fail with [BridgeLaunchFailed] (the failed-relaunch path).
 class _FakeLauncher implements BridgeLauncher {
-  _FakeLauncher({this.healthUri, this.failure});
+  _FakeLauncher({this.healthUri, this.failure, this.onRelaunch});
 
   /// The health URI [start] announces (when [failure] is null).
   final Uri? healthUri;
 
   /// Thrown by [start] when non-null (the launch-failure path).
   final Object? failure;
+
+  /// The respawn script for the starts after the first (the manual relaunch,
+  /// issue #513): `null` fails the relaunch, an answer re-aims the child.
+  final Future<Uri> Function()? onRelaunch;
 
   /// How many times [start] was called.
   int startCalls = 0;
@@ -424,6 +667,16 @@ class _FakeLauncher implements BridgeLauncher {
   @override
   Future<Uri> start() {
     startCalls++;
+    if (startCalls > 1) {
+      // A relaunch (issue #513): the respawn script answers, `null` fails it.
+      final relaunch = onRelaunch;
+      if (relaunch == null) {
+        return Future.error(
+          BridgeLaunchFailed('the bridge child could not be spawned'),
+        );
+      }
+      return relaunch();
+    }
     if (failure != null) return Future.error(failure!);
     return Future.value(healthUri ?? Uri.parse('http://127.0.0.1:1/'));
   }

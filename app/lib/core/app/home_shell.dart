@@ -8,6 +8,7 @@ import '../../notify/deep_link_target.dart';
 import '../net/net_providers.dart';
 import '../ui/connection_indicator.dart';
 import 'app_providers.dart';
+import 'bridge_down_banner.dart';
 import '../../docker/presentation/docker_tab.dart';
 import '../../orbs/presentation/orbs_tab.dart';
 import '../../sessions/presentation/sessions_tab.dart';
@@ -88,15 +89,28 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       // the bottom inset stays with the bottom bar.
       body: SafeArea(
         top: true,
-        child: IndexedStack(
-          index: nav.tab,
-          // The tabs take no app-level params (issue #469): their
-          // dependencies are the app-level kept-alive providers.
-          children: const [
-            SessionsTab(),
-            OrbsTab(),
-            DockerTab(),
-            SettingsTab(),
+        child: Column(
+          children: [
+            // The bridge-down error surface (issue #513, ADR-0013): the
+            // visible error + manual relaunch banner, above the tabs — it
+            // shows only in server mode when the app-owned bridge child is
+            // unreachable (the root reports it on [bridgeStatusProvider]);
+            // client mode never shows it. The discreet connection indicator
+            // in the footer stays (the banner is not its replacement).
+            const BridgeDownBanner(),
+            Expanded(
+              child: IndexedStack(
+                index: nav.tab,
+                // The tabs take no app-level params (issue #469): their
+                // dependencies are the app-level kept-alive providers.
+                children: const [
+                  SessionsTab(),
+                  OrbsTab(),
+                  DockerTab(),
+                  SettingsTab(),
+                ],
+              ),
+            ),
           ],
         ),
       ),
