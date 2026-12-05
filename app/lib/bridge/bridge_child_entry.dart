@@ -118,7 +118,9 @@ Future<int> runBridgeChild(List<String> argv) async {
 
 /// Parses `--port <n>` out of [argv]: the port the child listens on, `null`
 /// when the argument is absent (the fixed port is the default). Any other
-/// argument is ignored — the launcher passes no other flags today.
+/// argument is ignored — the launcher passes no other flags today. The flag
+/// exists for the smoke test (a fresh port per run, no fixed-port collision);
+/// the packaged launcher never passes it.
 int? _parsePort(List<String> argv) {
   for (var i = 0; i < argv.length - 1; i++) {
     if (argv[i] == '--port') {
