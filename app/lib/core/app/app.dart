@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -277,6 +278,28 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
       _monitor.reprobe();
       _reconnectEvents();
     }
+  }
+
+  @override
+  Future<AppExitResponse> didRequestAppExit() async {
+    // The window close on Linux (issue #551): the engine asks the observers
+    // through [WidgetsBinding.handleRequestAppExit] and kills the process
+    // once every answer lands — [State.dispose] never runs on this path (a
+    // widget dispose fires on tree removal, not on process exit), so the
+    // child stop must happen here. The stop is the ADR-0002 lifecycle the
+    // launcher already implements (SIGTERM, bounded grace, SIGKILL), and its
+    // tunnel and opencode children go down with it. The engine awaits this
+    // future before exiting, so the child is always torn down first; the
+    // exit itself always proceeds — a stop failure (the real launcher
+    // swallows its own errors, but a fake or a future regression may not) is
+    // reported and never blocks the exit.
+    try {
+      await _launcher.stop();
+    } catch (_) {
+      // The child is already gone, or stopping it failed; either way the
+      // exit proceeds.
+    }
+    return AppExitResponse.exit;
   }
 
   Future<void> _boot() async {
