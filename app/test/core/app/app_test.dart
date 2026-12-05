@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -589,6 +590,69 @@ void main() {
 
         // Cancel the monitor's polling timer (the test owns the override's
         // disposal; the container does not dispose it).
+        monitor.dispose();
+
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+
+    testWidgets(
+      'an app-exit request stops the bridge child before the exit response '
+      '(issue #551)',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        SharedPreferences.setMockInitialValues({});
+
+        // The real GTK close path: the engine calls
+        // [WidgetsBinding.handleRequestAppExit], which asks every observer
+        // through [WidgetsBindingObserver.didRequestAppExit] and waits for the
+        // answers before killing the process. The root must answer only once
+        // the bridge child is stopped — otherwise the child is orphaned on
+        // every window close (the relaunch then fails on the held port).
+        //
+        // No stand-in and no HttpOverrides tampering: the suite's stub answers
+        // the startup AFK POST with a 400 (swallowed by the handoff). The fake
+        // launcher's health URI is unreachable (port 1), and the connection
+        // monitor is faked with a scriptable probe so the test drives the exit
+        // without real I/O. The override value is not disposed by the
+        // container (the provider's `ref.onDispose` only wraps the real
+        // monitor), so the test owns the disposal — inline, at the end, before
+        // the pending-timer invariant check.
+        final monitor = ConnectionMonitor(
+          interval: const Duration(milliseconds: 100),
+          probe: (Uri uri) async => true,
+        );
+        final launcher = _FakeLauncher(
+          healthUri: Uri.parse('http://127.0.0.1:1/'),
+        );
+        final eventsSource = _RecordingEventsSource();
+
+        await tester.pumpWidget(
+          OpenCodeBridgeApp(
+            launcher: launcher,
+            overrides: [
+              connectionMonitorProvider.overrideWithValue(monitor),
+              eventsSourceProvider.overrideWith(() => eventsSource),
+            ],
+          ),
+        );
+        await tester.pump(); // settings load
+        await tester.tap(find.text('Start'));
+        await tester.pump(); // the start resolves
+        expect(launcher.startCalls, 1);
+
+        // The engine's request to exit the application.
+        final response = await WidgetsBinding.instance.handleRequestAppExit();
+
+        // The exit proceeded (the root never cancels it) and the child was
+        // stopped first.
+        expect(response, AppExitResponse.exit);
+        expect(launcher.stopCalls, 1);
+
+        // Cancel the monitor's polling timer (the test owns the override's
+        // disposal; the container does not dispose it) before the
+        // pending-timer invariant check.
         monitor.dispose();
 
         debugDefaultTargetPlatformOverride = null;
