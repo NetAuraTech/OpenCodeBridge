@@ -1,0 +1,131 @@
+/// The standalone bridge child's entry point (issue #512, ADR-0013): the
+/// app-owned bridge process the app root spawns through the launcher seam
+/// ([`lib/core/app/bridge_launcher.dart`], the client half). This file is the
+/// **bridge half** of that process — plain Dart, no UI framework, no Riverpod
+/// (ADR-0011: the bridge stays plain Dart) — and wires today's server-mode
+/// startup (the tunnel supervision, the automated lifecycle pass, and the
+/// host opencode boot) exactly as the app root's old inline server block did,
+/// then reports its health URI on stdout through the ready-line contract
+/// ([`bridge_child_contract.dart`]).
+///
+/// The lifecycle (ADR-0002): on SIGTERM/SIGINT the server stops (the tunnel
+/// and the host opencode service the child owns go down with it) and the
+/// process exits 0. A start failure (the port is held, the binary is missing)
+/// reports on stderr and exits 1 — no ready line, so the launcher's wait ends
+/// in a [BridgeLaunchFailed] and the app's mode-choice screen surfaces it.
+///
+/// The entry is the bridge root's composition (the guard's bridge-root
+/// exemption): it imports only root-level bridge files (`bridge_server.dart`,
+/// the contract) and never a domain's implementation directly — the domains
+/// are wired inside [BridgeServer.start].
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'bridge_child_contract.dart';
+import 'bridge_server.dart';
+
+/// The default port the child listens on when no `--port` is given: the fixed
+/// bridge port — the second-instance detection (the port conflict) is what
+/// keeps a second server-mode instance from spawning a second tunnel.
+const int kDefaultBridgeChildPort = BridgeServer.defaultPort;
+
+/// The build marker the release packaging stamps into the compiled child
+/// (issue #514): `dart compile exe --define=opencodebridge.version=<version>`
+/// (see `scripts/build-bridge.sh`). The entry reads it as a compile-time
+/// constant and stamps it into the health report, so a packaged bundle's
+/// `GET /api/health` answers with the version of the code it runs — the
+/// freshness check that a bridge source change flows into the packaged
+/// behavior (a stale bundle would answer with the old version). Empty for an
+/// unstamped build (a dev `dart run`, the tracer slice's smoke): the marker
+/// is then absent from the health payload, exactly as before.
+const String kBridgeChildVersion = String.fromEnvironment(
+  'opencodebridge.version',
+);
+
+/// Runs the bridge child: starts the server on [port] (the fixed port by
+/// default), announces its health URI on stdout through the ready-line
+/// contract, and stops on SIGTERM/SIGINT. Returns the process exit code the
+/// entry should exit with — `0` on a clean stop, `1` on a start failure (the
+/// diagnostic went to stderr; no ready line was printed).
+///
+/// [argv] is the child's argument list (the launcher's command after the
+/// executable): `--port <n>` overrides the port, any other argument is
+/// ignored. The function never returns while the server runs — it completes
+/// only on a start failure or after the stop has been driven (the real
+/// `main` exits with the returned code).
+Future<int> runBridgeChild(List<String> argv) async {
+  final port = _parsePort(argv) ?? kDefaultBridgeChildPort;
+
+  final BridgeServer server;
+  try {
+    server = await BridgeServer.start(
+      port: port,
+      // The build marker (issue #514): stamped into the default health
+      // report, so a packaged bundle answers its health with the version of
+      // the code it runs. Empty when the binary was compiled without the
+      // define (a dev run) — the marker stays absent from the payload.
+      version: kBridgeChildVersion.isEmpty ? null : kBridgeChildVersion,
+      // The tunnel supervision (ADR-0002): started after the port is bound,
+      // so a second instance (the port conflict) never spawns a second
+      // tunnel.
+      tunnel: BridgeServer.defaultTunnel(),
+      // The automated lifecycle pass (issue #101, spec §2.10): server mode
+      // is where the bridge owns orb automation.
+      autoLifecyclePass: true,
+      // The host opencode service boot (issue #153, ADR-0002/ADR-0008):
+      // server mode is the on-switch. A failed boot degrades to
+      // `opencode_unavailable` — the child still serves, with the tunnel and
+      // orbs unchanged (the booter never throws).
+      bootstrapOpencode: BridgeServer.defaultOpencodeBooter(),
+    );
+  } catch (error, stackTrace) {
+    // The port is held (a second instance), or the server could not start:
+    // no ready line, a stderr diagnostic, exit 1. The launcher's wait ends
+    // in a BridgeLaunchFailed and the app's mode-choice screen surfaces it.
+    stderr.writeln('the bridge child could not start: $error');
+    stderr.writeln(stackTrace.toString());
+    return 1;
+  }
+
+  // The ready line: the one line the launcher scans stdout for (the contract
+  // — the child does not pass its port back any other way). Printed after
+  // the server is up (the port bound, the tunnel and the host opencode boot
+  // run), so a ready line always means a serving child.
+  stdout.writeln(bridgeReadyLine(server.healthUri));
+
+  // The ADR-0002 stop: SIGTERM/SIGINT stop the server (the tunnel and the
+  // host opencode service the child owns go down with it) and exit 0. The
+  // first signal wins; a second one is ignored (the server is already going
+  // down).
+  final signaled = Completer<ProcessSignal>();
+  void onSignal(ProcessSignal signal) {
+    if (!signaled.isCompleted) signaled.complete(signal);
+  }
+
+  final sigterm = ProcessSignal.sigterm.watch().listen(onSignal);
+  final sigint = ProcessSignal.sigint.watch().listen(onSignal);
+
+  await signaled.future;
+  await sigterm.cancel();
+  await sigint.cancel();
+  // The stop itself: the server (and everything it owns) goes down, then the
+  // process exits 0.
+  await server.stop();
+  return 0;
+}
+
+/// Parses `--port <n>` out of [argv]: the port the child listens on, `null`
+/// when the argument is absent (the fixed port is the default). Any other
+/// argument is ignored — the launcher passes no other flags today. The flag
+/// exists for the smoke test (a fresh port per run, no fixed-port collision);
+/// the packaged launcher never passes it.
+int? _parsePort(List<String> argv) {
+  for (var i = 0; i < argv.length - 1; i++) {
+    if (argv[i] == '--port') {
+      return int.tryParse(argv[i + 1]);
+    }
+  }
+  return null;
+}

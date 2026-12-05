@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:material_ui/material_ui.dart';
 
 import '../../access/access_providers.dart';
@@ -9,12 +10,15 @@ import '../../access/access_service.dart';
 import '../../access/access_token_store.dart';
 import 'app_mode.dart' as mode;
 import 'app_providers.dart';
-import '../../bridge/bridge_server.dart';
+import '../../afk/afk_client.dart';
+import '../../afk/model/afk_settings.dart';
+import 'bridge_launcher.dart';
 import '../../bridge/core/http/health_http.dart';
 import '../net/authenticated_http.dart';
 import '../net/connection_monitor.dart';
 import '../net/net_providers.dart';
 import '../../notify/deep_link.dart';
+import '../../notify/notify_client.dart';
 import '../../notify/notification_service.dart';
 import '../../docker/docker_providers.dart';
 import '../../docker/docker_repository.dart';
@@ -41,11 +45,27 @@ import '../ui/theme.dart';
 /// The app root.
 ///
 /// Desktop (Linux) launches show the mode choice at every launch; Android
-/// (and future client-only desktops) go straight to client mode. Server
-/// mode hosts the embedded bridge and points the client at it on loopback;
-/// client mode connects to the tunnel URL from Settings.
+/// (and future client-only desktops) go straight to client mode. Server mode
+/// spawns the bridge as an app-owned child process (issue #512, ADR-0013) and
+/// points the client at it on loopback; client mode connects to the tunnel URL
+/// from Settings.
 class OpenCodeBridgeApp extends StatefulWidget {
-  const OpenCodeBridgeApp({super.key});
+  const OpenCodeBridgeApp({
+    super.key,
+    this.launcher,
+    this.overrides = const [],
+  });
+
+  /// The bridge child process launcher (issue #512, ADR-0013): `null` builds
+  /// the real [ProcessBridgeLauncher] at first use (its command resolves at
+  /// start — the [kBridgeCommandEnvOverride] is picked up there); the tests
+  /// inject a fake.
+  final BridgeLauncher? launcher;
+
+  /// Extra provider overrides for the app-level container (test seam): the
+  /// tests fake the connection monitor (and anything else they need) without
+  /// touching the production wiring.
+  final List<Override> overrides;
 
   @override
   State<OpenCodeBridgeApp> createState() => OpenCodeBridgeAppState();
@@ -54,7 +74,14 @@ class OpenCodeBridgeApp extends StatefulWidget {
 class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     with WidgetsBindingObserver {
   SettingsRepository? _settings;
-  BridgeServer? _bridge;
+
+  /// The health URI of the bridge child process (issue #512, ADR-0013): set
+  /// when the launcher's [BridgeLauncher.start] announced it, `null` when no
+  /// server entry is running (or it failed). The client repositories read
+  /// their base from here (server mode) — the child's whole HTTP surface lives
+  /// behind it.
+  Uri? _childHealthUri;
+
   AccessService? _access;
   NotificationService? _notifications;
 
@@ -65,13 +92,32 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   /// field.
   ConnectionMonitor get _monitor => _container.read(connectionMonitorProvider);
 
+  /// The bridge child process launcher (issue #512, ADR-0013): the injected
+  /// one for the tests, the real [ProcessBridgeLauncher] otherwise.
+  late final BridgeLauncher _launcher =
+      widget.launcher ?? ProcessBridgeLauncher();
+
+  /// The connection monitor's listener driving the bridge-down error surface
+  /// (issue #513): attached when a server entry starts, removed on a re-entry
+  /// and in [dispose]. The root owns the state (it knows the launcher's
+  /// lifecycle); the shell's banner reads it through [bridgeStatusProvider].
+  void _onMonitorState() => _syncBridgeDownState();
+
+  /// Whether a manual relaunch is in flight (issue #513): the banner shows
+  /// the relaunch's busy state instead of the error while it runs, and a
+  /// second tap is ignored (no double respawn).
+  bool _relaunching = false;
+
   /// The app-level Riverpod container (ADR-0011): the kept-alive home of the
   /// settings and the access session, which the presentation reads through
   /// its providers. The root owns it for the app's life (created here,
   /// disposed in [dispose]), and seeds its providers from the objects it
   /// builds imperatively during the boot — the root's collapse to providers
-  /// is a later phase.
-  late final ProviderContainer _container = ProviderContainer();
+  /// is a later phase. [widget.overrides] is the test seam (the connection
+  /// monitor faked for the child-dies test, for instance).
+  late final ProviderContainer _container = ProviderContainer(
+    overrides: widget.overrides,
+  );
 
   /// The subscription feeding the tapped-notification links into the
   /// one-shot deep-link target (issue #287): the notify layer stays a
@@ -84,13 +130,14 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   /// The desktop host: server or client at every launch.
   bool get _showsModeChoice => defaultTargetPlatform == TargetPlatform.linux;
 
-  /// Where the bridge's API lives for the client repositories: loopback in
-  /// server mode, the tunnel URL from Settings in client mode, or `null` when
-  /// the client mode has no tunnel URL yet (the repositories stay unbound).
+  /// Where the bridge's API lives for the client repositories: the bridge
+  /// child's loopback base in server mode, the tunnel URL from Settings in
+  /// client mode, or `null` when the server child is not running or the client
+  /// mode has no tunnel URL yet (the repositories stay unbound).
   Uri? get _bridgeBase {
     final entry = _container.read(appModeProvider);
     if (entry.mode == mode.AppMode.server) {
-      return _bridge?.healthUri.replace(path: '/');
+      return _childHealthUri?.replace(path: '/');
     }
     if (entry.mode == mode.AppMode.client) {
       final url = _settings?.tunnelUrl.trim() ?? '';
@@ -188,18 +235,23 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
             },
             onServiceAccountCommitted: () {
               // The Settings save already wrote the file; the running bridge
-              // picks it up without a restart (issue #24).
-              unawaited(_bridge?.reloadNotify());
+              // child picks it up without a restart (issue #24) — over the
+              // notify-reload HTTP endpoint (issue #511), fire-and-forget.
+              final uri = _childHealthUri;
+              if (uri == null) return;
+              unawaited(_reloadNotify(uri));
             },
             onAfkChanged: () {
               // The AFK setting already persisted in the Settings tab; hand the
-              // fresh values to the in-process bridge (spec #376, T1) — no
-              // restart. The next orb spawn reads the new cap, the next AFK
-              // session creation the new model, and a toggle-on (re-)ensures the
-              // session (create or reuse the one the service still has).
+              // fresh values to the bridge child over the settings-sync HTTP
+              // endpoint (issue #511, spec #376 T1) — no restart. The next orb
+              // spawn reads the new cap, the next AFK session creation the new
+              // model, and a toggle-on (re-)ensures the session (create or
+              // reuse the one the service still has).
               final settings = _settings;
-              if (settings == null) return;
-              unawaited(_bridge?.updateAfKSettings(settings.afk));
+              final uri = _childHealthUri;
+              if (settings == null || uri == null) return;
+              unawaited(_syncAfkSettings(uri, settings.afk));
             },
             onThemeModeChanged: () {
               // The choice is already persisted by whoever changed it (the
@@ -259,40 +311,41 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     _container.read(accessSessionProvider.notifier).bind(null);
     if (chosen == mode.AppMode.server) {
       try {
-        // The bridge is the tunnel's supervisor (ADR-0002): it starts the
-        // cloudflared child after the port is bound, so a second instance
-        // (detected by the port conflict) never spawns a second tunnel.
-        // It is also the host opencode service's booter (issue #153,
-        // ADR-0002/ADR-0008): server mode is the on-switch, so the app turns
-        // opencode on (attach to a running one, or start one) after the port
-        // is bound and before the sessions/events backends are built. A
-        // failed boot degrades to `opencode_unavailable` — the bridge still
-        // serves, with the tunnel and orbs unchanged.
-        final bridge = await BridgeServer.start(
-          tunnel: BridgeServer.defaultTunnel(),
-          // The automated lifecycle pass (issue #101, spec §2.10): server
-          // mode is where the bridge owns orb automation.
-          autoLifecyclePass: true,
-          // The host opencode service boot (issue #153): the app's own
-          // server-mode on-switch.
-          bootstrapOpencode: BridgeServer.defaultOpencodeBooter(),
-        );
-        _bridge = bridge;
-        // The AFK settings (spec #376, T1): the bridge is handed the persisted
-        // values at startup (in-process, no HTTP endpoint). When the arm is on,
-        // this also ensures the AFK session (create or reuse the one the
-        // service still has — the bridge's startup re-arm) and stores its id.
-        unawaited(bridge.updateAfKSettings(settings.afk));
+        // The bridge is an app-owned child process (issue #512, ADR-0013):
+        // the launcher starts it and waits for its ready line. The child owns
+        // the tunnel supervision (ADR-0002: it starts the cloudflared child
+        // after the port is bound, so a second instance — detected by the port
+        // conflict — never spawns a second tunnel), the automated lifecycle
+        // pass (issue #101, spec §2.10), and the host opencode boot (issue
+        // #153, ADR-0002/ADR-0008: server mode is the on-switch; a failed
+        // boot degrades to `opencode_unavailable` — the child still serves,
+        // with the tunnel and orbs unchanged).
+        final healthUri = await _launcher.start();
+        _childHealthUri = healthUri;
+        // The AFK settings (spec #376, T1): the child is handed the persisted
+        // values at startup over the settings-sync HTTP endpoint (issue
+        // #511). When the arm is on, this also ensures the AFK session
+        // (create or reuse the one the service still has — the bridge's
+        // startup re-arm) and stores its id.
+        unawaited(_syncAfkSettings(healthUri, settings.afk));
         // Seed the app-level mode entry (issue #469): a successful server
         // start — the presentation reads the mode and the local bridge URI
         // from the provider instead of the root's fields.
         _container
             .read(appModeProvider.notifier)
-            .bind(AppModeEntry(mode: chosen, localBridgeUri: bridge.healthUri));
-        _monitor.connect(() => bridge.healthUri);
+            .bind(AppModeEntry(mode: chosen, localBridgeUri: healthUri));
+        _monitor.connect(() => healthUri);
+        // The bridge-down error surface (issue #513): the monitor's link
+        // state drives it from here on — a `disconnected` flip in server mode
+        // is the child dying (crash, kill, or a stopped port), and the root
+        // reports the visible error with the manual relaunch action.
+        _monitor.addListener(_onMonitorState);
+        _syncBridgeDownState();
       } catch (error) {
-        // E.g. the bridge port is already held by another instance: the mode
-        // choice screen stays up (the mode is `null`) with the failure shown.
+        // E.g. the bridge port is already held by another instance, or the
+        // child binary is missing: the mode choice screen stays up (the mode
+        // is `null`) with the failure shown.
+        _childHealthUri = null;
         _container
             .read(appModeProvider.notifier)
             .bind(
@@ -308,13 +361,18 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
       _notifications = null;
       _clearDeepLinkTarget();
     } else {
+      // The bridge-down surface belongs to a server entry (issue #513): a
+      // re-entry into client mode detaches the monitor listener and clears
+      // the state — the surface never outlives the entry that raised it.
+      _monitor.removeListener(_onMonitorState);
+      _container.read(bridgeStatusProvider.notifier).report(null);
       // Seed the app-level mode entry (issue #469): client — the local
-      // bridge URI is carried as-is (a previous server bridge's URI when a
+      // bridge URI is carried as-is (a previous server child's URI when a
       // server entry ran before this one), exactly as the old root field
       // held it.
       _container
           .read(appModeProvider.notifier)
-          .bind(AppModeEntry(mode: chosen, localBridgeUri: _bridge?.healthUri));
+          .bind(AppModeEntry(mode: chosen, localBridgeUri: _childHealthUri));
       final url = settings.tunnelUrl.trim();
       if (url.isEmpty) {
         _monitor.disconnect();
@@ -360,6 +418,119 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     // loopback, client mode at the tunnel URL (or stays unbound without one).
     _seedBridgeProviders();
     if (mounted) setState(() {});
+  }
+
+  /// Hands the AFK settings to the bridge child over the settings-sync HTTP
+  /// endpoint (issue #511, spec #376 T1): fire-and-forget — a failed sync
+  /// degrades (the child keeps its own persisted values) rather than blocking
+  /// the entry or the Settings save.
+  Future<void> _syncAfkSettings(Uri healthUri, AfkSettings afk) async {
+    try {
+      await AfkClient(healthUri.replace(path: '/')).syncSettings(afk);
+    } on AfkClientError {
+      // The child is unreachable (it died between its ready line and now) or
+      // answered an error: the settings stay at the child's own values.
+    }
+  }
+
+  /// Syncs the bridge-down error surface (issue #513, ADR-0013's crash
+  /// policy) from the connection monitor's state: in server mode, a
+  /// `disconnected` link (the child was up and is now unreachable — crashed,
+  /// killed, or its port stopped answering) reports the [BridgeDownError]
+  /// with the manual relaunch action; anything else (connected, connecting,
+  /// or a re-entry that re-pointed the monitor) clears it. Client mode never
+  /// reports it — there is no local bridge to relaunch.
+  void _syncBridgeDownState() {
+    final entry = _container.read(appModeProvider);
+    final status = _container.read(bridgeStatusProvider.notifier);
+    if (entry.mode != mode.AppMode.server) {
+      status.report(null);
+      return;
+    }
+    if (_relaunching) return; // The relaunch owns the surface while it runs.
+    if (_monitor.state == LinkState.disconnected) {
+      status.report(
+        BridgeDownError(
+          message: 'The bridge stopped answering. Relaunch it to continue.',
+          onRelaunch: relaunchBridge,
+        ),
+      );
+    } else {
+      status.report(null);
+    }
+  }
+
+  /// The manual relaunch (issue #513, ADR-0013): spawns a fresh bridge child
+  /// through the same launcher seam the first start used, waits for its
+  /// health, and re-seeds the providers at the fresh child's base — the UI
+  /// recovers without an app restart. **No auto-respawn** (the ADR's
+  /// maintainer decision): this is the only respawn path — a bridge that
+  /// dies again returns to the error state, so a bug cannot hide behind
+  /// endless restarts. A failed relaunch (port held, binary missing) shows
+  /// the failure and returns to the error state — no hang, no infinite
+  /// retry.
+  Future<void> relaunchBridge() async {
+    if (_relaunching) return;
+    final entry = _container.read(appModeProvider);
+    if (entry.mode != mode.AppMode.server) return;
+    setState(() => _relaunching = true);
+    _container.read(bridgeStatusProvider.notifier).report(null);
+    try {
+      final healthUri = await _launcher.start();
+      if (!mounted) return;
+      _childHealthUri = healthUri;
+      // The startup AFK handoff rides the fresh child too (issue #511): the
+      // child starts with its own persisted values, the fresh settings land
+      // over the settings-sync endpoint.
+      final settings = _settings;
+      if (settings != null) {
+        unawaited(_syncAfkSettings(healthUri, settings.afk));
+      }
+      // The mode entry re-seeds with the fresh child's URI (the settings
+      // tab's "Local bridge" line and the repositories' base follow).
+      _container
+          .read(appModeProvider.notifier)
+          .bind(
+            AppModeEntry(mode: mode.AppMode.server, localBridgeUri: healthUri),
+          );
+      // The connection monitor re-points at the fresh child and re-probes
+      // now (the link recovers without waiting for the next tick).
+      _monitor.connect(() => healthUri);
+      // The providers re-seed at the fresh base (sessions, events, orbs,
+      // docker, fs, tunnel): the UI recovers fully — the sessions list
+      // refetches, the event stream reconnects (its durable seqs make the
+      // catch-up lossless, ADR-0013's preserved invariant).
+      _seedBridgeProviders();
+      if (mounted) setState(() {});
+    } catch (error) {
+      // A failed relaunch (the port is held by another instance, the binary
+      // is missing): show the failure and return to the error state — no
+      // hang, no infinite retry (the user can press Relaunch again).
+      if (!mounted) return;
+      _container
+          .read(bridgeStatusProvider.notifier)
+          .report(
+            BridgeDownError(
+              message: 'The bridge could not be relaunched: $error',
+              onRelaunch: relaunchBridge,
+            ),
+          );
+    } finally {
+      if (mounted) setState(() => _relaunching = false);
+    }
+  }
+
+  /// Asks the bridge child to reload its notify configuration (issue #511):
+  /// the Settings save already wrote the service-account file, the child
+  /// re-reads it without a restart. Fire-and-forget, same degradation as
+  /// [_syncAfkSettings] (the next toggle change re-registers).
+  Future<void> _reloadNotify(Uri healthUri) async {
+    try {
+      await NotifyClient(healthUri.replace(path: '/')).reload();
+    } on NotifyClientError {
+      // The child is unreachable or answered an error: the saved credential
+      // goes live on the child's next reload instead.
+    }
   }
 
   /// The Access login state changed: on logged-in, the token is in hand, so
@@ -468,6 +639,10 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    // The bridge-down surface's monitor listener goes with the root
+    // (issue #513): the monitor itself is disposed by its provider, but the
+    // listener is the root's.
+    _monitor.removeListener(_onMonitorState);
     // The deep-link target is consumed from the container, so it runs before
     // the container is disposed (issue #469); the monitor's polling timer and
     // the session-sound detach run in their providers' [Ref.onDispose], so
@@ -477,8 +652,10 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     // dropped with the container).
     _container.dispose();
     unawaited(_notifications?.stop());
-    final bridge = _bridge;
-    if (bridge != null) bridge.stop();
+    // The bridge child goes down with the app (issue #512, ADR-0002): SIGTERM,
+    // bounded grace, SIGKILL — its tunnel and opencode children go down with
+    // it.
+    unawaited(_launcher.stop());
     super.dispose();
   }
 }

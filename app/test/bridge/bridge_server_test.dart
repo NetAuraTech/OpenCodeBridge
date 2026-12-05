@@ -120,6 +120,55 @@ void main() {
       },
     );
 
+    test(
+      'the version marker (issue #514): stamped into the default report when '
+      'start() is given one, absent otherwise',
+      () async {
+        // The stamped child (the release build compiles the entry with
+        // --define=opencodebridge.version=... and the child passes it here):
+        // the health answer carries the version — the freshness marker.
+        final stamped = await BridgeServer.start(port: 0, version: '5.5.5');
+        try {
+          final client = HttpClient();
+          final request = await client.getUrl(
+            stamped.baseUri.replace(path: 'api/health'),
+          );
+          final response = await request.close();
+          expect(response.statusCode, 200);
+          final body = await response.transform(const Utf8Decoder()).join();
+          client.close(force: true);
+          expect(jsonDecode(body), {
+            'bridge': 'ok',
+            'opencode': 'not_configured',
+            'docker': 'not_configured',
+            'version': '5.5.5',
+          });
+        } finally {
+          await stamped.stop();
+        }
+
+        // The unstamped start (a dev run, the default): no `version` key —
+        // the wire shape is unchanged from before the marker existed.
+        final unstamped = await BridgeServer.start(port: 0);
+        try {
+          final client = HttpClient();
+          final request = await client.getUrl(
+            unstamped.baseUri.replace(path: 'api/health'),
+          );
+          final response = await request.close();
+          final body = await response.transform(const Utf8Decoder()).join();
+          client.close(force: true);
+          expect(jsonDecode(body), {
+            'bridge': 'ok',
+            'opencode': 'not_configured',
+            'docker': 'not_configured',
+          });
+        } finally {
+          await unstamped.stop();
+        }
+      },
+    );
+
     test('listens on loopback only', () async {
       final server = await BridgeServer.start(port: 0);
       try {
@@ -150,16 +199,55 @@ void main() {
       () async {
         // A second server-mode instance: the port is already bound (the first
         // instance). The conflict must surface at the bridge port bind,
-        // before any opencode service is spawned.
+        // before any opencode service is spawned — and before the tunnel is
+        // supervised (ADR-0013: a second instance must never spawn a second
+        // tunnel).
         final taken = await ServerSocket.bind('127.0.0.1', 0);
         try {
           final booter = _BootFake(dir).booter();
+          // A recording fake tunnel (the degraded-boot test's pattern): the
+          // binary is seeded so `ensure()` needs no download, and the config
+          // is valid — so the only thing that could keep the tunnel from
+          // spawning is the bind-first order, which is what this asserts.
+          final tunnelDir = await Directory('${dir.path}/cloudflared').create();
+          await File('${tunnelDir.path}/cloudflared')
+              .writeAsString('the binary');
+          await File('${tunnelDir.path}/version')
+              .writeAsString(CloudflaredBinary.pinnedVersion);
+          final configFile = File('${dir.path}/cloudflared.yml');
+          await configFile.writeAsString(
+            'tunnel: my-tunnel\n'
+            'credentials-file: ${dir.path}/creds.json\n'
+            'ingress:\n'
+            '  - hostname: bridge.example.com\n'
+            '    service: http://127.0.0.1:48201\n',
+          );
+          final tunnelSpawned = <List<String>>[];
+          final tunnel = TunnelSupervisor(
+            binary: CloudflaredBinary(dir: tunnelDir),
+            configFile: CloudflaredConfigFile(file: configFile),
+            spawner: (List<String> argv) async {
+              tunnelSpawned.add(argv);
+              return _NoopTunnelProcess();
+            },
+            // Nothing holds the metrics port (no real /proc probing in the
+            // test).
+            portHolder: (int port) async => null,
+          );
           await expectLater(
-            () =>
-                BridgeServer.start(port: taken.port, bootstrapOpencode: booter),
+            () => BridgeServer.start(
+              port: taken.port,
+              bootstrapOpencode: booter,
+              tunnel: tunnel,
+            ),
             throwsA(isA<SocketException>()),
           );
           expect(booter.result, isNull, reason: 'the boot never ran');
+          expect(
+            tunnelSpawned,
+            isEmpty,
+            reason: 'the tunnel never spawned (bind precedes supervision)',
+          );
         } finally {
           await taken.close();
         }
@@ -3590,6 +3678,73 @@ void main() {
     );
   });
 
+  // ------------------------------------------------------------------------
+  // The notify Settings-save handoff exposed over HTTP (issue #511): the
+  // endpoint re-runs the same reload the app's in-process call drives, so a
+  // client on the bridge surface (not the in-process one) can trigger it.
+  group('BridgeServer notify reload endpoint (issue #511)', () {
+    late Directory dir;
+    late String accountPath;
+
+    /// The reload tests exercise the endpoint status and the disk re-read,
+    /// not delivery: a no-op sender keeps them off the Admin-SDK singleton
+    /// (its `FirebaseApp` is process-global and would collide across
+    /// servers) and off the network.
+    Future<FcmSender> fakeSender(FirebaseServiceAccount account) async =>
+        _NotifyFakeSender();
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp(
+        'opencodebridge-srv-reload-ep',
+      );
+      accountPath = '${dir.path}/service-account.json';
+    });
+
+    tearDown(() async {
+      await dir.delete(recursive: true);
+    });
+
+    test('POST /api/notify/reload triggers the Settings-save reload '
+        '(503 → 200)', () async {
+      final server = await BridgeServer.start(
+        port: 0,
+        sessions: SessionsRepository(
+          service: _FakeService(),
+          orderStore: _InMemoryOrderStore(),
+        ),
+        notifyCredential: accountPath,
+        notifySenderFactory: fakeSender,
+      );
+      try {
+        var (status, body) = await _postRaw(
+          server.baseUri,
+          'api/notify/device-token',
+          '{"token":"tok_1","events":[]}',
+        );
+        expect(status, 503);
+        expect(jsonDecode(body), {'error': 'notify_unconfigured'});
+
+        FirebaseServiceAccount.install(kAccountJson, path: accountPath);
+        (status, body) = await _postRaw(
+          server.baseUri,
+          'api/notify/reload',
+          '',
+        );
+        expect(status, 200);
+        expect(jsonDecode(body), {});
+
+        (status, body) = await _postRaw(
+          server.baseUri,
+          'api/notify/device-token',
+          '{"token":"tok_1","events":["turnEnded"]}',
+        );
+        expect(status, 200);
+      } finally {
+        await server.stop();
+      }
+    });
+  });
+
   group('BridgeServer push label (issue #288)', () {
     late BridgeServer server;
     late Uri base;
@@ -4181,6 +4336,118 @@ void main() {
         reason: 'o/b run is in o/b bootstrap',
       );
       expect(service.prompts[1].$2, isNot(contains('#7')));
+    });
+  });
+
+  // ------------------------------------------------------------------------
+  // The AFK Settings handoff exposed over HTTP (issue #511): the endpoint
+  // drives the same in-process runtime the app's handoff drives (the arming
+  // diff, the poller's re-sync, the fresh-agent bootstrap).
+  group('BridgeServer AFK settings endpoint (issue #511)', () {
+    late BridgeServer server;
+    late _AfkHandoffService service;
+    late AfkStore store;
+    late Directory dir;
+
+    tearDown(() async {
+      await server.stop();
+      await dir.delete(recursive: true);
+    });
+
+    Future<void> build() async {
+      dir = await Directory.systemTemp.createTemp('oc-afk-settings-ep');
+      store = AfkStore(file: File('${dir.path}/afk.json'));
+      service = _AfkHandoffService(dir.path);
+      final backend = SessionsRepository(
+        service: service,
+        orderStore: _InMemoryOrderStore(),
+      );
+      final component = AfkComponent(
+        backend: backend,
+        store: store,
+        directoryOf: (_, _) async => dir.path,
+      );
+      final hub = EventHub(service: _FakeEventUpstream());
+      server = await BridgeServer.start(
+        port: 0,
+        sessions: backend,
+        events: hub,
+        afk: component,
+      );
+    }
+
+    test('POST /api/afk/settings drives the settings handoff (arming, cap, '
+        'model) and answers the ensured session ids', () async {
+      await build();
+      final (status, body) = await _postRaw(
+        server.baseUri,
+        'api/afk/settings',
+        '{"armedRepos":["o/r"],"parallelOrbs":5,"model":"zhipu/glm-4.7"}',
+      );
+      expect(status, 200);
+      expect(jsonDecode(body), {
+        'sessions': ['ses_afk_1'],
+      }, reason: 'the newly armed repo session is the ensured id');
+      expect(service.createdCount, 1, reason: 'the handoff ensured the arm');
+      // The live settings are the handed ones (the component reads them:
+      // the next spawn reads the new cap, the next creation the model).
+      expect(server.afkSettings.armedRepos, {'o/r'});
+      expect(server.afkSettings.parallelOrbs, 5);
+      expect(server.afkSettings.model, 'zhipu/glm-4.7');
+    });
+
+    test('a malformed body is rejected with 400 invalid_body and the live '
+        'settings stay untouched', () async {
+      await build();
+      // One valid sync first, so "untouched" has something to compare
+      // against: the handoff ran, the live settings are the handed ones.
+      final (okStatus, _) = await _postRaw(
+        server.baseUri,
+        'api/afk/settings',
+        '{"armedRepos":["o/r"],"parallelOrbs":5,"model":"zhipu/glm-4.7"}',
+      );
+      expect(okStatus, 200);
+      final handed = server.afkSettings;
+      final created = service.createdCount;
+      // Each malformed body is the bridge's `invalid_body` convention:
+      // undecodable JSON, a missing field, a wrong type, a cap outside
+      // the Settings bounds, a repo entry that is not a non-empty string,
+      // or a model pin that does not parse — and none of them reaches the
+      // handoff (no new arm, no settings change).
+      const malformed = [
+        'not json',
+        '{}',
+        '{"armedRepos":["o/r"],"parallelOrbs":5}',
+        '{"armedRepos":"o/r","parallelOrbs":5,"model":"zhipu/glm-4.7"}',
+        '{"armedRepos":[1],"parallelOrbs":5,"model":"zhipu/glm-4.7"}',
+        '{"armedRepos":[""],"parallelOrbs":5,"model":"zhipu/glm-4.7"}',
+        '{"armedRepos":[],"parallelOrbs":0,"model":"zhipu/glm-4.7"}',
+        '{"armedRepos":[],"parallelOrbs":11,"model":"zhipu/glm-4.7"}',
+        '{"armedRepos":[],"parallelOrbs":5.5,"model":"zhipu/glm-4.7"}',
+        '{"armedRepos":[],"parallelOrbs":5,"model":"no-slash"}',
+        '{"armedRepos":[],"parallelOrbs":5,"model":"/x"}',
+      ];
+      for (final body in malformed) {
+        final (status, responseBody) = await _postRaw(
+          server.baseUri,
+          'api/afk/settings',
+          body,
+        );
+        expect(status, 400, reason: 'the malformed body $body is a 400');
+        expect(jsonDecode(responseBody), {
+          'error': 'invalid_body',
+        }, reason: 'the malformed body $body answers invalid_body');
+      }
+      expect(
+        server.afkSettings,
+        handed,
+        reason: 'no malformed body changed the live settings',
+      );
+      expect(
+        service.createdCount,
+        created,
+        reason: 'no malformed body reached the handoff',
+      );
     });
   });
 }

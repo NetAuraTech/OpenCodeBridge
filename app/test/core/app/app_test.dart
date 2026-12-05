@@ -1,14 +1,29 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/core/app/app.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
-import 'package:opencodebridge/bridge/bridge_server.dart';
+// `hide AppMode`: the providers file carries a notifier class with the enum's
+// name; this file wants the enum only.
+import 'package:opencodebridge/core/app/app_providers.dart' hide AppMode;
+import 'package:opencodebridge/core/app/bridge_launcher.dart';
+import 'package:opencodebridge/core/net/client_pool.dart';
+import 'package:opencodebridge/core/net/connection_monitor.dart';
+import 'package:opencodebridge/core/net/net_providers.dart';
+import 'package:opencodebridge/sessions/events_client.dart';
+import 'package:opencodebridge/sessions/sessions_providers.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// The app root (issue #512, ADR-0013): the bridge is an app-owned child
+/// process started through the injectable [BridgeLauncher] seam. The server
+/// tests here run against a fake launcher and a stand-in HTTP bridge (a real
+/// loopback [HttpServer]) so the settings-sync handoff (#511 endpoints) is
+/// observed on the wire, without spawning a real child.
 void main() {
   group('OpenCodeBridgeApp', () {
     testWidgets(
@@ -41,47 +56,39 @@ void main() {
       },
     );
 
-    testWidgets('desktop server Start reports a port conflict, stays put', (
-      tester,
-    ) async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      SharedPreferences.setMockInitialValues({});
+    testWidgets(
+      'a failed bridge start reports the error and stays on the mode choice',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        SharedPreferences.setMockInitialValues({});
 
-      // Hold the bridge port, as a second server-mode instance would —
-      // unless a live bridge already holds it, which is the same
-      // precondition (a second server-mode instance), so nothing to do.
-      HttpServer? blocker;
-      await tester.runAsync(() async {
-        try {
-          blocker = await HttpServer.bind(
-            '127.0.0.1',
-            BridgeServer.defaultPort,
-          );
-        } on SocketException {
-          // The port is already held: the precondition is already met.
-        }
-      });
+        // The launcher fails as it would when the bridge port is already held
+        // by another instance (or the child binary is missing): the start
+        // throws [BridgeLaunchFailed].
+        final launcher = _FakeLauncher(
+          failure: BridgeLaunchFailed('the bridge port is already held'),
+        );
 
-      await tester.pumpWidget(const OpenCodeBridgeApp());
-      await tester.pump(); // settings load
+        await tester.pumpWidget(OpenCodeBridgeApp(launcher: launcher));
+        await tester.pump(); // settings load
 
-      // Server is the first-launch preselection; press Start directly.
-      await tester.tap(find.text('Start'));
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
-      await tester.pump();
+        // Server is the first-launch preselection; press Start directly.
+        await tester.tap(find.text('Start'));
+        await tester.pump();
+        await tester.pump(); // the failed start lands
 
-      // The mode screen is still up, with the error, no shell.
-      expect(find.text('How do you want to run?'), findsOneWidget);
-      expect(find.textContaining('Could not start the bridge'), findsOneWidget);
+        // The mode screen is still up, with the error, no shell.
+        expect(find.text('How do you want to run?'), findsOneWidget);
+        expect(
+          find.textContaining('Could not start the bridge'),
+          findsOneWidget,
+        );
+        expect(launcher.startCalls, 1);
 
-      // Close only the server this test bound (an already-held port stays
-      // with its holder).
-      await tester.runAsync(() async => await blocker?.close(force: true));
-      debugDefaultTargetPlatformOverride = null;
-    });
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
 
     testWidgets('android launches straight into client mode', (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
@@ -96,6 +103,324 @@ void main() {
 
       debugDefaultTargetPlatformOverride = null;
     });
+
+    testWidgets(
+      'server Start launches the child, seeds the mode, and stops it on quit',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        SharedPreferences.setMockInitialValues({});
+
+        // The real networking dance (the test binding stubs every HttpClient
+        // suite-wide): restore real HTTP for this test, bind a stand-in bridge
+        // on loopback, and point the fake launcher at it. The pooled clients
+        // are created lazily per base on the first request, so the override
+        // must be off before the app's first request.
+        final previousOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        final standIn = await _bindStandIn(tester);
+        try {
+          final launcher = _FakeLauncher(healthUri: standIn.uri);
+          final eventsSource = _RecordingEventsSource();
+
+          await tester.pumpWidget(
+            OpenCodeBridgeApp(
+              launcher: launcher,
+              overrides: [
+                eventsSourceProvider.overrideWith(() => eventsSource),
+              ],
+            ),
+          );
+          await tester.pump(); // settings load
+
+          // Server is the first-launch preselection; press Start.
+          await tester.tap(find.text('Start'));
+          await tester.pump(); // the fake launcher's start resolves
+          // Deliver the startup AFK sync, the health probe, and the tabs'
+          // first loads to the stand-in on the real event loop, then drain the
+          // client continuations.
+          await _deliverToStandIn(tester);
+
+          // The startup AFK settings handoff rode the #511 HTTP endpoint.
+          expect(standIn.recorded, contains('POST /api/afk/settings'));
+
+          // The shell is up and the mode entry is seeded with the child URI.
+          expect(find.text('Sessions'), findsWidgets);
+          final container = tester
+              .widget<UncontrolledProviderScope>(
+                find.byType(UncontrolledProviderScope),
+              )
+              .container;
+          final entry = container.read(appModeProvider);
+          expect(entry.mode, AppMode.server);
+          expect(entry.localBridgeUri, standIn.uri);
+
+          // The shared event source was bound to the child (once, non-null).
+          expect(eventsSource.bound, hasLength(1));
+          expect(eventsSource.bound.single, isNotNull);
+
+          // Quit: the tree unmounts, the root disposes, the launcher stops the
+          // child with the ADR-0002 lifecycle.
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+          expect(launcher.stopCalls, 1);
+
+          // Tear down the real I/O: close the stand-in and the pooled client
+          // (the latter stops the keep-alive idle timer, a fake timer that
+          // would otherwise stay pending at test end).
+          await tester.runAsync(() async {
+            sharedClientPool.forBase(standIn.uri).close(force: true);
+            await standIn.close();
+          });
+        } finally {
+          HttpOverrides.global = previousOverrides;
+        }
+
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+
+    testWidgets(
+      'the child dying mid-run flips the connection indicator to disconnected',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        SharedPreferences.setMockInitialValues({});
+
+        // No stand-in and no HttpOverrides tampering: the suite's stub answers
+        // the startup AFK POST with a 400 (swallowed by the handoff). The fake
+        // launcher's health URI is unreachable (port 1), and the connection
+        // monitor is faked with a scriptable probe so the child-die flip is
+        // driven without real I/O. The override value is not disposed by the
+        // container (the provider's `ref.onDispose` only wraps the real
+        // monitor), so the test owns the disposal — inline, at the end, before
+        // the pending-timer invariant check.
+        var alive = true;
+        final monitor = ConnectionMonitor(
+          interval: const Duration(milliseconds: 100),
+          probe: (Uri uri) async => alive,
+        );
+
+        final launcher = _FakeLauncher(
+          healthUri: Uri.parse('http://127.0.0.1:1/'),
+        );
+        final eventsSource = _RecordingEventsSource();
+
+        await tester.pumpWidget(
+          OpenCodeBridgeApp(
+            launcher: launcher,
+            overrides: [
+              connectionMonitorProvider.overrideWithValue(monitor),
+              eventsSourceProvider.overrideWith(() => eventsSource),
+            ],
+          ),
+        );
+        await tester.pump(); // settings load
+
+        // Server is the first-launch preselection; press Start.
+        await tester.tap(find.text('Start'));
+        await tester.pump(); // the start resolves, the monitor connects
+
+        // The monitor's first probe (alive) reports connected.
+        await tester.pump();
+        expect(monitor.state, LinkState.connected);
+
+        // The child dies: the next probe fails, the monitor reports the link
+        // down.
+        alive = false;
+        await tester.pump(const Duration(milliseconds: 100)); // the tick fires
+        await tester.pump(); // drain the probe continuation
+        expect(monitor.state, LinkState.disconnected);
+
+        // Cancel the monitor's polling timer (the test owns the override's
+        // disposal; the container does not dispose it).
+        monitor.dispose();
+
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+
+    testWidgets(
+      'a died child shows the bridge-down error and the manual relaunch '
+      'recovers the shell without an app restart (issue #513)',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        SharedPreferences.setMockInitialValues({});
+
+        // Real HTTP against a real stand-in bridge (the child's counterpart):
+        // the test binding's HttpClient stub cannot serve the SSE stream, so
+        // the real loopback server stands in for the child process. The fake
+        // launcher fakes the child process itself: it starts up (announcing
+        // the stand-in's URI), then "dies" (the test closes the stand-in),
+        // and a relaunch respawns it (a fresh stand-in on a fresh port, bound
+        // before the tap — the tap's future runs inside a runAsync, so the
+        // fake launcher must not nest one).
+        final previousOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        final standIn = await _bindStandIn(tester);
+        var relaunches = 0;
+        // The fresh stand-in's URI, completed before the relaunch tap.
+        final freshUri = Completer<Uri>();
+        final launcher = _FakeLauncher(
+          healthUri: standIn.uri,
+          onRelaunch: () {
+            relaunches++;
+            return freshUri.future;
+          },
+        );
+        // The events source records what the root binds: the relaunch must
+        // re-seed it at the fresh child's base (the UI recovers without an
+        // app restart).
+        final eventsSource = _RecordingEventsSource();
+
+        try {
+          await tester.pumpWidget(
+            OpenCodeBridgeApp(
+              launcher: launcher,
+              overrides: [
+                eventsSourceProvider.overrideWith(() => eventsSource),
+              ],
+            ),
+          );
+          await tester.pump(); // settings load
+          await tester.tap(find.text('Start'));
+          await tester.pump();
+          await _deliverToStandIn(tester);
+
+          // The shell is up, connected to the child.
+          expect(find.text('Sessions'), findsWidgets);
+          expect(find.textContaining('bridge stopped answering'), findsNothing);
+
+          // The child dies: the stand-in closes. The connection monitor's
+          // probe fails on its next tick.
+          await tester.runAsync(() async {
+            sharedClientPool.forBase(standIn.uri).close(force: true);
+            await standIn.close();
+          });
+          // One health-probe interval passes: the monitor reports the link
+          // down, and the shell shows the visible bridge-down error.
+          await tester.pump(const Duration(seconds: 6));
+          await tester.pump();
+          expect(
+            find.textContaining('bridge stopped answering'),
+            findsOneWidget,
+          );
+          // The indicator alone is not the only signal (AC #1).
+          expect(find.text('Relaunch bridge'), findsOneWidget);
+
+          // The manual relaunch (AC #2): a fresh child is spawned, the health
+          // URI re-learned, the providers re-seeded — no app restart. The
+          // fresh stand-in is bound first (the real event loop), its URI
+          // resolved, then the tap runs the relaunch to completion.
+          final fresh = await _bindStandIn(tester);
+          freshUri.complete(fresh.uri);
+          final relaunchDone = tester.tap(find.text('Relaunch bridge'));
+          await tester.runAsync(() => relaunchDone);
+          await tester.pump();
+          await _deliverToStandIn(tester);
+
+          expect(launcher.startCalls, 2, reason: 'the relaunch respawned');
+          expect(relaunches, 1);
+          expect(eventsSource.bound, hasLength(2));
+          expect(eventsSource.bound.last, isNotNull);
+          // The error is gone, the shell recovered.
+          expect(find.textContaining('bridge stopped answering'), findsNothing);
+          expect(find.text('Sessions'), findsWidgets);
+
+          // No auto-respawn (AC #3, ADR-0013): the child is not restarted on
+          // its own — a manual relaunch is the only respawn path.
+          final startsBefore = launcher.startCalls;
+          await tester.pump(const Duration(seconds: 30));
+          expect(launcher.startCalls, startsBefore);
+
+          // Tear down: quit stops the (relaunched) child.
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+          expect(launcher.stopCalls, 1);
+          await tester.runAsync(() async {
+            sharedClientPool.forBase(fresh.uri).close(force: true);
+            await fresh.close();
+          });
+        } finally {
+          HttpOverrides.global = previousOverrides;
+        }
+
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+
+    testWidgets(
+      'the AFK and service-account handoffs ride the #511 HTTP endpoints',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        SharedPreferences.setMockInitialValues({});
+
+        final previousOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        final standIn = await _bindStandIn(tester);
+        try {
+          final launcher = _FakeLauncher(healthUri: standIn.uri);
+          final eventsSource = _RecordingEventsSource();
+
+          await tester.pumpWidget(
+            OpenCodeBridgeApp(
+              launcher: launcher,
+              overrides: [
+                eventsSourceProvider.overrideWith(() => eventsSource),
+              ],
+            ),
+          );
+          await tester.pump(); // settings load
+
+          // Server is the first-launch preselection; press Start.
+          await tester.tap(find.text('Start'));
+          await tester.pump(); // the start resolves
+          // Let the startup AFK sync land on the stand-in.
+          await _deliverToStandIn(tester);
+
+          final container = tester
+              .widget<UncontrolledProviderScope>(
+                find.byType(UncontrolledProviderScope),
+              )
+              .container;
+          final afkCount = standIn.recorded
+              .where((r) => r == 'POST /api/afk/settings')
+              .length;
+          expect(afkCount, 1, reason: 'the startup AFK sync');
+
+          // The Settings AFK change hands the fresh values to the child over
+          // the settings-sync endpoint — a second POST.
+          container.read(appActionsProvider).onAfkChanged?.call();
+          await _deliverToStandIn(tester);
+          expect(
+            standIn.recorded.where((r) => r == 'POST /api/afk/settings').length,
+            2,
+            reason: 'the onAfkChanged handoff',
+          );
+
+          // The service-account save asks the child to reload its notify
+          // configuration — the notify-reload endpoint.
+          container.read(appActionsProvider).onServiceAccountCommitted?.call();
+          await _deliverToStandIn(tester);
+          expect(
+            standIn.recorded,
+            contains('POST /api/notify/reload'),
+            reason: 'the onServiceAccountCommitted handoff',
+          );
+
+          await tester.runAsync(() async {
+            sharedClientPool.forBase(standIn.uri).close(force: true);
+            await standIn.close();
+          });
+        } finally {
+          HttpOverrides.global = previousOverrides;
+        }
+
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
 
     testWidgets(
       'the Settings Theme choice re-themes the app live and persists',
@@ -147,6 +472,129 @@ void main() {
       },
     );
 
+    testWidgets(
+      'a failed relaunch shows the failure and returns to the error state — '
+      'no hang, no infinite retry (issue #513)',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        SharedPreferences.setMockInitialValues({});
+
+        // No stand-in and no HttpOverrides tampering: the suite's stub
+        // answers the startup AFK POST with a 400 (swallowed by the handoff).
+        // The fake launcher's health URI is unreachable (port 1), the
+        // connection monitor is faked with a scriptable probe so the
+        // child-die flip is driven without real I/O, and the relaunch fails
+        // (the port is held / the binary is missing — [BridgeLaunchFailed]).
+        var alive = true;
+        final monitor = ConnectionMonitor(
+          interval: const Duration(milliseconds: 100),
+          probe: (Uri uri) async => alive,
+        );
+
+        final launcher = _FakeLauncher(
+          healthUri: Uri.parse('http://127.0.0.1:1/'),
+          // The relaunch fails (no onRelaunch script: the fake's second
+          // start throws [BridgeLaunchFailed]).
+        );
+        final eventsSource = _RecordingEventsSource();
+
+        await tester.pumpWidget(
+          OpenCodeBridgeApp(
+            launcher: launcher,
+            overrides: [
+              connectionMonitorProvider.overrideWithValue(monitor),
+              eventsSourceProvider.overrideWith(() => eventsSource),
+            ],
+          ),
+        );
+        await tester.pump(); // settings load
+        await tester.tap(find.text('Start'));
+        await tester.pump();
+        await tester.pump(); // the monitor's first probe (alive)
+
+        // The child dies: the probe fails, the error surface shows.
+        alive = false;
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump();
+        expect(find.textContaining('bridge stopped answering'), findsOneWidget);
+
+        // The relaunch fails: the failure is shown, and the error state is
+        // back (the button offered again — no hang, no infinite retry).
+        final relaunchDone = tester.tap(find.text('Relaunch bridge'));
+        await relaunchDone;
+        await tester.pump();
+        expect(find.textContaining('could not be relaunched'), findsOneWidget);
+        expect(find.text('Relaunch bridge'), findsOneWidget);
+        // The launcher was asked to respawn exactly twice (start + the
+        // failed relaunch): no retry loop behind the failure.
+        expect(launcher.startCalls, 2);
+
+        // The failure did not corrupt the mode: still server mode, the
+        // session source still bound (the shell never tore down).
+        final container = tester
+            .widget<UncontrolledProviderScope>(
+              find.byType(UncontrolledProviderScope),
+            )
+            .container;
+        expect(container.read(appModeProvider).mode, AppMode.server);
+
+        // Cancel the monitor's polling timer (the test owns the override's
+        // disposal; the container does not dispose it) before the
+        // pending-timer invariant check.
+        monitor.dispose();
+
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+
+    testWidgets(
+      'client mode never shows the bridge-down surface (issue #513)',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        SharedPreferences.setMockInitialValues({});
+
+        // Client mode: no local bridge to relaunch. The monitor's probe
+        // fails (no tunnel URL configured — the shell's "no bridge" state),
+        // and the surface must stay absent: the error banner is a
+        // server-mode-only signal.
+        final monitor = ConnectionMonitor(
+          interval: const Duration(milliseconds: 100),
+          probe: (Uri uri) async => false,
+        );
+        final launcher = _FakeLauncher();
+
+        await tester.pumpWidget(
+          OpenCodeBridgeApp(
+            launcher: launcher,
+            overrides: [connectionMonitorProvider.overrideWithValue(monitor)],
+          ),
+        );
+        await tester.pump(); // settings load
+
+        // Choose client and start: the shell is up, disconnected (no tunnel
+        // URL), and the bridge-down surface never shows.
+        await tester.tap(find.text('Client'));
+        await tester.pump();
+        await tester.tap(find.text('Start'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        expect(find.text('Sessions'), findsWidgets);
+        expect(find.textContaining('bridge stopped answering'), findsNothing);
+        expect(find.text('Relaunch bridge'), findsNothing);
+        // The launcher was never started: client mode starts no child.
+        expect(launcher.startCalls, 0);
+
+        // Cancel the monitor's polling timer (the test owns the override's
+        // disposal; the container does not dispose it).
+        monitor.dispose();
+
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+
     testWidgets('the System theme follows the OS brightness while running', (
       tester,
     ) async {
@@ -187,4 +635,127 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     });
   });
+}
+
+/// A [BridgeLauncher] fake: records the start/stop counts, returns a fixed
+/// health URI (or throws the fixed failure). The tests inject it through
+/// [OpenCodeBridgeApp.launcher].
+///
+/// [onRelaunch] (issue #513): called on every [start] after the first — the
+/// respawn path a manual relaunch drives. Its answer replaces the announced
+/// health URI (a fresh child on a fresh port); `null` makes the relaunch
+/// fail with [BridgeLaunchFailed] (the failed-relaunch path).
+class _FakeLauncher implements BridgeLauncher {
+  _FakeLauncher({this.healthUri, this.failure, this.onRelaunch});
+
+  /// The health URI [start] announces (when [failure] is null).
+  final Uri? healthUri;
+
+  /// Thrown by [start] when non-null (the launch-failure path).
+  final Object? failure;
+
+  /// The respawn script for the starts after the first (the manual relaunch,
+  /// issue #513): `null` fails the relaunch, an answer re-aims the child.
+  final Future<Uri> Function()? onRelaunch;
+
+  /// How many times [start] was called.
+  int startCalls = 0;
+
+  /// How many times [stop] was called.
+  int stopCalls = 0;
+
+  @override
+  Future<Uri> start() {
+    startCalls++;
+    if (startCalls > 1) {
+      // A relaunch (issue #513): the respawn script answers, `null` fails it.
+      final relaunch = onRelaunch;
+      if (relaunch == null) {
+        return Future.error(
+          BridgeLaunchFailed('the bridge child could not be spawned'),
+        );
+      }
+      return relaunch();
+    }
+    if (failure != null) return Future.error(failure!);
+    return Future.value(healthUri ?? Uri.parse('http://127.0.0.1:1/'));
+  }
+
+  @override
+  Future<void> stop() async {
+    stopCalls++;
+  }
+}
+
+/// An [EventsSource] fake that records what the root binds without connecting:
+/// the real [EventsSource.bind] would open the SSE stream, which this test
+/// must not do (the stand-in is a plain request/response server). The inherited
+/// `build`'s `onDispose` disconnects the bound source; this fake never sets the
+/// inherited `_bound`, so that teardown is a no-op.
+class _RecordingEventsSource extends EventsSource {
+  /// Every source the root bound (in order), `null` included.
+  final List<EventSource?> bound = [];
+
+  @override
+  void bind(EventSource? source) {
+    bound.add(source);
+    state = source;
+  }
+}
+
+/// A stand-in bridge: a real loopback [HttpServer] that records every request
+/// (`METHOD /path`) and answers `200` with an empty JSON array, so the app's
+/// client repositories and the #511 handoff clients all get a well-formed
+/// answer. Bound inside `runAsync` (the real zone) so its handler runs off the
+/// fake-async clock.
+class _StandInBridge {
+  _StandInBridge(this._server, this.uri);
+
+  final HttpServer _server;
+
+  /// The bridge's base URI (the fake launcher announces it as the child's).
+  final Uri uri;
+
+  /// Every request the app made, as `METHOD /path`, in arrival order.
+  final List<String> recorded = [];
+
+  Future<void> close() => _server.close(force: true);
+}
+
+/// Binds a [_StandInBridge] on an ephemeral loopback port. Runs inside
+/// `runAsync` so the server (and its handler) live on the real event loop.
+Future<_StandInBridge> _bindStandIn(WidgetTester tester) async {
+  final standIn = await tester.runAsync<_StandInBridge>(() async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final bound = _StandInBridge(
+      server,
+      Uri.parse('http://127.0.0.1:${server.port}/'),
+    );
+    server.listen((req) async {
+      bound.recorded.add('${req.method} ${req.uri.path}');
+      await req.drain<void>();
+      req.response
+        ..statusCode = HttpStatus.ok
+        ..headers.contentType = ContentType.json
+        ..write('[]');
+      await req.response.close();
+    });
+    return bound;
+  });
+  return standIn!;
+}
+
+/// Delivers the app's in-flight real-HTTP requests (issued in the fake zone)
+/// to the stand-in and drains their continuations: the real event loop gets
+/// several turns to complete each connection (a single `runAsync` turn is not
+/// enough for the pooled client's connect + request + response cycle), then
+/// the fake zone's continuations run.
+Future<void> _deliverToStandIn(WidgetTester tester) async {
+  for (var i = 0; i < 5; i++) {
+    await tester.pump();
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+  }
+  await tester.pump();
 }

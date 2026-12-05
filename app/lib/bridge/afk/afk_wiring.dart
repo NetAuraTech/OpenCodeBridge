@@ -161,7 +161,8 @@ Future<AfkLiveness> afkLiveness(
 /// The AFK subsystem's in-process settings handoff (spec #376, T1; per repo by
 /// spec #407, T3): the runtime the app triggers at bridge startup and on every
 /// AFK setting change. The bridge runs in the app's process in server mode, so
-/// the app calls this in-process (there is no HTTP endpoint for AFK); a changed
+/// the app calls this in-process; the settings-sync HTTP endpoint (issue #511)
+/// drives this same runtime. A changed
 /// cap is effective from the next orb spawn and a changed model from the next
 /// AFK session creation.
 ///

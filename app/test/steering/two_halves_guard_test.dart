@@ -20,9 +20,11 @@
 /// bridge-half file, with exactly three documented exceptions:
 ///
 /// 1. **The composition root** (`lib/core/app/app.dart`) is allowed to wire
-///    the bridge. It is the documented gray zone — it is the one place the
-///    two halves meet in-process. Its two current edges:
-///    `bridge/bridge_server.dart` and `bridge/core/http/health_http.dart`.
+///    the bridge. It is the documented gray zone — the one place the two
+///    halves meet. Since issue #512 (ADR-0013) the bridge runs as an
+///    app-owned child process the root starts and reaches over HTTP, so its
+///    one remaining in-process edge is `bridge/core/http/health_http.dart`
+///    (the health path constant).
 /// 2. **Shared model/contract files**: the serialized contracts both halves
 ///    read, ADR-0010's "both halves import the same physical model types".
 ///    A *narrow named* set (not the whole `core/` layer, which also holds
@@ -55,8 +57,10 @@
 /// file — never its implementation. The actual cross-domain graph on the
 /// clean base (126 import edges, derived by walking `lib/bridge`):
 ///
-/// - 51 edges out of the bridge root composition (`bridge_server.dart`, the
-///   only root-level importer) into a domain — exempt: the root is the one
+/// - 51 edges out of the bridge root composition (`bridge_server.dart` — the
+///   only root-level importer into a domain; `bridge_child_entry.dart`, the
+///   child's entry point (#512), imports only root-level files) into a domain
+///   — exempt: the root is the one
 ///   place concrete domain pieces are constructed and wired (ADR-0010's
 ///   composition root; the root's size is ticket #502's audit, not this
 ///   guard's). (The root also imports the other root-level shared file,
@@ -131,9 +135,11 @@ class ImportEdge {
 }
 
 /// The bridge root composition: `lib/core/app/app.dart`. The one allowed
-/// client-half importer of the bridge half — it is the documented gray zone
-/// that wires the two halves in-process (ADR-0010's client root composition
-/// owns the app's boot; the bridge half is an embedded child it starts).
+/// client-half importer of the bridge half — the documented gray zone
+/// (ADR-0010's client root composition owns the app's boot; since issue
+/// #512/ADR-0013 the bridge half is an app-owned child process the root
+/// starts and reaches over HTTP, the one in-process edge being the health
+/// path constant).
 const String _compositionRoot = 'lib/core/app/app.dart';
 
 /// Named legacy debt for invariant 1: `lib/afk/model/repo_identity.dart`

@@ -74,10 +74,15 @@ class ConnectionMonitor extends ChangeNotifier {
   Future<void> _tick() async {
     final targetProvider = _target;
     if (targetProvider == null) return;
+    Uri? target;
     bool reachable = false;
     try {
+      // The target is read inside the try: a target provider that throws
+      // (the bridge's healthUri getter after its server closed) reads as
+      // unreachable, exactly as a failed probe does.
+      target = targetProvider();
       final probe = _probe ?? (Uri uri) => _defaultProbe(uri, _auth);
-      reachable = await probe(targetProvider());
+      reachable = await probe(target);
     } catch (_) {
       reachable = false;
     }
