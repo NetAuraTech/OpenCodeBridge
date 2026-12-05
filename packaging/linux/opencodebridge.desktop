@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=OpenCodeBridge
+GenericName=Session and container viewer
+Comment=View and control opencode sessions and Docker containers in real time
+Exec=/opt/opencodebridge/opencodebridge
+Icon=opencodebridge
+Terminal=false
+Categories=Development;
+StartupNotify=true
+StartupWMClass=fr.netauratech.opencodebridge
+Keywords=opencode;docker;container;session;bridge;

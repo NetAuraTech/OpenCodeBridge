@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- logo-04 "crossed orbits": a radial-gradient emerald sphere wrapped by
+       two crossing gold orbit rings with a node riding one — carbon ink. -->
+  <defs>
+    <radialGradient id="sph" cx="0.35" cy="0.3" r="0.9">
+      <stop offset="0" stop-color="#D1FAE5"/>
+      <stop offset="0.45" stop-color="#34D399"/>
+      <stop offset="1" stop-color="#047857"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="100" fill="#0D1512"/>
+  <ellipse cx="256" cy="256" rx="190" ry="70" fill="none" stroke="#FBBF24" stroke-width="20" transform="rotate(-24 256 256)"/>
+  <ellipse cx="256" cy="256" rx="190" ry="70" fill="none" stroke="#F59E0B" stroke-width="14" opacity="0.75" transform="rotate(66 256 256)"/>
+  <circle cx="256" cy="256" r="86" fill="url(#sph)"/>
+  <circle cx="365" cy="155" r="24" fill="#FDE68A"/>
+  <circle cx="112" cy="120" r="5" fill="#6EE7B7" opacity="0.7"/>
+  <circle cx="404" cy="392" r="5" fill="#6EE7B7" opacity="0.7"/>
+  <circle cx="140" cy="404" r="5" fill="#6EE7B7" opacity="0.7"/>
+</svg>

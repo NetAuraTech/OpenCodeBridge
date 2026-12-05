@@ -72,6 +72,16 @@ Or skip the compile entirely with `OPENCODEBRIDGE_BRIDGE_COMMAND="dart run bin/b
 
 **Release bundle**: the release build compiles the bridge entry into the Linux bundle next to the app executable (`scripts/build-bridge.sh --release-bundle`, wired into `.github/workflows/release.yml`), stamped with the release version — `GET /api/health` then answers with that `version` as a freshness marker, so a bridge source change flows into the packaged behavior (a stale bundle would answer with the old version). The bundle stays a single artifact: launch → bridge + UI up, no toolchain needed at runtime. The bundle-launch smoke test is `app/test/manual/smoke514_manual.dart`.
 
+### Install (Linux)
+
+Each release ships two Linux artifacts: the portable **tarball** (unzip anywhere and run) and a **.deb** (amd64) for an installed app. The `.deb` puts the bundle in `/opt/opencodebridge` with a `.desktop` entry and a hicolor icon, so OpenCodeBridge shows up in the applications panel:
+
+```sh
+sudo apt install ./opencodebridge_<version>_amd64.deb   # or: sudo dpkg -i <deb>
+```
+
+The packaging lives in `scripts/package-linux-deb.sh` (the same script the release workflow runs); the app icon is the converted logo from `branding/` (`packaging/linux/opencodebridge.png`).
+
 ### Tests
 
 The single local verification command (see [AGENTS.md](AGENTS.md)):
