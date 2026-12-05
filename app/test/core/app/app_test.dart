@@ -472,6 +472,134 @@ void main() {
       },
     );
 
+    testWidgets(
+      'a failed relaunch shows the failure and returns to the error state — '
+      'no hang, no infinite retry (issue #513)',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        SharedPreferences.setMockInitialValues({});
+
+        // No stand-in and no HttpOverrides tampering: the suite's stub
+        // answers the startup AFK POST with a 400 (swallowed by the handoff).
+        // The fake launcher's health URI is unreachable (port 1), the
+        // connection monitor is faked with a scriptable probe so the
+        // child-die flip is driven without real I/O, and the relaunch fails
+        // (the port is held / the binary is missing — [BridgeLaunchFailed]).
+        var alive = true;
+        final monitor = ConnectionMonitor(
+          interval: const Duration(milliseconds: 100),
+          probe: (Uri uri) async => alive,
+        );
+
+        final launcher = _FakeLauncher(
+          healthUri: Uri.parse('http://127.0.0.1:1/'),
+          // The relaunch fails (no onRelaunch script: the fake's second
+          // start throws [BridgeLaunchFailed]).
+        );
+        final eventsSource = _RecordingEventsSource();
+
+        await tester.pumpWidget(
+          OpenCodeBridgeApp(
+            launcher: launcher,
+            overrides: [
+              connectionMonitorProvider.overrideWithValue(monitor),
+              eventsSourceProvider.overrideWith(() => eventsSource),
+            ],
+          ),
+        );
+        await tester.pump(); // settings load
+        await tester.tap(find.text('Start'));
+        await tester.pump();
+        await tester.pump(); // the monitor's first probe (alive)
+
+        // The child dies: the probe fails, the error surface shows.
+        alive = false;
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump();
+        expect(find.textContaining('bridge stopped answering'), findsOneWidget);
+
+        // The relaunch fails: the failure is shown, and the error state is
+        // back (the button offered again — no hang, no infinite retry).
+        final relaunchDone = tester.tap(find.text('Relaunch bridge'));
+        await relaunchDone;
+        await tester.pump();
+        expect(
+          find.textContaining('could not be relaunched'),
+          findsOneWidget,
+        );
+        expect(find.text('Relaunch bridge'), findsOneWidget);
+        // The launcher was asked to respawn exactly twice (start + the
+        // failed relaunch): no retry loop behind the failure.
+        expect(launcher.startCalls, 2);
+
+        // The failure did not corrupt the mode: still server mode, the
+        // session source still bound (the shell never tore down).
+        final container = tester
+            .widget<UncontrolledProviderScope>(
+              find.byType(UncontrolledProviderScope),
+            )
+            .container;
+        expect(container.read(appModeProvider).mode, AppMode.server);
+
+        // Cancel the monitor's polling timer (the test owns the override's
+        // disposal; the container does not dispose it) before the
+        // pending-timer invariant check.
+        monitor.dispose();
+
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+
+    testWidgets(
+      'client mode never shows the bridge-down surface (issue #513)',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        SharedPreferences.setMockInitialValues({});
+
+        // Client mode: no local bridge to relaunch. The monitor's probe
+        // fails (no tunnel URL configured — the shell's "no bridge" state),
+        // and the surface must stay absent: the error banner is a
+        // server-mode-only signal.
+        final monitor = ConnectionMonitor(
+          interval: const Duration(milliseconds: 100),
+          probe: (Uri uri) async => false,
+        );
+        final launcher = _FakeLauncher();
+
+        await tester.pumpWidget(
+          OpenCodeBridgeApp(
+            launcher: launcher,
+            overrides: [
+              connectionMonitorProvider.overrideWithValue(monitor),
+            ],
+          ),
+        );
+        await tester.pump(); // settings load
+
+        // Choose client and start: the shell is up, disconnected (no tunnel
+        // URL), and the bridge-down surface never shows.
+        await tester.tap(find.text('Client'));
+        await tester.pump();
+        await tester.tap(find.text('Start'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        expect(find.text('Sessions'), findsWidgets);
+        expect(find.textContaining('bridge stopped answering'), findsNothing);
+        expect(find.text('Relaunch bridge'), findsNothing);
+        // The launcher was never started: client mode starts no child.
+        expect(launcher.startCalls, 0);
+
+        // Cancel the monitor's polling timer (the test owns the override's
+        // disposal; the container does not dispose it).
+        monitor.dispose();
+
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+
     testWidgets('the System theme follows the OS brightness while running', (
       tester,
     ) async {
