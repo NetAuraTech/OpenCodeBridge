@@ -163,6 +163,38 @@ void main() {
         await launcher.stop();
       },
     );
+
+    test('a start after the child dies on its own spawns a fresh child '
+        '(issue #513 relaunch)', () async {
+      final first = _FakeChild(4247);
+      final second = _FakeChild(4248);
+      final relaunch = Uri.parse('http://127.0.0.1:48202/api/health');
+      var spawns = 0;
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async => ++spawns == 1 ? first : second,
+      );
+
+      final started = launcher.start();
+      first.emit(bridgeReadyLine(health));
+      expect(await started, health);
+
+      // The child dies on its own (a crash, a kill from outside): the
+      // launcher observes the exit and drops the cached URI — the app
+      // detects the death via the connection monitor and never calls stop.
+      first.die(1);
+      // Let the exit observation settle (a microtask after the completer).
+      await Future<void>.delayed(Duration.zero);
+
+      // The relaunch path: start() again must spawn a fresh child, not
+      // return the dead child's cached URI.
+      final relaunched = launcher.start();
+      second.emit(bridgeReadyLine(relaunch));
+      expect(await relaunched, relaunch);
+      expect(spawns, 2);
+      await launcher.stop();
+      expect(second.kills, 1);
+    });
   });
 
   group('resolveBridgeChildCommand (issue #512)', () {

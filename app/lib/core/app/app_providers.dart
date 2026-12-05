@@ -106,6 +106,12 @@ class BridgeStatus extends _$BridgeStatus {
 /// answering", "The bridge could not be relaunched: …"); [onRelaunch] is
 /// the manual relaunch action the banner's button drives (the root's
 /// respawn path: spawn, wait for health, re-seed the providers).
+///
+/// Deliberate indirection (feature-envy call, #515 review): the relaunch
+/// action rides the error object instead of a banner widget parameter
+/// because the root owns the launcher lifecycle and the shell takes no
+/// params (issue #469's provider-driven design) — threading the callback
+/// root → HomeShell → banner would break that invariant for one button.
 class BridgeDownError {
   const BridgeDownError({required this.message, this.onRelaunch});
 
