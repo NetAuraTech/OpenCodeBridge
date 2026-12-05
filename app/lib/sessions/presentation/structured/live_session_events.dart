@@ -31,6 +31,9 @@ extension _LiveSessionEvents on LiveSession {
   void _onEvent(BridgeEvent event) {
     if (!_alive) return;
     // Bridge-native, not per-session: the local llama.cpp server's throughput.
+    // The per-session replacement is `step.speed` (issue #534), applied under
+    // the `_forSession` guard below; the old path stays until T3 (#535)
+    // removes it.
     if (event.type == BridgeEventType.llamaSpeed) {
       _applySpeed(event.data);
       return;
@@ -69,6 +72,9 @@ extension _LiveSessionEvents on LiveSession {
         break;
       case OpencodeEventType.sessionStepEnded:
         _applyStepEnded(event);
+        break;
+      case BridgeEventType.stepSpeed:
+        _applyStepSpeed(event.data);
         break;
       case OpencodeEventType.sessionCompactionDelta:
         _applyCompactionDelta(event.data);
@@ -118,16 +124,69 @@ extension _LiveSessionEvents on LiveSession {
   /// True when [event] belongs to this session.
   bool _forSession(BridgeEvent event) => event.sessionId == id;
 
+  /// A `step.speed` payload moves the header's prefill/decode throughput
+  /// (issues #415, #534): the chip alone listens to [_speed], so this never
+  /// rebuilds the panel. The frame is session-scoped — it is applied only
+  /// after the [_forSession] guard, so a session only ever applies frames
+  /// addressed to it (the old `llama.speed` leak, issue #534) — and carries
+  /// the phase explicitly.
+  ///
+  /// Exact beats estimate (issue #534): the exact end-of-step figure sticks
+  /// until the next phase change or idle, so a late estimate frame within the
+  /// same phase does not flicker the chip back to the estimate.
+  void _applyStepSpeed(Map<String, Object?> data) {
+    if (!_alive) return;
+    final phase = data['phase'] is String ? data['phase'] as String : 'idle';
+    final prefill = (data['prefill'] as num?)?.toDouble();
+    final decode = (data['decode'] as num?)?.toDouble();
+    final estimated = data['estimated'] is bool
+        ? data['estimated'] as bool
+        : false;
+    final current = _speed.value;
+    if (estimated && !current.estimated && current.phase == phase) return;
+    final next = (
+      phase: phase,
+      prefill: prefill,
+      decode: decode,
+      estimated: estimated,
+    );
+    if (next == current) return;
+    _speed.value = next;
+  }
+
   /// A `llama.speed` payload moves the header's prefill/decode throughput
   /// (issue #415): the chip alone listens to [_speed], so this never rebuilds
   /// the panel. A no-op read leaves the notifier untouched.
+  ///
+  /// The legacy feed's payload carries no phase: derive it the way the chip
+  /// used to (a decode figure wins; otherwise the prefill phase — whose zero
+  /// or null prefill is the in-flight marker, which the phase-driven chip
+  /// takes as a null speed; nothing at all is the idle clear). Dead code once
+  /// T3 (#535) removes the old path; kept until then (issue #534).
   void _applySpeed(Map<String, Object?> data) {
     if (!_alive) return;
     final prefill = (data['prefill'] as num?)?.toDouble();
     final decode = (data['decode'] as num?)?.toDouble();
+    final phase = decode != null && decode > 0
+        ? 'decode'
+        : prefill != null
+        ? 'prefill'
+        : 'idle';
+    // The legacy feed signals the in-flight prefill marker with a zero
+    // prefill; the phase-driven chip renders the marker with a null speed.
+    final markerPrefill = prefill != null && prefill > 0 ? prefill : null;
     final current = _speed.value;
-    if (prefill == current.prefill && decode == current.decode) return;
-    _speed.value = (prefill: prefill, decode: decode);
+    if (phase == current.phase &&
+        markerPrefill == current.prefill &&
+        decode == current.decode) {
+      return;
+    }
+    _speed.value = (
+      phase: phase,
+      prefill: markerPrefill,
+      decode: decode,
+      estimated: false,
+    );
   }
 
   /// A durable-seq gap for this session: re-fetch the service's state.

@@ -99,6 +99,19 @@ part 'live_session_commands.dart';
 /// bound by the view (a test injects a fixed clock to pin the tick).
 typedef _Clock = DateTime Function();
 
+/// The header speed chip's state (issues #415, #534): one `step.speed`
+/// frame's facts. The phase drives the chip's text (`prefill` with null
+/// speeds is the in-flight marker, `decode` is the tok/s figure, `idle`
+/// clears the chip), the figures are tok/s, and `estimated` marks the live
+/// chunk-count decode estimate as approximate (the exact end-of-step figure
+/// renders plain; the prefill figure is always exact).
+typedef SpeedState = ({
+  String phase,
+  double? prefill,
+  double? decode,
+  bool estimated,
+});
+
 @Riverpod()
 class LiveSession extends _$LiveSession {
   // ── The session's identity (the family argument) ─────────────────────────
@@ -276,12 +289,17 @@ class LiveSession extends _$LiveSession {
   int? _contextUsed;
   int? get contextUsed => _contextUsed;
 
-  /// The local llama.cpp server's live prefill/decode throughput (issue #415):
-  /// a [ValueNotifier] the header's speed chip listens to, so a `llama.speed`
-  /// event re-renders the chip ALONE and not the whole panel.
-  late final ValueNotifier<({double? prefill, double? decode})> _speed =
-      ValueNotifier(const (prefill: null, decode: null));
-  ValueNotifier<({double? prefill, double? decode})> get speed => _speed;
+  /// The session's live model throughput (issues #415, #534): a
+  /// [ValueNotifier] the header's speed chip listens to, so a `step.speed`
+  /// event re-renders the chip ALONE and not the whole panel. The phase
+  /// drives the chip's text; `idle` (null/null) hides it.
+  late final ValueNotifier<SpeedState> _speed = ValueNotifier(const (
+    phase: 'idle',
+    prefill: null,
+    decode: null,
+    estimated: false,
+  ));
+  ValueNotifier<SpeedState> get speed => _speed;
 
   /// Assistant message id -> its index in the window's messages (re-derived
   /// after every list change, see [_reseed]).
