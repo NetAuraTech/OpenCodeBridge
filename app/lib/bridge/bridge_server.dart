@@ -24,8 +24,8 @@ import '../notify/model/firebase_service_account.dart';
 import 'notify/notify_reload.dart';
 import 'notify/notify_service.dart';
 import 'notify/push_dispatcher.dart';
-import 'events/llama_speed_feed.dart';
 import 'events/opencode_http_event_service.dart';
+import 'events/step_speed_feed.dart';
 import 'events/turn_tracker.dart';
 import 'health.dart';
 import 'sessions/sessions_repository.dart';
@@ -77,7 +77,7 @@ class BridgeServer {
     this._sessions,
     this._fs,
     this._events,
-    this._speed,
+    this._stepSpeed,
     this._docker,
     this._orb,
     this._orbs,
@@ -127,10 +127,12 @@ class BridgeServer {
   /// `opencode_unavailable`.
   final EventHub? _events;
 
-  /// The local llama.cpp speed feed (the app header's prefill/decode tok/s);
-  /// `null` when this machine has no shared opencode service, in which case
-  /// the speed header stays empty.
-  final LlamaSpeedFeed? _speed;
+  /// The per-session step speed feed (issue #533, spec #532): the session's
+  /// prefill/decode tok/s derived off the event stream the hub ingests and
+  /// re-emitted as session-scoped `step.speed` events; `null` when this
+  /// machine has no shared opencode service (no event hub), in which case the
+  /// speed header stays empty.
+  final StepSpeedFeed? _stepSpeed;
 
   /// The Docker repository (issue #21); `null` when this machine has no docker
   /// CLI, in which case the docker endpoints report `docker_unavailable`.
@@ -336,7 +338,7 @@ class BridgeServer {
     SessionsRepository? sessions,
     FsService? fs,
     EventHub? events,
-    LlamaSpeedFeed? speedFeed,
+    StepSpeedFeed? stepSpeedFeed,
     DockerRepository? docker,
     OrbImageBuilder? orb,
     OrbService? orbs,
@@ -482,8 +484,19 @@ class BridgeServer {
         emit: emit,
       );
     }
-    final speed =
-        speedFeed ?? await BridgeServer._defaultSpeedFeed(eventHub?.emit);
+    // The per-session step speed feed (issue #533, spec #532): derived off
+    // the event stream the hub ingests — a downstream connection on it (no
+    // second upstream subscription, ADR-0001's one-subscription rule), like
+    // the turn tracker. Built from the hub's emit; null when this machine
+    // has no shared opencode service (no hub), in which case the app's speed
+    // header stays empty.
+    StepSpeedFeed? stepSpeed = stepSpeedFeed;
+    if (stepSpeed == null && eventHub != null) {
+      stepSpeed = StepSpeedFeed(emit: eventHub.emit);
+    }
+    if (stepSpeed != null && eventHub != null) {
+      eventHub.add(stepSpeed);
+    }
     final dockerBackend = docker ?? await BridgeServer._defaultDocker(eventHub);
     // The AFK subsystem (spec #376, T1): the arming toggle, the parallel-orbs
     // cap, the model, and the AFK session's create/reuse + stored id. Built on
@@ -621,7 +634,7 @@ class BridgeServer {
       backend,
       fsService,
       eventHub,
-      speed,
+      stepSpeed,
       dockerBackend,
       orbBuilder,
       orbService,
@@ -691,7 +704,6 @@ class BridgeServer {
       );
     }
     bridge._tasks = taskService;
-    speed?.start();
     // The AFK run service's pass (spec #376, T3): it runs for the life of
     // the bridge, armed or not — the arming gates only its new-work steps,
     // so a disarm mid-run lets the in-flight runs finish (user story #24).
@@ -903,7 +915,7 @@ class BridgeServer {
     _tasks?.close();
     await _plumbing.close();
     await _events?.close();
-    await _speed?.close();
+    await _stepSpeed?.close();
     await _docker?.close();
     await _tunnel?.stop();
     await _notify?.close();
@@ -1022,22 +1034,6 @@ class BridgeServer {
           upstreams: upstreams,
         ),
       );
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// The default llama.cpp speed feed: the local llama.cpp server's
-  /// prefill/decode throughput, re-emitted as `llama.speed` bridge events on
-  /// the unified stream. `null` when this machine has no shared opencode
-  /// service (no [emit] / no descriptor), in which case the app's speed
-  /// header stays empty.
-  static Future<LlamaSpeedFeed?> _defaultSpeedFeed(
-    void Function(String)? emit,
-  ) async {
-    if (emit == null) return null;
-    try {
-      return await LlamaSpeedFeed.fromHost(emit: emit);
     } catch (_) {
       return null;
     }

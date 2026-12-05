@@ -10,6 +10,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../model/session_detail.dart';
+import 'live_session.dart';
 import 'markdown.dart';
 
 /// The live header: the session's cost in USD and its token usage (endpoint
@@ -31,11 +32,12 @@ class CostBar extends StatelessWidget {
 
   final int? contextUsed;
 
-  /// The local llama.cpp server's live prefill/decode throughput (tok/s)
-  /// (issue #415): a [ValueNotifier] the panel owns and the speed chip
-  /// listens to, so a `llama.speed` event re-renders the chip alone — never
-  /// the whole bar or the panel. `null`/`null` while idle or between phases.
-  final ValueNotifier<({double? prefill, double? decode})> speed;
+  /// The session's live model throughput (tok/s) (issues #415, #534): a
+  /// [ValueNotifier] the panel owns and the speed chip listens to, so a
+  /// `step.speed` event re-renders the chip alone — never the whole bar or
+  /// the panel. The phase drives the chip's text; `idle` (null/null) hides
+  /// it.
+  final ValueNotifier<SpeedState> speed;
 
   /// The header outcome chip's verdict (issue #157): the newest closing
   /// `idle` marker's outcome (the authoritative per-turn verdict), falling
@@ -108,18 +110,24 @@ class CostBar extends StatelessWidget {
                   chipOutcome,
                 ),
               // The speed chip listens to the panel's [_speed] notifier
-              // (issue #415) so a `llama.speed` event re-renders ONLY this
-              // chip, not the whole bar or panel. The chip itself (the
-              // `structured-speed` key, the text, its TUI color) is unchanged
-              // — only its rebuild scope is narrower.
-              ValueListenableBuilder<({double? prefill, double? decode})>(
+              // (issue #415) so a `step.speed` event re-renders ONLY this
+              // chip, not the whole bar or panel (issue #534). The chip's
+              // text is phase-driven and its color stays the TUI theme's.
+              ValueListenableBuilder<SpeedState>(
                 valueListenable: speed,
                 builder: (context, value, _) {
-                  final text = _speedText(value.prefill, value.decode);
+                  final text = _speedText(value);
                   if (text == null) return const SizedBox.shrink();
-                  final color = TuiSpeedColors.resolve(
+                  final colors = TuiSpeedColors.resolve(
                     Theme.of(context).brightness,
-                  ).forPhase(value.prefill, value.decode);
+                  );
+                  // The prefill phase keeps the TUI info color (the in-flight
+                  // marker included); the decode phase the success color — or
+                  // the prefill color when the exact frame carries both
+                  // figures (the chip draws one color per frame).
+                  final color = value.phase == 'prefill'
+                      ? colors.prefill
+                      : colors.forPhase(value.prefill, value.decode);
                   return Container(
                     key: const ValueKey('structured-speed'),
                     padding: const EdgeInsets.symmetric(
@@ -220,22 +228,31 @@ class CostBar extends StatelessWidget {
     return parts.isEmpty ? null : parts.join(' · ');
   }
 
-  /// The header's speed chip text, or `null` while idle: the live prefill or
-  /// decode throughput (at most one is set at a time). A zero prefill is the
-  /// in-flight marker (the hipfire proxy opens the prefill phase at the
-  /// request start before any speed is measurable): it renders as an
-  /// ellipsis, not `0 tok/s`.
-  static String? _speedText(double? prefill, double? decode) {
+  /// The header's speed chip text, or `null` while idle: phase-driven
+  /// (issue #534). The `prefill` phase with no prefill figure yet is the
+  /// in-flight marker (the feed opens the phase at the step start before any
+  /// speed is measurable) — an ellipsis, not `0 tok/s`. The decode figure
+  /// is the live chunk-count estimate while the step is in flight, so an
+  /// `estimated` frame renders it approximate with a `~` prefix; the exact
+  /// end-of-step figure renders plain (and sticks until the next phase change
+  /// or idle — the stickiness lives in [_applyStepSpeed], not here). The exact
+  /// end-of-step frame may carry both figures: they join with ` · `.
+  static String? _speedText(SpeedState state) {
+    if (state.phase == 'idle') return null;
     final parts = <String>[];
+    final prefill = state.prefill;
     if (prefill != null) {
-      parts.add(
-        prefill > 0
-            ? 'prefill ${prefill.toStringAsFixed(0)} tok/s'
-            : 'prefill…',
-      );
+      parts.add('prefill ${prefill.toStringAsFixed(0)} tok/s');
+    } else if (state.phase == 'prefill') {
+      parts.add('prefill…');
     }
+    final decode = state.decode;
     if (decode != null) {
-      parts.add('decode ${decode.toStringAsFixed(1)} tok/s');
+      parts.add(
+        state.estimated
+            ? 'decode ~${decode.toStringAsFixed(1)} tok/s'
+            : 'decode ${decode.toStringAsFixed(1)} tok/s',
+      );
     }
     return parts.isEmpty ? null : parts.join(' · ');
   }

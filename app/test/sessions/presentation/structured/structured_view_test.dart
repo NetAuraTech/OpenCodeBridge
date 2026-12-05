@@ -42,6 +42,17 @@ const _detail0 = SessionDetail(
   outcome: null,
 );
 
+/// The second session of the two-panel routing test (issue #534): the fake
+/// client serves details per call, so the second panel's read lands here.
+const _detail2 = SessionDetail(
+  id: 'ses_2',
+  title: 'second',
+  location: '/y',
+  cost: 0,
+  tokens: _zero,
+  outcome: null,
+);
+
 /// A detail whose service cannot cancel the turn (no interrupt route — an old
 /// binary, issue #165 / ticket #2): the structured view hides the Stop on an
 /// Active turn rather than offer a control that would only fail with a 502.
@@ -1878,31 +1889,27 @@ void main() {
       );
     });
 
-    testWidgets('the header shows the llama.cpp prefill and decode speed '
-        'from llama.speed, and clears it when idle', (tester) async {
+    testWidgets('the header shows the per-session speed from step.speed: the '
+        'phase drives the chip, the estimate is marked approximate, and a '
+        'late estimate cannot flicker the exact figure back', (tester) async {
       final client = _FakeClient(details: const [_detail0]);
       final events = await _pump(tester, client: client);
 
       expect(find.byKey(const ValueKey('structured-speed')), findsNothing);
 
+      // The step opens: the prefill phase in flight (null speeds) renders the
+      // marker — driven by the phase, not by a zero speed (issue #534).
       events.add(
-        _event('llama.speed', data: const {'prefill': 1200.0, 'decode': null}),
-      );
-      await tester.pump();
-      await tester.pump();
-
-      expect(find.text('prefill 1200 tok/s'), findsOneWidget);
-      expect(
-        tester.widget<Text>(find.text('prefill 1200 tok/s')).style?.color,
-        const Color(0xFF318795),
-        reason: 'prefill is drawn in the TUI theme info color (light)',
-      );
-
-      // A zero prefill is the in-flight marker (hipfire: the prefill phase is
-      // opened at the request start, before any speed is measurable): the chip
-      // shows an ellipsis instead of `prefill 0 tok/s`.
-      events.add(
-        _event('llama.speed', data: const {'prefill': 0.0, 'decode': null}),
+        _event(
+          'step.speed',
+          data: const {
+            'sessionID': 'ses_1',
+            'phase': 'prefill',
+            'prefill': null,
+            'decode': null,
+            'estimated': false,
+          },
+        ),
       );
       await tester.pump();
       await tester.pump();
@@ -1914,26 +1921,268 @@ void main() {
         reason: 'the in-flight prefill marker keeps the TUI info color',
       );
 
+      // The live decode figure is a chunk-count estimate while the step is in
+      // flight: marked approximate with the tilde prefix (issue #534).
       events.add(
-        _event('llama.speed', data: const {'prefill': null, 'decode': 45.5}),
+        _event(
+          'step.speed',
+          data: const {
+            'sessionID': 'ses_1',
+            'phase': 'decode',
+            'prefill': null,
+            'decode': 45.5,
+            'estimated': true,
+          },
+        ),
       );
       await tester.pump();
       await tester.pump();
 
-      expect(find.text('decode 45.5 tok/s'), findsOneWidget);
+      expect(find.text('decode ~45.5 tok/s'), findsOneWidget);
       expect(
-        tester.widget<Text>(find.text('decode 45.5 tok/s')).style?.color,
+        tester.widget<Text>(find.text('decode ~45.5 tok/s')).style?.color,
         const Color(0xFF3D9A57),
         reason: 'decode is drawn in the TUI theme success color (light)',
       );
 
+      // The exact end-of-step figure replaces the estimate, and a later
+      // estimate within the same phase does not flicker the chip back — the
+      // rule in isolation (the production feed's exact figure is followed by
+      // the idle clear that hides the chip, pinned in the next test).
       events.add(
-        _event('llama.speed', data: const {'prefill': null, 'decode': null}),
+        _event(
+          'step.speed',
+          data: const {
+            'sessionID': 'ses_1',
+            'phase': 'decode',
+            'prefill': 1200.0,
+            'decode': 46.0,
+            'estimated': false,
+          },
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        find.text('prefill 1200 tok/s · decode 46.0 tok/s'),
+        findsOneWidget,
+      );
+
+      events.add(
+        _event(
+          'step.speed',
+          data: const {
+            'sessionID': 'ses_1',
+            'phase': 'decode',
+            'prefill': null,
+            'decode': 99.0,
+            'estimated': true,
+          },
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        find.text('prefill 1200 tok/s · decode 46.0 tok/s'),
+        findsOneWidget,
+        reason: 'the exact figure sticks until the next phase change',
+      );
+      expect(find.text('decode ~99.0 tok/s'), findsNothing);
+
+      // A new step's phase change follows the new step: the marker again.
+      events.add(
+        _event(
+          'step.speed',
+          data: const {
+            'sessionID': 'ses_1',
+            'phase': 'prefill',
+            'prefill': null,
+            'decode': null,
+            'estimated': false,
+          },
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('prefill…'), findsOneWidget);
+
+      // Idle clears the chip.
+      events.add(
+        _event(
+          'step.speed',
+          data: const {
+            'sessionID': 'ses_1',
+            'phase': 'idle',
+            'prefill': null,
+            'decode': null,
+            'estimated': false,
+          },
+        ),
       );
       await tester.pump();
       await tester.pump();
 
       expect(find.byKey(const ValueKey('structured-speed')), findsNothing);
+    });
+
+    testWidgets('the feed\'s end-of-step pair (exact figure, then the idle '
+        'clear right behind it) leaves the chip hidden (spec #532 D4)', (
+      tester,
+    ) async {
+      final client = _FakeClient(details: const [_detail0]);
+      final events = await _pump(tester, client: client);
+
+      // The production sequence at step end: the exact figure, then the idle
+      // clear the feed emits right behind it. The chip clears at step end,
+      // exactly like today's busy: false — the exact figure is stated on the
+      // stream, not held on the chip.
+      events.add(
+        _event(
+          'step.speed',
+          data: const {
+            'sessionID': 'ses_1',
+            'phase': 'decode',
+            'prefill': 1200.0,
+            'decode': 46.0,
+            'estimated': false,
+          },
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        find.text('prefill 1200 tok/s · decode 46.0 tok/s'),
+        findsOneWidget,
+      );
+
+      events.add(
+        _event(
+          'step.speed',
+          data: const {
+            'sessionID': 'ses_1',
+            'phase': 'idle',
+            'prefill': null,
+            'decode': null,
+            'estimated': false,
+          },
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('structured-speed')), findsNothing);
+    });
+
+    testWidgets('a step.speed frame applies only to the session it names '
+        '(the old global-feed leak, issue #534)', (tester) async {
+      final client = _FakeClient(details: const [_detail0, _detail2]);
+      final events = StreamController<BridgeEvent>.broadcast();
+      // Two live sessions side by side, sharing the one event source: each
+      // panel's notifier filters the stream to its own session id, so a frame
+      // addressed to one must never touch the other's chip.
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            sessionsProvider.overrideWithValue(client),
+            eventsSourceProvider.overrideWithValue(
+              _FakeEventsSource(events.stream),
+            ),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: Row(
+                children: [
+                  const Expanded(
+                    key: ValueKey('pane-ses-1'),
+                    child: StructuredSessionPanel(
+                      sessionId: 'ses_1',
+                      title: 'session A',
+                    ),
+                  ),
+                  const Expanded(
+                    key: ValueKey('pane-ses-2'),
+                    child: StructuredSessionPanel(
+                      sessionId: 'ses_2',
+                      title: 'session B',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('structured-speed')), findsNothing);
+
+      // A decode frame addressed to ses_2 lights ses_2's chip alone.
+      events.add(
+        _event(
+          'step.speed',
+          data: const {
+            'sessionID': 'ses_2',
+            'phase': 'decode',
+            'prefill': null,
+            'decode': 45.5,
+            'estimated': true,
+          },
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('pane-ses-2')),
+          matching: find.text('decode ~45.5 tok/s'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('pane-ses-1')),
+          matching: find.byKey(const ValueKey('structured-speed')),
+        ),
+        findsNothing,
+        reason: "ses_1's chip is untouched by a frame addressed to ses_2",
+      );
+
+      // A frame addressed to ses_1 lights its chip; ses_2's keeps its own.
+      events.add(
+        _event(
+          'step.speed',
+          data: const {
+            'sessionID': 'ses_1',
+            'phase': 'decode',
+            'prefill': null,
+            'decode': 12.0,
+            'estimated': false,
+          },
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('pane-ses-1')),
+          matching: find.text('decode 12.0 tok/s'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('pane-ses-2')),
+          matching: find.text('decode ~45.5 tok/s'),
+        ),
+        findsOneWidget,
+      );
     });
 
     testWidgets('the header shows the model, variant, and mode chips', (

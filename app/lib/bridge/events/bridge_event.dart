@@ -30,10 +30,15 @@ abstract class BridgeEventType {
   /// A container exited abnormally (non-zero exit). (Wired as Docker lands.)
   static const String dockerContainerCrashed = 'docker.container.crashed';
 
-  /// The local llama.cpp server's live throughput, from its `/stream` SSE
-  /// (the bridge's [LlamaSpeedFeed]). `data` carries `prefill` and `decode`
-  /// (each a tok/s number or `null`); at most one is set at a time.
-  static const String llamaSpeed = 'llama.speed';
+  /// A session's live step throughput (issue #533, spec #532): the bridge's
+  /// [StepSpeedFeed] derives the per-session prefill/decode tok/s from the
+  /// opencode event stream and re-emits them session-scoped. `data` carries
+  /// `sessionID`, `phase` (`prefill`/`decode`/`idle`), `prefill` and `decode`
+  /// (each a tok/s number or `null`), `estimated` (true while the decode
+  /// figure is the live chunk-count estimate), and `messageID` (the step's
+  /// assistant message). No durable seq (a bridge-native side-effect, like
+  /// `session.closed`).
+  static const String stepSpeed = 'step.speed';
 
   /// One line of the orb shared base image's `docker build` output (spec
   /// §5.3, issue #92): the build's logs stream as events, like container

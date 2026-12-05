@@ -30,11 +30,6 @@ extension _LiveSessionEvents on LiveSession {
   /// Routes the live events of this session (§8).
   void _onEvent(BridgeEvent event) {
     if (!_alive) return;
-    // Bridge-native, not per-session: the local llama.cpp server's throughput.
-    if (event.type == BridgeEventType.llamaSpeed) {
-      _applySpeed(event.data);
-      return;
-    }
     if (!_forSession(event)) return;
     switch (event.type) {
       case OpencodeEventType.sessionExecutionStarted:
@@ -69,6 +64,9 @@ extension _LiveSessionEvents on LiveSession {
         break;
       case OpencodeEventType.sessionStepEnded:
         _applyStepEnded(event);
+        break;
+      case BridgeEventType.stepSpeed:
+        _applyStepSpeed(event.data);
         break;
       case OpencodeEventType.sessionCompactionDelta:
         _applyCompactionDelta(event.data);
@@ -118,16 +116,38 @@ extension _LiveSessionEvents on LiveSession {
   /// True when [event] belongs to this session.
   bool _forSession(BridgeEvent event) => event.sessionId == id;
 
-  /// A `llama.speed` payload moves the header's prefill/decode throughput
-  /// (issue #415): the chip alone listens to [_speed], so this never rebuilds
-  /// the panel. A no-op read leaves the notifier untouched.
-  void _applySpeed(Map<String, Object?> data) {
+  /// A `step.speed` payload moves the header's prefill/decode throughput
+  /// (issues #415, #534): the chip alone listens to [_speed], so this never
+  /// rebuilds the panel. The frame is session-scoped — it is applied only
+  /// after the [_forSession] guard, so a session only ever applies frames
+  /// addressed to it (the old global-feed leak, issue #534) — and carries
+  /// the phase explicitly.
+  ///
+  /// Exact beats estimate (issue #534): within a phase, a late estimate frame
+  /// never flickers the chip back to the estimate. The guard is defensive —
+  /// the production feed emits estimates only while the step is in flight, and
+  /// its end-of-step exact figure is followed by the idle clear that hides the
+  /// chip (spec #532 D4), so the exact figure is stated on the stream, not
+  /// held on the chip. The widget test pins the rule in isolation (an exact
+  /// frame, then a late estimate).
+  void _applyStepSpeed(Map<String, Object?> data) {
     if (!_alive) return;
+    final phase = data['phase'] is String ? data['phase'] as String : 'idle';
     final prefill = (data['prefill'] as num?)?.toDouble();
     final decode = (data['decode'] as num?)?.toDouble();
+    final estimated = data['estimated'] is bool
+        ? data['estimated'] as bool
+        : false;
     final current = _speed.value;
-    if (prefill == current.prefill && decode == current.decode) return;
-    _speed.value = (prefill: prefill, decode: decode);
+    if (estimated && !current.estimated && current.phase == phase) return;
+    final next = (
+      phase: phase,
+      prefill: prefill,
+      decode: decode,
+      estimated: estimated,
+    );
+    if (next == current) return;
+    _speed.value = next;
   }
 
   /// A durable-seq gap for this session: re-fetch the service's state.
