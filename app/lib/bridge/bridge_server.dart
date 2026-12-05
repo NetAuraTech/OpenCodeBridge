@@ -26,6 +26,7 @@ import 'notify/notify_service.dart';
 import 'notify/push_dispatcher.dart';
 import 'events/llama_speed_feed.dart';
 import 'events/opencode_http_event_service.dart';
+import 'events/step_speed_feed.dart';
 import 'events/turn_tracker.dart';
 import 'health.dart';
 import 'sessions/sessions_repository.dart';
@@ -78,6 +79,7 @@ class BridgeServer {
     this._fs,
     this._events,
     this._speed,
+    this._stepSpeed,
     this._docker,
     this._orb,
     this._orbs,
@@ -131,6 +133,13 @@ class BridgeServer {
   /// `null` when this machine has no shared opencode service, in which case
   /// the speed header stays empty.
   final LlamaSpeedFeed? _speed;
+
+  /// The per-session step speed feed (issue #533, spec #532): the session's
+  /// prefill/decode tok/s derived off the event stream the hub ingests and
+  /// re-emitted as session-scoped `step.speed` events; `null` when this
+  /// machine has no shared opencode service (no event hub), in which case the
+  /// speed header stays empty.
+  final StepSpeedFeed? _stepSpeed;
 
   /// The Docker repository (issue #21); `null` when this machine has no docker
   /// CLI, in which case the docker endpoints report `docker_unavailable`.
@@ -337,6 +346,7 @@ class BridgeServer {
     FsService? fs,
     EventHub? events,
     LlamaSpeedFeed? speedFeed,
+    StepSpeedFeed? stepSpeedFeed,
     DockerRepository? docker,
     OrbImageBuilder? orb,
     OrbService? orbs,
@@ -484,6 +494,19 @@ class BridgeServer {
     }
     final speed =
         speedFeed ?? await BridgeServer._defaultSpeedFeed(eventHub?.emit);
+    // The per-session step speed feed (issue #533, spec #532): derived off
+    // the event stream the hub ingests — a downstream connection on it (no
+    // second upstream subscription, ADR-0001's one-subscription rule), like
+    // the turn tracker. Built from the hub's emit; null when this machine
+    // has no shared opencode service (no hub), in which case the app's speed
+    // header stays empty.
+    StepSpeedFeed? stepSpeed = stepSpeedFeed;
+    if (stepSpeed == null && eventHub != null) {
+      stepSpeed = StepSpeedFeed(emit: eventHub.emit);
+    }
+    if (stepSpeed != null && eventHub != null) {
+      eventHub.add(stepSpeed);
+    }
     final dockerBackend = docker ?? await BridgeServer._defaultDocker(eventHub);
     // The AFK subsystem (spec #376, T1): the arming toggle, the parallel-orbs
     // cap, the model, and the AFK session's create/reuse + stored id. Built on
@@ -622,6 +645,7 @@ class BridgeServer {
       fsService,
       eventHub,
       speed,
+      stepSpeed,
       dockerBackend,
       orbBuilder,
       orbService,
@@ -904,6 +928,7 @@ class BridgeServer {
     await _plumbing.close();
     await _events?.close();
     await _speed?.close();
+    await _stepSpeed?.close();
     await _docker?.close();
     await _tunnel?.stop();
     await _notify?.close();

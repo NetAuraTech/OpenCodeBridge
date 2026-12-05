@@ -12,6 +12,7 @@ import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/bridge/events/event_hub.dart';
 import 'package:opencodebridge/bridge/events/event_publisher.dart';
 import 'package:opencodebridge/bridge/events/opencode_event_service.dart';
+import 'package:opencodebridge/bridge/events/step_speed_feed.dart';
 import 'package:opencodebridge/bridge/fs/fs_service.dart';
 import 'package:opencodebridge/bridge/health.dart';
 import 'package:opencodebridge/bridge/notify/fcm_sender.dart';
@@ -2589,6 +2590,110 @@ void main() {
         await a.close();
         await b.close();
       }
+    });
+
+    test(
+      'the default step speed feed rides the hub: a step event on the stream '
+      'emits a session-scoped step.speed frame (issue #533)',
+      () async {
+        final tap = await _SseTap.open(base);
+        try {
+          await _until(
+            () => tap.ready,
+            message: 'expected the initial `: connected` comment',
+          );
+          // The step opens on the unified stream: the feed (attached to this
+          // hub by the server's start) derives the session's speed state and
+          // emits the prefill marker back onto the same stream.
+          upstream.add(
+            OpencodeEvent(
+              raw: _execRaw(
+                'ses_one',
+                'session.step.started',
+                data: {
+                  'started': 1700000000000,
+                  'assistantMessageID': 'msg_one',
+                },
+              ),
+              type: 'session.step.started',
+            ),
+          );
+          await _until(
+            () =>
+                tap.dataPayloads.any((p) => p.contains('"type":"step.speed"')),
+            message: 'expected the step.speed frame on the stream',
+          );
+          final frame = jsonDecode(
+            tap.dataPayloads.firstWhere(
+              (p) => p.contains('"type":"step.speed"'),
+            ),
+          ) as Map<String, Object?>;
+          expect(frame['type'], BridgeEventType.stepSpeed);
+          expect(frame['data'], {
+            'sessionID': 'ses_one',
+            'phase': 'prefill',
+            'prefill': isNull,
+            'decode': isNull,
+            'estimated': isFalse,
+            'messageID': 'msg_one',
+          });
+          expect(
+            frame.containsKey('durable'),
+            isFalse,
+            reason: 'bridge-native events carry no durable seq',
+          );
+        } finally {
+          await tap.close();
+        }
+      },
+    );
+
+    test('an injected step speed feed is attached to the hub and closed with '
+        'the server (issue #533)', () async {
+      final upstream2 = _FakeEventUpstream();
+      final hub2 = EventHub(service: upstream2);
+      final emitted = <String>[];
+      final feed = StepSpeedFeed(emit: emitted.add);
+      final server2 = await BridgeServer.start(
+        port: 0,
+        events: hub2,
+        stepSpeedFeed: feed,
+      );
+      var closed = false;
+      feed.done.then((_) => closed = true);
+      try {
+        // The composition root attached the injected feed to the hub: the
+        // fanned-out step frame reaches it without any second upstream
+        // subscription.
+        upstream2.add(
+          OpencodeEvent(
+            raw: _execRaw(
+              'ses_one',
+              'session.step.started',
+              data: {'started': 1700000000000, 'assistantMessageID': 'msg_one'},
+            ),
+            type: 'session.step.started',
+          ),
+        );
+        await _until(
+          () => emitted.isNotEmpty,
+          message: 'expected the injected feed to consume the hub stream',
+        );
+        final frame = jsonDecode(emitted.single) as Map<String, Object?>;
+        expect(frame['type'], BridgeEventType.stepSpeed);
+        final data = frame['data'] as Map<String, Object?>;
+        expect(data['sessionID'], 'ses_one');
+        expect(data['phase'], 'prefill');
+        expect(data['messageID'], 'msg_one');
+      } finally {
+        await server2.stop();
+      }
+      // The feed closes with the server (stop() closes it next to the
+      // llama.cpp speed feed).
+      await _until(
+        () => closed,
+        message: 'expected the step speed feed closed with the server',
+      );
     });
   });
 
