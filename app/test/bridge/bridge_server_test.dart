@@ -2689,7 +2689,7 @@ void main() {
         await server2.stop();
       }
       // The feed closes with the server (stop() closes it next to the
-      // llama.cpp speed feed).
+      // event hub).
       await _until(
         () => closed,
         message: 'expected the step speed feed closed with the server',

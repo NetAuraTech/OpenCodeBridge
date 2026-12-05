@@ -28,8 +28,7 @@ import '../../sessions/model/opencode_event_types.dart';
 ///   anchors the decode window (verified: `step.streamed` arrives up to
 ///   seconds later and must not anchor); subsequent deltas count chunks for
 ///   the live estimate, emitted guarded (≥3 chunks, >200 ms window) and
-///   throttled (~400 ms, the [LlamaSpeedFeed]'s pace; phase changes are never
-///   throttled).
+///   throttled (~400 ms; phase changes are never throttled).
 /// - `session.step.ended` closes the step with the exact figures: prefill =
 ///   `tokens.input` over the `data.started` → first-delta window (the frozen
 ///   formula — `tokens.input` already excludes `cache.read`, never subtract;
@@ -46,8 +45,7 @@ class StepSpeedFeed implements EventConnection {
   }
 
   /// How often the live decode estimate is re-emitted (phase changes, the
-  /// end-of-step figures, and resets are never throttled — the
-  /// [LlamaSpeedFeed]'s `_minEmitGap`).
+  /// end-of-step figures, and resets are never throttled).
   static const int _minEmitGapMs = 400;
 
   /// The live estimate's guards: at least this many chunks over a window of

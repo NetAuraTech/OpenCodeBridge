@@ -2027,7 +2027,7 @@ void main() {
     });
 
     testWidgets('a step.speed frame applies only to the session it names '
-        '(the old llama.speed leak, issue #534)', (tester) async {
+        '(the old global-feed leak, issue #534)', (tester) async {
       final client = _FakeClient(details: const [_detail0, _detail2]);
       final events = StreamController<BridgeEvent>.broadcast();
       // Two live sessions side by side, sharing the one event source: each

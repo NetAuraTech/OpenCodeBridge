@@ -62,7 +62,7 @@ class TuiMarkdownColors {
 /// The speed chip's colors: the `text.feedback` section of the opencode TUI
 /// theme document — `info` (`$hue.cyan.200`) for the prefill throughput and
 /// `success` (`$hue.green.200`) for the decode throughput, the same colors
-/// the `llama-speed` TUI plugin renders.
+/// the TUI speed plugin renders.
 class TuiSpeedColors {
   const TuiSpeedColors({required this.prefill, required this.decode});
 

@@ -230,8 +230,8 @@ class CostBar extends StatelessWidget {
 
   /// The header's speed chip text, or `null` while idle: phase-driven
   /// (issue #534). The `prefill` phase with no prefill figure yet is the
-  /// in-flight marker (the proxy opens the phase at the request start before
-  /// any speed is measurable) — an ellipsis, not `0 tok/s`. The decode figure
+  /// in-flight marker (the feed opens the phase at the step start before any
+  /// speed is measurable) — an ellipsis, not `0 tok/s`. The decode figure
   /// is the live chunk-count estimate while the step is in flight, so an
   /// `estimated` frame renders it approximate with a `~` prefix; the exact
   /// end-of-step figure renders plain (and sticks until the next phase change
