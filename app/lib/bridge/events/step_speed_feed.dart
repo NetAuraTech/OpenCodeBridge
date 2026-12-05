@@ -26,9 +26,12 @@ import '../../sessions/model/opencode_event_types.dart';
 ///   ends; the client renders the in-flight `prefill…` marker that way).
 /// - The step's **first** `session.text.delta`/`session.reasoning.delta`
 ///   anchors the decode window (verified: `step.streamed` arrives up to
-///   seconds later and must not anchor); subsequent deltas count chunks for
-///   the live estimate, emitted guarded (≥3 chunks, >200 ms window) and
-///   throttled (~400 ms; phase changes are never throttled).
+///   seconds later and must not anchor); subsequent deltas feed the live
+///   estimate, emitted guarded (≥3 chunks, >200 ms window) and throttled
+///   (~400 ms; phase changes are never throttled). The estimate converts the
+///   deltas' **text length** to tokens at [_charsPerToken] — a delta event
+///   carries a text chunk, not one token (opencode batches ~4–9 tokens per
+///   event; counting events read 5–9× low, issue #552).
 /// - `session.step.ended` closes the step with the exact figures: prefill =
 ///   `tokens.input` over the `data.started` → first-delta window (the frozen
 ///   formula — `tokens.input` already excludes `cache.read`, never subtract;
@@ -42,12 +45,21 @@ import '../../sessions/model/opencode_event_types.dart';
 ///   delta, zero generated tokens, windows ≤ 0) emit no figure — only the
 ///   idle clear that closes the marker the step's start opened, so the client
 ///   never keeps the in-flight marker for a step that ended without a figure
-///   (spec #532 D3: a session that is not running shows no chip). After the
-///   exact figure the phase goes back to `idle` with nulls.
+///   (spec #532 D3: a session that is not running shows no chip). A step that
+///   **does** state a figure holds it for [_figureHold] before the idle
+///   clear: `execution.succeeded` lands 0–5 ms after `step.ended`, so an
+///   immediate clear made the figures unrenderable (issue #552 — the client
+///   paints the last frame of the burst, the idle one). The hold is cancelled
+///   by the session's next `step.started` (the marker replaces the figures),
+///   by `session.deleted`, and by [close]; terminal `session.execution.*`
+///   events deliberately do **not** cut it short.
 /// - A terminal `session.execution.*` clears the session's speed state (an
 ///   idle frame if a step was still in flight).
 class StepSpeedFeed implements EventConnection {
-  StepSpeedFeed({required void Function(String rawPayload) emit}) {
+  StepSpeedFeed({
+    required void Function(String rawPayload) emit,
+    Duration? figureHold,
+  }) : _figureHold = figureHold ?? _defaultFigureHold {
     _emit = emit;
   }
 
@@ -59,6 +71,31 @@ class StepSpeedFeed implements EventConnection {
   /// more than this many ms, to avoid a wild first figure.
   static const int _minEstimateChunks = 3;
   static const int _minEstimateWindowMs = 200;
+
+  /// The live estimate's chars-per-token ratio (issue #552): a delta event's
+  /// `data.delta` is a **text chunk** — opencode batches several tokens into
+  /// one event (5–9 measured on the task-0 captures; counting events read
+  /// that low). Calibrated on the captured text steps (2.3–4.4 chars/token,
+  /// prose steps 3.6–4.1): 4.0 lands the estimate within −8% to +10% of the
+  /// exact end-of-step figure on the text-dominated captures. Tool-call
+  /// steps read lower — their tool-input tokens are never delta-streamed —
+  /// but the estimate is emitted during the text phase, where chars
+  /// accumulate at the server's generation rate, so it stays in the right
+  /// order of magnitude (−15% on the captured tool step).
+  static const double _charsPerToken = 4.0;
+
+  /// How long the exact end-of-step figures stay on the chip before the idle
+  /// clear (issue #552). Live traffic measures 0.2–6 s between `step.ended`
+  /// and the next `step.started` (the tool-call gaps): 5 s covers most, and
+  /// the next step's marker cancels the rest. Amends spec #532 D4's immediate
+  /// clear — without a visible window the figures never render.
+  static const Duration _defaultFigureHold = Duration(seconds: 5);
+
+  final Duration _figureHold;
+
+  /// The pending figure holds (per session): the wall-clock timer that clears
+  /// the chip [_figureHold] after the exact figures went out.
+  final Map<String, Timer> _holdTimers = {};
 
   /// The prefill figure's guard: below this many fresh input tokens the
   /// unobservable server-internal gap (0.003–1.006 s measured) equals or
@@ -87,6 +124,10 @@ class StepSpeedFeed implements EventConnection {
     final session = _sessions.putIfAbsent(sessionID, () => _Session(sessionID));
     switch (event.type) {
       case OpencodeEventType.sessionStepStarted:
+        // The session's next step supersedes any held figure: cancel its
+        // pending idle clear (it would otherwise wipe the new marker) and
+        // open the step.
+        _holdTimers.remove(session.sessionID)?.cancel();
         final messageID = event.data['assistantMessageID'];
         session.lastMessageID = messageID is String && messageID.isNotEmpty
             ? messageID
@@ -105,16 +146,17 @@ class StepSpeedFeed implements EventConnection {
         );
       case OpencodeEventType.sessionTextDelta:
       case OpencodeEventType.sessionReasoningDelta:
-        _onDelta(session, event.created);
+        _onDelta(session, event.created, event.data['delta']);
       case OpencodeEventType.sessionStepEnded:
         _onStepEnded(session, event);
       case OpencodeEventType.sessionExecutionSucceeded:
       case OpencodeEventType.sessionExecutionFailed:
       case OpencodeEventType.sessionExecutionInterrupted:
         // The turn ended: clear the session's speed state. A step still in
-        // flight reports the idle clear; a settled step already went out
-        // (its exact figure followed by the idle frame, or — degenerate — the
-        // idle clear that closed its marker), so nothing is emitted.
+        // flight reports the idle clear; a settled step's figures hold for
+        // the display window (issue #552 — these events land 0–5 ms after
+        // `step.ended` and must not cut the hold short), so nothing is
+        // emitted here.
         if (session.step != null) {
           session.step = null;
           _emitFrame(
@@ -128,7 +170,9 @@ class StepSpeedFeed implements EventConnection {
         }
       case OpencodeEventType.sessionDeleted:
         // The session is gone from the service: drop its speed state (the
-        // map would otherwise grow with every session the bridge ever sees).
+        // map would otherwise grow with every session the bridge ever sees)
+        // and any figure hold it still has pending.
+        _holdTimers.remove(sessionID)?.cancel();
         _sessions.remove(sessionID);
         break;
       default:
@@ -139,14 +183,17 @@ class StepSpeedFeed implements EventConnection {
     }
   }
 
-  /// One delta of the session's in-flight step: count the chunk, anchor the
-  /// window on the first delta, and emit the live estimate when its guards
-  /// (≥3 chunks, >200 ms window) and throttle (~400 ms; phase changes are
-  /// never throttled) pass.
-  void _onDelta(_Session session, int created) {
+  /// One delta of the session's in-flight step: count the chunk and its text
+  /// length, anchor the window on the first delta, and emit the live estimate
+  /// when its guards (≥3 chunks, >200 ms window) and throttle (~400 ms; phase
+  /// changes are never throttled) pass. The estimate converts the accumulated
+  /// delta **characters** to tokens at [_charsPerToken] — the events themselves
+  /// batch several tokens each (issue #552), so counting them read 5–9× low.
+  void _onDelta(_Session session, int created, Object? deltaText) {
     final step = session.step;
     if (step == null) return;
     step.chunks++;
+    if (deltaText is String) step.chars += deltaText.length;
     step.firstDelta ??= created;
     final window = created - step.firstDelta!;
     if (step.chunks < _minEstimateChunks || window <= _minEstimateWindowMs) {
@@ -161,15 +208,17 @@ class StepSpeedFeed implements EventConnection {
       session,
       phase: 'decode',
       prefill: null,
-      decode: step.chunks * 1000 / window,
+      decode: (step.chars / _charsPerToken) * 1000 / window,
       estimated: true,
       created: created,
     );
   }
 
   /// The step ended: emit the exact figures once (the frozen prefill formula
-  /// and the `(output + reasoning) / (ended − first delta)` decode), then the
-  /// idle clear. A degenerate step (no delta, zero generated tokens, windows
+  /// and the `(output + reasoning) / (ended − first delta)` decode), then hold
+  /// them for [_figureHold] before the idle clear (issue #552 — an immediate
+  /// clear raced `execution.succeeded`, 0–5 ms behind, and the figures never
+  /// rendered). A degenerate step (no delta, zero generated tokens, windows
   /// ≤ 0, the 1024-token prefill guard) emits no figure — only the idle clear
   /// that closes the marker the step's start opened, so the client never keeps
   /// the in-flight marker for a step that ended without a figure (spec #532
@@ -225,19 +274,27 @@ class StepSpeedFeed implements EventConnection {
       estimated: false,
       created: event.created,
     );
-    // The phase goes back to idle with nulls: the chip clears at step end
-    // (spec #532 D4 — "at step.ended the chip clears, exactly like today's
-    // busy: false"). The exact figure still rides the stream (it replaces the
-    // last estimate there), but the idle frame right behind it is what the
-    // client renders last — the figure is stated, not held.
-    _emitFrame(
-      session,
-      phase: 'idle',
-      prefill: null,
-      decode: null,
-      estimated: false,
-      created: event.created,
-    );
+    // The figures hold for [_figureHold], then the idle clear goes out
+    // (spec #532 D4 as amended by issue #552 — "at step.ended the chip
+    // clears" made the figures unrenderable: `execution.succeeded` lands
+    // 0–5 ms behind `step.ended`, and the client paints the burst's last
+    // frame). The next `step.started`, `session.deleted`, and [close]
+    // cancel the hold; terminal `execution.*` events do not.
+    _holdTimers.remove(session.sessionID)?.cancel();
+    _holdTimers[session.sessionID] = Timer(_figureHold, () {
+      _holdTimers.remove(session.sessionID);
+      // The wall clock: the hold is a display window, not an event-timeline
+      // gap (the two share the ms-epoch scale, so the throttle clock stays
+      // coherent).
+      _emitFrame(
+        session,
+        phase: 'idle',
+        prefill: null,
+        decode: null,
+        estimated: false,
+        created: DateTime.now().millisecondsSinceEpoch,
+      );
+    });
   }
 
   void _emitFrame(
@@ -268,6 +325,10 @@ class StepSpeedFeed implements EventConnection {
 
   @override
   Future<void> close() async {
+    for (final timer in _holdTimers.values) {
+      timer.cancel();
+    }
+    _holdTimers.clear();
     if (!_done.isCompleted) _done.complete();
   }
 }
@@ -295,7 +356,7 @@ class _Session {
 
 /// The in-flight model step: the prefill window's logical start
 /// (`step.started.data.started`), the decode anchor (the first delta's
-/// `created`), and the chunk count for the live estimate.
+/// `created`), and the chunk/character counts for the live estimate.
 class _Step {
   _Step({this.messageID, this.windowStart});
 
@@ -303,4 +364,8 @@ class _Step {
   final int? windowStart;
   int? firstDelta;
   int chunks = 0;
+
+  /// The deltas' accumulated text length (the estimate's token source —
+  /// issue #552: a delta event batches several tokens, its text does not).
+  int chars = 0;
 }
