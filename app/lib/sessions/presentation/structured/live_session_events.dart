@@ -123,9 +123,13 @@ extension _LiveSessionEvents on LiveSession {
   /// addressed to it (the old global-feed leak, issue #534) — and carries
   /// the phase explicitly.
   ///
-  /// Exact beats estimate (issue #534): the exact end-of-step figure sticks
-  /// until the next phase change or idle, so a late estimate frame within the
-  /// same phase does not flicker the chip back to the estimate.
+  /// Exact beats estimate (issue #534): within a phase, a late estimate frame
+  /// never flickers the chip back to the estimate. The guard is defensive —
+  /// the production feed emits estimates only while the step is in flight, and
+  /// its end-of-step exact figure is followed by the idle clear that hides the
+  /// chip (spec #532 D4), so the exact figure is stated on the stream, not
+  /// held on the chip. The widget test pins the rule in isolation (an exact
+  /// frame, then a late estimate).
   void _applyStepSpeed(Map<String, Object?> data) {
     if (!_alive) return;
     final phase = data['phase'] is String ? data['phase'] as String : 'idle';

@@ -1890,8 +1890,8 @@ void main() {
     });
 
     testWidgets('the header shows the per-session speed from step.speed: the '
-        'phase drives the chip, the estimate is marked approximate, and the '
-        'exact figure sticks', (tester) async {
+        'phase drives the chip, the estimate is marked approximate, and a '
+        'late estimate cannot flicker the exact figure back', (tester) async {
       final client = _FakeClient(details: const [_detail0]);
       final events = await _pump(tester, client: client);
 
@@ -1945,8 +1945,10 @@ void main() {
         reason: 'decode is drawn in the TUI theme success color (light)',
       );
 
-      // The exact end-of-step figure replaces the estimate and sticks: a
-      // later estimate within the same phase does not flicker the chip back.
+      // The exact end-of-step figure replaces the estimate, and a later
+      // estimate within the same phase does not flicker the chip back — the
+      // rule in isolation (the production feed's exact figure is followed by
+      // the idle clear that hides the chip, pinned in the next test).
       events.add(
         _event(
           'step.speed',
@@ -2008,6 +2010,55 @@ void main() {
       expect(find.text('prefill…'), findsOneWidget);
 
       // Idle clears the chip.
+      events.add(
+        _event(
+          'step.speed',
+          data: const {
+            'sessionID': 'ses_1',
+            'phase': 'idle',
+            'prefill': null,
+            'decode': null,
+            'estimated': false,
+          },
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('structured-speed')), findsNothing);
+    });
+
+    testWidgets('the feed\'s end-of-step pair (exact figure, then the idle '
+        'clear right behind it) leaves the chip hidden (spec #532 D4)', (
+      tester,
+    ) async {
+      final client = _FakeClient(details: const [_detail0]);
+      final events = await _pump(tester, client: client);
+
+      // The production sequence at step end: the exact figure, then the idle
+      // clear the feed emits right behind it. The chip clears at step end,
+      // exactly like today's busy: false — the exact figure is stated on the
+      // stream, not held on the chip.
+      events.add(
+        _event(
+          'step.speed',
+          data: const {
+            'sessionID': 'ses_1',
+            'phase': 'decode',
+            'prefill': 1200.0,
+            'decode': 46.0,
+            'estimated': false,
+          },
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        find.text('prefill 1200 tok/s · decode 46.0 tok/s'),
+        findsOneWidget,
+      );
+
       events.add(
         _event(
           'step.speed',

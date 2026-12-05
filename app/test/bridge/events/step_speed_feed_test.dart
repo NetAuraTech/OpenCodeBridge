@@ -382,9 +382,12 @@ void main() {
     expect(bFinal['decode'], closeTo(10 * 1000 / 1900, 0.01));
   });
 
-  test('a step with no delta events emits no figure', () async {
+  test('a step with no delta events emits no figure — only the idle clear '
+      'that closes its marker', () async {
     // The degenerate guard: no first delta → no prefill window, no decode
-    // window — the step emits its start marker and nothing else, silently.
+    // window — no figure goes out. The idle clear still closes the marker the
+    // step's start opened, so the client never keeps the in-flight `prefill…`
+    // marker for a step that ended without a figure (spec #532 D3).
     await write(
       'session.step.started',
       created: base,
@@ -397,7 +400,69 @@ void main() {
         'tokens': {'input': 5000, 'output': 0},
       },
     );
-    expect(emitted, hasLength(1), reason: 'the marker only — nothing else');
+    expect(emitted, hasLength(2), reason: 'the marker, then the idle close');
+    expect(emitted[0]['phase'], 'prefill');
+    final close = emitted[1];
+    expect(close['phase'], 'idle');
+    expect(close['prefill'], isNull);
+    expect(close['decode'], isNull);
+    expect(close['messageID'], 'msg_1');
+  });
+
+  test('cache.read tokens never leave the prefill figure (the input count '
+      'already excludes them — regression)', () async {
+    // The frozen formula reads `tokens.input` only: a step whose context is
+    // mostly cached (cache.read large) still divides by the full fresh-input
+    // count — never subtracting cache.read (issue #533, task 0).
+    await write(
+      'session.step.started',
+      created: base,
+      data: {'started': base, 'assistantMessageID': 'msg_cache'},
+    );
+    await write('session.text.delta', created: base + 2000);
+    await write(
+      'session.step.ended',
+      created: base + 3000,
+      data: {
+        'tokens': {
+          'input': 2000,
+          'output': 10,
+          'cache': {'read': 15000, 'write': 0},
+        },
+      },
+    );
+    final exact = emitted.lastWhere(
+      (d) => d['messageID'] == 'msg_cache' && d['phase'] != 'idle',
+    );
+    expect(
+      exact['prefill'],
+      closeTo(2000 * 1000 / 2000, 0.01),
+      reason:
+          '2000 fresh tokens over the 2000 ms window — cache.read '
+          'untouched',
+    );
+  });
+
+  test('session.deleted drops the session state (the map does not grow '
+      'unboundedly)', () async {
+    await write(
+      'session.step.started',
+      created: base,
+      data: {'started': base, 'assistantMessageID': 'msg_1'},
+    );
+    expect(emitted, hasLength(1));
+    await write('session.deleted', created: base + 100);
+    expect(emitted, hasLength(1), reason: 'deletion emits nothing');
+    // The state is gone: a late frame of the deleted session emits nothing
+    // (before the eviction it would have resumed the stale step).
+    await write(
+      'session.step.ended',
+      created: base + 200,
+      data: {
+        'tokens': {'input': 4096, 'output': 10},
+      },
+    );
+    expect(emitted, hasLength(1), reason: 'the deleted session stays gone');
   });
 
   test('a step ending with zero output+reasoning emits no decode figure (the '

@@ -34,9 +34,16 @@ import '../../sessions/model/opencode_event_types.dart';
 ///   formula — `tokens.input` already excludes `cache.read`, never subtract;
 ///   the 1024-token guard nulls the figure below it, where the unobservable
 ///   server-internal gap dominates), decode = `(output + reasoning)` over the
-///   first-delta → end window. Degenerate steps (no delta, zero generated
-///   tokens, windows ≤ 0) emit nothing, silently. After the exact figure the
-///   phase goes back to `idle` with nulls.
+///   first-delta → end window. The prefill figure is a one-directional
+///   underestimate of the server's compute rate (−11% to −18% at 13.6k fresh
+///   tokens, task 0): the window carries server-internal scheduling latency
+///   and first-delta buffering that no client-observable anchor can exclude —
+///   prefill start is simply not in the event stream. Degenerate steps (no
+///   delta, zero generated tokens, windows ≤ 0) emit no figure — only the
+///   idle clear that closes the marker the step's start opened, so the client
+///   never keeps the in-flight marker for a step that ended without a figure
+///   (spec #532 D3: a session that is not running shows no chip). After the
+///   exact figure the phase goes back to `idle` with nulls.
 /// - A terminal `session.execution.*` clears the session's speed state (an
 ///   idle frame if a step was still in flight).
 class StepSpeedFeed implements EventConnection {
@@ -106,8 +113,8 @@ class StepSpeedFeed implements EventConnection {
       case OpencodeEventType.sessionExecutionInterrupted:
         // The turn ended: clear the session's speed state. A step still in
         // flight reports the idle clear; a settled step already went out
-        // (its exact figure was followed by the idle frame), so nothing is
-        // emitted.
+        // (its exact figure followed by the idle frame, or — degenerate — the
+        // idle clear that closed its marker), so nothing is emitted.
         if (session.step != null) {
           session.step = null;
           _emitFrame(
@@ -119,6 +126,11 @@ class StepSpeedFeed implements EventConnection {
             created: event.created,
           );
         }
+      case OpencodeEventType.sessionDeleted:
+        // The session is gone from the service: drop its speed state (the
+        // map would otherwise grow with every session the bridge ever sees).
+        _sessions.remove(sessionID);
+        break;
       default:
         // `session.step.streamed` (a mid-stream message-state transition,
         // tokens null — verified: it must not anchor timing) and every other
@@ -158,7 +170,10 @@ class StepSpeedFeed implements EventConnection {
   /// The step ended: emit the exact figures once (the frozen prefill formula
   /// and the `(output + reasoning) / (ended − first delta)` decode), then the
   /// idle clear. A degenerate step (no delta, zero generated tokens, windows
-  /// ≤ 0, the 1024-token prefill guard) emits nothing, silently.
+  /// ≤ 0, the 1024-token prefill guard) emits no figure — only the idle clear
+  /// that closes the marker the step's start opened, so the client never keeps
+  /// the in-flight marker for a step that ended without a figure (spec #532
+  /// D3: a session that is not running shows no chip).
   void _onStepEnded(_Session session, BridgeEvent event) {
     final step = session.step;
     if (step == null) return;
@@ -187,7 +202,21 @@ class StepSpeedFeed implements EventConnection {
     if (first != null && generated > 0 && event.created - first > 0) {
       decode = generated * 1000 / (event.created - first);
     }
-    if (prefill == null && decode == null) return;
+    if (prefill == null && decode == null) {
+      // Degenerate step: no figure to state. Close the phase the step's start
+      // opened (the in-flight marker) with the idle clear, so the chip hides
+      // instead of keeping a phantom marker for a step that ended without a
+      // figure (spec #532 D3).
+      _emitFrame(
+        session,
+        phase: 'idle',
+        prefill: null,
+        decode: null,
+        estimated: false,
+        created: event.created,
+      );
+      return;
+    }
     _emitFrame(
       session,
       phase: decode != null ? 'decode' : 'prefill',
@@ -196,8 +225,11 @@ class StepSpeedFeed implements EventConnection {
       estimated: false,
       created: event.created,
     );
-    // The phase goes back to idle with nulls (the client keeps the last
-    // exact figure visible per its own rule — the feed states the facts).
+    // The phase goes back to idle with nulls: the chip clears at step end
+    // (spec #532 D4 — "at step.ended the chip clears, exactly like today's
+    // busy: false"). The exact figure still rides the stream (it replaces the
+    // last estimate there), but the idle frame right behind it is what the
+    // client renders last — the figure is stated, not held.
     _emitFrame(
       session,
       phase: 'idle',
