@@ -161,9 +161,11 @@ class ProcessBridgeLauncher implements BridgeLauncher {
     this.killGrace = kBridgeKillGrace,
   });
 
-  /// The child command argv (executable first); `null` resolves at start via
-  /// [resolveBridgeChildCommand] — the environment override is picked up
-  /// there, at start time.
+  /// The child command argv (executable first), overriding the resolution at
+  /// start; `null` (production) resolves via [resolveBridgeChildCommand] —
+  /// the environment override is picked up there, at start time. The tests
+  /// inject the argv through this seam (the spawner alone cannot: the command
+  /// resolves before the spawn).
   final List<String>? _command;
 
   final BridgeProcessSpawner _spawner;
@@ -225,7 +227,32 @@ class ProcessBridgeLauncher implements BridgeLauncher {
     }
     _child = child;
     _healthUri = uri;
+    _watchForExit(child, uri);
     return uri;
+  }
+
+  /// Watches [child] for an early exit after its ready line. When the child
+  /// dies on its own (not via stop()), clears the cached health URI so the
+  /// next [start] spawns a fresh child instead of returning the dead one's
+  /// cached URI (issue #513's relaunch path).
+  void _watchForExit(BridgeChild child, Uri uri) {
+    child.exitCode.then(
+      (code) {
+        // The child exited on its own: if it is still the launcher's child and
+        // its URI is cached, clear the cache so relaunch spawns fresh.
+        if (_child == child && _healthUri == uri) {
+          _child = null;
+          _healthUri = null;
+        }
+      },
+      onError: (Object _) {
+        // The exit future errored: same clearing logic (the child is gone).
+        if (_child == child && _healthUri == uri) {
+          _child = null;
+          _healthUri = null;
+        }
+      },
+    );
   }
 
   /// Waits for the ready line on the child's stdout: any other output — logs,
