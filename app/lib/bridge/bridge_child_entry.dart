@@ -31,6 +31,19 @@ import 'bridge_server.dart';
 /// keeps a second server-mode instance from spawning a second tunnel.
 const int kDefaultBridgeChildPort = BridgeServer.defaultPort;
 
+/// The build marker the release packaging stamps into the compiled child
+/// (issue #514): `dart compile exe --define=opencodebridge.version=<version>`
+/// (see `scripts/build-bridge.sh`). The entry reads it as a compile-time
+/// constant and stamps it into the health report, so a packaged bundle's
+/// `GET /api/health` answers with the version of the code it runs — the
+/// freshness check that a bridge source change flows into the packaged
+/// behavior (a stale bundle would answer with the old version). Empty for an
+/// unstamped build (a dev `dart run`, the tracer slice's smoke): the marker
+/// is then absent from the health payload, exactly as before.
+const String kBridgeChildVersion = String.fromEnvironment(
+  'opencodebridge.version',
+);
+
 /// Runs the bridge child: starts the server on [port] (the fixed port by
 /// default), announces its health URI on stdout through the ready-line
 /// contract, and stops on SIGTERM/SIGINT. Returns the process exit code the
@@ -49,6 +62,11 @@ Future<int> runBridgeChild(List<String> argv) async {
   try {
     server = await BridgeServer.start(
       port: port,
+      // The build marker (issue #514): stamped into the default health
+      // report, so a packaged bundle answers its health with the version of
+      // the code it runs. Empty when the binary was compiled without the
+      // define (a dev run) — the marker stays absent from the payload.
+      version: kBridgeChildVersion.isEmpty ? null : kBridgeChildVersion,
       // The tunnel supervision (ADR-0002): started after the port is bound,
       // so a second instance (the port conflict) never spawns a second
       // tunnel.

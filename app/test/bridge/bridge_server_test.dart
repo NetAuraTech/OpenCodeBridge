@@ -120,6 +120,55 @@ void main() {
       },
     );
 
+    test(
+      'the version marker (issue #514): stamped into the default report when '
+      'start() is given one, absent otherwise',
+      () async {
+        // The stamped child (the release build compiles the entry with
+        // --define=opencodebridge.version=... and the child passes it here):
+        // the health answer carries the version — the freshness marker.
+        final stamped = await BridgeServer.start(port: 0, version: '5.5.5');
+        try {
+          final client = HttpClient();
+          final request = await client.getUrl(
+            stamped.baseUri.replace(path: 'api/health'),
+          );
+          final response = await request.close();
+          expect(response.statusCode, 200);
+          final body = await response.transform(const Utf8Decoder()).join();
+          client.close(force: true);
+          expect(jsonDecode(body), {
+            'bridge': 'ok',
+            'opencode': 'not_configured',
+            'docker': 'not_configured',
+            'version': '5.5.5',
+          });
+        } finally {
+          await stamped.stop();
+        }
+
+        // The unstamped start (a dev run, the default): no `version` key —
+        // the wire shape is unchanged from before the marker existed.
+        final unstamped = await BridgeServer.start(port: 0);
+        try {
+          final client = HttpClient();
+          final request = await client.getUrl(
+            unstamped.baseUri.replace(path: 'api/health'),
+          );
+          final response = await request.close();
+          final body = await response.transform(const Utf8Decoder()).join();
+          client.close(force: true);
+          expect(jsonDecode(body), {
+            'bridge': 'ok',
+            'opencode': 'not_configured',
+            'docker': 'not_configured',
+          });
+        } finally {
+          await unstamped.stop();
+        }
+      },
+    );
+
     test('listens on loopback only', () async {
       final server = await BridgeServer.start(port: 0);
       try {

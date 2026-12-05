@@ -271,6 +271,13 @@ class BridgeServer {
   /// [health], when provided, computes the report served on every health
   /// request; the scaffold default reports the bridge as up and the
   /// opencode service and Docker as not configured yet.
+  /// [version], when provided, is stamped into the default health report as
+  /// its `version` marker (issue #514): the standalone bridge child is
+  /// compiled with `--define=opencodebridge.version=<release version>` and
+  /// passes it here, so a packaged bundle's health answer carries the
+  /// version of the code it runs — the freshness check that a bridge source
+  /// change flows into the packaged behavior. It only decorates the default
+  /// report; an injected [health] computes its own.
   /// [sessions], when provided, serves the sessions endpoints (tests);
   /// the default builds a [SessionsRepository] over the shared opencode
   /// service.
@@ -325,6 +332,7 @@ class BridgeServer {
     String host = loopbackHost,
     int port = defaultPort,
     HealthReport Function()? health,
+    String? version,
     SessionsRepository? sessions,
     FsService? fs,
     EventHub? events,
@@ -609,7 +617,7 @@ class BridgeServer {
           );
     final bridge = BridgeServer._(
       plumbing,
-      health ?? BridgeServer._defaultHealth(bootstrapOpencode),
+      health ?? BridgeServer._defaultHealth(bootstrapOpencode, version),
       backend,
       fsService,
       eventHub,
@@ -1203,10 +1211,14 @@ class BridgeServer {
   /// `unreachable` when the boot was attempted and failed (opencode missing,
   /// no free port, boot timeout), and `not_configured` when nothing was
   /// booted (the default/library start, and client mode). Docker stays
-  /// `not_configured` by default.
+  /// `not_configured` by default. [version] (issue #514) is the build marker
+  /// stamped into the report when the child was compiled with one (the
+  /// release build's `--define=opencodebridge.version=...`), `null` for an
+  /// unstamped bridge — the marker is then absent from the wire payload.
   static HealthReport Function() _defaultHealth(
-    OpencodeServiceBooter? bootstrapOpencode,
-  ) {
+    OpencodeServiceBooter? bootstrapOpencode, [
+    String? version,
+  ]) {
     final ComponentStatus opencode = switch (bootstrapOpencode) {
       null => ComponentStatus.notConfigured,
       _ =>
@@ -1218,6 +1230,7 @@ class BridgeServer {
       bridge: ComponentStatus.ok,
       opencode: opencode,
       docker: ComponentStatus.notConfigured,
+      version: version,
     );
   }
 
