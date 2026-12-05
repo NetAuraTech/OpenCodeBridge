@@ -23,8 +23,8 @@ concurrency:
   group: release-${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
   cancel-in-progress: false
 
-# Tag-driven release: Linux tarball + Android APK, published as a GitHub
-# release (pre-release by default for -pre/-rc/-alpha tags). The AAB is built
+# Tag-driven release: Linux tarball + .deb + Android APK, published as a
+# GitHub release (pre-release by default for -pre/-rc/-alpha tags). The AAB is built
 # too but only kept as a run artifact (the `play-aab` artifact on the release
 # run) — it is the Google Play upload format and is deliberately NOT attached
 # to the public release, so the signed bundle cannot be republished on a
@@ -139,6 +139,15 @@ jobs:
         run: |
           mkdir -p artifacts
           tar -czf "artifacts/opencodebridge_${VERSION}_linux_x64.tar.gz" -C app/build/linux/x64/release/bundle .
+
+      # The .deb: the same bundle installed to /opt/opencodebridge with a
+      # .desktop entry and hicolor icon, so it shows up in the applications
+      # panel (scripts/package-linux-deb.sh). The icon is the converted logo
+      # from branding/ (packaging/linux/opencodebridge.png).
+      - name: Package .deb
+        run: |
+          mkdir -p artifacts
+          scripts/package-linux-deb.sh --version "$VERSION" --bundle-dir app/build/linux/x64/release/bundle --out artifacts
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
