@@ -122,6 +122,14 @@ case "$MODE" in
     ;;
 esac
 
+# The compile runs with app/ as cwd (its packages must resolve there), so the
+# output path must be absolute — a relative --bundle-dir would resolve against
+# app/ and write to app/<relative> instead.
+case "$OUT" in
+  /*) ;;
+  *) OUT="$(pwd)/$OUT" ;;
+esac
+
 echo "build-bridge: compiling $ENTRY -> $OUT"
 (cd "$APP_DIR" && "$DART" compile exe "${DEFINE_ARGS[@]+"${DEFINE_ARGS[@]}"}" -o "$OUT" "$ENTRY")
 chmod +x "$OUT"
