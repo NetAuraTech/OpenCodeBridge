@@ -404,7 +404,7 @@ class BridgeServer {
     // has the tools and every orb inherits them through the config copy
     // (§6.2). A failure degrades: the spawn endpoints still serve.
     try {
-      await OrbAgentTools.materialize();
+      await OrbAgentTools.materialize(host: hostAdapter);
     } catch (_) {}
     final orbBuilder =
         orb ??
@@ -412,6 +412,7 @@ class BridgeServer {
           FunctionEventPublisher((line) {
             orbEmit?.call(line);
           }),
+          hostAdapter,
         );
     // The backend the orb service's PR repo resolver (issue #96) reaches:
     // it does not exist yet when the orbs default is built, so it is a
@@ -443,7 +444,7 @@ class BridgeServer {
     // #271: the store is injected at construction, never re-pointed after).
     // A caller-provided backend keeps the store it already carries (a
     // test's injected store).
-    final sessionOrder = SessionOrderStore();
+    final sessionOrder = SessionOrderStore(host: hostAdapter);
     // The backend: the caller's, or the bridge's own default (the aggregate
     // composite over the host service and the running orbs).
     final backend =
@@ -1084,8 +1085,11 @@ class BridgeServer {
   /// `null` when this machine has no docker CLI (the rebuild endpoint then
   /// reports `docker_unavailable`); a materialization failure likewise
   /// degrades to `null` rather than keeping the bridge from starting.
-  static Future<OrbImageBuilder?> _defaultOrb(EventPublisher? emit) async {
-    final context = OrbBuildContext();
+  static Future<OrbImageBuilder?> _defaultOrb(
+    EventPublisher? emit, [
+    HostPlatformAdapter? host,
+  ]) async {
+    final context = OrbBuildContext(host: host);
     try {
       await context.materialize();
     } catch (_) {

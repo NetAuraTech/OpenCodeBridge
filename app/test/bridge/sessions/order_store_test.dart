@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
+import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 
 /// The bridge's session order store (issue #237): the app-owned
 /// `sessionID -> position` map behind the home list's pinned-first sort.
@@ -17,6 +18,35 @@ void main() {
 
   tearDown(() async {
     await dir.delete(recursive: true);
+  });
+
+  group('SessionOrderStore.host (issue #540, adapter routing)', () {
+    // Separator-agnostic comparison (the ticket's "helpers free of
+    // hardcoded path-separator assumptions"): the app-owned suffix is
+    // composed by the store, the assertion normalizes both separators
+    // before comparing, so it holds on POSIX and on the windows-latest
+    // job alike.
+    String norm(String path) => path.replaceAll(r'\', '/');
+
+    test('the host path resolves through the injected adapter home', () {
+      final adapter = FakeHostPlatformAdapter(home: '/home/tester');
+      final f = SessionOrderStore.host(adapter);
+      expect(
+        norm(f.path),
+        '/home/tester/.config/opencodebridge/session-order.json',
+      );
+      expect(norm(f.path), startsWith(norm(adapter.homeDirectory)));
+    });
+
+    test('the host path follows a Windows-shaped injected home', () {
+      final adapter = FakeHostPlatformAdapter(home: r'C:\Users\tester');
+      final f = SessionOrderStore.host(adapter);
+      expect(norm(f.path), startsWith('C:/Users/tester'));
+      expect(
+        norm(f.path),
+        endsWith('/.config/opencodebridge/session-order.json'),
+      );
+    });
   });
 
   group('SessionOrderStore.load', () {

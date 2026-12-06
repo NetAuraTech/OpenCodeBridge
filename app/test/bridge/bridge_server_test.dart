@@ -23,6 +23,7 @@ import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service_boot.dart';
 import 'package:opencodebridge/bridge/core/host_paths.dart';
+import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_binary.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_config.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_supervisor.dart';
@@ -2443,18 +2444,21 @@ void main() {
       // The route is served by the bridge (no separate store injection): the
       // store the route writes through is the one the backend was
       // constructed with (issue #271). Construct the backend with a store
-      // on the app-owned file — the default path — and assert the route's
-      // pin lands in that file, proving the write stays with the store the
+      // on the app-owned file — the default path, resolved through the
+      // host-platform adapter (issue #540: the home is the adapter-owned
+      // host fact, no direct `$HOME` read) — and assert the route's pin
+      // lands in that file, proving the write stays with the store the
       // backend owns.
-      final markerFile = File(
-        '${Platform.environment['HOME'] ?? '/'}'
-        '/.config/opencodebridge/session-order.json',
+      final adapter = FakeHostPlatformAdapter(
+        home: Directory.systemTemp.createTempSync('ocb271-home').path,
       );
+      final markerFile = SessionOrderStore.host(adapter);
       final saved = markerFile.existsSync()
           ? markerFile.readAsStringSync()
           : null;
       final bare = await BridgeServer.start(
         port: 0,
+        hostPlatform: adapter,
         sessions: SessionsRepository(
           service: service,
           orderStore: SessionOrderStore(file: markerFile),

@@ -8,8 +8,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/orb/orb_agent_tools.dart';
 import 'package:opencodebridge/bridge/orb/orb_embedded.dart';
-
-import '../../support/posix_skip.dart';
+import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 
 import 'stale_plugin_v1_fixture.dart';
 
@@ -332,13 +331,23 @@ void main() {
   });
 
   test('the host dir is the global opencode plugins dir', () {
-    // The assertion hardcodes the POSIX home shape (`$HOME` + the `/`-joined
-    // suffix) — the `$HOME`-env host fact the adapter owns (issue #539's
-    // skip family; the Windows-shaped home is #540's adapter-routing work).
-    if (skipOnNonPosixHost()) return;
-    final home = Platform.environment['HOME'] ?? '/';
-    final path = OrbAgentTools.hostDir().path;
-    expect(path, endsWith('/.config/opencode/plugins'));
-    expect(path, startsWith(home));
+    // The home is the adapter-owned host fact (issue #540): the assertion
+    // routes through the injected adapter's home instead of reading
+    // `$HOME` directly, and compares separator-agnostically (the ticket's
+    // "helpers free of hardcoded path-separator assumptions") so it holds
+    // on POSIX and on the windows-latest job alike.
+    String norm(String path) => path.replaceAll(r'\', '/');
+    final adapter = FakeHostPlatformAdapter(home: '/home/tester');
+    final dir = OrbAgentTools.hostDir(adapter);
+    expect(norm(dir.path), '/home/tester/.config/opencode/plugins');
+    expect(norm(dir.path), startsWith(norm(adapter.homeDirectory)));
+  });
+
+  test('the host dir follows a Windows-shaped injected home (issue #540)', () {
+    String norm(String path) => path.replaceAll(r'\', '/');
+    final adapter = FakeHostPlatformAdapter(home: r'C:\Users\tester');
+    final dir = OrbAgentTools.hostDir(adapter);
+    expect(norm(dir.path), startsWith('C:/Users/tester'));
+    expect(norm(dir.path), endsWith('/.config/opencode/plugins'));
   });
 }
