@@ -108,17 +108,32 @@ Future<int> runBridgeChild(List<String> argv) async {
   // host opencode service the child owns go down with it) and exit 0. The
   // first signal wins; a second one is ignored (the server is already going
   // down).
+  //
+  // Windows has no SIGTERM (issue #543): `ProcessSignal.sigterm.watch()`
+  // is unavailable there — the watch is best-effort, and the stop is
+  // driven by the signal that *is* available (SIGINT, CTRL-C) or by the
+  // launcher's pid-based force-kill (the ADR-0002 escalation past the
+  // child handle). A signal watch that fails to arm is not a start
+  // failure: the child is up and serving, and the launcher stops it.
   final signaled = Completer<ProcessSignal>();
   void onSignal(ProcessSignal signal) {
     if (!signaled.isCompleted) signaled.complete(signal);
   }
 
-  final sigterm = ProcessSignal.sigterm.watch().listen(onSignal);
-  final sigint = ProcessSignal.sigint.watch().listen(onSignal);
+  final subscriptions = <StreamSubscription<ProcessSignal>>[];
+  for (final signal in const [ProcessSignal.sigterm, ProcessSignal.sigint]) {
+    try {
+      subscriptions.add(signal.watch().listen(onSignal));
+    } catch (_) {
+      // The signal is not available on this host (Windows has no SIGTERM):
+      // the stop is driven by the other signal or the launcher's kill.
+    }
+  }
 
   await signaled.future;
-  await sigterm.cancel();
-  await sigint.cancel();
+  for (final subscription in subscriptions) {
+    await subscription.cancel();
+  }
   // The stop itself: the server (and everything it owns) goes down, then the
   // process exits 0.
   await server.stop();

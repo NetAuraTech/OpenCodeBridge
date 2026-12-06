@@ -8,6 +8,8 @@ import 'package:opencodebridge/bridge/core/opencode/opencode_cli.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_http_service.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service_boot.dart';
 import 'package:opencodebridge/bridge/core/host_process.dart';
+import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
+import 'package:opencodebridge/core/host/host_platform_adapter.dart';
 
 import '../../../support/posix_skip.dart';
 
@@ -869,6 +871,167 @@ void main() {
           dir2.deleteSync(recursive: true);
         }
       });
+    });
+  });
+
+  group('the Windows-shaped adapter (issue #543)', () {
+    // The booter's logic is platform-agnostic; the host facts come from the
+    // adapter. These tests drive a booter wired through a
+    // [FakeHostPlatformAdapter] — Windows-shaped behavior on Linux — and
+    // assert the lifecycle call order the adapter records: terminate
+    // first, force only past the grace, identity-gated port stop.
+    late FakeHostPlatformAdapter adapter;
+    late Directory winDir;
+
+    setUp(() async {
+      adapter = FakeHostPlatformAdapter();
+      winDir = await Directory.systemTemp.createTemp('opencodebridge-boot-win');
+    });
+
+    tearDown(() async {
+      if (winDir.existsSync()) winDir.deleteSync(recursive: true);
+    });
+
+    Future<OpencodeChild> winSpawn(List<String> argv) async {
+      final child = FakeOpencodeChild();
+      child.emitListening('http://127.0.0.1:4096');
+      child.emitPassword('pw');
+      return child;
+    }
+
+    /// The booter wired through the adapter (the composition root's
+    /// `defaultOpencodeBooter` mapping): the lifecycle, liveness,
+    /// port-holder, and identity seams all come from [adapter].
+    OpencodeServiceBooter winBooter({
+      Duration killGrace = const Duration(milliseconds: 50),
+      void Function(List<String> argv)? onSpawn,
+      bool Function(int pid)? identity,
+      Future<OpencodeChild> Function(List<String> argv)? spawner,
+    }) {
+      return OpencodeServiceBooter(
+        host: adapter,
+        cli: () async => r'C:\tools\opencode.exe',
+        spawner: (List<String> argv) async {
+          onSpawn?.call(argv);
+          return (spawner ?? winSpawn)(argv);
+        },
+        isPortFree: (int port) async => true,
+        serviceProbe: (Uri url, String password) async => true,
+        startTimeout: const Duration(seconds: 5),
+        killGrace: killGrace,
+        marker: File('${winDir.path}/opencodebridge-child.json'),
+        descriptor: File('${winDir.path}/service.json'),
+      );
+    }
+
+    test('the booter resolves its host facts through the adapter', () async {
+      // The adapter's home drives the marker/descriptor paths, and the
+      // adapter's port-holder/identity answer the case-2 stop: the booter
+      // never reaches past the contract.
+      adapter.portHolders[4100] = const PortHolder(
+        pid: 777,
+        isCloudflared: false,
+      );
+      adapter.identities[777] = HostProcessIdentity.opencode;
+      adapter.alive[777] = true;
+      // The holder dies on the graceful step: the grace loop sees it go.
+      unawaited(
+        Future<void>.delayed(const Duration(milliseconds: 10)).then((_) {
+          adapter.alive.remove(777);
+        }),
+      );
+      await File('${winDir.path}/opencodebridge-child.json')
+          .writeAsString('{"url":"http://127.0.0.1:4100","password":"old"}');
+      final booter = winBooter();
+
+      final result = await booter.start();
+
+      // Case 2 (attach): the marker's service answers (the probe is faked
+      // true), so the boot attaches and owns it — no spawn.
+      expect(result.owned, isTrue);
+      expect(result.url, 'http://127.0.0.1:4100');
+
+      await booter.stop();
+
+      // The stop resolved the pid from the port through the adapter and
+      // stopped it: terminate first (the grace loop saw it die).
+      expect(adapter.lifecycleCalls, [
+        const HostLifecycleCall(777, LifecycleStep.terminate),
+      ]);
+    });
+
+    test(
+      'the case-2 stop escalates through the adapter past the grace',
+      () async {
+        adapter.portHolders[4100] = const PortHolder(
+          pid: 777,
+          isCloudflared: false,
+        );
+        adapter.identities[777] = HostProcessIdentity.opencode;
+        adapter.alive[777] = true; // Never dies: the force step is needed.
+        await File('${winDir.path}/opencodebridge-child.json')
+            .writeAsString('{"url":"http://127.0.0.1:4100","password":"old"}');
+        final booter = winBooter();
+
+        await booter.start();
+        await booter.stop();
+
+        expect(adapter.lifecycleCalls, [
+          const HostLifecycleCall(777, LifecycleStep.terminate),
+          const HostLifecycleCall(777, LifecycleStep.force),
+        ], reason: 'terminate first, force past the grace');
+      },
+    );
+
+    test('a foreign port holder is never signalled (identity check)', () async {
+      adapter.portHolders[4100] = const PortHolder(
+        pid: 777,
+        isCloudflared: false,
+      );
+      // The pid is NOT opencode: the port was re-assigned since the
+      // attach — the stop refuses to signal it.
+      adapter.identities[777] = HostProcessIdentity.other;
+      await File('${winDir.path}/opencodebridge-child.json')
+          .writeAsString('{"url":"http://127.0.0.1:4100","password":"old"}');
+      final booter = winBooter();
+
+      await booter.start();
+      await booter.stop();
+
+      expect(
+        adapter.lifecycleCalls,
+        isEmpty,
+        reason: 'the foreign holder of the port is never signalled',
+      );
+    });
+
+    test('the spawned child stop escalates through the adapter', () async {
+      // A child that ignores the graceful kill(): the booter's stop
+      // escalates through the adapter's force step (the boot-time spawn
+      // path, case 4).
+      final child = FakeOpencodeChild(diesOnKill: false);
+      var spawned = 0;
+      final booter = winBooter(
+        spawner: (List<String> argv) async {
+          spawned++;
+          child.emitListening('http://127.0.0.1:4096');
+          child.emitPassword('pw');
+          return child;
+        },
+      );
+
+      await booter.start();
+      expect(spawned, 1);
+      await booter.stop();
+
+      expect(
+        child.kills,
+        contains(ProcessSignal.sigterm),
+        reason: 'the child handle takes the graceful kill()',
+      );
+      expect(adapter.lifecycleCalls, [
+        HostLifecycleCall(child.pid, LifecycleStep.force),
+      ], reason: 'the escalation past the grace goes through the adapter');
     });
   });
 }

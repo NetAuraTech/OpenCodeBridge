@@ -65,17 +65,46 @@ class WindowsHostPlatformAdapter implements HostPlatformAdapter {
 
   @override
   bool isPidAlive(int pid) {
-    // The basic Windows liveness check: `tasklist` filters on the pid and
-    // prints an information line when no task matches. The process-image
-    // probe (ticket #543's surface) refines this on the Windows CI job.
+    // The Windows liveness check: `tasklist` filters on the pid and prints
+    // an information line ("No tasks are running…") when no task matches.
+    // The CSV row's last cell is the pid — compared exactly, not as a
+    // substring (a `contains` would match pid 12 inside "2123"). The
+    // process-image probe (Get-Process / WMI) is the Windows CI job's
+    // refinement surface.
     try {
-      final result = Process.runSync('tasklist', ['/FI', 'PID eq $pid', '/NH']);
+      final result = Process.runSync('tasklist', [
+        '/FI',
+        'PID eq $pid',
+        '/NH',
+        '/FO',
+        'CSV',
+      ]);
       if (result.exitCode != 0) return false;
       final out = result.stdout.toString();
-      return !out.contains('No tasks are running') && out.contains('$pid');
+      if (out.contains('No tasks are running')) return false;
+      final rowPid = _firstDataRowPid(out);
+      return rowPid == '$pid';
     } catch (_) {
       return false;
     }
+  }
+
+  /// The pid cell of the first data row of the `tasklist` CSV output (the
+  /// last cell of the row: Image Name, PID, …), `null` when there is no
+  /// data row.
+  String? _firstDataRowPid(String csv) {
+    final rows = csv
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty);
+    for (final row in rows) {
+      final cells = row.split(',').map((c) => c.replaceAll('"', '').trim());
+      final first = cells.firstOrNull;
+      if (first == null || first.isEmpty) continue;
+      if (first == 'Image Name') continue; // The header row.
+      return cells.lastOrNull;
+    }
+    return null;
   }
 
   @override
