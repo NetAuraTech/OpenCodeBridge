@@ -26,6 +26,7 @@ import 'package:opencodebridge/bridge/core/host_paths.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_binary.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_config.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_supervisor.dart';
+import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 import 'package:opencodebridge/sessions/model/command.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
@@ -254,6 +255,78 @@ void main() {
         }
       },
     );
+
+    test('a second instance fails on the fixed port before any child spawns '
+        '(issue #543, Windows-shaped adapter)', () async {
+      // The same bind-first order, proven through the host-platform
+      // adapter: a Windows-shaped fake drives the second-instance
+      // detection, and the failure surfaces at the fixed-port bind —
+      // before any opencode service or tunnel child spawns. The
+      // adapter's lifecycle is never touched (nothing was spawned to
+      // kill), and the bind-first ordering is what keeps it that way.
+      final adapter = FakeHostPlatformAdapter();
+      // The port is already held (the first instance): the bind of the
+      // fixed port fails. Take a real socket on an ephemeral port and
+      // point the second instance at it — the conflict is the same
+      // shape (the bind fails before the boot), and the fixed port is
+      // what the child's default is.
+      final taken = await ServerSocket.bind('127.0.0.1', 0);
+      try {
+        final booter = _BootFake(dir).booter();
+        final tunnelDir = await Directory('${dir.path}/cloudflared').create();
+        await File('${tunnelDir.path}/cloudflared').writeAsString('the binary');
+        await File('${tunnelDir.path}/version')
+            .writeAsString(CloudflaredBinary.pinnedVersion);
+        final configFile = File('${dir.path}/cloudflared.yml');
+        await configFile.writeAsString(
+          'tunnel: my-tunnel\n'
+          'credentials-file: ${dir.path}/creds.json\n'
+          'ingress:\n'
+          '  - hostname: bridge.example.com\n'
+          '    service: http://127.0.0.1:48201\n',
+        );
+        final tunnelSpawned = <List<String>>[];
+        final tunnel = TunnelSupervisor(
+          binary: CloudflaredBinary(dir: tunnelDir),
+          configFile: CloudflaredConfigFile(file: configFile),
+          spawner: (List<String> argv) async {
+            tunnelSpawned.add(argv);
+            return _NoopTunnelProcess();
+          },
+          kill: (pid, signal) => signal == ProcessSignal.sigkill
+              ? adapter.forceKillPid(pid)
+              : adapter.terminatePid(pid),
+          pidAlive: adapter.isPidAlive,
+          portHolder: adapter.resolvePortHolder,
+        );
+        await expectLater(
+          () => BridgeServer.start(
+            port: taken.port,
+            hostPlatform: adapter,
+            bootstrapOpencode: booter,
+            tunnel: tunnel,
+          ),
+          throwsA(isA<SocketException>()),
+        );
+        // The boot never ran and the tunnel never spawned: the
+        // bind-first order holds with the adapter injected.
+        expect(booter.result, isNull, reason: 'the boot never ran');
+        expect(
+          tunnelSpawned,
+          isEmpty,
+          reason: 'the tunnel never spawned (bind precedes supervision)',
+        );
+        // Nothing was spawned, so nothing was killed: the adapter's
+        // lifecycle is untouched.
+        expect(
+          adapter.lifecycleCalls,
+          isEmpty,
+          reason: 'no child was spawned, so no lifecycle call landed',
+        );
+      } finally {
+        await taken.close();
+      }
+    });
 
     test('a failed boot degrades: health unreachable, sessions 503, '
         'the tunnel still starts', () async {

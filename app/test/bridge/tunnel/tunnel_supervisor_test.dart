@@ -7,6 +7,7 @@ import 'package:opencodebridge/bridge/tunnel/cloudflared_config.dart';
 import 'package:opencodebridge/bridge/core/host_process.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_preconditions.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_supervisor.dart';
+import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 
 const String _kCredentialsUuid = '11111111-2222-3333-4444-555555555555';
@@ -393,5 +394,153 @@ void main() {
       expect(report.status, TunnelStatus.down);
       expect(report.missing, contains(TunnelSetupStep.config));
     });
+  });
+
+  group('TunnelSupervisor on the Windows-shaped adapter (issue #543)', () {
+    // The supervisor's logic is platform-agnostic (the ticket's hard
+    // invariant); the host facts come from the adapter. These tests drive
+    // the adapter-injected supervisor with a [FakeHostPlatformAdapter] —
+    // Windows-shaped behavior on Linux — and assert the lifecycle call
+    // order the adapter records: terminate first, force only past the
+    // grace, never a raw signal.
+    late FakeHostPlatformAdapter adapter;
+    late FakeHost winHost;
+
+    setUp(() async {
+      adapter = FakeHostPlatformAdapter();
+      winHost = FakeHost(dir);
+      await winHost.setup();
+    });
+
+    /// The supervisor wired through the adapter (the composition root's
+    /// `defaultTunnel` mapping): the lifecycle seams, liveness, and
+    /// port-holder resolution all come from [adapter]; only the spawn and
+    /// the scrape stay faked (the child is a fake process either way).
+    winSupervisor() => TunnelSupervisor(
+      binary: winHost.binary,
+      configFile: winHost.config,
+      preconditions: winHost.preconditions,
+      spawner: (List<String> argv) async {
+        winHost.argvs.add(argv);
+        final child = FakeTunnelProcess(diesOnKill: winHost.diesOnKill);
+        winHost.spawned.add(child);
+        return child;
+      },
+      kill: (pid, signal) => signal == ProcessSignal.sigkill
+          ? adapter.forceKillPid(pid)
+          : adapter.terminatePid(pid),
+      pidAlive: adapter.isPidAlive,
+      portHolder: adapter.resolvePortHolder,
+      killGrace: const Duration(milliseconds: 50),
+      connectTimeout: const Duration(milliseconds: 10),
+    );
+
+    test(
+      'the orphan lifecycle is terminate-then-force, in that order',
+      () async {
+        // A cloudflared orphan holds the primary metrics port and ignores
+        // the graceful step: the supervisor terminates it, waits the grace,
+        // and escalates — through the adapter, never a raw signal.
+        adapter.portHolders[kPrimaryMetricsPort] = const PortHolder(
+          pid: 999,
+          isCloudflared: true,
+        );
+        adapter.alive[999] = true; // The orphan never dies: force is needed.
+
+        final supervisor = winSupervisor();
+        await supervisor.start();
+        await pump();
+
+        expect(adapter.lifecycleCalls, [
+          const HostLifecycleCall(999, LifecycleStep.terminate),
+          const HostLifecycleCall(999, LifecycleStep.force),
+        ], reason: 'terminate first, force past the grace');
+        // The supervisor logic is unchanged: the child spawned on the
+        // primary port (the orphan was cleared).
+        final argv = winHost.argvs.single;
+        expect(
+          argv[argv.indexOf('--metrics') + 1],
+          '127.0.0.1:$kPrimaryMetricsPort',
+        );
+        await supervisor.stop();
+      },
+    );
+
+    test('a graceful orphan is not force-killed', () async {
+      // The orphan dies on the graceful step: no force call lands.
+      adapter.portHolders[kPrimaryMetricsPort] = const PortHolder(
+        pid: 999,
+        isCloudflared: true,
+      );
+      adapter.alive[999] = true;
+
+      final supervisor = winSupervisor();
+      // The orphan dies on the terminate: the graceful step removes it.
+      final terminateOnce = adapter.terminatePid;
+      adapter.killVerdict = true;
+      // Simulate the orphan taking the signal: mark it dead once the
+      // graceful call lands (the fake's alive map is read by the grace loop).
+      unawaited(
+        Future<void>.delayed(const Duration(milliseconds: 10)).then((_) {
+          adapter.alive.remove(999);
+        }),
+      );
+      expect(terminateOnce, isNotNull);
+
+      await supervisor.start();
+      await pump();
+
+      expect(adapter.lifecycleCalls, [
+        const HostLifecycleCall(999, LifecycleStep.terminate),
+      ], reason: 'the graceful step was enough: no force');
+      await supervisor.stop();
+    });
+
+    test('a foreign metrics-port holder sends no signal at all', () async {
+      // The holder is not cloudflared: the supervisor falls back to the
+      // fallback port and signals nobody (orphan handling is
+      // cloudflared-only — unchanged platform-agnostic logic).
+      adapter.portHolders[kPrimaryMetricsPort] = const PortHolder(
+        pid: 888,
+        isCloudflared: false,
+      );
+
+      final supervisor = winSupervisor();
+      await supervisor.start();
+      await pump();
+
+      expect(adapter.lifecycleCalls, isEmpty);
+      final argv = winHost.argvs.single;
+      expect(
+        argv[argv.indexOf('--metrics') + 1],
+        '127.0.0.1:$kFallbackMetricsPort',
+      );
+      await supervisor.stop();
+    });
+
+    test(
+      'stop escalates the child through the adapter, never a raw signal',
+      () async {
+        // A child that ignores the graceful kill(): the supervisor's stop
+        // escalates through the adapter's force step.
+        adapter.portHolders[kPrimaryMetricsPort] = null;
+        winHost.diesOnKill = false;
+
+        final supervisor = winSupervisor();
+        await supervisor.start();
+        await pump();
+        expect(adapter.lifecycleCalls, isEmpty, reason: 'nothing to kill yet');
+
+        await supervisor.stop();
+
+        // The child handle took the graceful kill() (its own, not the
+        // adapter's); the escalation past the grace went through the
+        // adapter's force step.
+        expect(winHost.lastChild!.killed, isTrue);
+        expect(adapter.lifecycleCalls, [
+          const HostLifecycleCall(_kChildPid, LifecycleStep.force),
+        ]);
+      },
+    );
   });
 }
