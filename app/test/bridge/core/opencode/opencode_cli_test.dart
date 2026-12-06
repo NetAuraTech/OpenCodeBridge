@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_cli.dart';
 
+import '../../../support/posix_skip.dart';
+
 void main() {
   late Directory tmp;
 
@@ -29,6 +31,11 @@ void main() {
   }
 
   group('findHostOpencode', () {
+    // The PATH scan is the POSIX exec-bit scan (`:` split, mode & 0x49)
+    // and the fixtures are `sh` scripts made executable with chmod — the
+    // Linux-implementation internals (issue #539's skip family).
+    setUp(() => skipOnNonPosixHost());
+
     test('finds an executable on the given PATH', () {
       final bin = Directory('${tmp.path}/bin')..createSync();
       fakeOpencode(bin);
@@ -57,6 +64,10 @@ void main() {
   });
 
   group('hostOpencodeRunner', () {
+    // The runner executes the `sh` script fixture directly — a POSIX
+    // fixture, not the contract (issue #539's skip family).
+    setUp(() => skipOnNonPosixHost());
+
     test('runs the CLI and reports exit code, stdout, stderr', () async {
       final bin = Directory('${tmp.path}/bin')..createSync();
       final file = File('${bin.path}/opencode')

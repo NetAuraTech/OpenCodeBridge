@@ -126,6 +126,47 @@ void main() {
       );
     });
 
+    test('names the Windows POSIX-platform skip family with its reason '
+        '(#539)', () {
+      expect(
+        section,
+        contains('POSIX-platform skip family'),
+        reason: 'the POSIX-platform skip family must be named',
+      );
+      expect(
+        section,
+        contains('the test exercises the Linux-only implementation internals'),
+        reason:
+            'the family\'s skip reason must be named verbatim (the '
+            'const in test/support/posix_skip.dart)',
+      );
+      expect(
+        section,
+        contains('/proc probes'),
+        reason: 'the reason must name the /proc probe family',
+      );
+      expect(
+        section,
+        contains('POSIX exec-bit PATH scans'),
+        reason: 'the reason must name the exec-bit PATH scan family',
+      );
+      expect(
+        section,
+        contains('sh fake toolchain'),
+        reason: 'the reason must name the sh fake-toolchain family',
+      );
+      expect(
+        section,
+        contains('chmod fixtures'),
+        reason: 'the reason must name the chmod fixture family',
+      );
+      expect(
+        section,
+        contains('windows-latest'),
+        reason: 'the family must name the windows-latest CI job it guards',
+      );
+    });
+
     test('carries no stale "fail there" prose in the Verification section', () {
       expect(
         section,

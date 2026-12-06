@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/orb/orb_embedded.dart';
 
+import '../../support/posix_skip.dart';
+
 /// One run of the entrypoint against the fake toolchain (see [_Harness]).
 class _Run {
   _Run(this.exitCode, this.output, this.calls);
@@ -444,6 +446,13 @@ Future<int> _runHook(
 
 void main() {
   late _Harness h;
+
+  // The whole file runs the embedded entrypoint under /bin/sh against the
+  // `sh` fake toolchain (the container-side scripts, the chmod fixtures,
+  // the `:` PATH) — the Linux-implementation internals the skip family
+  // names (issue #539). The entrypoint itself is container-side Linux and
+  // unchanged; only its test harness is POSIX.
+  setUp(() => skipOnNonPosixHost());
 
   setUp(() {
     h = _Harness();

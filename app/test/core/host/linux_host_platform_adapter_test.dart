@@ -4,6 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/core/host/host_platform_adapter.dart';
 import 'package:opencodebridge/core/host/linux_host_platform_adapter.dart';
 
+import '../../support/posix_skip.dart';
+
 /// The Linux adapter's behavior against the real host (issue #537): the
 /// ticket's behavior-preserving invariant — today's `/proc`-based facts
 /// behind the contract. The pid of the test process (dart:io has no
@@ -12,6 +14,11 @@ int get selfPid => int.parse(Link('/proc/self').targetSync().split('/').last);
 
 void main() {
   final adapter = LinuxHostPlatformAdapter();
+
+  // The whole file exercises the Linux adapter against the real host —
+  // /proc, chmod, tar, `sh` (issue #539's skip family). The contract and
+  // the fake-driven adapter tests never skip.
+  setUp(() => skipOnNonPosixHost());
 
   group('LinuxHostPlatformAdapter (issue #537, behavior-preserving)', () {
     test(r'homeDirectory reads $HOME like today'
