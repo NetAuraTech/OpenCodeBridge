@@ -19,10 +19,22 @@ import '../../settings/settings_providers.dart';
 /// wraps the screen in the app's [UncontrolledProviderScope], so both are
 /// already there when it is up.
 class ModeChoiceScreen extends ConsumerStatefulWidget {
-  const ModeChoiceScreen({super.key, required this.onSelected});
+  const ModeChoiceScreen({
+    super.key,
+    required this.onSelected,
+    required this.serverModeSupported,
+  });
 
   /// Called with the chosen mode when the user presses Start.
   final ValueChanged<AppMode> onSelected;
+
+  /// Whether server mode can run on this host (issue #538's phase-1 gate):
+  /// when `false`, the server radio is disabled with a visible explanation
+  /// and Start launches client mode. The screen stays dumb — the composition
+  /// root injects the host's answer (a small platform-check-free predicate
+  /// today, the host-platform adapter #537's seam later), so the gate is a
+  /// host fact, never a platform check hidden in the presentation.
+  final ServerModeSupported serverModeSupported;
 
   @override
   ConsumerState<ModeChoiceScreen> createState() => _ModeChoiceScreenState();
@@ -33,7 +45,8 @@ class _ModeChoiceScreenState extends ConsumerState<ModeChoiceScreen> {
   /// provider) or the first-launch default, set on the first build.
   AppMode? _selected;
 
-  /// First-launch default: the desktop is the host, so it serves.
+  /// First-launch default: the serving desktop serves (an unsupported host
+  /// falls back to the client preselection in [build] — the gate).
   static const AppMode _defaultMode = AppMode.server;
 
   @override
@@ -50,7 +63,14 @@ class _ModeChoiceScreenState extends ConsumerState<ModeChoiceScreen> {
     // construction (the root only shows this screen while the choice is
     // pending or the server start failed).
     final entry = ref.watch(appModeProvider);
+    // The phase-1 server gate (issue #538): an unsupported host disables the
+    // server radio with a visible explanation; a persisted server mode falls
+    // back to the client preselection so Start never launches a gated mode.
+    final serverSupported = widget.serverModeSupported();
     _selected ??= settings.lastMode ?? _defaultMode;
+    if (!serverSupported && _selected == AppMode.server) {
+      _selected = AppMode.client;
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('OpenCodeBridge')),
       body: SafeArea(
@@ -77,9 +97,14 @@ class _ModeChoiceScreenState extends ConsumerState<ModeChoiceScreen> {
                   children: [
                     RadioListTile<AppMode>(
                       value: AppMode.server,
+                      enabled: serverSupported,
                       title: const Text('Server'),
-                      subtitle: const Text(
-                        'Host the bridge on this machine (localhost only, remote through the tunnel).',
+                      subtitle: Text(
+                        serverSupported
+                            ? 'Host the bridge on this machine (localhost '
+                                  'only, remote through the tunnel).'
+                            : 'Server mode is not supported on this host '
+                                  'yet.',
                       ),
                     ),
                     RadioListTile<AppMode>(

@@ -9,9 +9,12 @@ import 'package:url_launcher/url_launcher.dart';
 typedef BrowserOpener = Future<void> Function(Uri url);
 
 /// The [BrowserOpener] for the platform this app runs on (issue #41): the
-/// device's browser on Android, the desktop's default opener elsewhere.
+/// device's browser on Android, the shell's default opener on Windows (issue
+/// #538: `url_launcher`'s external-application path, no `xdg-open` there),
+/// the desktop's default opener elsewhere.
 BrowserOpener defaultBrowserOpener() {
-  return defaultTargetPlatform == TargetPlatform.android
+  return defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.windows
       ? openInDeviceBrowser
       : openInBrowser;
 }

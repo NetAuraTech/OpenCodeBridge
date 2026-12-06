@@ -234,5 +234,33 @@ void main() {
         throwsA(isA<BridgeLaunchFailed>()),
       );
     });
+
+    test('on Windows the binary carries the .exe suffix (issue #538)', () {
+      final dir = Directory.systemTemp.createTempSync('ocb538');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final binary = File(
+        '${dir.path}${Platform.pathSeparator}opencodebridge-bridge.exe',
+      );
+      binary.writeAsStringSync('MZ');
+      final command = resolveBridgeChildCommand(
+        environment: const {},
+        executablePath:
+            '${dir.path}${Platform.pathSeparator}opencodebridge.exe',
+        isWindows: true,
+      );
+      expect(command, [binary.path]);
+    });
+
+    test('on Windows a missing suffixed binary still fails with '
+        'BridgeLaunchFailed', () {
+      expect(
+        () => resolveBridgeChildCommand(
+          environment: const {},
+          executablePath: 'C:\\app\\opencodebridge.exe',
+          isWindows: true,
+        ),
+        throwsA(isA<BridgeLaunchFailed>()),
+      );
+    });
   });
 }

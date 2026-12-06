@@ -63,24 +63,30 @@ const String kBridgeCommandEnvOverride = 'OPENCODEBRIDGE_BRIDGE_COMMAND';
 
 /// Resolves the bridge child command: the [kBridgeCommandEnvOverride] when
 /// set (split on whitespace), else the standalone bridge binary
-/// ([kBridgeChildBinaryName]) next to the app executable. Throws
+/// ([kBridgeChildBinaryName]) next to the app executable, with the Windows
+/// executable suffix (`.exe`) when [isWindows] — the compiled child carries
+/// the platform suffix there (issue #538; the host-platform adapter's
+/// executable resolution absorbs this flag later). Throws
 /// [BridgeLaunchFailed] when neither yields a command — the mode-choice
 /// screen's `'Could not start the bridge: $error'`.
 ///
-/// [environment] and [executablePath] default to the real ones; the tests
-/// inject them (Platform.environment is not mutable).
+/// [environment], [executablePath], and [isWindows] default to the real ones;
+/// the tests inject them (Platform.environment is not mutable).
 List<String> resolveBridgeChildCommand({
   Map<String, String>? environment,
   String? executablePath,
+  bool? isWindows,
 }) {
   final env = environment ?? Platform.environment;
   final override = env[kBridgeCommandEnvOverride]?.trim();
   if (override != null && override.isNotEmpty) {
     return override.split(RegExp(r'\s+'));
   }
+  final windows = isWindows ?? Platform.isWindows;
   final exe = executablePath ?? Platform.resolvedExecutable;
   final candidate = File(
-    '${File(exe).parent.path}${Platform.pathSeparator}$kBridgeChildBinaryName',
+    '${File(exe).parent.path}${Platform.pathSeparator}'
+    '$kBridgeChildBinaryName${windows ? '.exe' : ''}',
   );
   if (!candidate.existsSync()) {
     throw BridgeLaunchFailed(

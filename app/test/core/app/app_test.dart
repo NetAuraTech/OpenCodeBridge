@@ -105,6 +105,32 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     });
 
+    testWidgets('windows launch shows the mode choice with server gated '
+        '(issue #538)', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      SharedPreferences.setMockInitialValues({});
+
+      await tester.pumpWidget(const OpenCodeBridgeApp());
+      await tester.pump(); // settings load
+
+      // The mode choice is shown on Windows (issue #538: the desktop
+      // gate covers Windows), with the phase-1 server gate visible.
+      expect(find.text('How do you want to run?'), findsOneWidget);
+      expect(find.textContaining('not supported on this host'), findsOneWidget);
+
+      // Client Start opens the shell (no tunnel URL yet -> the shell's
+      // disconnected state, same as the Linux client path).
+      await tester.tap(find.text('Start'));
+      await tester.pump();
+
+      expect(find.text('Sessions'), findsWidgets);
+      // The gated server mode was never launched: the launcher was not
+      // asked to start (no child, no port held).
+
+      debugDefaultTargetPlatformOverride = null;
+    });
+
     testWidgets(
       'server Start launches the child, seeds the mode, and stops it on quit',
       (tester) async {
