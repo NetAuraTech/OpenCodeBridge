@@ -23,6 +23,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import '../core/host/host_platform_adapter_selector.dart';
 import 'bridge_child_contract.dart';
 import 'bridge_server.dart';
 
@@ -57,6 +58,10 @@ const String kBridgeChildVersion = String.fromEnvironment(
 /// `main` exits with the returned code).
 Future<int> runBridgeChild(List<String> argv) async {
   final port = _parsePort(argv) ?? kDefaultBridgeChildPort;
+  // The host-platform adapter (issue #537): the per-OS implementation the
+  // composition root injects — the domains read host facts through the
+  // contract, never through inline Platform checks.
+  final host = hostPlatformAdapter();
 
   final BridgeServer server;
   try {
@@ -67,10 +72,14 @@ Future<int> runBridgeChild(List<String> argv) async {
       // the code it runs. Empty when the binary was compiled without the
       // define (a dev run) — the marker stays absent from the payload.
       version: kBridgeChildVersion.isEmpty ? null : kBridgeChildVersion,
+      // The host-platform adapter (issue #537): every host fact the defaults
+      // below build (the tunnel's binary and config, the opencode boot, the
+      // orb home) resolves through it.
+      hostPlatform: host,
       // The tunnel supervision (ADR-0002): started after the port is bound,
       // so a second instance (the port conflict) never spawns a second
       // tunnel.
-      tunnel: BridgeServer.defaultTunnel(),
+      tunnel: BridgeServer.defaultTunnel(hostPlatform: host),
       // The automated lifecycle pass (issue #101, spec §2.10): server mode
       // is where the bridge owns orb automation.
       autoLifecyclePass: true,
@@ -78,7 +87,7 @@ Future<int> runBridgeChild(List<String> argv) async {
       // server mode is the on-switch. A failed boot degrades to
       // `opencode_unavailable` — the child still serves, with the tunnel and
       // orbs unchanged (the booter never throws).
-      bootstrapOpencode: BridgeServer.defaultOpencodeBooter(),
+      bootstrapOpencode: BridgeServer.defaultOpencodeBooter(hostPlatform: host),
     );
   } catch (error, stackTrace) {
     // The port is held (a second instance), or the server could not start:

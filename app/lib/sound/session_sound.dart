@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../bridge/events/bridge_event.dart';
+import '../core/host/host_platform_adapter_selector.dart';
 import '../sessions/model/opencode_event_types.dart';
 import '../sessions/model/cancel_dedup.dart';
 import '../sessions/events_client.dart';
@@ -302,13 +303,13 @@ try {
     return process.exitCode;
   }
 
-  /// True when [executable] is on the `PATH`.
+  /// True when [executable] is on the `PATH` (issue #537: the probe goes
+  /// through the host-platform adapter's PATH lookup — the sound module's
+  /// historical inline `where`/`which` branch folds into the adapter's
+  /// seam, the per-OS implementation decides the lookup).
   static Future<bool> _canRun(String executable) async {
     try {
-      final result = Platform.isWindows
-          ? await Process.run('cmd', ['/c', 'where', executable])
-          : await Process.run('which', [executable]);
-      return result.exitCode == 0;
+      return await hostPlatformAdapter().findOnPath(executable) != null;
     } catch (_) {
       return false;
     }

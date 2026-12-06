@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:yaml/yaml.dart';
 
+import '../../../core/host/host_platform_adapter.dart';
 import '../core/host_paths.dart';
 
 /// The app-owned tunnel config, `~/.config/opencodebridge/cloudflared.yml`
@@ -9,15 +10,18 @@ import '../core/host_paths.dart';
 /// with `--config`, isolated from the default cloudflared paths. The app
 /// verifies it at server-mode start and on every recheck.
 class CloudflaredConfigFile {
-  CloudflaredConfigFile({File? file})
-    : file = file ?? CloudflaredConfigFile.host();
+  CloudflaredConfigFile({File? file, HostPlatformAdapter? host})
+    : file = file ?? CloudflaredConfigFile.host(host);
 
   /// The app-owned config file.
   final File file;
 
-  /// The host path: `~/.config/opencodebridge/cloudflared.yml`.
-  static File host() =>
-      File('${homeDirectory()}/.config/opencodebridge/cloudflared.yml');
+  /// The host path: `~/.config/opencodebridge/cloudflared.yml`. [host] is
+  /// the host-platform adapter (issue #537) the home resolves through;
+  /// `null` keeps the historical `$HOME`-based resolution.
+  static File host([HostPlatformAdapter? host]) => File(
+    '${(host?.homeDirectory ?? homeDirectory())}/.config/opencodebridge/cloudflared.yml',
+  );
 
   /// The parsed config, or `null` when the file is missing.
   ///
