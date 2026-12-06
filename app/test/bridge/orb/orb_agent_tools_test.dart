@@ -9,6 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/orb/orb_agent_tools.dart';
 import 'package:opencodebridge/bridge/orb/orb_embedded.dart';
 
+import '../../support/posix_skip.dart';
+
 import 'stale_plugin_v1_fixture.dart';
 
 void main() {
@@ -330,6 +332,10 @@ void main() {
   });
 
   test('the host dir is the global opencode plugins dir', () {
+    // The assertion hardcodes the POSIX home shape (`$HOME` + the `/`-joined
+    // suffix) — the `$HOME`-env host fact the adapter owns (issue #539's
+    // skip family; the Windows-shaped home is #540's adapter-routing work).
+    if (skipOnNonPosixHost()) return;
     final home = Platform.environment['HOME'] ?? '/';
     final path = OrbAgentTools.hostDir().path;
     expect(path, endsWith('/.config/opencode/plugins'));

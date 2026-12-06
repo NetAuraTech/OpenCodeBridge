@@ -9,6 +9,8 @@ import 'package:opencodebridge/bridge/core/opencode/opencode_http_service.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service_boot.dart';
 import 'package:opencodebridge/bridge/core/host_process.dart';
 
+import '../../../support/posix_skip.dart';
+
 /// A fake opencode child (the `opencode serve` process): controllable
 /// stdout/stderr (the `server listening on …` / `server password …` lines),
 /// a settable liveness, and a kill that records the SIGTERM. A
@@ -668,6 +670,11 @@ void main() {
     // full case-4 loop: spawn → descriptor + marker → the service answers →
     // the bridge's client reads the descriptor → stop tears it all down.
     // Skips when the host has no opencode CLI (CI may not ship one).
+    // The isolated-HOME environment injection and the chmod 755 PATH-scan
+    // setup are POSIX host facts (issue #539's skip family); the fake-driven
+    // groups above are the contract and never skip.
+    setUp(() => skipOnNonPosixHost());
+
     test('spawns the real service, writes a readable descriptor, and '
         'stops it cleanly', () async {
       final binary = findHostOpencode();
@@ -751,6 +758,9 @@ void main() {
     });
 
     test('else opencode on the PATH', () async {
+      // The PATH scan is the POSIX exec-bit scan and the fixture is an
+      // `sh` script chmod-755'd (issue #539's skip family).
+      if (skipOnNonPosixHost()) return;
       final bin = await Directory.systemTemp.createTemp('cli-path');
       try {
         final opencode = File('${bin.path}/opencode');

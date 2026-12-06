@@ -10,6 +10,8 @@ import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
 
+import '../../support/posix_skip.dart';
+
 /// A deep-equal index lookup ([List.indexOf] compares list elements by
 /// identity, which never matches a fresh literal).
 int argsIndex(List<List<String>> args, List<String> target) => args.indexWhere(
@@ -1179,6 +1181,11 @@ void main() {
 
       test('force delete cleans a root-owned state dir through a throwaway '
           'container over the same mount', () async {
+        // The denial fixture is chmod-based POSIX behavior (issue #539's
+        // skip family): on Windows chmod is a no-op and the recursive
+        // delete never fails, so the `on FileSystemException` branch is
+        // unreachable there.
+        if (skipOnNonPosixHost()) return;
         // As root the host-side recursive delete of the chmod-555 dir
         // succeeds, so the `on FileSystemException` branch (the throwaway
         // container) never runs and the runArgs assertion has nothing to

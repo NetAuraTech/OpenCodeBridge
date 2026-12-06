@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/afk/github_reader.dart';
 
+import '../../support/posix_skip.dart';
+
 /// The real [GhGitHubReader] (spec #407, T2): it must run every `gh` call from
 /// its **working directory** — the #405 incident's root cause was the reader
 /// inheriting the app's implicit cwd, so the "which repo" the reader reads and
@@ -14,6 +16,12 @@ import 'package:opencodebridge/bridge/afk/github_reader.dart';
 /// in the one checkout that has it — so a reader built from checkout A admits
 /// the issue, and the same reader pointed at checkout B does not see it.
 void main() {
+  // Both tests drive the reader against the fake `gh` — an `sh` script
+  // made executable with chmod, run through the POSIX exec path
+  // (issue #539's skip family). The reader's contract is platform-neutral;
+  // only the fixture is POSIX.
+  setUp(() => skipOnNonPosixHost());
+
   late Directory tmp;
   late File fakeGh;
   late File cwdLog;

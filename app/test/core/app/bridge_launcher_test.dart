@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/bridge_child_contract.dart';
 import 'package:opencodebridge/core/app/bridge_launcher.dart';
 
+import '../../support/posix_skip.dart';
+
 /// The launcher's fake child: a controllable stdout, a completable exit, and
 /// a kill that terminates it (unless the test wants the grace escalation).
 class _FakeChild implements BridgeChild {
@@ -211,6 +213,11 @@ void main() {
     test(
       'a blank override falls through to the binary next to the executable',
       () {
+        // The fallthrough names the POSIX binary (`opencodebridge-bridge`,
+        // no suffix) and the fixture is an `sh` script — the POSIX shape
+        // of the resolution (issue #539's skip family; the Windows
+        // `.exe` shape has its own test below).
+        if (skipOnNonPosixHost()) return;
         final dir = Directory.systemTemp.createTempSync('ocb512');
         addTearDown(() => dir.deleteSync(recursive: true));
         final binary = File(
