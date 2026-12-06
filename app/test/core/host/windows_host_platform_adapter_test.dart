@@ -22,13 +22,15 @@ void main() {
       expect(adapter.homeDirectory, r'C:\Users\dev');
     });
 
-    test('making-executable is a no-op (Windows has no executable bit)',
-        () async {
-      final adapter = WindowsHostPlatformAdapter();
-      // No throw, no side effect: the no-op is the Windows mapping of the
-      // executable-bit setter (the ticket's "no-op chmod").
-      await adapter.makeExecutable(r'C:\tools\cloudflared.exe');
-    });
+    test(
+      'making-executable is a no-op (Windows has no executable bit)',
+      () async {
+        final adapter = WindowsHostPlatformAdapter();
+        // No throw, no side effect: the no-op is the Windows mapping of the
+        // executable-bit setter (the ticket's "no-op chmod").
+        await adapter.makeExecutable(r'C:\tools\cloudflared.exe');
+      },
+    );
 
     test('archive extraction is unsupported (the Windows artifacts are plain '
         'executables)', () async {
