@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import '../../../core/host/host_platform_adapter.dart';
 import '../host_paths.dart';
 
 /// The app-managed opencode binary (issue #153, the ADR-0002 app-owned
@@ -21,11 +22,13 @@ class OpencodeBinary {
     Future<void> Function(Uri url, File target)? downloader,
     Future<void> Function(String archive, File target)? extractor,
     Future<void> Function(String path)? makeExecutable,
-  }) : dir = dir ?? OpencodeBinary._hostDir(),
+    HostPlatformAdapter? host,
+  }) : dir = dir ?? OpencodeBinary._hostDir(host),
        _resolveArch = resolveArch ?? OpencodeBinary._hostArch,
        _downloader = downloader ?? OpencodeBinary._download,
        _extractor = extractor ?? OpencodeBinary._extract,
-       _makeExecutable = makeExecutable ?? OpencodeBinary._chmod;
+       _makeExecutable =
+           makeExecutable ?? (host?.makeExecutable ?? OpencodeBinary._chmod);
 
   /// The pinned opencode version, kept in step with the orb base image's
   /// `OPENCODE_VERSION` (the client/service mix must not drift, issue #173).
@@ -101,11 +104,13 @@ class OpencodeBinary {
       'https://github.com/anomalyco/opencode/releases/download/'
       'v$pinnedVersion/opencode-linux-$arch.tar.gz';
 
-  /// The app's own data directory (per-user, owned by the app).
-  static Directory _hostDir() {
+  /// The app's own data directory (per-user, owned by the app). [host] is
+  /// the host-platform adapter (issue #537) the home resolves through;
+  /// `null` keeps the historical `$HOME`-based resolution.
+  static Directory _hostDir(HostPlatformAdapter? host) {
+    final home = host?.homeDirectory ?? homeDirectory();
     final dataHome =
-        Platform.environment['XDG_DATA_HOME'] ??
-        '${homeDirectory()}/.local/share';
+        Platform.environment['XDG_DATA_HOME'] ?? '$home/.local/share';
     return Directory('$dataHome/opencodebridge/opencode');
   }
 

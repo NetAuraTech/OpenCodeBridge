@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import '../../../core/host/host_platform_adapter.dart';
 import '../core/host_paths.dart';
 
 /// The app-managed cloudflared binary (ADR-0002): a pinned version,
@@ -15,10 +16,17 @@ class CloudflaredBinary {
     Future<String> Function()? resolveArch,
     Future<void> Function(Uri url, File target)? downloader,
     Future<void> Function(String path)? makeExecutable,
-  }) : dir = dir ?? CloudflaredBinary._hostDir(),
+    HostPlatformAdapter? host,
+  }) : dir = dir ?? CloudflaredBinary._hostDir(host),
        _resolveArch = resolveArch ?? CloudflaredBinary._hostArch,
        _downloader = downloader ?? CloudflaredBinary._download,
-       _makeExecutable = makeExecutable ?? CloudflaredBinary._chmod;
+       _makeExecutable = makeExecutable ?? _chmodWith(host);
+
+  /// The executable-bit setter the adapter provides (issue #537): the
+  /// per-OS making-executable (Linux `chmod 755`, Windows no-op). `null`
+  /// keeps the historical `chmod` default.
+  static Future<void> Function(String) _chmodWith(HostPlatformAdapter? host) =>
+      host == null ? CloudflaredBinary._chmod : host.makeExecutable;
 
   /// The pinned cloudflared version, updated with the app.
   static const String pinnedVersion = '2026.10.7';
@@ -76,11 +84,13 @@ class CloudflaredBinary {
     }
   }
 
-  /// The app's own data directory (per-user, owned by the app).
-  static Directory _hostDir() {
+  /// The app's own data directory (per-user, owned by the app). [host] is
+  /// the host-platform adapter (issue #537) the home resolves through;
+  /// `null` keeps the historical `$HOME`-based resolution.
+  static Directory _hostDir(HostPlatformAdapter? host) {
+    final home = host?.homeDirectory ?? homeDirectory();
     final dataHome =
-        Platform.environment['XDG_DATA_HOME'] ??
-        '${homeDirectory()}/.local/share';
+        Platform.environment['XDG_DATA_HOME'] ?? '$home/.local/share';
     return Directory('$dataHome/opencodebridge/cloudflared');
   }
 
