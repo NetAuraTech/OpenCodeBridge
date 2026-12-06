@@ -479,3 +479,80 @@ final class ExternalOpenerProvider
 }
 
 String _$externalOpenerHash() => r'9b10f83c859c4224da0c2475e7dca7fb7985f3f3';
+
+/// Whether server mode can run on this host (issue #538's phase-1 gate,
+/// spec #536): server mode is Linux-host only (ADR-0002); the Windows host
+/// lands in phase 2, so it is gated with a visible explanation on the mode
+/// choice screen instead of a silently broken server. The composition root
+/// reads this predicate and injects it into [ModeChoiceScreen] — the
+/// presentation stays platform-check-free, and the host-platform adapter
+/// (#537) can absorb the host fact later. Kept alive for the app's life; a
+/// test overrides it:
+/// `serverModeSupportedProvider.overrideWithValue(() => false)`.
+
+@ProviderFor(serverModeSupported)
+final serverModeSupportedProvider = ServerModeSupportedProvider._();
+
+/// Whether server mode can run on this host (issue #538's phase-1 gate,
+/// spec #536): server mode is Linux-host only (ADR-0002); the Windows host
+/// lands in phase 2, so it is gated with a visible explanation on the mode
+/// choice screen instead of a silently broken server. The composition root
+/// reads this predicate and injects it into [ModeChoiceScreen] — the
+/// presentation stays platform-check-free, and the host-platform adapter
+/// (#537) can absorb the host fact later. Kept alive for the app's life; a
+/// test overrides it:
+/// `serverModeSupportedProvider.overrideWithValue(() => false)`.
+
+final class ServerModeSupportedProvider
+    extends
+        $FunctionalProvider<
+          ServerModeSupported,
+          ServerModeSupported,
+          ServerModeSupported
+        >
+    with $Provider<ServerModeSupported> {
+  /// Whether server mode can run on this host (issue #538's phase-1 gate,
+  /// spec #536): server mode is Linux-host only (ADR-0002); the Windows host
+  /// lands in phase 2, so it is gated with a visible explanation on the mode
+  /// choice screen instead of a silently broken server. The composition root
+  /// reads this predicate and injects it into [ModeChoiceScreen] — the
+  /// presentation stays platform-check-free, and the host-platform adapter
+  /// (#537) can absorb the host fact later. Kept alive for the app's life; a
+  /// test overrides it:
+  /// `serverModeSupportedProvider.overrideWithValue(() => false)`.
+  ServerModeSupportedProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'serverModeSupportedProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$serverModeSupportedHash();
+
+  @$internal
+  @override
+  $ProviderElement<ServerModeSupported> $createElement(
+    $ProviderPointer pointer,
+  ) => $ProviderElement(pointer);
+
+  @override
+  ServerModeSupported create(Ref ref) {
+    return serverModeSupported(ref);
+  }
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(ServerModeSupported value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<ServerModeSupported>(value),
+    );
+  }
+}
+
+String _$serverModeSupportedHash() =>
+    r'a33ad1a5860e3801ec2c57a7609fcf19afbf6e9e';

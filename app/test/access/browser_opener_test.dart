@@ -22,6 +22,16 @@ void main() {
       expect(identical(defaultBrowserOpener(), openInBrowser), isTrue);
       expect(identical(defaultBrowserOpener(), openInDeviceBrowser), isFalse);
     });
+
+    test('on Windows it selects the platform opener, not xdg-open', () {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      // Windows has no `xdg-open`: the URL goes through url_launcher's
+      // external-application path, the same shape as Android's (issue #538).
+      expect(identical(defaultBrowserOpener(), openInDeviceBrowser), isTrue);
+      expect(identical(defaultBrowserOpener(), openInBrowser), isFalse);
+    });
   });
 
   group('openInDeviceBrowser (issue #41)', () {

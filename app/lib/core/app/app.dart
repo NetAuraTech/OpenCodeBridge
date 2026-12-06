@@ -45,11 +45,12 @@ import '../ui/theme.dart';
 
 /// The app root.
 ///
-/// Desktop (Linux) launches show the mode choice at every launch; Android
-/// (and future client-only desktops) go straight to client mode. Server mode
-/// spawns the bridge as an app-owned child process (issue #512, ADR-0013) and
-/// points the client at it on loopback; client mode connects to the tunnel URL
-/// from Settings.
+/// Desktop (Linux and Windows, issue #538) launches show the mode choice at
+/// every launch — with the phase-1 server gate on hosts that cannot serve
+/// (Windows until its server mode lands, spec #536 phase 2); Android goes
+/// straight to client mode. Server mode spawns the bridge as an app-owned
+/// child process (issue #512, ADR-0013) and points the client at it on
+/// loopback; client mode connects to the tunnel URL from Settings.
 class OpenCodeBridgeApp extends StatefulWidget {
   const OpenCodeBridgeApp({
     super.key,
@@ -128,8 +129,13 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   /// away stays on the provider. Cleared on every re-entry.
   StreamSubscription<DeepLink>? _deepLinksSub;
 
-  /// The desktop host: server or client at every launch.
-  bool get _showsModeChoice => defaultTargetPlatform == TargetPlatform.linux;
+  /// The desktop host: server or client at every launch. Android (and any
+  /// future client-only platform) goes straight to client mode; the desktop
+  /// platforms — Linux and Windows (issue #538) — show the choice, with the
+  /// server gate injected from [serverModeSupportedProvider].
+  bool get _showsModeChoice =>
+      defaultTargetPlatform == TargetPlatform.linux ||
+      defaultTargetPlatform == TargetPlatform.windows;
 
   /// Where the bridge's API lives for the client repositories: the bridge
   /// child's loopback base in server mode, the tunnel URL from Settings in
@@ -639,7 +645,16 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
               // error, issue #469) — the app's container scopes it.
               UncontrolledProviderScope(
                 container: _container,
-                child: ModeChoiceScreen(onSelected: _choose),
+                child: ModeChoiceScreen(
+                  onSelected: _choose,
+                  // The phase-1 server gate (issue #538): the host's answer
+                  // from the composition root's provider — the screen stays
+                  // platform-check-free, and the host-platform adapter (#537)
+                  // can absorb the fact later.
+                  serverModeSupported: _container.read(
+                    serverModeSupportedProvider,
+                  ),
+                ),
               ),
             )
           : _materialApp(
