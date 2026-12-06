@@ -63,19 +63,24 @@ typedef OpencodeProcessIdentity = bool Function(int pid);
 /// binary pattern). `null` when none of the three is available. [host] is
 /// the host-platform adapter (issue #537) the app-managed install's host
 /// paths and executable-bit setter resolve through; `null` keeps the
-/// historical resolution.
+/// historical resolution. The fallback chain keeps working on Windows
+/// (issue #542): `OPENCODE_CLI` first, then the Windows PATH lookup
+/// (`opencode.exe`, `;`-separated), then the app-managed Windows install.
 Future<String?> resolveHostOpencodeCli({
   Map<String, String>? environment,
   Future<File> Function()? appManaged,
   HostPlatformAdapter? host,
+  bool? windows,
 }) async {
   final env = environment ?? Platform.environment;
+  final isWindows = windows ?? Platform.isWindows;
   final override = env['OPENCODE_CLI'];
   if (override != null && override.trim().isNotEmpty) return override;
-  final onPath = findHostOpencode(path: env['PATH']);
+  final onPath = findHostOpencode(path: env['PATH'], windows: isWindows);
   if (onPath != null) return onPath;
   try {
-    return (await (appManaged?.call() ?? OpencodeBinary(host: host).ensure()))
+    return (await (appManaged?.call() ??
+            OpencodeBinary(host: host, windows: isWindows).ensure()))
         .path;
   } catch (_) {
     // The app-managed download failed (no network): no CLI at all.

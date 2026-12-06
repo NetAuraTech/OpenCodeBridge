@@ -789,5 +789,76 @@ void main() {
       );
       expect(resolved, isNull);
     });
+
+    // The Windows fallback chain (issue #542, spec #536): the same
+    // precedence, Windows-shaped — `OPENCODE_CLI` first, then the Windows
+    // PATH lookup (`opencode.exe`, `;`-separated, no executable bit), then
+    // the app-managed Windows install. Driven on Linux with `windows: true`.
+    group('on Windows (issue #542)', () {
+      test('OPENCODE_CLI wins', () async {
+        final resolved = await resolveHostOpencodeCli(
+          environment: {'OPENCODE_CLI': r'C:\custom\opencode.exe'},
+          windows: true,
+          appManaged: () async => throw StateError('must not be reached'),
+        );
+        expect(resolved, r'C:\custom\opencode.exe');
+      });
+
+      test('else opencode.exe on the Windows PATH', () async {
+        final bin = await Directory.systemTemp.createTemp('cli-win-path');
+        try {
+          final opencode = File('${bin.path}/opencode.exe');
+          await opencode.writeAsString('the windows binary');
+          // No chmod: Windows executables carry no executable bit — the
+          // file existing is the hit.
+          final resolved = await resolveHostOpencodeCli(
+            environment: {'PATH': bin.path},
+            windows: true,
+            appManaged: () async => throw StateError('must not be reached'),
+          );
+          expect(resolved, opencode.path);
+        } finally {
+          bin.deleteSync(recursive: true);
+        }
+      });
+
+      test('the Linux-shaped scan does not find the .exe', () async {
+        // The Windows PATH separator is `;`, the candidate is `opencode.exe`
+        // — a Linux-shaped scan (bare name, `:` separator) must not hit it,
+        // so the resolution falls through to the app-managed install.
+        final bin = await Directory.systemTemp.createTemp('cli-win-sep');
+        try {
+          final opencode = File('${bin.path}/opencode.exe');
+          await opencode.writeAsString('the windows binary');
+          final managed = File('${bin.path}/managed.exe');
+          await managed.writeAsString('the app-managed windows binary');
+          final resolved = await resolveHostOpencodeCli(
+            environment: {'PATH': bin.path},
+            windows: true,
+            appManaged: () async => managed,
+          );
+          // The Windows scan hits opencode.exe, not the app-managed stub.
+          expect(resolved, opencode.path);
+        } finally {
+          bin.deleteSync(recursive: true);
+        }
+      });
+
+      test('else the app-managed Windows install', () async {
+        final dir2 = await Directory.systemTemp.createTemp('cli-win-managed');
+        try {
+          final binary = File('${dir2.path}/opencode.exe');
+          await binary.writeAsString('the app-managed windows binary');
+          final resolved = await resolveHostOpencodeCli(
+            environment: {'PATH': r'C:\Windows\nonexistent'},
+            windows: true,
+            appManaged: () async => binary,
+          );
+          expect(resolved, binary.path);
+        } finally {
+          dir2.deleteSync(recursive: true);
+        }
+      });
+    });
   });
 }

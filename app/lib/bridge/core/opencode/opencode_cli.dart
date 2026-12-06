@@ -26,19 +26,26 @@ typedef OpencodeCliRunner = Future<OpencodeCliResult> Function(
 });
 
 /// Resolves the opencode CLI on this host's PATH, or `null` when it is not
-/// found. [path] overrides `PATH` (tests). Mirrors the `findHostGit` /
-/// `findHostGh` pattern in `orb_service.dart` (duplicated here to keep the
-/// sessions slice free of an orb import — the orb service imports this
-/// file, not the other way round).
-String? findHostOpencode({String? path}) {
+/// found. [path] overrides `PATH` (tests); [windows] selects the Windows
+/// lookup (`;`-separated `PATH`, `opencode.exe` candidates, no executable
+/// bit — issue #542), defaulting to the running OS. Mirrors the
+/// `findHostGit` / `findHostGh` pattern in `orb_service.dart` (duplicated
+/// here to keep the sessions slice free of an orb import — the orb service
+/// imports this file, not the other way round).
+String? findHostOpencode({String? path, bool? windows}) {
+  final isWindows = windows ?? Platform.isWindows;
   final pathValue = path ?? Platform.environment['PATH'] ?? '';
-  for (final dir in pathValue.split(':')) {
+  final separator = isWindows ? ';' : ':';
+  final fileName = isWindows ? 'opencode.exe' : 'opencode';
+  for (final dir in pathValue.split(separator)) {
     if (dir.isEmpty) continue;
     try {
-      final candidate = File('$dir/opencode');
+      final candidate = File('$dir/$fileName');
       final stat = candidate.statSync();
       if (stat.type != FileSystemEntityType.file) continue;
-      if ((stat.mode & 0x49) == 0) continue; // No exec bit (u/g/o).
+      // Windows executables carry no executable bit (issue #542): the file
+      // existing is the hit.
+      if (!isWindows && (stat.mode & 0x49) == 0) continue;
       return candidate.path;
     } on FileSystemException {
       // Missing file or broken symlink: not this entry.

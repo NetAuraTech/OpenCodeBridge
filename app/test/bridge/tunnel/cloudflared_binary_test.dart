@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_binary.dart';
+import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 
 void main() {
   late Directory dir;
@@ -18,11 +19,13 @@ void main() {
     List<Uri>? downloads,
     bool failDownload = false,
     List<String>? chmods,
+    bool windows = false,
   }) async {
     final downloadLog = downloads ?? <Uri>[];
     final chmodLog = chmods ?? <String>[];
     return CloudflaredBinary(
       dir: dir,
+      windows: windows,
       resolveArch: () async => 'amd64',
       downloader: (Uri url, File target) async {
         downloadLog.add(url);
@@ -89,6 +92,65 @@ void main() {
       );
       expect(File('${dir.path}/cloudflared').existsSync(), isFalse);
       expect(File('${dir.path}/cloudflared.download').existsSync(), isFalse);
+    });
+  });
+
+  group('CloudflaredBinary.ensure on Windows (issue #542)', () {
+    test(
+      'downloads the pinned Windows asset into the app data directory',
+      () async {
+        final downloads = <Uri>[];
+        final chmods = <String>[];
+        final ensured = await (await binaryWith(
+          downloads: downloads,
+          chmods: chmods,
+          windows: true,
+        )).ensure();
+
+        // The real GitHub release URL: cloudflared tags carry no `v` prefix,
+        // and the Windows asset is the raw `cloudflared-windows-<arch>.exe`
+        // (no archive, no extractor — issue #542).
+        expect(downloads, [
+          Uri.parse(
+            'https://github.com/cloudflare/cloudflared/releases/download/'
+            '${CloudflaredBinary.pinnedVersion}/cloudflared-windows-amd64.exe',
+          ),
+        ]);
+        // Making-executable is the adapter's no-op on Windows — but the seam
+        // still records the call (the staged file passes through it).
+        expect(chmods, ['${dir.path}/cloudflared.exe.download']);
+        expect(ensured.path, '${dir.path}/cloudflared.exe');
+        expect(await ensured.readAsString(), 'the cloudflared binary');
+        expect(
+          await File('${dir.path}/version').readAsString(),
+          CloudflaredBinary.pinnedVersion,
+        );
+      },
+    );
+
+    test('the Windows app data directory is under the profile', () {
+      final host = FakeHostPlatformAdapter(home: r'C:\Users\tester');
+
+      final binary = CloudflaredBinary(host: host, windows: true);
+
+      expect(
+        binary.dir.path,
+        r'C:\Users\tester\AppData\Local\opencodebridge\cloudflared',
+      );
+    });
+
+    test('a failed download leaves no binary behind (Windows)', () async {
+      final binary = await binaryWith(failDownload: true, windows: true);
+
+      await expectLater(
+        binary.ensure(),
+        throwsA(isA<CloudflaredBinaryError>()),
+      );
+      expect(File('${dir.path}/cloudflared.exe').existsSync(), isFalse);
+      expect(
+        File('${dir.path}/cloudflared.exe.download').existsSync(),
+        isFalse,
+      );
     });
   });
 
