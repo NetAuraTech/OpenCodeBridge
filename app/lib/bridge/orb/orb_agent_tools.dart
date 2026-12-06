@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 
+import '../../core/host/host_platform_adapter.dart';
 import '../core/host_paths.dart';
 
 /// The spawn surface's global opencode agent tools (issue #99, spec §8.1):
@@ -31,9 +32,13 @@ abstract class OrbAgentTools {
   static const String pluginDirName = 'plugins';
 
   /// The global plugins dir, `~/.config/opencode/plugins/` — inherited by
-  /// every orb through the config copy.
-  static Directory hostDir() =>
-      Directory('${homeDirectory()}/.config/opencode/$pluginDirName');
+  /// every orb through the config copy. [host] is the host-platform adapter
+  /// (issue #537) the home resolves through; `null` keeps the historical
+  /// `$HOME`-based resolution.
+  static Directory hostDir([HostPlatformAdapter? host]) => Directory(
+    '${host?.homeDirectory ?? homeDirectory()}'
+    '/.config/opencode/$pluginDirName',
+  );
 
   /// The plugin sources, keyed by file name.
   static const Map<String, String> files = {
@@ -100,8 +105,11 @@ abstract class OrbAgentTools {
   ///   next startup re-materializes it.
   ///
   /// A copy already at the embedded bytes is not rewritten (no churn).
-  static Future<void> materialize({Directory? into}) async {
-    final dir = into ?? hostDir();
+  static Future<void> materialize({
+    Directory? into,
+    HostPlatformAdapter? host,
+  }) async {
+    final dir = into ?? hostDir(host);
     await dir.create(recursive: true);
     for (final entry in files.entries) {
       final file = File('${dir.path}/${entry.key}');

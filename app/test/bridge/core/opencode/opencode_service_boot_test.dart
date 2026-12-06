@@ -8,6 +8,7 @@ import 'package:opencodebridge/bridge/core/opencode/opencode_cli.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_http_service.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service_boot.dart';
 import 'package:opencodebridge/bridge/core/host_process.dart';
+import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 
 import '../../../support/posix_skip.dart';
 
@@ -746,6 +747,38 @@ void main() {
         }
       }
     });
+  });
+
+  group('the adapter-routed boot (issue #540, spec #536)', () {
+    // The marker/descriptor files resolve through the host-platform
+    // adapter's home (issue #537's seam): the Windows-shaped home (a
+    // profile path) drives the same resolution as `$HOME` — no hardcoded
+    // env, no POSIX-only skip. The isolated home lives in a temp dir (a
+    // real dir the fake home names under it), so the write paths round-trip
+    // on every host; the Windows CI job proves the real side.
+    test(
+      'the marker and descriptor resolve under the injected adapter home',
+      () {
+        final adapter = FakeHostPlatformAdapter(home: '/home/adapter-tester');
+
+        final marker = OpencodeServiceBooter.markerFile(adapter);
+        final descriptor = OpencodeServiceBooter.descriptorFile(adapter);
+
+        // The files resolve under the adapter's home, not the host `$HOME`
+        // (issue #540: the home is the adapter-owned host fact).
+        expect(
+          marker.path,
+          '/home/adapter-tester/.local/state/opencode/'
+          'opencodebridge-child.json',
+        );
+        expect(
+          descriptor.path,
+          '/home/adapter-tester/.local/state/opencode/service.json',
+        );
+        expect(marker.path, startsWith(adapter.homeDirectory));
+        expect(descriptor.path, startsWith(adapter.homeDirectory));
+      },
+    );
   });
 
   group('CLI resolution', () {
