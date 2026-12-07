@@ -9,7 +9,9 @@ import 'package:opencodebridge/bridge/core/opencode/opencode_service_boot.dart';
 import 'package:opencodebridge/bridge/health.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_binary.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_config.dart';
+import 'package:opencodebridge/bridge/tunnel/tunnel_cli.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_preconditions.dart';
+import 'package:opencodebridge/bridge/tunnel/tunnel_setup.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_supervisor.dart';
 import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 
@@ -32,7 +34,11 @@ import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 ///     wired through the adapter;
 ///  3. **quitting stops the children** — the tunnel child and the owned
 ///     opencode service go down with the terminate-then-force lifecycle,
-///     through the adapter, nothing orphaned.
+///     through the adapter, nothing orphaned;
+///  4. **assisted setup + app-driven login land the tunnel files under the
+///     Windows profile** (issue #546) — the wizard's sequence (login, the
+///     app-driven create, the app-owned files) runs through the
+///     composition root's default wiring on the fake Windows profile.
 ///
 /// The real-Windows leg is the `windows-latest` CI job (build + test); the
 /// manual smoke against the CI artifact is the ticket's last criterion and
@@ -394,10 +400,190 @@ void main() {
         reason: 'the owned service child was killed on quit',
       );
     });
+    test('the assisted setup + app-driven login land the tunnel files under '
+        'the Windows profile (issue #546)', () async {
+      // The wizard's sequence on a Windows-shaped host: the app-driven
+      // login (the CLI opens the browser on Cloudflare's consent page),
+      // then the app-driven `tunnel create` (no pasted credentials), and
+      // the wizard's files land under the adapter's profile — the config
+      // at `<home>/.config/opencodebridge/cloudflared.yml`, the
+      // credentials at `<home>/.cloudflared/<uuid>.json`, the checker's
+      // `~`-expansion probing the profile with the home's own separator.
+      // The real-Windows leg (the browser opens, the credentials land from
+      // Cloudflare) is the `windows-latest` CI job + the pending manual
+      // smoke; the contract-level shape is what this test asserts.
+
+      // The fake Windows profile is a real temp dir on this host (the
+      // filesystem stays Linux; the fake drives the shape).
+      final winHome = Directory('${dir.path}/winhome');
+      await winHome.create(recursive: true);
+      final winAdapter = FakeHostPlatformAdapter(home: winHome.path);
+
+      // The app-managed Windows cloudflared binary, seeded (the `.exe`
+      // install shape, no download needed).
+      final tunnelDir = Directory('${dir.path}/cloudflared');
+      await tunnelDir.create(recursive: true);
+      await File('${tunnelDir.path}/cloudflared.exe')
+          .writeAsString('the windows binary');
+      await File('${tunnelDir.path}/version')
+          .writeAsString(CloudflaredBinary.pinnedVersion);
+      final binary = CloudflaredBinary(
+        dir: tunnelDir,
+        windows: true,
+        resolveArch: () async => 'amd64',
+        downloader: (Uri url, File target) async {},
+        makeExecutable: (String path) async {},
+      );
+
+      // The CLI: the login and the create are driven through a fake
+      // spawner; the create writes the credentials file the real CLI
+      // writes (into the profile's `.cloudflared`, the CLI's own default
+      // on Windows — the app-owned credentials dir).
+      const createdUuid = '99999999-8888-7777-6666-555555555555';
+      const createdJson =
+          '{\n'
+          '  "OwnerID": "owner",\n'
+          '  "TunnelID": "$createdUuid",\n'
+          '  "APIKey": "created-secret",\n'
+          '  "OwnerEmail": "user@example.com"\n'
+          '}';
+      final cliArgvs = <List<String>>[];
+      final cli = TunnelCli(
+        binary: binary,
+        spawner: (List<String> argv) async {
+          cliArgvs.add(argv);
+          if (argv.contains('create')) {
+            // The real `tunnel create` writes the credentials file itself,
+            // under the user's profile `.cloudflared` on Windows.
+            final credsDir = Directory('${winHome.path}/.cloudflared');
+            await credsDir.create(recursive: true);
+            await File('${credsDir.path}/$createdUuid.json')
+                .writeAsString(createdJson);
+          }
+          return _FakeCliChild();
+        },
+        timeout: const Duration(milliseconds: 100),
+      );
+
+      // The composition root's default wiring shape (issue #545): the
+      // config, the credentials dir, and the checker's home all resolve
+      // through the adapter — no explicit paths.
+      final configFile = CloudflaredConfigFile(host: winAdapter);
+      final checker = TunnelPreconditionChecker(
+        binary: binary,
+        configFile: configFile,
+        bridgePort: 48201,
+        host: winAdapter,
+        dnsResolves: (String hostname) async => true,
+        accessProbe: (String hostname) async => AccessVerdict.enforcing,
+      );
+      final setup = TunnelSetup(
+        supervisor: TunnelSupervisor(
+          binary: binary,
+          configFile: configFile,
+          preconditions: checker,
+          spawner: (List<String> argv) async =>
+              _FakeTunnelChild(pid: kTunnelPid),
+          kill: (pid, signal) => signal == ProcessSignal.sigkill
+              ? winAdapter.forceKillPid(pid)
+              : winAdapter.terminatePid(pid),
+          pidAlive: winAdapter.isPidAlive,
+          portHolder: winAdapter.resolvePortHolder,
+        ),
+        bridgePort: 48201,
+        cli: cli,
+        host: winAdapter,
+      );
+
+      // The wizard's login step: the app-driven `cloudflared tunnel login`
+      // (the browser handoff is cloudflared's own — the CLI's spawn is the
+      // app's half; on Windows the binary is the `.exe` install).
+      final login = await cli.login();
+      expect(login.success, isTrue, reason: 'the login ran');
+      expect(cliArgvs.single, [
+        '${tunnelDir.path}/cloudflared.exe',
+        'tunnel',
+        'login',
+      ]);
+      expect(
+        winAdapter.opened,
+        isEmpty,
+        reason:
+            'the browser handoff is cloudflared\'s own (the CLI only '
+            'spawns the process and reads its exit status)',
+      );
+
+      // The wizard's setup step: no pasted credentials — the app drives
+      // the create and writes the app-owned files.
+      await setup.apply(
+        '{"tunnel": "my-tunnel", "hostname": "bridge.example.com"}',
+      );
+
+      // The app-owned files landed under the Windows profile, in the
+      // profile's own separator shape (issue #546).
+      expect(
+        File('${winHome.path}/.cloudflared/$createdUuid.json')
+            .readAsStringSync(),
+        createdJson,
+        reason: 'the credentials landed under <profile>/.cloudflared',
+      );
+      expect(
+        File('${winHome.path}/.config/opencodebridge/cloudflared.yml')
+            .readAsStringSync(),
+        'tunnel: my-tunnel\n'
+        'credentials-file: '
+        '${winHome.path}/.cloudflared/$createdUuid.json\n'
+        'ingress:\n'
+        '  - hostname: bridge.example.com\n'
+        '    service: http://127.0.0.1:48201\n'
+        '  - service: http_status:404\n',
+        reason:
+            'the config landed under <profile>/.config/opencodebridge, '
+            'with the credentials path the CLI wrote',
+      );
+      // The checker's preconditions are met on the fresh files (the
+      // `~`-shaped credentials-file probes through the profile's home with
+      // the home's own separator — issue #546).
+      final check = await checker.check();
+      expect(
+        check.allMet,
+        isTrue,
+        reason:
+            'the preconditions are met on the Windows-shaped files: '
+            '${check.missing.map((m) => m.message).join('; ')}',
+      );
+    });
   });
 }
 
-/// A fake opencode service child (the `opencode serve` process).
+/// A fake CLI child for the app-driven login/create (issue #37): exits 0
+/// with empty output.
+class _FakeCliChild implements CliProcess {
+  @override
+  int get pid => 9303;
+
+  final _exited = Completer<int>();
+
+  @override
+  Future<int> get exitCode {
+    Future<void>.delayed(const Duration(milliseconds: 1))
+        .then((_) => _exited.complete(0));
+    return _exited.future;
+  }
+
+  @override
+  Stream<List<int>> get stdout => Stream.value(const <int>[]);
+
+  @override
+  Stream<List<int>> get stderr => Stream.value(const <int>[]);
+
+  @override
+  bool kill() {
+    if (!_exited.isCompleted) _exited.complete(0);
+    return true;
+  }
+}
+
 class _FakeServiceChild implements OpencodeChild {
   _FakeServiceChild({required this.pid});
 

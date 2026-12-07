@@ -142,4 +142,49 @@ ingress:
       );
     });
   });
+
+  group('expandHomeUnder (issue #546)', () {
+    // The `~`-expansion of a credentials path resolves through the host's
+    // home with the home's own separator (issue #545's joinUnderHome shape):
+    // a Windows profile joins with `\`, a POSIX home with `/` — a pure
+    // string fact, so the checker probes the same path cloudflared resolves
+    // on the host.
+
+    test('expands a ~ path under a Windows profile with backslashes', () {
+      expect(
+        expandHomeUnder(r'~/.cloudflared/uuid.json', r'C:\Users\tester'),
+        r'C:\Users\tester\.cloudflared\uuid.json',
+        reason: 'the Windows profile joins with its own separator',
+      );
+      expect(
+        expandHomeUnder('~', r'C:\Users\tester'),
+        r'C:\Users\tester',
+        reason: 'a bare ~ is the home itself',
+      );
+    });
+
+    test('expands a ~ path under a POSIX home with slashes', () {
+      expect(
+        expandHomeUnder('~/.cloudflared/uuid.json', '/home/tester'),
+        '/home/tester/.cloudflared/uuid.json',
+      );
+      expect(expandHomeUnder('~', '/'), '/', reason: 'the root home');
+    });
+
+    test('leaves absolute and unrelated paths untouched', () {
+      expect(
+        expandHomeUnder(r'C:\tools\creds.json', r'C:\Users\tester'),
+        r'C:\tools\creds.json',
+      );
+      expect(
+        expandHomeUnder('/home/tester/.cloudflared/x.json', '/home/tester'),
+        '/home/tester/.cloudflared/x.json',
+      );
+      expect(
+        expandHomeUnder('~/x', r'/'),
+        r'/x',
+        reason: 'a ~ under the root home stays rooted',
+      );
+    });
+  });
 }

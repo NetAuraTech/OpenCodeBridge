@@ -251,14 +251,11 @@ class TunnelPreconditionChecker {
   /// expands `~` in `credentials-file`, so the checker probes the same
   /// path (issue #34). The home resolves through the injected adapter's
   /// home (issue #545 — the Windows user profile on a Windows host);
-  /// `null` keeps the historical `$HOME`-based resolution.
-  String _expandHome(String path) {
-    final home = _home ?? homeDirectory();
-    if (path == '~') return home;
-    if (!path.startsWith('~/')) return path;
-    final rest = path.substring(2);
-    return home == '/' ? '/$rest' : '$home/$rest';
-  }
+  /// `null` keeps the historical `$HOME`-based resolution. The join keeps
+  /// the home's own separator (issue #546): a Windows profile joins with
+  /// `\`, a POSIX home with `/`.
+  String _expandHome(String path) =>
+      expandHomeUnder(path, _home ?? homeDirectory());
 }
 
 /// The default [DnsResolver]: the hostname resolves to at least one

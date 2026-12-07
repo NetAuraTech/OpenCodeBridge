@@ -133,3 +133,17 @@ String joinUnderHome(String home, String relative) {
   final separator = home.contains(r'\') ? r'\' : '/';
   return '$home$separator${relative.split('/').join(separator)}';
 }
+
+/// Expands a leading `~` in [path] to [home] with the home's own separator
+/// (issue #546): cloudflared itself expands `~` in `credentials-file`, so
+/// the checker probes the same path — a Windows profile (`C:\Users\…`)
+/// joins with `\`, a POSIX home with `/`, exactly like [joinUnderHome]. A
+/// pure string fact, so the tunnel domain needs no `Platform` check of its
+/// own; absolute and unrelated paths come back untouched.
+String expandHomeUnder(String path, String home) {
+  if (path == '~') return home;
+  if (!path.startsWith('~/')) return path;
+  final rest = path.substring(2);
+  // The root home keeps the historical rooted shape (`/x`, not `//x`).
+  return home == '/' ? '/$rest' : joinUnderHome(home, rest);
+}
