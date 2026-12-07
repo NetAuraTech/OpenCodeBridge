@@ -1,5 +1,3 @@
-import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../access/browser_opener.dart';
@@ -315,22 +313,3 @@ class HomeNavigation extends _$HomeNavigation {
 /// `externalOpenerProvider.overrideWith((ref) => (url) async {...})`.
 @Riverpod(keepAlive: true)
 BrowserOpener externalOpener(Ref ref) => defaultBrowserOpener();
-
-/// Whether server mode can run on this host (issue #538's phase-1 gate):
-/// the host's answer, injected at the composition root — the presentation
-/// stays platform-check-free, and the host-platform adapter (#537) can
-/// absorb the host fact later.
-typedef ServerModeSupported = bool Function();
-
-/// Whether server mode can run on this host (issue #538's phase-1 gate,
-/// spec #536): server mode is Linux-host only (ADR-0002); the Windows host
-/// lands in phase 2, so it is gated with a visible explanation on the mode
-/// choice screen instead of a silently broken server. The composition root
-/// reads this predicate and injects it into [ModeChoiceScreen] — the
-/// presentation stays platform-check-free, and the host-platform adapter
-/// (#537) can absorb the host fact later. Kept alive for the app's life; a
-/// test overrides it:
-/// `serverModeSupportedProvider.overrideWithValue(() => false)`.
-@Riverpod(keepAlive: true)
-ServerModeSupported serverModeSupported(Ref ref) =>
-    () => defaultTargetPlatform == TargetPlatform.linux;

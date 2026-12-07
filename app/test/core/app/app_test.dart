@@ -105,31 +105,87 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     });
 
-    testWidgets('windows launch shows the mode choice with server gated '
-        '(issue #538)', (tester) async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      SharedPreferences.setMockInitialValues({});
+    testWidgets(
+      'windows launch shows the mode choice with server mode selectable '
+      'and launching it (issue #544)',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        SharedPreferences.setMockInitialValues({});
 
-      await tester.pumpWidget(const OpenCodeBridgeApp());
-      await tester.pump(); // settings load
+        // The real networking dance (as the Linux server-launch test):
+        // restore real HTTP for this test and bind a stand-in bridge, so
+        // the Windows server launch can actually run.
+        final previousOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        final standIn = await _bindStandIn(tester);
+        try {
+          final launcher = _FakeLauncher(healthUri: standIn.uri);
+          final eventsSource = _RecordingEventsSource();
 
-      // The mode choice is shown on Windows (issue #538: the desktop
-      // gate covers Windows), with the phase-1 server gate visible.
-      expect(find.text('How do you want to run?'), findsOneWidget);
-      expect(find.textContaining('not supported on this host'), findsOneWidget);
+          await tester.pumpWidget(
+            OpenCodeBridgeApp(
+              launcher: launcher,
+              overrides: [
+                eventsSourceProvider.overrideWith(() => eventsSource),
+              ],
+            ),
+          );
+          await tester.pump(); // settings load
 
-      // Client Start opens the shell (no tunnel URL yet -> the shell's
-      // disconnected state, same as the Linux client path).
-      await tester.tap(find.text('Start'));
-      await tester.pump();
+          // The mode choice is shown on Windows (issue #538: the desktop
+          // gate covers Windows), with the phase-1 server gate REMOVED
+          // (issue #544): server is selectable, no "not supported" text.
+          expect(find.text('How do you want to run?'), findsOneWidget);
+          expect(
+            find.textContaining('not supported on this host'),
+            findsNothing,
+          );
 
-      expect(find.text('Sessions'), findsWidgets);
-      // The gated server mode was never launched: the launcher was not
-      // asked to start (no child, no port held).
+          // Server is the first-launch preselection: Start launches the
+          // bridge child (the Windows server path, contract-tested on the
+          // Linux fakes end to end).
+          await tester.tap(find.text('Start'));
+          await tester.pump();
+          await _deliverToStandIn(tester);
 
-      debugDefaultTargetPlatformOverride = null;
-    });
+          expect(launcher.startCalls, 1);
+          final container = tester
+              .widget<UncontrolledProviderScope>(
+                find.byType(UncontrolledProviderScope),
+              )
+              .container;
+          expect(
+            container.read(appModeProvider).mode,
+            AppMode.server,
+            reason: 'the Windows server launch seeded the mode entry',
+          );
+
+          // Quit: the launcher stops the child.
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+          expect(launcher.stopCalls, 1);
+
+          // Let the startup handoffs' timers drain before the tree is
+          // disposed: the AFK sync's probe and the connection monitor's
+          // health probe schedule real-async work the fake zone must see
+          // settle (the Linux server-launch test's quit ordering).
+          await _deliverToStandIn(tester);
+          await tester.runAsync(() async {
+            sharedClientPool.forBase(standIn.uri).close(force: true);
+            await standIn.close();
+          });
+        } finally {
+          HttpOverrides.global = previousOverrides;
+        }
+
+        // The platform override must be off before the binding's
+        // foundation-vars invariant check (the addTearDown would run after
+        // it): the Linux server-launch test clears it inline for the same
+        // reason.
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
 
     testWidgets(
       'server Start launches the child, seeds the mode, and stops it on quit',
