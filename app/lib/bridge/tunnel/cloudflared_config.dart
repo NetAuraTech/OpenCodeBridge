@@ -18,9 +18,14 @@ class CloudflaredConfigFile {
 
   /// The host path: `~/.config/opencodebridge/cloudflared.yml`. [host] is
   /// the host-platform adapter (issue #537) the home resolves through;
-  /// `null` keeps the historical `$HOME`-based resolution.
+  /// `null` keeps the historical `$HOME`-based resolution. The join keeps
+  /// the home's own separator (issue #545): a Windows profile joins with
+  /// `\`, a POSIX home with `/` — the same relative shape on both hosts.
   static File host([HostPlatformAdapter? host]) => File(
-    '${(host?.homeDirectory ?? homeDirectory())}/.config/opencodebridge/cloudflared.yml',
+    joinUnderHome(
+      host?.homeDirectory ?? homeDirectory(),
+      '.config/opencodebridge/cloudflared.yml',
+    ),
   );
 
   /// The parsed config, or `null` when the file is missing.
@@ -117,4 +122,14 @@ class CloudflaredConfigError implements Exception {
 
   @override
   String toString() => 'CloudflaredConfigError: $message';
+}
+
+/// Joins [relative] onto [home] with the home's own separator (issue
+/// #545): a Windows profile (`C:\Users\…`) joins with `\`, a POSIX home
+/// with `/` — the app-owned tunnel paths (config, credentials) keep the
+/// home's native shape on both hosts. A pure string fact, so the tunnel
+/// domain needs no `Platform` check of its own.
+String joinUnderHome(String home, String relative) {
+  final separator = home.contains(r'\') ? r'\' : '/';
+  return '$home$separator${relative.split('/').join(separator)}';
 }
