@@ -251,6 +251,57 @@ void main() {
         },
       );
 
+      test('a ~ credentials-file resolves with the home separator under a '
+          'Windows profile', () async {
+        // A backslash home (the Windows profile shape) joins the
+        // `~`-relative path with backslashes (issue #546): the expanded
+        // probe path stays Windows-shaped — no mixed `/` separator — and
+        // the credentials under it are met.
+        final profile = Directory('${dir.path}/winprofile');
+        await profile.create(recursive: true);
+        adapter.home = profile.path;
+        await Directory('${profile.path}${Platform.pathSeparator}.cloudflared')
+            .create(recursive: true);
+        await File(
+          '${profile.path}${Platform.pathSeparator}.cloudflared'
+          '${Platform.pathSeparator}$_kCredentialsUuid.json',
+        ).writeAsString('{"TunnelID": "$_kCredentialsUuid"}');
+        final configFile = File('${dir.path}/cloudflared.yml');
+        await configFile.writeAsString(
+          'tunnel: my-tunnel\n'
+          'credentials-file: ~/.cloudflared/$_kCredentialsUuid.json\n'
+          'ingress:\n'
+          '  - hostname: bridge.example.com\n'
+          '    service: http://127.0.0.1:48201\n',
+        );
+        final binaryDir = Directory('${dir.path}/bin');
+        await binaryDir.create();
+        await File('${binaryDir.path}/cloudflared').writeAsString('b');
+        await File('${binaryDir.path}/version')
+            .writeAsString(CloudflaredBinary.pinnedVersion);
+        final check = await TunnelPreconditionChecker(
+          binary: CloudflaredBinary(
+            dir: binaryDir,
+            resolveArch: () async => 'amd64',
+            downloader: (Uri url, File target) async {},
+          ),
+          configFile: CloudflaredConfigFile(file: configFile),
+          bridgePort: 48201,
+          host: adapter,
+          dnsResolves: (String hostname) async => true,
+          accessProbe: (String hostname) async => AccessVerdict.enforcing,
+        ).check();
+
+        expect(
+          check.missing.map((s) => s.id),
+          isEmpty,
+          reason:
+              'the ~ credentials-file resolved under the Windows profile '
+              'with the home separator: '
+              '${check.missing.map((m) => m.message).join('; ')}',
+        );
+      });
+
       test('the missing config is reported with the Windows path', () async {
         // The default config lives under the adapter's home: with the fake
         // Windows profile the missing-config message names the profile's
