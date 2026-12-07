@@ -1079,13 +1079,34 @@ class BridgeServer {
     }
   }
 
-  /// The default orb image pipeline (issue #92): the embedded build context
-  /// materialized into the app-owned dir at startup (the app's boot scripts
-  /// re-written from the embedded copy, the user's pins create-if-missing —
-  /// issue #145), and the image builder over the host docker CLI. Returns
-  /// `null` when this machine has no docker CLI (the rebuild endpoint then
-  /// reports `docker_unavailable`); a materialization failure likewise
-  /// degrades to `null` rather than keeping the bridge from starting.
+  /// The default orb image pipeline (issue #92; the Windows orbs port,
+  /// issue #547, exposes it as the composition seam the tests drive):
+  /// the embedded build context materialized into the app-owned dir at
+  /// startup, and the image builder over the host docker CLI. Returns
+  /// `null` when this machine has no docker CLI (the rebuild endpoint
+  /// then reports `docker_unavailable`); a materialization failure
+  /// likewise degrades to `null` rather than keeping the bridge from
+  /// starting.
+  static Future<OrbImageBuilder?> defaultOrbBuilder(
+    EventPublisher? emit, [
+    HostPlatformAdapter? host,
+  ]) => _defaultOrb(emit, host);
+
+  /// The default orb create/list service (issue #93; the Windows orbs
+  /// port, issue #547, exposes it as the composition seam the tests
+  /// drive): the host docker CLI, the host git CLI, the host user's home
+  /// (the mounted `~/.ssh`/`~/.config/gh`, the opencode config+auth
+  /// source), and the state root `<home>/.config/opencodebridge/orbs`.
+  /// Returns `null` when this machine has no docker CLI, no git CLI, or
+  /// no image builder — the orbs endpoints then report
+  /// `docker_unavailable`.
+  static Future<OrbService?> defaultOrbs(
+    OrbImageBuilder? builder,
+    EventPublisher? emit,
+    SessionsRepository? Function()? projectBackend,
+    HostPlatformAdapter host,
+  ) => _defaultOrbs(builder, emit, projectBackend, host);
+
   static Future<OrbImageBuilder?> _defaultOrb(
     EventPublisher? emit, [
     HostPlatformAdapter? host,
