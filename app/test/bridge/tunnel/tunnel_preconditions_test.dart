@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_binary.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_config.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_preconditions.dart';
+import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 
 const String _kCredentialsUuid = '11111111-2222-3333-4444-555555555555';
@@ -186,6 +187,101 @@ void main() {
       expect(check.missing.map((s) => s.id), [TunnelSetupStep.access]);
     });
   });
+
+  group(
+    'TunnelPreconditionChecker on the Windows-shaped adapter (issue #545)',
+    () {
+      // The preconditions resolve every home-derived path through the
+      // host-platform adapter (issue #545): under the fake Windows profile
+      // the `~`-shaped credentials-file expands to the profile, and a
+      // missing step stays visibly missing with the Windows-shaped path in
+      // the report.
+
+      late FakeHostPlatformAdapter adapter;
+
+      setUp(() {
+        adapter = FakeHostPlatformAdapter();
+      });
+
+      test(
+        'a ~ credentials-file resolves under the adapter home and is met',
+        () async {
+          // The Windows home is a real temp dir on this host (the fake
+          // drives the shape; the filesystem stays Linux): the profile-
+          // shaped credentials file lives under `<home>/.cloudflared/`,
+          // exactly where cloudflared writes it on the host.
+          adapter.home = dir.path;
+          await Directory('${dir.path}/.cloudflared').create();
+          await File('${dir.path}/.cloudflared/$_kCredentialsUuid.json')
+              .writeAsString('{"TunnelID": "$_kCredentialsUuid"}');
+          final configFile = File('${dir.path}/cloudflared.yml');
+          await configFile.writeAsString(
+            'tunnel: my-tunnel\n'
+            'credentials-file: ~/.cloudflared/$_kCredentialsUuid.json\n'
+            'ingress:\n'
+            '  - hostname: bridge.example.com\n'
+            '    service: http://127.0.0.1:48201\n',
+          );
+          final binaryDir = Directory('${dir.path}/bin');
+          await binaryDir.create();
+          await File('${binaryDir.path}/cloudflared').writeAsString('b');
+          await File('${binaryDir.path}/version')
+              .writeAsString(CloudflaredBinary.pinnedVersion);
+          final check = await TunnelPreconditionChecker(
+            binary: CloudflaredBinary(
+              dir: binaryDir,
+              resolveArch: () async => 'amd64',
+              downloader: (Uri url, File target) async {},
+              makeExecutable: (String path) async {},
+            ),
+            configFile: CloudflaredConfigFile(file: configFile),
+            bridgePort: 48201,
+            host: adapter,
+            dnsResolves: (String hostname) async => true,
+            accessProbe: (String hostname) async => AccessVerdict.enforcing,
+          ).check();
+
+          expect(
+            check.missing.map((s) => s.id),
+            isEmpty,
+            reason:
+                'the ~ credentials-file resolved through the adapter home: '
+                '${check.missing.map((m) => m.message).join('; ')}',
+          );
+        },
+      );
+
+      test('the missing config is reported with the Windows path', () async {
+        // The default config lives under the adapter's home: with the fake
+        // Windows profile the missing-config message names the profile's
+        // config path, and the step is visibly missing.
+        adapter.home = dir.path;
+        final check = await TunnelPreconditionChecker(
+          binary: CloudflaredBinary(
+            dir: Directory(dir.path),
+            resolveArch: () async => 'amd64',
+            downloader: (Uri url, File target) async {},
+          ),
+          configFile: CloudflaredConfigFile(host: adapter),
+          bridgePort: 48201,
+          host: adapter,
+          dnsResolves: (String hostname) async => true,
+          accessProbe: (String hostname) async => AccessVerdict.enforcing,
+        ).check();
+
+        expect(check.allMet, isFalse);
+        expect(
+          check.missing.map((s) => s.id),
+          contains(TunnelSetupStep.config),
+        );
+        expect(
+          check.missing.first.message,
+          contains('${dir.path}/.config/opencodebridge/cloudflared.yml'),
+          reason: 'the report names the adapter-home config path',
+        );
+      });
+    },
+  );
 
   group('the default access probe', () {
     late HttpServer server;

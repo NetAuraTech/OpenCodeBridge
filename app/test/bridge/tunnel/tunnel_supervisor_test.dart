@@ -518,6 +518,45 @@ void main() {
       await supervisor.stop();
     });
 
+    test('the capped respawn accounting is unchanged under the adapter (issue '
+        '#545): cap of 3 in the window, then manual restart only', () async {
+      // The respawn policy is platform-agnostic supervisor logic (the
+      // ticket's hard invariant): under the adapter-wired supervisor the
+      // cap counts exactly as on Linux — initial child + 3 auto-respawns
+      // fill it, the 4th exit stops the respawn, and a manual restart()
+      // resets it.
+      adapter.portHolders[kPrimaryMetricsPort] = null;
+      adapter.alive[_kChildPid] = true;
+
+      final supervisor = winSupervisor();
+      await supervisor.start();
+      await pump();
+      expect(winHost.spawned, hasLength(1));
+
+      // Initial child + 3 auto-respawns fill the cap of 3.
+      for (var i = 0; i < 3; i++) {
+        winHost.lastChild!.exit(1);
+        await pump();
+      }
+      expect(winHost.spawned, hasLength(4));
+
+      // The 4th child's exit hits the cap: no 5th spawn, and the
+      // supervisor reports the tunnel down until a manual restart.
+      winHost.lastChild!.exit(1);
+      await pump();
+      expect(winHost.spawned, hasLength(4));
+      expect(supervisor.respawnCapExhausted, isTrue);
+      expect((await supervisor.report()).running, isFalse);
+
+      // A manual restart resets the cap and spawns again — the
+      // user-driven recovery, unchanged.
+      await supervisor.restart();
+      await pump();
+      expect(winHost.spawned, hasLength(5));
+      expect(supervisor.respawnCapExhausted, isFalse);
+      await supervisor.stop();
+    });
+
     test(
       'stop escalates the child through the adapter, never a raw signal',
       () async {

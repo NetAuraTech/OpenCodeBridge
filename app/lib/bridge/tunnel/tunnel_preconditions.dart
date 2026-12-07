@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../../core/host/host_platform_adapter.dart';
 import '../core/host_paths.dart';
 import 'cloudflared_binary.dart';
 import 'cloudflared_config.dart';
@@ -110,7 +111,8 @@ class TunnelPreconditionChecker {
     required this.bridgePort,
     this._dnsResolves = _hostDnsResolves,
     this._accessProbe = accessProbe,
-  });
+    HostPlatformAdapter? host,
+  }) : _home = host?.homeDirectory;
 
   /// The app-managed binary (verified by ensuring the pinned version).
   final CloudflaredBinary binary;
@@ -124,6 +126,12 @@ class TunnelPreconditionChecker {
 
   final DnsResolver _dnsResolves;
   final AccessProbe _accessProbe;
+
+  /// The adapter's home (issue #545, spec #536): the `~` expansion of the
+  /// credentials path resolves through it, so the Windows profile (not
+  /// `$HOME`) is the home the credentials are probed under. `null` keeps
+  /// the historical `$HOME`-based resolution.
+  final String? _home;
 
   /// Run every check; the result lists the steps that are not met.
   Future<PreconditionResult> check() async {
@@ -141,10 +149,15 @@ class TunnelPreconditionChecker {
     }
     if (config == null &&
         !missing.any((step) => step.id == TunnelSetupStep.config)) {
+      // The resolved app-owned config path (the adapter's home on Windows,
+      // `$HOME` elsewhere): the report names where the file must live, on
+      // any host (issue #545).
       missing.add(
-        const MissingStep(
+        MissingStep(
           id: TunnelSetupStep.config,
-          message: 'the app-owned config is missing: write ~/.config/opencodebridge/cloudflared.yml',
+          message:
+              'the app-owned config is missing: write '
+              '${configFile.file.path}',
         ),
       );
     }
@@ -236,12 +249,14 @@ class TunnelPreconditionChecker {
 
   /// Expands a leading `~` to the home directory: cloudflared itself
   /// expands `~` in `credentials-file`, so the checker probes the same
-  /// path (issue #34).
-  static String _expandHome(String path) {
-    if (path == '~') return homeDirectory();
+  /// path (issue #34). The home resolves through the injected adapter's
+  /// home (issue #545 — the Windows user profile on a Windows host);
+  /// `null` keeps the historical `$HOME`-based resolution.
+  String _expandHome(String path) {
+    final home = _home ?? homeDirectory();
+    if (path == '~') return home;
     if (!path.startsWith('~/')) return path;
     final rest = path.substring(2);
-    final home = homeDirectory();
     return home == '/' ? '/$rest' : '$home/$rest';
   }
 }

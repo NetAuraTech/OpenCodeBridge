@@ -556,9 +556,10 @@ class BridgeServer {
           supervisor: supervisor,
           bridgePort: defaultPort,
           cli: TunnelCli(binary: supervisor.binary),
-          credentialsDir: Directory(
-            '${hostAdapter.homeDirectory}/.cloudflared',
-          ),
+          // The app-owned tunnel files (config + credentials dir) resolve
+          // through the adapter's home by default (issue #545): the
+          // Windows user profile on a Windows host.
+          host: hostAdapter,
         );
     // The task service is declared here (before the AFK run service) so the
     // run service's liveness closure can read it live at reconciliation time
@@ -1239,6 +1240,9 @@ class BridgeServer {
         binary: binary,
         configFile: configFile,
         bridgePort: defaultPort,
+        // The credentials `~`-expansion resolves through the adapter's
+        // home (issue #545): the Windows user profile on a Windows host.
+        host: host,
       ),
     );
   }

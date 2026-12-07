@@ -9,6 +9,7 @@ import 'package:opencodebridge/bridge/tunnel/tunnel_cli.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_preconditions.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_setup.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_supervisor.dart';
+import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 import 'package:opencodebridge/tunnel/model/tunnel_setup.dart';
 
 const String _kCredentialsUuid = '11111111-2222-3333-4444-555555555555';
@@ -349,6 +350,71 @@ void main() {
     );
     expect(host.config.file.existsSync(), isFalse);
     expect(host.spawned, isEmpty);
+  });
+
+  group('TunnelSetup on the Windows-shaped adapter (issue #545)', () {
+    // The assisted setup writes the app-owned tunnel files under the
+    // host-platform adapter's home (the Windows user profile on Windows):
+    // the config and the credentials dir keep the same relative shape
+    // (`<home>/.config/opencodebridge/cloudflared.yml`,
+    // `<home>/.cloudflared/<uuid>.json`) with no explicit paths.
+    late FakeHostPlatformAdapter adapter;
+    late Directory winHome;
+
+    setUp(() async {
+      // The fake Windows profile is a real temp dir on this host (the
+      // filesystem stays Linux; the fake drives the shape).
+      winHome = Directory('${dir.path}/winhome');
+      await winHome.create(recursive: true);
+      adapter = FakeHostPlatformAdapter(home: winHome.path);
+    });
+
+    test('the default files land under the adapter home, with the Linux '
+        'relative shape', () async {
+      await host.setup();
+      final preconditions = TunnelPreconditionChecker(
+        binary: host.binary,
+        configFile: CloudflaredConfigFile(host: adapter),
+        bridgePort: 48201,
+        host: adapter,
+        dnsResolves: (String h) async => true,
+        accessProbe: (String h) async => AccessVerdict.enforcing,
+      );
+      final cli = TunnelCli(
+        binary: host.binary,
+        spawner: (List<String> argv) async => FakeCliProcess(),
+      );
+      // No configFile and no credentialsDir: both defaults resolve
+      // through the adapter (issue #545) — the composition root's
+      // default wiring shape.
+      final setup = TunnelSetup(
+        supervisor: host.supervisor(preconditions),
+        bridgePort: 48201,
+        cli: cli,
+        host: adapter,
+      );
+
+      await setup.apply(payload());
+
+      expect(
+        File('${winHome.path}/.cloudflared/$_kCredentialsUuid.json')
+            .readAsStringSync(),
+        _kCredentialsJson,
+        reason: 'the credentials landed under <home>/.cloudflared',
+      );
+      expect(
+        File('${winHome.path}/.config/opencodebridge/cloudflared.yml')
+            .readAsStringSync(),
+        'tunnel: my-tunnel\n'
+        'credentials-file: '
+        '${winHome.path}/.cloudflared/$_kCredentialsUuid.json\n'
+        'ingress:\n'
+        '  - hostname: bridge.example.com\n'
+        '    service: http://127.0.0.1:48201\n'
+        '  - service: http_status:404\n',
+        reason: 'the config landed under <home>/.config/opencodebridge',
+      );
+    });
   });
 
   test('renderConfig renders the app-owned config', () {
