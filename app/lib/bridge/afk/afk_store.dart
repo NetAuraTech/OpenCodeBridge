@@ -1,7 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
-import '../core/host_paths.dart';
+import '../../core/host/host_platform_adapter.dart';
+import '../../core/host/host_platform_adapter_selector.dart';
 
 /// A stored run row (spec #376, reshaped by #407): one issue the Ready-gate
 /// poller admitted to the AFK run store, and the machine state the run
@@ -202,9 +203,12 @@ class AfkRun {
 /// write itself is an atomic replace (stage a sibling temp file, rename over
 /// the target), so a synchronous reader mid-write always sees a complete file.
 class AfkStore {
-  AfkStore({File? file, File Function(String path)? tempFile})
-    : file = file ?? AfkStore.host(),
-      _tempFile = tempFile ?? _defaultTempFile;
+  AfkStore({
+    File? file,
+    File Function(String path)? tempFile,
+    HostPlatformAdapter? host,
+  }) : file = file ?? AfkStore.host(host ?? hostPlatformAdapter()),
+       _tempFile = tempFile ?? _defaultTempFile;
 
   /// The app-owned AFK state file.
   final File file;
@@ -236,9 +240,20 @@ class AfkStore {
     return next;
   }
 
-  /// The host path: `~/.config/opencodebridge/afk.json`.
-  static File host() =>
-      File('${homeDirectory()}/.config/opencodebridge/afk.json');
+  /// The host path: `<home>/.config/opencodebridge/afk.json`, where the
+  /// home resolves through the host-platform adapter (issue #548): `$HOME`
+  /// on Linux, the user profile (`C:\Users\…`) on Windows — the app-owned
+  /// AFK state keeps the same relative shape on both hosts, joined with
+  /// the home's own separator (a pure string fact, the tunnel's
+  /// `joinUnderHome` shape: a Windows profile joins with `\`, a POSIX home
+  /// with `/`).
+  static File host(HostPlatformAdapter host) {
+    final home = host.homeDirectory;
+    final separator = home.contains(r'\') ? r'\' : '/';
+    return File(
+      '$home$separator.config${separator}opencodebridge${separator}afk.json',
+    );
+  }
 
   /// The default staging file factory: a plain [File] at the given path
   /// (issue #418). A test injects its own to observe the staging step.

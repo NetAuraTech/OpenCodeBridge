@@ -529,7 +529,8 @@ class BridgeServer {
     // same runtime). Built here — before the push dispatch,
     // whose terminal-failure push deep-links to the AFK session through it
     // (spec #376, T5) — so the dispatch's resolver reads it live.
-    final afkComponent = afk ?? AfkComponent(backend: backend);
+    final afkComponent =
+        afk ?? AfkComponent(backend: backend, host: hostAdapter);
     NotifyService? notifyService;
     PushDispatcher? pushDispatcher;
     if (notify != null) {
