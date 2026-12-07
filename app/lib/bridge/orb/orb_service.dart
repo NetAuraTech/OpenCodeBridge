@@ -125,6 +125,36 @@ Future<String> hostDockerHostIp() async {
   return '172.17.0.1';
 }
 
+/// Joins the host user's home with a sub-path for the docker CLI's mount
+/// source (issue #547): the host-side mounts resolve through the
+/// host-platform adapter's home, and the joined path is handed to the
+/// docker CLI **verbatim in the host's own path shape** — a Windows home
+/// (`C:\Users\…`, the adapter's `homeDirectory` on Windows) joins with
+/// backslashes (Docker Desktop translates them; the docker CLI invocation
+/// itself is unchanged), a POSIX home joins with `/` as today. The
+/// container side of every mount is a Linux path and never changes.
+String hostMountPath(String home, String subPath) {
+  final windows = _isWindowsPath(home);
+  final separator = windows ? r'\' : '/';
+  // The sub-path's own separators normalize to the host's shape (the
+  // caller may pass either form: `.config/gh` is the Linux-shaped spelling
+  // of the same path).
+  final normalized = subPath
+      .replaceAll('/', separator)
+      .replaceAll(r'\', separator);
+  final trimmed = normalized.startsWith(separator)
+      ? normalized.substring(1)
+      : normalized;
+  return '$home$separator$trimmed';
+}
+
+/// Whether [path] is a Windows-shaped path (a drive-letter root, the
+/// adapter's `homeDirectory` on Windows — `C:\Users\…`): the mount-shape
+/// decision of [hostMountPath], read off the path itself so the service
+/// needs no platform flag (the fake-driven tests drive the Windows shape
+/// on Linux, the spec's "developing on Linux is a first-class constraint").
+bool _isWindowsPath(String path) => RegExp(r'^[A-Za-z]:[\\\/]').hasMatch(path);
+
 /// One host provider credential for the post-boot credential sync (issue
 /// #138, spec §6.7): the integration the orb's opencode stores its key
 /// under, and the credential value as the host service's `GET
@@ -447,9 +477,9 @@ class OrbService implements OrbMoveContract {
       '--add-host',
       'host.docker.internal:$host',
       '-v',
-      '$home/.ssh:/root/.ssh:ro',
+      '${hostMountPath(home, '.ssh')}:/root/.ssh:ro',
       '-v',
-      '$home/.config/gh:/root/.config/gh:ro',
+      '${hostMountPath(home, '.config/gh')}:/root/.config/gh:ro',
       '-v',
       'orb-$id-workspace:/workspace',
       '-v',
@@ -2142,9 +2172,9 @@ class OrbService implements OrbMoveContract {
       '--add-host',
       'host.docker.internal:$host',
       '-v',
-      '$home/.ssh:/root/.ssh:ro',
+      '${hostMountPath(home, '.ssh')}:/root/.ssh:ro',
       '-v',
-      '$home/.config/gh:/root/.config/gh:ro',
+      '${hostMountPath(home, '.config/gh')}:/root/.config/gh:ro',
       '-v',
       'orb-$id-workspace:/workspace',
       '-v',
