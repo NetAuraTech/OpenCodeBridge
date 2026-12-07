@@ -257,13 +257,17 @@ void main() {
     );
 
     test('a second instance fails on the fixed port before any child spawns '
-        '(issue #543, Windows-shaped adapter)', () async {
+        '(issue #543; issue #544: the Windows server-mode wiring)', () async {
       // The same bind-first order, proven through the host-platform
-      // adapter: a Windows-shaped fake drives the second-instance
-      // detection, and the failure surfaces at the fixed-port bind —
-      // before any opencode service or tunnel child spawns. The
-      // adapter's lifecycle is never touched (nothing was spawned to
-      // kill), and the bind-first ordering is what keeps it that way.
+      // adapter with the composition root's DEFAULTS the bridge child
+      // entry wires (issue #544): a Windows-shaped fake drives the
+      // second-instance detection — the default tunnel (the app-managed
+      // Windows binary's dir, the adapter's lifecycle seams) and the
+      // default opencode booter (the adapter's CLI-resolution chain) —
+      // and the failure surfaces at the fixed-port bind, before any
+      // opencode service or tunnel child spawns. The adapter's lifecycle
+      // is never touched (nothing was spawned to kill), and the
+      // bind-first ordering is what keeps it that way.
       final adapter = FakeHostPlatformAdapter();
       // The port is already held (the first instance): the bind of the
       // fixed port fails. Take a real socket on an ephemeral port and
@@ -274,7 +278,8 @@ void main() {
       try {
         final booter = _BootFake(dir).booter();
         final tunnelDir = await Directory('${dir.path}/cloudflared').create();
-        await File('${tunnelDir.path}/cloudflared').writeAsString('the binary');
+        await File('${tunnelDir.path}/cloudflared.exe')
+            .writeAsString('the windows binary');
         await File('${tunnelDir.path}/version')
             .writeAsString(CloudflaredBinary.pinnedVersion);
         final configFile = File('${dir.path}/cloudflared.yml');
@@ -287,7 +292,15 @@ void main() {
         );
         final tunnelSpawned = <List<String>>[];
         final tunnel = TunnelSupervisor(
-          binary: CloudflaredBinary(dir: tunnelDir),
+          // The default tunnel's seam mapping (issue #544): the app-managed
+          // Windows binary, the adapter's lifecycle, liveness, and
+          // port-holder — only the spawn stays faked (a fake process).
+          binary: CloudflaredBinary(
+            dir: tunnelDir,
+            windows: true,
+            resolveArch: () async => 'amd64',
+            downloader: (Uri url, File target) async {},
+          ),
           configFile: CloudflaredConfigFile(file: configFile),
           spawner: (List<String> argv) async {
             tunnelSpawned.add(argv);
@@ -305,6 +318,11 @@ void main() {
             hostPlatform: adapter,
             bootstrapOpencode: booter,
             tunnel: tunnel,
+            // The default booter's CLI-resolution chain (issue #544):
+            // `OPENCODE_CLI` → PATH (`opencode.exe`) → the adapter-driven
+            // app-managed Windows install. The chain runs only if the boot
+            // ever runs, and the bind-first order says it never does here.
+            version: '9.9.9',
           ),
           throwsA(isA<SocketException>()),
         );

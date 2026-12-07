@@ -1,5 +1,3 @@
-import 'package:flutter/foundation.dart'
-    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -21,10 +19,6 @@ void main() {
     testWidgets('defaults to server when no mode was chosen before', (
       tester,
     ) async {
-      // The default predicate answers from the host platform; the test host
-      // is not Linux, so pin the Linux host the "server default" describes.
-      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
       SharedPreferences.setMockInitialValues({});
       final settings = await SettingsRepository.load();
       await tester.pumpWidget(
@@ -33,16 +27,10 @@ void main() {
             appSettingsProvider.overrideWithValue(settings),
             appModeProvider.overrideWithValue(const AppModeEntry()),
           ],
-          child: MaterialApp(
-            home: ModeChoiceScreen(
-              onSelected: (m) {},
-              serverModeSupported: () => true,
-            ),
-          ),
+          child: MaterialApp(home: ModeChoiceScreen(onSelected: (m) {})),
         ),
       );
       expect(groupValue(tester), AppMode.server);
-      debugDefaultTargetPlatformOverride = null;
     });
 
     testWidgets('preselects the persisted mode', (tester) async {
@@ -56,12 +44,7 @@ void main() {
             appSettingsProvider.overrideWithValue(settings),
             appModeProvider.overrideWithValue(const AppModeEntry()),
           ],
-          child: MaterialApp(
-            home: ModeChoiceScreen(
-              onSelected: (m) {},
-              serverModeSupported: () => true,
-            ),
-          ),
+          child: MaterialApp(home: ModeChoiceScreen(onSelected: (m) {})),
         ),
       );
       expect(groupValue(tester), AppMode.client);
@@ -80,10 +63,7 @@ void main() {
             appModeProvider.overrideWithValue(const AppModeEntry()),
           ],
           child: MaterialApp(
-            home: ModeChoiceScreen(
-              onSelected: (m) => reported = m,
-              serverModeSupported: () => true,
-            ),
+            home: ModeChoiceScreen(onSelected: (m) => reported = m),
           ),
         ),
       );
@@ -116,10 +96,7 @@ void main() {
             ),
           ],
           child: MaterialApp(
-            home: ModeChoiceScreen(
-              onSelected: (m) => reported = m,
-              serverModeSupported: () => true,
-            ),
+            home: ModeChoiceScreen(onSelected: (m) => reported = m),
           ),
         ),
       );
@@ -127,91 +104,42 @@ void main() {
       expect(reported, isNull);
     });
 
-    testWidgets(
-      'with the server mode unsupported it disables and explains server '
-      '(issue #538)',
-      (tester) async {
-        SharedPreferences.setMockInitialValues(const {
-          SettingsRepository.keyLastMode: 'server',
-        });
-        final settings = await SettingsRepository.load();
-        AppMode? reported;
-        await tester.pumpWidget(
-          ProviderScope(
-            overrides: [
-              appSettingsProvider.overrideWithValue(settings),
-              appModeProvider.overrideWithValue(const AppModeEntry()),
-            ],
-            child: MaterialApp(
-              home: ModeChoiceScreen(
-                onSelected: (m) => reported = m,
-                serverModeSupported: () => false,
-              ),
-            ),
+    testWidgets('server mode is always selectable: the phase-1 gate is removed '
+        '(issue #544)', (tester) async {
+      SharedPreferences.setMockInitialValues(const {
+        SettingsRepository.keyLastMode: 'server',
+      });
+      final settings = await SettingsRepository.load();
+      AppMode? reported;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appSettingsProvider.overrideWithValue(settings),
+            appModeProvider.overrideWithValue(const AppModeEntry()),
+          ],
+          child: MaterialApp(
+            home: ModeChoiceScreen(onSelected: (m) => reported = m),
           ),
-        );
+        ),
+      );
 
-        // The visible explanation is on the screen (phase-1 gate: the user
-        // is never left with a silently broken server).
-        expect(
-          find.textContaining('not supported on this host'),
-          findsOneWidget,
-        );
-
-        // The server radio is disabled: tapping it does not select it.
-        final serverTile = find.ancestor(
-          of: find.text('Server'),
-          matching: find.byType(RadioListTile<AppMode>),
-        );
-        expect(
-          tester.widget<RadioListTile<AppMode>>(serverTile).enabled,
-          isFalse,
-        );
-        await tester.tap(serverTile, warnIfMissed: false);
-        await tester.pump();
-
-        // A persisted server mode falls back to client on an unsupported
-        // host: the preselection shows client (the only runnable mode), and
-        // Start launches it, not a broken server.
-        expect(groupValue(tester), AppMode.client);
-        await tester.tap(find.text('Start'));
-        await tester.pump();
-        expect(reported, AppMode.client);
-      },
-    );
-
-    testWidgets(
-      'with the server mode supported it stays selectable (issue #538)',
-      (tester) async {
-        SharedPreferences.setMockInitialValues(const {
-          SettingsRepository.keyLastMode: 'server',
-        });
-        final settings = await SettingsRepository.load();
-        await tester.pumpWidget(
-          ProviderScope(
-            overrides: [
-              appSettingsProvider.overrideWithValue(settings),
-              appModeProvider.overrideWithValue(const AppModeEntry()),
-            ],
-            child: MaterialApp(
-              home: ModeChoiceScreen(
-                onSelected: (m) {},
-                serverModeSupported: () => true,
-              ),
-            ),
-          ),
-        );
-        expect(find.textContaining('not supported on this host'), findsNothing);
-        final serverTile = find.ancestor(
-          of: find.text('Server'),
-          matching: find.byType(RadioListTile<AppMode>),
-        );
-        expect(
-          tester.widget<RadioListTile<AppMode>>(serverTile).enabled,
-          isTrue,
-        );
-        expect(groupValue(tester), AppMode.server);
-      },
-    );
+      // No "not supported on this host" explanation anywhere: server mode
+      // runs on every desktop host now (Linux and Windows).
+      expect(find.textContaining('not supported on this host'), findsNothing);
+      // The server radio is enabled (no gate: `enabled` defaults to true).
+      final serverTile = find.ancestor(
+        of: find.text('Server'),
+        matching: find.byType(RadioListTile<AppMode>),
+      );
+      expect(
+        tester.widget<RadioListTile<AppMode>>(serverTile).enabled ?? true,
+        isTrue,
+      );
+      // The persisted server mode preselects server, and Start launches it.
+      expect(groupValue(tester), AppMode.server);
+      await tester.tap(find.text('Start'));
+      await tester.pump();
+      expect(reported, AppMode.server);
+    });
   });
 }

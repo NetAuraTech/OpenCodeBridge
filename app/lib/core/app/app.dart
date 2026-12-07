@@ -131,8 +131,9 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
 
   /// The desktop host: server or client at every launch. Android (and any
   /// future client-only platform) goes straight to client mode; the desktop
-  /// platforms — Linux and Windows (issue #538) — show the choice, with the
-  /// server gate injected from [serverModeSupportedProvider].
+  /// platforms — Linux and Windows (issue #538) — show the choice. The
+  /// phase-1 server gate was removed with the phase-2 server mode
+  /// (issue #544): every desktop host serves.
   bool get _showsModeChoice =>
       defaultTargetPlatform == TargetPlatform.linux ||
       defaultTargetPlatform == TargetPlatform.windows;
@@ -645,16 +646,10 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
               // error, issue #469) — the app's container scopes it.
               UncontrolledProviderScope(
                 container: _container,
-                child: ModeChoiceScreen(
-                  onSelected: _choose,
-                  // The phase-1 server gate (issue #538): the host's answer
-                  // from the composition root's provider — the screen stays
-                  // platform-check-free, and the host-platform adapter (#537)
-                  // can absorb the fact later.
-                  serverModeSupported: _container.read(
-                    serverModeSupportedProvider,
-                  ),
-                ),
+                // The phase-1 server gate (issue #538) was removed by the
+                // phase-2 server-mode work (issue #544): server mode runs on
+                // Windows too, so no host gate stays on the screen.
+                child: ModeChoiceScreen(onSelected: _choose),
               ),
             )
           : _materialApp(
