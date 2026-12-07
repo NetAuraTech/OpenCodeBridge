@@ -517,14 +517,17 @@ void main() {
         final binary = File('${dir.path}/docker');
         await binary.writeAsString('#!/bin/sh\n');
         Process.runSync('chmod', ['644', binary.path]);
-        expect(findHostDocker(path: dir.path), isNull);
+        expect(await findHostDocker(path: dir.path), isNull);
       } finally {
         await dir.delete(recursive: true);
       }
     });
 
-    test('returns null when nothing matches', () {
-      expect(findHostDocker(path: '/definitely/not/a/path-$_pid'), isNull);
+    test('returns null when nothing matches', () async {
+      expect(
+        await findHostDocker(path: '/definitely/not/a/path-$_pid'),
+        isNull,
+      );
     });
   });
 

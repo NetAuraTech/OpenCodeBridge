@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import '../../core/host/host_platform_adapter.dart';
+import '../../core/host/host_platform_adapter_selector.dart';
 import '../../orbs/model/orb.dart';
 import '../../sessions/model/session.dart';
 import '../docker/docker_repository_contract.dart';
@@ -47,23 +49,34 @@ typedef GitRunner = Future<GitCliResult> Function(
 });
 
 /// Resolves the git CLI on this host's PATH, or `null` when it is not
-/// found. [path] overrides `PATH` (tests). Mirrors [findHostDocker].
-String? findHostGit({String? path}) {
-  final pathValue = path ?? Platform.environment['PATH'] ?? '';
-  for (final dir in pathValue.split(':')) {
-    if (dir.isEmpty) continue;
-    try {
-      final candidate = File('$dir/git');
-      final stat = candidate.statSync();
-      if (stat.type != FileSystemEntityType.file) continue;
-      if ((stat.mode & 0x49) == 0) continue; // No exec bit (u/g/o).
-      return candidate.path;
-    } on FileSystemException {
-      // Missing file or broken symlink: not this entry.
-      continue;
+/// found. The lookup goes through the host-platform adapter's `findOnPath`
+/// (issue #537's contract — the per-OS PATH shape), so the domains never
+/// re-implement the host fact inline. [adapter] overrides the ambient
+/// adapter (the composition roots thread their injected instance through);
+/// [path] overrides `PATH` (tests): a non-null [path] keeps the direct scan
+/// (the tests pin the Linux-adapter exec-bit internals and must not depend
+/// on the ambient adapter). Mirrors [findHostDocker].
+Future<String?> findHostGit({
+  String? path,
+  HostPlatformAdapter? adapter,
+}) async {
+  if (path != null) {
+    for (final dir in path.split(':')) {
+      if (dir.isEmpty) continue;
+      try {
+        final candidate = File('$dir/git');
+        final stat = candidate.statSync();
+        if (stat.type != FileSystemEntityType.file) continue;
+        if ((stat.mode & 0x49) == 0) continue; // No exec bit (u/g/o).
+        return candidate.path;
+      } on FileSystemException {
+        // Missing file or broken symlink: not this entry.
+        continue;
+      }
     }
+    return null;
   }
-  return null;
+  return (adapter ?? hostPlatformAdapter()).findOnPath('git');
 }
 
 /// The host git CLI's [GitRunner] seam (like [DockerRepository.hostCli] is for
@@ -77,23 +90,31 @@ GitRunner hostGitRunner(String binary) =>
 typedef GhRunner = Future<GitCliResult> Function(List<String> argv);
 
 /// Resolves the gh CLI on this host's PATH, or `null` when it is not
-/// found. [path] overrides `PATH` (tests). Mirrors [findHostGit].
-String? findHostGh({String? path}) {
-  final pathValue = path ?? Platform.environment['PATH'] ?? '';
-  for (final dir in pathValue.split(':')) {
-    if (dir.isEmpty) continue;
-    try {
-      final candidate = File('$dir/gh');
-      final stat = candidate.statSync();
-      if (stat.type != FileSystemEntityType.file) continue;
-      if ((stat.mode & 0x49) == 0) continue; // No exec bit (u/g/o).
-      return candidate.path;
-    } on FileSystemException {
-      // Missing file or broken symlink: not this entry.
-      continue;
+/// found. The lookup goes through the host-platform adapter's `findOnPath`
+/// (issue #537's contract), so the domains never re-implement the host fact
+/// inline. [adapter] overrides the ambient adapter (the composition roots
+/// thread their injected instance through); [path] overrides `PATH` (tests):
+/// a non-null [path] keeps the direct scan (the tests pin the Linux-adapter
+/// exec-bit internals and must not depend on the ambient adapter). Mirrors
+/// [findHostGit].
+Future<String?> findHostGh({String? path, HostPlatformAdapter? adapter}) async {
+  if (path != null) {
+    for (final dir in path.split(':')) {
+      if (dir.isEmpty) continue;
+      try {
+        final candidate = File('$dir/gh');
+        final stat = candidate.statSync();
+        if (stat.type != FileSystemEntityType.file) continue;
+        if ((stat.mode & 0x49) == 0) continue; // No exec bit (u/g/o).
+        return candidate.path;
+      } on FileSystemException {
+        // Missing file or broken symlink: not this entry.
+        continue;
+      }
     }
+    return null;
   }
-  return null;
+  return (adapter ?? hostPlatformAdapter()).findOnPath('gh');
 }
 
 /// The host gh CLI's [GhRunner] seam: the same host invocation the default

@@ -62,8 +62,8 @@ Future<(int, String)> _postRaw(Uri base, String path, String body) async {
 /// On a host with the docker CLI on PATH the bridge default builds a real
 /// orbs service, so the 503 path is not observable there: the test marks
 /// itself skipped and returns true.
-bool _hostHasDockerCli() {
-  if (findHostDocker() != null) {
+Future<bool> _hostHasDockerCli() async {
+  if (await findHostDocker() != null) {
     markTestSkipped(
       'the host has a docker CLI on PATH, so the bridge default builds a '
       'real orbs service',
@@ -487,7 +487,7 @@ void main() {
     });
 
     test('503 docker_unavailable when the host has no docker CLI', () async {
-      if (_hostHasDockerCli()) return;
+      if (await _hostHasDockerCli()) return;
       final bare = await BridgeServer.start(
         port: 0,
         sessions: SessionsRepository(
@@ -620,7 +620,7 @@ void main() {
     });
 
     test('503 docker_unavailable when the host has no docker CLI', () async {
-      if (_hostHasDockerCli()) return;
+      if (await _hostHasDockerCli()) return;
       final bare = await BridgeServer.start(
         port: 0,
         sessions: SessionsRepository(
@@ -751,7 +751,7 @@ void main() {
     });
 
     test('503 docker_unavailable when the host has no docker CLI', () async {
-      if (_hostHasDockerCli()) return;
+      if (await _hostHasDockerCli()) return;
       final bare = await BridgeServer.start(
         port: 0,
         sessions: SessionsRepository(
@@ -1103,7 +1103,7 @@ void main() {
     });
 
     test('503 docker_unavailable when the host has no docker CLI', () async {
-      if (_hostHasDockerCli()) return;
+      if (await _hostHasDockerCli()) return;
       final bare = await BridgeServer.start(
         port: 0,
         sessions: SessionsRepository(
@@ -1312,7 +1312,7 @@ void main() {
     });
 
     test('503 docker_unavailable when the host has no docker CLI', () async {
-      if (_hostHasDockerCli()) return;
+      if (await _hostHasDockerCli()) return;
       final bare = await BridgeServer.start(
         port: 0,
         sessions: SessionsRepository(

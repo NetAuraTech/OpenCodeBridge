@@ -519,7 +519,8 @@ class BridgeServer {
     if (stepSpeed != null && eventHub != null) {
       eventHub.add(stepSpeed);
     }
-    final dockerBackend = docker ?? await BridgeServer._defaultDocker(eventHub);
+    final dockerBackend =
+        docker ?? await BridgeServer._defaultDocker(eventHub, hostAdapter);
     // The AFK subsystem (spec #376, T1): the arming toggle, the parallel-orbs
     // cap, the model, and the AFK session's create/reuse + stored id. Built on
     // the backend (a machine without a shared opencode service has no host to
@@ -1071,9 +1072,12 @@ class BridgeServer {
   /// container exits re-emitted onto the unified stream through the event
   /// hub when there is one. Returns `null` when this machine has no docker
   /// CLI, in which case the docker endpoints report `docker_unavailable`.
-  static Future<DockerRepository?> _defaultDocker(EventPublisher? emit) async {
+  static Future<DockerRepository?> _defaultDocker(
+    EventPublisher? emit, [
+    HostPlatformAdapter? host,
+  ]) async {
     try {
-      return await DockerRepository.host(emit: emit);
+      return await DockerRepository.host(emit: emit, adapter: host);
     } catch (_) {
       return null;
     }
@@ -1117,7 +1121,7 @@ class BridgeServer {
     } catch (_) {
       return null;
     }
-    final cli = DockerRepository.hostCli();
+    final cli = await DockerRepository.hostCli(adapter: host);
     if (cli == null) return null;
     return OrbImageBuilder(
       context: context,
@@ -1144,10 +1148,10 @@ class BridgeServer {
     SessionsRepository? Function()? projectBackend,
     HostPlatformAdapter host,
   ) async {
-    final cli = DockerRepository.hostCli();
-    final gitBinary = findHostGit();
+    final cli = await DockerRepository.hostCli(adapter: host);
+    final gitBinary = await findHostGit(adapter: host);
     if (cli == null || gitBinary == null || builder == null) return null;
-    final ghBinary = findHostGh();
+    final ghBinary = await findHostGh(adapter: host);
     final home = host.homeDirectory;
     final git = hostGitRunner(gitBinary);
     // The session-move dependencies (issue #97): the host opencode CLI, the

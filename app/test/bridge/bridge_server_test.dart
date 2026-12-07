@@ -3221,7 +3221,7 @@ void main() {
     test(
       'GET /api/docker/containers is 503 without a docker CLI on the host',
       () async {
-        if (_hostHasDockerCli()) return;
+        if (await _hostHasDockerCli()) return;
         final bare = await BridgeServer.start(port: 0);
         try {
           final (status, body) = await _get(
@@ -3541,7 +3541,7 @@ void main() {
     test(
       'GET /api/docker/compose is 503 without a docker CLI on the host',
       () async {
-        if (_hostHasDockerCli()) return;
+        if (await _hostHasDockerCli()) return;
         final noDocker = await BridgeServer.start(
           port: 0,
           sessions: SessionsRepository(
@@ -5745,8 +5745,8 @@ class _LogsTap {
 /// On a host with the docker CLI on PATH the bridge default builds a real
 /// docker repository, so the 503 path is not observable there: the test marks
 /// itself skipped and returns true.
-bool _hostHasDockerCli() {
-  if (findHostDocker() != null) {
+Future<bool> _hostHasDockerCli() async {
+  if (await findHostDocker() != null) {
     markTestSkipped(
       'the host has a docker CLI on PATH, so the bridge default builds a '
       'real docker repository',
