@@ -23,8 +23,9 @@ concurrency:
   group: release-${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
   cancel-in-progress: false
 
-# Tag-driven release: Linux tarball + .deb + Android APK, published as a
-# GitHub release (pre-release by default for -pre/-rc/-alpha tags). The AAB is built
+# Tag-driven release: Linux tarball + .deb + Android APK + Windows zip,
+# published as a GitHub release (pre-release by default for -pre/-rc/-alpha
+# tags). The AAB is built
 # too but only kept as a run artifact (the `play-aab` artifact on the release
 # run) — it is the Google Play upload format and is deliberately NOT attached
 # to the public release, so the signed bundle cannot be republished on a
@@ -155,6 +156,63 @@ jobs:
           name: release-linux
           path: artifacts/
 
+  build-windows:
+    runs-on: windows-latest
+    needs: [version]
+    env:
+      VERSION: ${{ needs.version.outputs.name }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.1
+          channel: stable
+          cache: true
+
+      - name: Enforce pubspec.lock
+        working-directory: app
+        run: flutter pub get --enforce-lockfile
+
+      - name: Build Windows release
+        working-directory: app
+        run: flutter build windows --release
+
+      # The bridge child ships next to the app executable (the same
+      # packaging constraint as the Linux bundle, issue #514 / ADR-0013):
+      # compiled INLINED here with the Dart compiler — scripts/build-bridge.sh
+      # stays Linux-only — at the SAME version stamp
+      # (--define=opencodebridge.version=...) that stamps the health-version
+      # freshness marker the app's launcher reads on GET /api/health. The
+      # compiled child carries the Windows executable suffix (.exe), which
+      # resolveBridgeChildCommand appends when it locates the child next to
+      # the app executable. Output: app/build/windows/x64/runner/Release.
+      - name: Build the bridge child into the bundle
+        working-directory: app
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:GITHUB_WORKSPACE "app/build/windows/x64/runner/Release/opencodebridge-bridge.exe"
+          dart compile exe --define=opencodebridge.version=$env:VERSION -o $out bin/bridge_main.dart
+          if (-not (Test-Path $out)) {
+            Write-Error "bridge child not found at $out"
+            exit 1
+          }
+
+      - name: Package zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+          Compress-Archive -Path app/build/windows/x64/runner/Release/* -DestinationPath "artifacts/opencodebridge_${env:VERSION}_windows_x64.zip"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: artifacts/
+
   build-android:
     runs-on: ubuntu-latest
     needs: [version]
@@ -246,7 +304,7 @@ jobs:
 
   release:
     runs-on: ubuntu-latest
-    needs: [version, build-linux, build-android]
+    needs: [version, build-linux, build-windows, build-android]
     permissions:
       contents: write
 

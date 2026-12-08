@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_config.dart';
+import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 
 void main() {
   group('ParsedCloudflaredConfig.parse', () {
@@ -110,6 +111,80 @@ ingress:
         file: File('/nonexistent/cloudflared.yml'),
       );
       expect(config.file.path, '/nonexistent/cloudflared.yml');
+    });
+  });
+
+  group('CloudflaredConfigFile.host on the Windows-shaped adapter '
+      '(issue #545)', () {
+    test('the host path lives under the adapter home with the Linux '
+        'relative shape', () {
+      // The Windows user profile is the home: the app-owned config keeps
+      // the same relative shape under it as on Linux
+      // (`<home>/.config/opencodebridge/cloudflared.yml`).
+      final host = FakeHostPlatformAdapter(home: r'C:\Users\tester');
+      final config = CloudflaredConfigFile(host: host);
+      expect(
+        config.file.path,
+        r'C:\Users\tester\.config\opencodebridge\cloudflared.yml',
+        reason:
+            'the config path is relative to the adapter home, in the '
+            'home\'s own separator shape',
+      );
+    });
+
+    test('the default constructor resolves through the running host', () {
+      // No adapter injected: the historical $HOME-based resolution — the
+      // behavior-preservation floor (issue #537's invariant, unchanged).
+      final config = CloudflaredConfigFile();
+      expect(
+        config.file.path,
+        endsWith('.config/opencodebridge/cloudflared.yml'),
+      );
+    });
+  });
+
+  group('expandHomeUnder (issue #546)', () {
+    // The `~`-expansion of a credentials path resolves through the host's
+    // home with the home's own separator (issue #545's joinUnderHome shape):
+    // a Windows profile joins with `\`, a POSIX home with `/` — a pure
+    // string fact, so the checker probes the same path cloudflared resolves
+    // on the host.
+
+    test('expands a ~ path under a Windows profile with backslashes', () {
+      expect(
+        expandHomeUnder(r'~/.cloudflared/uuid.json', r'C:\Users\tester'),
+        r'C:\Users\tester\.cloudflared\uuid.json',
+        reason: 'the Windows profile joins with its own separator',
+      );
+      expect(
+        expandHomeUnder('~', r'C:\Users\tester'),
+        r'C:\Users\tester',
+        reason: 'a bare ~ is the home itself',
+      );
+    });
+
+    test('expands a ~ path under a POSIX home with slashes', () {
+      expect(
+        expandHomeUnder('~/.cloudflared/uuid.json', '/home/tester'),
+        '/home/tester/.cloudflared/uuid.json',
+      );
+      expect(expandHomeUnder('~', '/'), '/', reason: 'the root home');
+    });
+
+    test('leaves absolute and unrelated paths untouched', () {
+      expect(
+        expandHomeUnder(r'C:\tools\creds.json', r'C:\Users\tester'),
+        r'C:\tools\creds.json',
+      );
+      expect(
+        expandHomeUnder('/home/tester/.cloudflared/x.json', '/home/tester'),
+        '/home/tester/.cloudflared/x.json',
+      );
+      expect(
+        expandHomeUnder('~/x', r'/'),
+        r'/x',
+        reason: 'a ~ under the root home stays rooted',
+      );
     });
   });
 }

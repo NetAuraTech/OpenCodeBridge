@@ -1,5 +1,6 @@
 import 'afk_session_manager.dart';
 import '../../afk/model/afk_settings.dart';
+import '../../core/host/host_platform_adapter.dart';
 import 'afk_spawn_gate.dart';
 import 'afk_store.dart';
 import '../../afk/model/repo_identity.dart';
@@ -42,9 +43,10 @@ class AfkComponent {
   AfkComponent({
     required SessionsRepositoryContract? backend,
     AfkStore? store,
+    HostPlatformAdapter? host,
     Future<String> Function(SessionsRepositoryContract backend, String repo)?
     directoryOf,
-  }) : store = store ?? AfkStore(),
+  }) : store = store ?? AfkStore(host: host),
        _directoryOf = directoryOf ?? _defaultDirectoryOf {
     _backend = backend;
   }

@@ -8,6 +8,10 @@ import 'package:opencodebridge/bridge/core/opencode/opencode_cli.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_http_service.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service_boot.dart';
 import 'package:opencodebridge/bridge/core/host_process.dart';
+import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
+import 'package:opencodebridge/core/host/host_platform_adapter.dart';
+
+import '../../../support/posix_skip.dart';
 
 /// A fake opencode child (the `opencode serve` process): controllable
 /// stdout/stderr (the `server listening on …` / `server password …` lines),
@@ -668,9 +672,14 @@ void main() {
     // full case-4 loop: spawn → descriptor + marker → the service answers →
     // the bridge's client reads the descriptor → stop tears it all down.
     // Skips when the host has no opencode CLI (CI may not ship one).
+    // The isolated-HOME environment injection and the chmod 755 PATH-scan
+    // setup are POSIX host facts (issue #539's skip family); the fake-driven
+    // groups above are the contract and never skip.
+    setUp(() => skipOnNonPosixHost());
+
     test('spawns the real service, writes a readable descriptor, and '
         'stops it cleanly', () async {
-      final binary = findHostOpencode();
+      final binary = await findHostOpencode();
       if (binary == null) {
         markTestSkipped('no opencode CLI on the host PATH');
         return;
@@ -741,6 +750,38 @@ void main() {
     });
   });
 
+  group('the adapter-routed boot (issue #540, spec #536)', () {
+    // The marker/descriptor files resolve through the host-platform
+    // adapter's home (issue #537's seam): the Windows-shaped home (a
+    // profile path) drives the same resolution as `$HOME` — no hardcoded
+    // env, no POSIX-only skip. The isolated home lives in a temp dir (a
+    // real dir the fake home names under it), so the write paths round-trip
+    // on every host; the Windows CI job proves the real side.
+    test(
+      'the marker and descriptor resolve under the injected adapter home',
+      () {
+        final adapter = FakeHostPlatformAdapter(home: '/home/adapter-tester');
+
+        final marker = OpencodeServiceBooter.markerFile(adapter);
+        final descriptor = OpencodeServiceBooter.descriptorFile(adapter);
+
+        // The files resolve under the adapter's home, not the host `$HOME`
+        // (issue #540: the home is the adapter-owned host fact).
+        expect(
+          marker.path,
+          '/home/adapter-tester/.local/state/opencode/'
+          'opencodebridge-child.json',
+        );
+        expect(
+          descriptor.path,
+          '/home/adapter-tester/.local/state/opencode/service.json',
+        );
+        expect(marker.path, startsWith(adapter.homeDirectory));
+        expect(descriptor.path, startsWith(adapter.homeDirectory));
+      },
+    );
+  });
+
   group('CLI resolution', () {
     test('OPENCODE_CLI wins', () async {
       final resolved = await resolveHostOpencodeCli(
@@ -751,6 +792,9 @@ void main() {
     });
 
     test('else opencode on the PATH', () async {
+      // The PATH scan is the POSIX exec-bit scan and the fixture is an
+      // `sh` script chmod-755'd (issue #539's skip family).
+      if (skipOnNonPosixHost()) return;
       final bin = await Directory.systemTemp.createTemp('cli-path');
       try {
         final opencode = File('${bin.path}/opencode');
@@ -788,6 +832,238 @@ void main() {
         appManaged: () async => throw OpencodeBinaryError('no network'),
       );
       expect(resolved, isNull);
+    });
+
+    // The Windows fallback chain (issue #542, spec #536): the same
+    // precedence, Windows-shaped — `OPENCODE_CLI` first, then the Windows
+    // PATH lookup (`opencode.exe`, `;`-separated, no executable bit), then
+    // the app-managed Windows install. Driven on Linux with `windows: true`.
+    group('on Windows (issue #542)', () {
+      test('OPENCODE_CLI wins', () async {
+        final resolved = await resolveHostOpencodeCli(
+          environment: {'OPENCODE_CLI': r'C:\custom\opencode.exe'},
+          windows: true,
+          appManaged: () async => throw StateError('must not be reached'),
+        );
+        expect(resolved, r'C:\custom\opencode.exe');
+      });
+
+      test('else opencode.exe on the Windows PATH', () async {
+        final bin = await Directory.systemTemp.createTemp('cli-win-path');
+        try {
+          final opencode = File('${bin.path}/opencode.exe');
+          await opencode.writeAsString('the windows binary');
+          // No chmod: Windows executables carry no executable bit — the
+          // file existing is the hit.
+          final resolved = await resolveHostOpencodeCli(
+            environment: {'PATH': bin.path},
+            windows: true,
+            appManaged: () async => throw StateError('must not be reached'),
+          );
+          expect(resolved, opencode.path);
+        } finally {
+          bin.deleteSync(recursive: true);
+        }
+      });
+
+      test('the Linux-shaped scan does not find the .exe', () async {
+        // The Windows PATH separator is `;`, the candidate is `opencode.exe`
+        // — a Linux-shaped scan (bare name, `:` separator) must not hit it,
+        // so the resolution falls through to the app-managed install.
+        final bin = await Directory.systemTemp.createTemp('cli-win-sep');
+        try {
+          final opencode = File('${bin.path}/opencode.exe');
+          await opencode.writeAsString('the windows binary');
+          final managed = File('${bin.path}/managed.exe');
+          await managed.writeAsString('the app-managed windows binary');
+          final resolved = await resolveHostOpencodeCli(
+            environment: {'PATH': bin.path},
+            windows: true,
+            appManaged: () async => managed,
+          );
+          // The Windows scan hits opencode.exe, not the app-managed stub.
+          expect(resolved, opencode.path);
+        } finally {
+          bin.deleteSync(recursive: true);
+        }
+      });
+
+      test('else the app-managed Windows install', () async {
+        final dir2 = await Directory.systemTemp.createTemp('cli-win-managed');
+        try {
+          final binary = File('${dir2.path}/opencode.exe');
+          await binary.writeAsString('the app-managed windows binary');
+          final resolved = await resolveHostOpencodeCli(
+            environment: {'PATH': r'C:\Windows\nonexistent'},
+            windows: true,
+            appManaged: () async => binary,
+          );
+          expect(resolved, binary.path);
+        } finally {
+          dir2.deleteSync(recursive: true);
+        }
+      });
+    });
+  });
+
+  group('the Windows-shaped adapter (issue #543)', () {
+    // The booter's logic is platform-agnostic; the host facts come from the
+    // adapter. These tests drive a booter wired through a
+    // [FakeHostPlatformAdapter] — Windows-shaped behavior on Linux — and
+    // assert the lifecycle call order the adapter records: terminate
+    // first, force only past the grace, identity-gated port stop.
+    late FakeHostPlatformAdapter adapter;
+    late Directory winDir;
+
+    setUp(() async {
+      adapter = FakeHostPlatformAdapter();
+      winDir = await Directory.systemTemp.createTemp('opencodebridge-boot-win');
+    });
+
+    tearDown(() async {
+      if (winDir.existsSync()) winDir.deleteSync(recursive: true);
+    });
+
+    Future<OpencodeChild> winSpawn(List<String> argv) async {
+      final child = FakeOpencodeChild();
+      child.emitListening('http://127.0.0.1:4096');
+      child.emitPassword('pw');
+      return child;
+    }
+
+    /// The booter wired through the adapter (the composition root's
+    /// `defaultOpencodeBooter` mapping): the lifecycle, liveness,
+    /// port-holder, and identity seams all come from [adapter].
+    OpencodeServiceBooter winBooter({
+      Duration killGrace = const Duration(milliseconds: 50),
+      void Function(List<String> argv)? onSpawn,
+      bool Function(int pid)? identity,
+      Future<OpencodeChild> Function(List<String> argv)? spawner,
+    }) {
+      return OpencodeServiceBooter(
+        host: adapter,
+        cli: () async => r'C:\tools\opencode.exe',
+        spawner: (List<String> argv) async {
+          onSpawn?.call(argv);
+          return (spawner ?? winSpawn)(argv);
+        },
+        isPortFree: (int port) async => true,
+        serviceProbe: (Uri url, String password) async => true,
+        startTimeout: const Duration(seconds: 5),
+        killGrace: killGrace,
+        marker: File('${winDir.path}/opencodebridge-child.json'),
+        descriptor: File('${winDir.path}/service.json'),
+      );
+    }
+
+    test('the booter resolves its host facts through the adapter', () async {
+      // The adapter's home drives the marker/descriptor paths, and the
+      // adapter's port-holder/identity answer the case-2 stop: the booter
+      // never reaches past the contract.
+      adapter.portHolders[4100] = const PortHolder(
+        pid: 777,
+        isCloudflared: false,
+      );
+      adapter.identities[777] = HostProcessIdentity.opencode;
+      adapter.alive[777] = true;
+      // The holder dies on the graceful step: the grace loop sees it go.
+      unawaited(
+        Future<void>.delayed(const Duration(milliseconds: 10)).then((_) {
+          adapter.alive.remove(777);
+        }),
+      );
+      await File('${winDir.path}/opencodebridge-child.json')
+          .writeAsString('{"url":"http://127.0.0.1:4100","password":"old"}');
+      final booter = winBooter();
+
+      final result = await booter.start();
+
+      // Case 2 (attach): the marker's service answers (the probe is faked
+      // true), so the boot attaches and owns it — no spawn.
+      expect(result.owned, isTrue);
+      expect(result.url, 'http://127.0.0.1:4100');
+
+      await booter.stop();
+
+      // The stop resolved the pid from the port through the adapter and
+      // stopped it: terminate first (the grace loop saw it die).
+      expect(adapter.lifecycleCalls, [
+        const HostLifecycleCall(777, LifecycleStep.terminate),
+      ]);
+    });
+
+    test(
+      'the case-2 stop escalates through the adapter past the grace',
+      () async {
+        adapter.portHolders[4100] = const PortHolder(
+          pid: 777,
+          isCloudflared: false,
+        );
+        adapter.identities[777] = HostProcessIdentity.opencode;
+        adapter.alive[777] = true; // Never dies: the force step is needed.
+        await File('${winDir.path}/opencodebridge-child.json')
+            .writeAsString('{"url":"http://127.0.0.1:4100","password":"old"}');
+        final booter = winBooter();
+
+        await booter.start();
+        await booter.stop();
+
+        expect(adapter.lifecycleCalls, [
+          const HostLifecycleCall(777, LifecycleStep.terminate),
+          const HostLifecycleCall(777, LifecycleStep.force),
+        ], reason: 'terminate first, force past the grace');
+      },
+    );
+
+    test('a foreign port holder is never signalled (identity check)', () async {
+      adapter.portHolders[4100] = const PortHolder(
+        pid: 777,
+        isCloudflared: false,
+      );
+      // The pid is NOT opencode: the port was re-assigned since the
+      // attach — the stop refuses to signal it.
+      adapter.identities[777] = HostProcessIdentity.other;
+      await File('${winDir.path}/opencodebridge-child.json')
+          .writeAsString('{"url":"http://127.0.0.1:4100","password":"old"}');
+      final booter = winBooter();
+
+      await booter.start();
+      await booter.stop();
+
+      expect(
+        adapter.lifecycleCalls,
+        isEmpty,
+        reason: 'the foreign holder of the port is never signalled',
+      );
+    });
+
+    test('the spawned child stop escalates through the adapter', () async {
+      // A child that ignores the graceful kill(): the booter's stop
+      // escalates through the adapter's force step (the boot-time spawn
+      // path, case 4).
+      final child = FakeOpencodeChild(diesOnKill: false);
+      var spawned = 0;
+      final booter = winBooter(
+        spawner: (List<String> argv) async {
+          spawned++;
+          child.emitListening('http://127.0.0.1:4096');
+          child.emitPassword('pw');
+          return child;
+        },
+      );
+
+      await booter.start();
+      expect(spawned, 1);
+      await booter.stop();
+
+      expect(
+        child.kills,
+        contains(ProcessSignal.sigterm),
+        reason: 'the child handle takes the graceful kill()',
+      );
+      expect(adapter.lifecycleCalls, [
+        HostLifecycleCall(child.pid, LifecycleStep.force),
+      ], reason: 'the escalation past the grace goes through the adapter');
     });
   });
 }

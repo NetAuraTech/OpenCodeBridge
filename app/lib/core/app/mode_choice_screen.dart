@@ -33,7 +33,7 @@ class _ModeChoiceScreenState extends ConsumerState<ModeChoiceScreen> {
   /// provider) or the first-launch default, set on the first build.
   AppMode? _selected;
 
-  /// First-launch default: the desktop is the host, so it serves.
+  /// First-launch default: the serving desktop serves.
   static const AppMode _defaultMode = AppMode.server;
 
   @override
@@ -79,7 +79,8 @@ class _ModeChoiceScreenState extends ConsumerState<ModeChoiceScreen> {
                       value: AppMode.server,
                       title: const Text('Server'),
                       subtitle: const Text(
-                        'Host the bridge on this machine (localhost only, remote through the tunnel).',
+                        'Host the bridge on this machine (localhost '
+                        'only, remote through the tunnel).',
                       ),
                     ),
                     RadioListTile<AppMode>(

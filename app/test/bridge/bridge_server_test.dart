@@ -23,6 +23,7 @@ import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service_boot.dart';
 import 'package:opencodebridge/bridge/core/host_paths.dart';
+import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_binary.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_config.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_supervisor.dart';
@@ -254,6 +255,96 @@ void main() {
         }
       },
     );
+
+    test('a second instance fails on the fixed port before any child spawns '
+        '(issue #543; issue #544: the Windows server-mode wiring)', () async {
+      // The same bind-first order, proven through the host-platform
+      // adapter with the composition root's DEFAULTS the bridge child
+      // entry wires (issue #544): a Windows-shaped fake drives the
+      // second-instance detection — the default tunnel (the app-managed
+      // Windows binary's dir, the adapter's lifecycle seams) and the
+      // default opencode booter (the adapter's CLI-resolution chain) —
+      // and the failure surfaces at the fixed-port bind, before any
+      // opencode service or tunnel child spawns. The adapter's lifecycle
+      // is never touched (nothing was spawned to kill), and the
+      // bind-first ordering is what keeps it that way.
+      final adapter = FakeHostPlatformAdapter();
+      // The port is already held (the first instance): the bind of the
+      // fixed port fails. Take a real socket on an ephemeral port and
+      // point the second instance at it — the conflict is the same
+      // shape (the bind fails before the boot), and the fixed port is
+      // what the child's default is.
+      final taken = await ServerSocket.bind('127.0.0.1', 0);
+      try {
+        final booter = _BootFake(dir).booter();
+        final tunnelDir = await Directory('${dir.path}/cloudflared').create();
+        await File('${tunnelDir.path}/cloudflared.exe')
+            .writeAsString('the windows binary');
+        await File('${tunnelDir.path}/version')
+            .writeAsString(CloudflaredBinary.pinnedVersion);
+        final configFile = File('${dir.path}/cloudflared.yml');
+        await configFile.writeAsString(
+          'tunnel: my-tunnel\n'
+          'credentials-file: ${dir.path}/creds.json\n'
+          'ingress:\n'
+          '  - hostname: bridge.example.com\n'
+          '    service: http://127.0.0.1:48201\n',
+        );
+        final tunnelSpawned = <List<String>>[];
+        final tunnel = TunnelSupervisor(
+          // The default tunnel's seam mapping (issue #544): the app-managed
+          // Windows binary, the adapter's lifecycle, liveness, and
+          // port-holder — only the spawn stays faked (a fake process).
+          binary: CloudflaredBinary(
+            dir: tunnelDir,
+            windows: true,
+            resolveArch: () async => 'amd64',
+            downloader: (Uri url, File target) async {},
+          ),
+          configFile: CloudflaredConfigFile(file: configFile),
+          spawner: (List<String> argv) async {
+            tunnelSpawned.add(argv);
+            return _NoopTunnelProcess();
+          },
+          kill: (pid, signal) => signal == ProcessSignal.sigkill
+              ? adapter.forceKillPid(pid)
+              : adapter.terminatePid(pid),
+          pidAlive: adapter.isPidAlive,
+          portHolder: adapter.resolvePortHolder,
+        );
+        await expectLater(
+          () => BridgeServer.start(
+            port: taken.port,
+            hostPlatform: adapter,
+            bootstrapOpencode: booter,
+            tunnel: tunnel,
+            // The default booter's CLI-resolution chain (issue #544):
+            // `OPENCODE_CLI` → PATH (`opencode.exe`) → the adapter-driven
+            // app-managed Windows install. The chain runs only if the boot
+            // ever runs, and the bind-first order says it never does here.
+            version: '9.9.9',
+          ),
+          throwsA(isA<SocketException>()),
+        );
+        // The boot never ran and the tunnel never spawned: the
+        // bind-first order holds with the adapter injected.
+        expect(booter.result, isNull, reason: 'the boot never ran');
+        expect(
+          tunnelSpawned,
+          isEmpty,
+          reason: 'the tunnel never spawned (bind precedes supervision)',
+        );
+        // Nothing was spawned, so nothing was killed: the adapter's
+        // lifecycle is untouched.
+        expect(
+          adapter.lifecycleCalls,
+          isEmpty,
+          reason: 'no child was spawned, so no lifecycle call landed',
+        );
+      } finally {
+        await taken.close();
+      }
+    });
 
     test('a failed boot degrades: health unreachable, sessions 503, '
         'the tunnel still starts', () async {
@@ -2370,18 +2461,21 @@ void main() {
       // The route is served by the bridge (no separate store injection): the
       // store the route writes through is the one the backend was
       // constructed with (issue #271). Construct the backend with a store
-      // on the app-owned file — the default path — and assert the route's
-      // pin lands in that file, proving the write stays with the store the
+      // on the app-owned file — the default path, resolved through the
+      // host-platform adapter (issue #540: the home is the adapter-owned
+      // host fact, no direct `$HOME` read) — and assert the route's pin
+      // lands in that file, proving the write stays with the store the
       // backend owns.
-      final markerFile = File(
-        '${Platform.environment['HOME'] ?? '/'}'
-        '/.config/opencodebridge/session-order.json',
+      final adapter = FakeHostPlatformAdapter(
+        home: Directory.systemTemp.createTempSync('ocb271-home').path,
       );
+      final markerFile = SessionOrderStore.host(adapter);
       final saved = markerFile.existsSync()
           ? markerFile.readAsStringSync()
           : null;
       final bare = await BridgeServer.start(
         port: 0,
+        hostPlatform: adapter,
         sessions: SessionsRepository(
           service: service,
           orderStore: SessionOrderStore(file: markerFile),
@@ -3127,7 +3221,7 @@ void main() {
     test(
       'GET /api/docker/containers is 503 without a docker CLI on the host',
       () async {
-        if (_hostHasDockerCli()) return;
+        if (await _hostHasDockerCli()) return;
         final bare = await BridgeServer.start(port: 0);
         try {
           final (status, body) = await _get(
@@ -3447,7 +3541,7 @@ void main() {
     test(
       'GET /api/docker/compose is 503 without a docker CLI on the host',
       () async {
-        if (_hostHasDockerCli()) return;
+        if (await _hostHasDockerCli()) return;
         final noDocker = await BridgeServer.start(
           port: 0,
           sessions: SessionsRepository(
@@ -5651,8 +5745,8 @@ class _LogsTap {
 /// On a host with the docker CLI on PATH the bridge default builds a real
 /// docker repository, so the 503 path is not observable there: the test marks
 /// itself skipped and returns true.
-bool _hostHasDockerCli() {
-  if (findHostDocker() != null) {
+Future<bool> _hostHasDockerCli() async {
+  if (await findHostDocker() != null) {
     markTestSkipped(
       'the host has a docker CLI on PATH, so the bridge default builds a '
       'real docker repository',

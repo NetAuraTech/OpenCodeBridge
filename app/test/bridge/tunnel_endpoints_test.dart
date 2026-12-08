@@ -12,6 +12,12 @@ import 'package:opencodebridge/bridge/tunnel/tunnel_setup.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_supervisor.dart';
 import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 
+/// The cloudflared binary file name for the current host OS: `cloudflared.exe`
+/// on Windows (the executable suffix the process identity and the PATH lookup
+/// carry), `cloudflared` elsewhere (Linux/macOS). Used by test fixtures that
+/// write the binary file for [CloudflaredBinary.ensure] to find.
+String get kCloudflaredBinaryName =>
+    Platform.isWindows ? 'cloudflared.exe' : 'cloudflared';
 const String _kCredentialsUuid = '11111111-2222-3333-4444-555555555555';
 const int _kChildPid = 4242;
 
@@ -94,18 +100,20 @@ class FakeHost {
   late final TunnelPreconditionChecker preconditions;
 
   Future<void> setup() async {
-    await File('${dir.path}/cloudflared').writeAsString('the binary');
-    await File('${dir.path}/version')
+    await File(joinUnderHome(dir.path, kCloudflaredBinaryName))
+        .writeAsString('the binary');
+    await File(joinUnderHome(dir.path, 'version'))
         .writeAsString(CloudflaredBinary.pinnedVersion);
-    configFile = File('${dir.path}/cloudflared.yml');
+    configFile = File(joinUnderHome(dir.path, 'cloudflared.yml'));
     await configFile.writeAsString(
       'tunnel: my-tunnel\n'
-      'credentials-file: ${dir.path}/$_kCredentialsUuid.json\n'
+      'credentials-file: '
+      '${joinUnderHome(dir.path, '$_kCredentialsUuid.json')}\n'
       'ingress:\n'
       '  - hostname: bridge.example.com\n'
       '    service: http://127.0.0.1:48201\n',
     );
-    await File('${dir.path}/$_kCredentialsUuid.json')
+    await File(joinUnderHome(dir.path, '$_kCredentialsUuid.json'))
         .writeAsString('{"TunnelID": "$_kCredentialsUuid"}');
     config = CloudflaredConfigFile(file: configFile);
     binary = CloudflaredBinary(
@@ -196,7 +204,7 @@ void main() {
         tunnelSetup: (supervisor) => TunnelSetup(
           supervisor: supervisor,
           bridgePort: 48201,
-          credentialsDir: Directory('${dir.path}/.cloudflared'),
+          credentialsDir: Directory(joinUnderHome(dir.path, '.cloudflared')),
           configFile: host.config,
           cli: TunnelCli(
             binary: host.binary,
@@ -222,7 +230,10 @@ void main() {
       'BridgeServer.start supervises the tunnel (the child is spawned)',
       () async {
         expect(host.argvs, hasLength(1));
-        expect(host.argvs.single.first, '${dir.path}/cloudflared');
+        expect(
+          host.argvs.single.first,
+          joinUnderHome(dir.path, kCloudflaredBinaryName),
+        );
         expect(host.argvs.single, contains('--no-autoupdate'));
         expect(host.argvs.single, contains('127.0.0.1:$kPrimaryMetricsPort'));
         expect(tunnel.active, isTrue);
@@ -290,7 +301,7 @@ void main() {
 
       // The pasted credentials are written verbatim.
       expect(
-        File('${dir.path}/.cloudflared/$_kCredentialsUuid.json')
+        File(joinUnderHome(dir.path, '.cloudflared/$_kCredentialsUuid.json'))
             .readAsStringSync(),
         credentials,
       );
@@ -301,7 +312,8 @@ void main() {
       expect(
         configText,
         contains(
-          'credentials-file: ${dir.path}/.cloudflared/$_kCredentialsUuid.json',
+          'credentials-file: '
+          '${joinUnderHome(dir.path, '.cloudflared/$_kCredentialsUuid.json')}',
         ),
       );
       expect(configText, contains('hostname: setup.example.com'));
@@ -367,7 +379,7 @@ void main() {
         expect(reported, {'status': 'ok'});
         // The bridge ran the app-managed binary's `tunnel login`.
         expect(cliArgvs, [
-          ['${dir.path}/cloudflared', 'tunnel', 'login'],
+          [joinUnderHome(dir.path, kCloudflaredBinaryName), 'tunnel', 'login'],
         ]);
       },
     );

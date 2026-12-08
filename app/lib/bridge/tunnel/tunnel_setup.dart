@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../../core/host/host_platform_adapter.dart';
+import '../../core/host/host_platform_adapter_selector.dart';
 import '../../tunnel/model/tunnel_setup.dart';
 import 'cloudflared_config.dart';
 import 'tunnel_cli.dart';
@@ -14,13 +16,27 @@ import 'tunnel_supervisor.dart';
 /// every step is met, (re)starts the tunnel child. Idempotent: re-running
 /// overwrites the app-owned files with the same result.
 class TunnelSetup {
+  /// The home the default files resolve through (issue #545): the
+  /// credentials dir and the config both default to the adapter's home.
+  /// `null` keeps the historical `$HOME`-based resolution.
+  final HostPlatformAdapter? host;
+
   TunnelSetup({
     required this.supervisor,
     required this.bridgePort,
     required this.cli,
-    required this.credentialsDir,
+    Directory? credentialsDir,
     CloudflaredConfigFile? configFile,
-  }) : _configFile = configFile ?? CloudflaredConfigFile();
+    this.host,
+  }) : _credentialsDir =
+           credentialsDir ??
+           Directory(
+             joinUnderHome(
+               (host ?? hostPlatformAdapter()).homeDirectory,
+               '.cloudflared',
+             ),
+           ),
+       _configFile = configFile ?? CloudflaredConfigFile(host: host);
 
   /// The tunnel supervisor the fresh files feed (its precondition pass and
   /// its child).
@@ -34,9 +50,12 @@ class TunnelSetup {
   /// the wizard carries no pasted credentials.
   final TunnelCli cli;
 
-  /// The directory cloudflared writes its credentials to: `~/.cloudflared`
-  /// on the host, the injected temp directory in tests.
-  final Directory credentialsDir;
+  /// The directory cloudflared writes its credentials to: `<home>/.cloudflared`
+  /// on the host (the adapter's home, issue #545 — the Windows user profile
+  /// on Windows), the injected temp directory in tests.
+  Directory get credentialsDir => _credentialsDir;
+
+  final Directory _credentialsDir;
   final CloudflaredConfigFile _configFile;
 
   /// The payload of `POST /api/tunnel/setup`: the JSON body
@@ -112,11 +131,7 @@ class TunnelSetup {
   /// directory does not exist yet.
   Set<String> _credentialFiles(Directory dir) {
     if (!dir.existsSync()) return <String>{};
-    return dir
-        .listSync()
-        .whereType<File>()
-        .map((file) => file.uri.path)
-        .toSet();
+    return dir.listSync().whereType<File>().map((file) => file.path).toSet();
   }
 
   /// Writes the app-owned files (issue #34): the pasted credentials verbatim
@@ -129,8 +144,15 @@ class TunnelSetup {
     required bool fromPaste,
   }) async {
     try {
-      final credentialsPath =
-          '${credentialsDir.path}/${credentials.tunnelId}.json';
+      // The credentials path keeps the credentials dir's own separator
+      // (issue #546): a Windows profile (`C:\Users\…`) yields
+      // `…\.cloudflared\<uuid>.json`, a POSIX home `…/.cloudflared/<uuid>.json`
+      // — the path is written into the config's `credentials-file:` and
+      // probed by the checker, so both sides must agree on the shape.
+      final credentialsPath = joinUnderHome(
+        credentialsDir.path,
+        '${credentials.tunnelId}.json',
+      );
       if (fromPaste) {
         await credentialsDir.create(recursive: true);
         await File(credentialsPath).writeAsString(credentials.source);

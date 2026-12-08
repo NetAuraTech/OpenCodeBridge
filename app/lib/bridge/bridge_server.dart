@@ -31,7 +31,8 @@ import 'health.dart';
 import 'sessions/sessions_repository.dart';
 import 'sessions/composite_service.dart';
 import 'sessions/http/sessions_http.dart';
-import 'core/host_paths.dart';
+import '../core/host/host_platform_adapter.dart';
+import '../core/host/host_platform_adapter_selector.dart';
 import 'core/opencode/opencode_cli.dart';
 import 'core/opencode/opencode_http_service.dart';
 import 'core/opencode/opencode_service_boot.dart';
@@ -92,7 +93,12 @@ class BridgeServer {
     this._lifecycle,
     this._opencodeBoot,
     this._afk,
+    this._host,
   );
+
+  /// The host-platform adapter (issue #537): the host facts the instance's
+  /// defaults (the task service's re-arm path, the orb home) read.
+  final HostPlatformAdapter _host;
 
   /// The fixed port the bridge listens on. It is pinned so the tunnel
   /// configuration (spec section 9) can point the ingress at it.
@@ -321,6 +327,14 @@ class BridgeServer {
   /// `notify_unconfigured`. [notifyCredential] pins that account file to an
   /// explicit path (tests; the standard resolution otherwise).
   ///
+  /// [hostPlatform] is the host-platform adapter (issue #537, ADR-0002's
+  /// per-OS adapter decision): every host fact the defaults below build —
+  /// the tunnel's binary and config paths, the opencode boot's seams, the
+  /// orb home — resolves through it. `null` (the default) selects the
+  /// running host's adapter through [hostPlatformAdapter] (the composition
+  /// root's seam); the tests inject a [FakeHostPlatformAdapter] to drive
+  /// Windows-shaped behavior on Linux.
+  ///
   /// [autoLifecyclePass] arms the automated lifecycle pass (issue #101,
   /// spec §2.10) on the orb service at [lifecyclePassInterval] (default the
   /// ~1-min pace). Server mode turns it on (the app's bridge start): the
@@ -335,6 +349,7 @@ class BridgeServer {
     int port = defaultPort,
     HealthReport Function()? health,
     String? version,
+    HostPlatformAdapter? hostPlatform,
     SessionsRepository? sessions,
     FsService? fs,
     EventHub? events,
@@ -354,6 +369,11 @@ class BridgeServer {
     OpencodeServiceBooter? bootstrapOpencode,
     AfkComponent? afk,
   }) async {
+    // The host-platform adapter (issue #537): the injected one, or the
+    // running host's — the composition root's seam. Every default built
+    // below (the tunnel, the opencode boot, the orb home) resolves its host
+    // facts through it; the domains never check Platform for a host fact.
+    final hostAdapter = hostPlatform ?? hostPlatformAdapter();
     final plumbing = await BridgeServerPlumbing.bind(host: host, port: port);
     // The host opencode service boot (issue #153, ADR-0002/ADR-0008): it runs
     // **after** the port is bound and **before** the sessions/events backends
@@ -384,7 +404,7 @@ class BridgeServer {
     // has the tools and every orb inherits them through the config copy
     // (§6.2). A failure degrades: the spawn endpoints still serve.
     try {
-      await OrbAgentTools.materialize();
+      await OrbAgentTools.materialize(host: hostAdapter);
     } catch (_) {}
     final orbBuilder =
         orb ??
@@ -392,6 +412,7 @@ class BridgeServer {
           FunctionEventPublisher((line) {
             orbEmit?.call(line);
           }),
+          hostAdapter,
         );
     // The backend the orb service's PR repo resolver (issue #96) reaches:
     // it does not exist yet when the orbs default is built, so it is a
@@ -407,6 +428,7 @@ class BridgeServer {
             orbEmit?.call(line);
           }),
           () => orbBackend ?? sessions,
+          hostAdapter,
         );
     // The live-orb-upstreams module (issue #274, wired once here — the
     // bridge's orb↔composite seam, issue #278): every consumer takes this
@@ -422,7 +444,7 @@ class BridgeServer {
     // #271: the store is injected at construction, never re-pointed after).
     // A caller-provided backend keeps the store it already carries (a
     // test's injected store).
-    final sessionOrder = SessionOrderStore();
+    final sessionOrder = SessionOrderStore(host: hostAdapter);
     // The backend: the caller's, or the bridge's own default (the aggregate
     // composite over the host service and the running orbs).
     final backend =
@@ -497,7 +519,8 @@ class BridgeServer {
     if (stepSpeed != null && eventHub != null) {
       eventHub.add(stepSpeed);
     }
-    final dockerBackend = docker ?? await BridgeServer._defaultDocker(eventHub);
+    final dockerBackend =
+        docker ?? await BridgeServer._defaultDocker(eventHub, hostAdapter);
     // The AFK subsystem (spec #376, T1): the arming toggle, the parallel-orbs
     // cap, the model, and the AFK session's create/reuse + stored id. Built on
     // the backend (a machine without a shared opencode service has no host to
@@ -507,7 +530,8 @@ class BridgeServer {
     // same runtime). Built here — before the push dispatch,
     // whose terminal-failure push deep-links to the AFK session through it
     // (spec #376, T5) — so the dispatch's resolver reads it live.
-    final afkComponent = afk ?? AfkComponent(backend: backend);
+    final afkComponent =
+        afk ?? AfkComponent(backend: backend, host: hostAdapter);
     NotifyService? notifyService;
     PushDispatcher? pushDispatcher;
     if (notify != null) {
@@ -534,7 +558,10 @@ class BridgeServer {
           supervisor: supervisor,
           bridgePort: defaultPort,
           cli: TunnelCli(binary: supervisor.binary),
-          credentialsDir: Directory('${homeDirectory()}/.cloudflared'),
+          // The app-owned tunnel files (config + credentials dir) resolve
+          // through the adapter's home by default (issue #545): the
+          // Windows user profile on a Windows host.
+          host: hostAdapter,
         );
     // The task service is declared here (before the AFK run service) so the
     // run service's liveness closure can read it live at reconciliation time
@@ -652,6 +679,7 @@ class BridgeServer {
       lifecycle,
       bootstrapOpencode,
       afkComponent,
+      hostAdapter,
     );
     bridge._afkPoller = afkPoller;
     bridge._afkRuns = afkRuns;
@@ -684,7 +712,9 @@ class BridgeServer {
       taskService = OrbTaskService(
         orbs: orbService,
         sessions: backend,
-        file: File('${homeDirectory()}/.config/opencodebridge/tasks.json'),
+        file: File(
+          '${hostAdapter.homeDirectory}/.config/opencodebridge/tasks.json',
+        ),
         notifyProvider: () => bridge._notify,
         upstreams: orbUpstreams,
         // The per-orb model client the spawn-settle probe and the model
@@ -962,7 +992,7 @@ class BridgeServer {
               orbs: _orbs!,
               sessions: resolved,
               file: File(
-                '${homeDirectory()}/.config/opencodebridge/tasks.json',
+                '${_host.homeDirectory}/.config/opencodebridge/tasks.json',
               ),
               // The push fallback (issue #212, #260): the bridge's live notify
               // as of push time (the closure reads [_notify]), so a settle
@@ -1043,29 +1073,56 @@ class BridgeServer {
   /// container exits re-emitted onto the unified stream through the event
   /// hub when there is one. Returns `null` when this machine has no docker
   /// CLI, in which case the docker endpoints report `docker_unavailable`.
-  static Future<DockerRepository?> _defaultDocker(EventPublisher? emit) async {
+  static Future<DockerRepository?> _defaultDocker(
+    EventPublisher? emit, [
+    HostPlatformAdapter? host,
+  ]) async {
     try {
-      return await DockerRepository.host(emit: emit);
+      return await DockerRepository.host(emit: emit, adapter: host);
     } catch (_) {
       return null;
     }
   }
 
-  /// The default orb image pipeline (issue #92): the embedded build context
-  /// materialized into the app-owned dir at startup (the app's boot scripts
-  /// re-written from the embedded copy, the user's pins create-if-missing —
-  /// issue #145), and the image builder over the host docker CLI. Returns
-  /// `null` when this machine has no docker CLI (the rebuild endpoint then
-  /// reports `docker_unavailable`); a materialization failure likewise
-  /// degrades to `null` rather than keeping the bridge from starting.
-  static Future<OrbImageBuilder?> _defaultOrb(EventPublisher? emit) async {
-    final context = OrbBuildContext();
+  /// The default orb image pipeline (issue #92; the Windows orbs port,
+  /// issue #547, exposes it as the composition seam the tests drive):
+  /// the embedded build context materialized into the app-owned dir at
+  /// startup, and the image builder over the host docker CLI. Returns
+  /// `null` when this machine has no docker CLI (the rebuild endpoint
+  /// then reports `docker_unavailable`); a materialization failure
+  /// likewise degrades to `null` rather than keeping the bridge from
+  /// starting.
+  static Future<OrbImageBuilder?> defaultOrbBuilder(
+    EventPublisher? emit, [
+    HostPlatformAdapter? host,
+  ]) => _defaultOrb(emit, host);
+
+  /// The default orb create/list service (issue #93; the Windows orbs
+  /// port, issue #547, exposes it as the composition seam the tests
+  /// drive): the host docker CLI, the host git CLI, the host user's home
+  /// (the mounted `~/.ssh`/`~/.config/gh`, the opencode config+auth
+  /// source), and the state root `<home>/.config/opencodebridge/orbs`.
+  /// Returns `null` when this machine has no docker CLI, no git CLI, or
+  /// no image builder — the orbs endpoints then report
+  /// `docker_unavailable`.
+  static Future<OrbService?> defaultOrbs(
+    OrbImageBuilder? builder,
+    EventPublisher? emit,
+    SessionsRepository? Function()? projectBackend,
+    HostPlatformAdapter host,
+  ) => _defaultOrbs(builder, emit, projectBackend, host);
+
+  static Future<OrbImageBuilder?> _defaultOrb(
+    EventPublisher? emit, [
+    HostPlatformAdapter? host,
+  ]) async {
+    final context = OrbBuildContext(host: host);
     try {
       await context.materialize();
     } catch (_) {
       return null;
     }
-    final cli = DockerRepository.hostCli();
+    final cli = await DockerRepository.hostCli(adapter: host);
     if (cli == null) return null;
     return OrbImageBuilder(
       context: context,
@@ -1090,19 +1147,20 @@ class BridgeServer {
     OrbImageBuilder? builder,
     EventPublisher? emit,
     SessionsRepository? Function()? projectBackend,
+    HostPlatformAdapter host,
   ) async {
-    final cli = DockerRepository.hostCli();
-    final gitBinary = findHostGit();
+    final cli = await DockerRepository.hostCli(adapter: host);
+    final gitBinary = await findHostGit(adapter: host);
     if (cli == null || gitBinary == null || builder == null) return null;
-    final ghBinary = findHostGh();
-    final home = homeDirectory();
+    final ghBinary = await findHostGh(adapter: host);
+    final home = host.homeDirectory;
     final git = hostGitRunner(gitBinary);
     // The session-move dependencies (issue #97): the host opencode CLI, the
     // host sessions service (the shared-service descriptor), and the
     // project-checkout lookup. Each degrades to `null` — the lifecycle
     // endpoints then answer 503 `opencode_unavailable` — so a host missing
     // one of them still gets the orb list/create/delete.
-    final opencodeBinary = findHostOpencode();
+    final opencodeBinary = await findHostOpencode(adapter: host);
     OpencodeService? hostService;
     try {
       hostService = await OpencodeHttpService.fromHost();
@@ -1117,7 +1175,7 @@ class BridgeServer {
       spawn: cli.spawn,
       git: git,
       home: home,
-      stateRoot: Directory('$home/.config/opencodebridge/orbs'),
+      stateRoot: Directory(joinUnderHome(home, '.config/opencodebridge/orbs')),
       bridgePort: defaultPort,
       emit: emit,
       opencodeCli: opencodeBinary == null
@@ -1186,17 +1244,31 @@ class BridgeServer {
   /// checker against the bridge's fixed port. It is not started here:
   /// [BridgeServer.start] starts it, after the port is bound, so a second
   /// server-mode instance (detected by the port conflict) never spawns a
-  /// second tunnel child.
-  static TunnelSupervisor defaultTunnel() {
-    final binary = CloudflaredBinary();
-    final configFile = CloudflaredConfigFile();
+  /// second tunnel child. [hostPlatform] is the host-platform adapter
+  /// (issue #537) the binary's and config's host paths and the lifecycle
+  /// seams resolve through; `null` selects the running host's adapter.
+  static TunnelSupervisor defaultTunnel({HostPlatformAdapter? hostPlatform}) {
+    final host = hostPlatform ?? hostPlatformAdapter();
+    final binary = CloudflaredBinary(host: host);
+    final configFile = CloudflaredConfigFile(host: host);
     return TunnelSupervisor(
       binary: binary,
       configFile: configFile,
+      // The lifecycle seams (issue #537): the adapter's terminate/force,
+      // liveness, and port-holder resolution — the supervisor's logic stays
+      // platform-agnostic, the host facts come from the adapter.
+      kill: (pid, signal) => signal == ProcessSignal.sigkill
+          ? host.forceKillPid(pid)
+          : host.terminatePid(pid),
+      pidAlive: host.isPidAlive,
+      portHolder: host.resolvePortHolder,
       preconditions: TunnelPreconditionChecker(
         binary: binary,
         configFile: configFile,
         bridgePort: defaultPort,
+        // The credentials `~`-expansion resolves through the adapter's
+        // home (issue #545): the Windows user profile on a Windows host.
+        host: host,
       ),
     );
   }
@@ -1232,9 +1304,13 @@ class BridgeServer {
 
   /// The default host opencode service booter (issue #153): the server-mode
   /// on-switch. The app passes it to [start] in server mode only; client mode
-  /// never starts opencode.
-  static OpencodeServiceBooter defaultOpencodeBooter() =>
-      OpencodeServiceBooter();
+  /// never starts opencode. [hostPlatform] is the host-platform adapter
+  /// (issue #537) the boot's host seams (the CLI resolution, the lifecycle,
+  /// the port holder) resolve through; `null` selects the running host's
+  /// adapter.
+  static OpencodeServiceBooter defaultOpencodeBooter({
+    HostPlatformAdapter? hostPlatform,
+  }) => OpencodeServiceBooter(host: hostPlatform ?? hostPlatformAdapter());
 
   /// The route dispatch table (issue #253, C3 of the turn-outcome series):
   /// the composition root's route wiring. It flattens the previous

@@ -9,6 +9,8 @@ import 'package:opencodebridge/bridge/events/event_publisher.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
 
+import '../../support/posix_skip.dart';
+
 /// A scripted docker CLI child for the spawner seam.
 class _FakeProcess {
   final StreamController<String> stdout = StreamController<String>();
@@ -475,7 +477,10 @@ void main() {
     });
   });
 
-  group('DockerRepository.host', () {
+  posixSkipGroup('DockerRepository.host', () {
+    // The host resolution scans the POSIX exec-bit PATH (`:` split,
+    // mode & 0x49) and the fixture is an `sh` script chmod-755'd
+    // (issue #539's skip family). The fake-seam groups above never skip.
     test('resolves the docker CLI on the given PATH', () async {
       final dir = await Directory.systemTemp.createTemp('oc-docker-host');
       try {
@@ -500,21 +505,25 @@ void main() {
     });
   });
 
-  group('findHostDocker', () {
+  posixSkipGroup('findHostDocker', () {
+    // The exec-bit PATH scan internals (issue #539's skip family).
     test('skips non-executable files and keeps going', () async {
       final dir = await Directory.systemTemp.createTemp('oc-docker-exec');
       try {
         final binary = File('${dir.path}/docker');
         await binary.writeAsString('#!/bin/sh\n');
         Process.runSync('chmod', ['644', binary.path]);
-        expect(findHostDocker(path: dir.path), isNull);
+        expect(await findHostDocker(path: dir.path), isNull);
       } finally {
         await dir.delete(recursive: true);
       }
     });
 
-    test('returns null when nothing matches', () {
-      expect(findHostDocker(path: '/definitely/not/a/path-$_pid'), isNull);
+    test('returns null when nothing matches', () async {
+      expect(
+        await findHostDocker(path: '/definitely/not/a/path-$_pid'),
+        isNull,
+      );
     });
   });
 
@@ -749,11 +758,10 @@ void main() {
 }
 
 /// The directory's basename as the repository derives the compose project name
-/// (lower-cased; the temp names are all `[a-z0-9]`, so this is exact).
+/// (lower-cased; splits on `/` and `\` alike so a Windows temp path yields the
+/// directory name, not the whole path).
 String _basename(String path) {
-  final trimmed = path.endsWith('/')
-      ? path.substring(0, path.length - 1)
-      : path;
+  final trimmed = path.replaceAll(r'\', '/');
   return trimmed.split('/').last.toLowerCase();
 }
 

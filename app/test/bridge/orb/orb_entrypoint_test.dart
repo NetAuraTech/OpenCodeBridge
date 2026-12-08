@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/orb/orb_embedded.dart';
 
+import '../../support/posix_skip.dart';
+
 /// One run of the entrypoint against the fake toolchain (see [_Harness]).
 class _Run {
   _Run(this.exitCode, this.output, this.calls);
@@ -445,809 +447,849 @@ Future<int> _runHook(
 void main() {
   late _Harness h;
 
-  setUp(() {
-    h = _Harness();
-  });
-
-  tearDown(() {
-    h.dispose();
-  });
-
-  group('the installers (issue #94, spec §6.3)', () {
-    test('npm ci when package-lock.json is present (first start)', () async {
-      final r = await h.run(
-        firstStart: true,
-        workspaceFiles: {'package.json': '{}', 'package-lock.json': '{}'},
-      );
-      expect(r.exitCode, 0);
-      expect(r.called('npm ci'), isTrue);
-      expect(r.called('npm install'), isFalse);
+  // The whole file runs the embedded entrypoint under /bin/sh against the
+  // `sh` fake toolchain (the container-side scripts, the chmod fixtures,
+  // the `:` PATH) — the Linux-implementation internals the skip family
+  // names (issue #539). The entrypoint itself is container-side Linux and
+  // unchanged; only its test harness is POSIX. The whole body rides in a
+  // [posixSkipGroup]: on a non-POSIX host the group is skipped outright
+  // (a group-level skip never runs the body — the per-test
+  // `markTestSkipped` in a setUp only marks the result, the body still
+  // executes and crashes on `/bin/sh`).
+  posixSkipGroup('the entrypoint under the sh fake toolchain', () {
+    setUp(() {
+      h = _Harness();
     });
 
-    test('npm install when there is no lockfile', () async {
-      final r = await h.run(
-        firstStart: true,
-        workspaceFiles: {'package.json': '{}'},
-      );
-      expect(r.exitCode, 0);
-      expect(r.called('npm ci'), isFalse);
-      expect(r.called('npm install'), isTrue);
+    tearDown(() {
+      h.dispose();
     });
 
-    test('no package.json: no npm', () async {
-      final r = await h.run(firstStart: true);
-      expect(r.exitCode, 0);
-      expect(r.called('npm'), isFalse);
-    });
-
-    test('composer install when composer.json is present', () async {
-      final r = await h.run(
-        firstStart: true,
-        workspaceFiles: {'composer.json': '{}'},
-      );
-      expect(r.exitCode, 0);
-      expect(r.called('composer install'), isTrue);
-    });
-
-    test('flutter pub get when pubspec.yaml is present', () async {
-      final r = await h.run(
-        firstStart: true,
-        workspaceFiles: {'pubspec.yaml': 'name: x'},
-      );
-      expect(r.exitCode, 0);
-      expect(r.called('flutter pub get'), isTrue);
-    });
-
-    test('an installer failure is non-fatal: log and continue', () async {
-      final r = await h.run(
-        firstStart: true,
-        workspaceFiles: {'package.json': '{}', 'package-lock.json': '{}'},
-        env: {'FAKE_NPM_EXIT': '1'},
-      );
-      expect(r.exitCode, 0, reason: 'a missing dep does not brick the orb');
-      expect(r.stdout, contains('npm ci failed'));
-      expect(r.called('opencode'), isTrue, reason: 'opencode still starts');
-    });
-
-    test(
-      'the installers run once, at create: a wake does not re-run them',
-      () async {
+    group('the installers (issue #94, spec §6.3)', () {
+      test('npm ci when package-lock.json is present (first start)', () async {
         final r = await h.run(
-          firstStart: false,
+          firstStart: true,
           workspaceFiles: {'package.json': '{}', 'package-lock.json': '{}'},
         );
         expect(r.exitCode, 0);
-        expect(r.called('npm'), isFalse);
-        expect(r.called('composer'), isFalse);
-        expect(r.called('flutter'), isFalse);
-      },
-    );
-  });
+        expect(r.called('npm ci'), isTrue);
+        expect(r.called('npm install'), isFalse);
+      });
 
-  group('the local services (issue #94, spec §6.4)', () {
-    test(
-      'a declared local service starts on every start (create AND wake)',
-      () async {
-        final create = await h.run(
+      test('npm install when there is no lockfile', () async {
+        final r = await h.run(
           firstStart: true,
-          workspaceFiles: {'.env': 'PG_HOST=127.0.0.1\n'},
+          workspaceFiles: {'package.json': '{}'},
         );
-        expect(create.exitCode, 0);
-        expect(
-          create.called('pg_ctl'),
-          isTrue,
-          reason: 'postgres starts at create',
+        expect(r.exitCode, 0);
+        expect(r.called('npm ci'), isFalse);
+        expect(r.called('npm install'), isTrue);
+      });
+
+      test('no package.json: no npm', () async {
+        final r = await h.run(firstStart: true);
+        expect(r.exitCode, 0);
+        expect(r.called('npm'), isFalse);
+      });
+
+      test('composer install when composer.json is present', () async {
+        final r = await h.run(
+          firstStart: true,
+          workspaceFiles: {'composer.json': '{}'},
         );
+        expect(r.exitCode, 0);
+        expect(r.called('composer install'), isTrue);
+      });
 
-        // The wake: the container restarts, the services are dead again, the
-        // data volume persists.
-        final wake = await h.run();
-        expect(wake.exitCode, 0);
-        expect(
-          wake.called('pg_ctl'),
-          isTrue,
-          reason: 'postgres starts again on wake',
+      test('flutter pub get when pubspec.yaml is present', () async {
+        final r = await h.run(
+          firstStart: true,
+          workspaceFiles: {'pubspec.yaml': 'name: x'},
         );
-        expect(
-          h.callCount('initdb'),
-          1,
-          reason: 'initdb runs once: the data volume persists across starts',
+        expect(r.exitCode, 0);
+        expect(r.called('flutter pub get'), isTrue);
+      });
+
+      test('an installer failure is non-fatal: log and continue', () async {
+        final r = await h.run(
+          firstStart: true,
+          workspaceFiles: {'package.json': '{}', 'package-lock.json': '{}'},
+          env: {'FAKE_NPM_EXIT': '1'},
         );
-      },
-    );
+        expect(r.exitCode, 0, reason: 'a missing dep does not brick the orb');
+        expect(r.stdout, contains('npm ci failed'));
+        expect(r.called('opencode'), isTrue, reason: 'opencode still starts');
+      });
 
-    test('the service binds to 127.0.0.1 on the port the .env names', () async {
-      final r = await h.run(
-        firstStart: true,
-        workspaceFiles: {
-          '.env': 'PG_HOST=localhost\nPG_PORT=5543\nREDIS_HOST=127.0.0.1\nREDIS_PORT=6380\n',
+      test(
+        'the installers run once, at create: a wake does not re-run them',
+        () async {
+          final r = await h.run(
+            firstStart: false,
+            workspaceFiles: {'package.json': '{}', 'package-lock.json': '{}'},
+          );
+          expect(r.exitCode, 0);
+          expect(r.called('npm'), isFalse);
+          expect(r.called('composer'), isFalse);
+          expect(r.called('flutter'), isFalse);
         },
       );
-      expect(r.exitCode, 0);
-      expect(r.lastCallTo('pg_ctl'), contains("-p 5543"));
-      expect(r.lastCallTo('pg_ctl'), contains("listen_addresses='127.0.0.1'"));
-      expect(r.lastCallTo('redis-server'), contains('--port 6380'));
-      expect(r.lastCallTo('redis-server'), contains('--bind 127.0.0.1'));
     });
 
-    test('the conventional default port when the .env names none', () async {
-      final r = await h.run(
-        firstStart: true,
-        workspaceFiles: {
-          '.env': 'PG_HOST=127.0.0.1\nREDIS_HOST=::1\nTYPESENSE_HOST=localhost\nMAILHOG_HOST=127.0.0.1\n',
+    group('the local services (issue #94, spec §6.4)', () {
+      test(
+        'a declared local service starts on every start (create AND wake)',
+        () async {
+          final create = await h.run(
+            firstStart: true,
+            workspaceFiles: {'.env': 'PG_HOST=127.0.0.1\n'},
+          );
+          expect(create.exitCode, 0);
+          expect(
+            create.called('pg_ctl'),
+            isTrue,
+            reason: 'postgres starts at create',
+          );
+
+          // The wake: the container restarts, the services are dead again, the
+          // data volume persists.
+          final wake = await h.run();
+          expect(wake.exitCode, 0);
+          expect(
+            wake.called('pg_ctl'),
+            isTrue,
+            reason: 'postgres starts again on wake',
+          );
+          expect(
+            h.callCount('initdb'),
+            1,
+            reason: 'initdb runs once: the data volume persists across starts',
+          );
         },
       );
-      expect(r.exitCode, 0);
-      expect(r.lastCallTo('pg_ctl'), contains('-p 5432'));
-      expect(r.lastCallTo('redis-server'), contains('--port 6379'));
-      expect(r.lastCallTo('typesense-server'), contains('--api-port=8108'));
-      expect(
-        r.lastCallTo('typesense-server'),
-        contains('--api-address=127.0.0.1'),
-      );
-      expect(
-        r.lastCallTo('mailhog'),
-        contains('--api-bind-addr 127.0.0.1:8025'),
-      );
-      expect(
-        r.lastCallTo('mailhog'),
-        contains('--ui-bind-addr 127.0.0.1:8025'),
-      );
-      expect(
-        r.lastCallTo('mailhog'),
-        contains('--smtp-bind-addr 127.0.0.1:1025'),
-      );
-    });
 
-    test('a non-local host is logged and ignored', () async {
-      final r = await h.run(
-        firstStart: true,
-        workspaceFiles: {'.env': 'PG_HOST=db.internal.example.com\n'},
-      );
-      expect(r.exitCode, 0);
-      expect(r.called('pg_ctl'), isFalse);
-      expect(r.called('initdb'), isFalse);
-      expect(r.stdout, contains('postgres: host'));
-      expect(r.stdout, contains('not local'));
-      expect(r.called('opencode'), isTrue, reason: 'the orb still boots');
-    });
-
-    test('an undeclared service is not started', () async {
-      final r = await h.run(
-        firstStart: true,
-        workspaceFiles: {'.env': 'PG_HOST=127.0.0.1\n'},
-      );
-      expect(r.called('redis-server'), isFalse);
-      expect(r.called('typesense-server'), isFalse);
-      expect(r.called('mailhog'), isFalse);
-    });
-
-    test('.env.example files are never a declaration', () async {
-      final r = await h.run(
-        firstStart: true,
-        workspaceFiles: {
-          '.env.example': 'PG_HOST=127.0.0.1\nREDIS_HOST=localhost\n',
+      test(
+        'the service binds to 127.0.0.1 on the port the .env names',
+        () async {
+          final r = await h.run(
+            firstStart: true,
+            workspaceFiles: {
+              '.env': 'PG_HOST=localhost\nPG_PORT=5543\nREDIS_HOST=127.0.0.1\nREDIS_PORT=6380\n',
+            },
+          );
+          expect(r.exitCode, 0);
+          expect(r.lastCallTo('pg_ctl'), contains("-p 5543"));
+          expect(
+            r.lastCallTo('pg_ctl'),
+            contains("listen_addresses='127.0.0.1'"),
+          );
+          expect(r.lastCallTo('redis-server'), contains('--port 6380'));
+          expect(r.lastCallTo('redis-server'), contains('--bind 127.0.0.1'));
         },
       );
-      expect(r.exitCode, 0);
-      expect(r.called('pg_ctl'), isFalse);
-      expect(r.called('redis-server'), isFalse);
-      expect(r.stdout, isNot(contains('stage: health')));
-    });
 
-    test('a later .env file overrides an earlier one', () async {
-      final r = await h.run(
-        firstStart: true,
-        workspaceFiles: {
-          '.env': 'PG_HOST=127.0.0.1\n',
-          '.env.local': 'PG_HOST=remote.example.com\n',
-        },
-      );
-      expect(
-        r.called('pg_ctl'),
-        isFalse,
-        reason: '.env.local wins: the host is not local',
-      );
-      expect(r.stdout, contains('not local'));
-    });
-
-    test('service data lives on the data volume, not the workspace', () async {
-      final r = await h.run(
-        firstStart: true,
-        workspaceFiles: {'.env': 'PG_HOST=127.0.0.1\nREDIS_HOST=localhost\n'},
-      );
-      expect(r.lastCallTo('initdb'), contains('-D ${h.data.path}/postgres'));
-      expect(r.lastCallTo('pg_ctl'), contains('-D ${h.data.path}/postgres'));
-      expect(
-        r.lastCallTo('redis-server'),
-        contains('--dir ${h.data.path}/redis'),
-      );
-    });
-
-    test('postgres is provisioned from the .env (role + database)', () async {
-      final r = await h.run(
-        firstStart: true,
-        workspaceFiles: {
-          '.env': 'PG_HOST=127.0.0.1\nPG_USER=appuser\nPG_PASSWORD=apppass\nPG_DB_NAME=appdb\n',
-        },
-      );
-      expect(r.exitCode, 0);
-      expect(r.called('psql'), isTrue);
-      expect(h.psqlSql(), contains('CREATE ROLE "appuser" LOGIN'));
-      expect(h.psqlSql(), contains("PASSWORD 'apppass'"));
-      expect(h.psqlSql(), contains('CREATE DATABASE "appdb" OWNER "appuser"'));
-    });
-
-    test('no PG_USER / PG_DB_NAME: no provisioning', () async {
-      final r = await h.run(
-        firstStart: true,
-        workspaceFiles: {'.env': 'PG_HOST=127.0.0.1\n'},
-      );
-      expect(r.called('psql'), isFalse);
-    });
-
-    test('typesense is provisioned with the .env API key', () async {
-      final r = await h.run(
-        firstStart: true,
-        workspaceFiles: {
-          '.env': 'TYPESENSE_HOST=127.0.0.1\nTYPESENSE_API_KEY=tskey\n',
-        },
-      );
-      expect(r.exitCode, 0);
-      expect(r.lastCallTo('typesense-server'), contains('--api-key=tskey'));
-      expect(
-        r.lastCallTo('typesense-server'),
-        contains('--data-dir=${h.data.path}/typesense'),
-      );
-    });
-
-    test('an already-healthy service is not (re)started '
-        '(health-check before start)', () async {
-      final r = await h.run(
-        firstStart: true,
-        workspaceFiles: {'.env': 'PG_HOST=127.0.0.1\nREDIS_HOST=localhost\n'},
-        env: {'FAKE_PG_HEALTHY_AFTER': '1'},
-        stateFiles: {'redis-up': ''},
-      );
-      expect(r.exitCode, 0);
-      expect(
-        r.called('pg_ctl'),
-        isFalse,
-        reason: 'postgres was already healthy',
-      );
-      expect(r.called('initdb'), isFalse);
-      expect(
-        r.called('redis-server'),
-        isFalse,
-        reason: 'redis was already healthy',
-      );
-      expect(r.stdout, contains('postgres: already healthy'));
-      expect(r.stdout, contains('redis: already healthy'));
-    });
-  });
-
-  group('the health gate (issue #94, spec §6.5)', () {
-    test(
-      'opencode starts only after every declared service is healthy',
-      () async {
+      test('the conventional default port when the .env names none', () async {
         final r = await h.run(
           firstStart: true,
           workspaceFiles: {
-            '.env':
-                'PG_HOST=127.0.0.1\nPG_PORT=5543\nPG_USER=u\nPG_PASSWORD=p\nPG_DB_NAME=d\n'
-                'REDIS_HOST=localhost\nREDIS_PORT=6380\n'
-                'TYPESENSE_HOST=::1\nTYPESENSE_API_KEY=tskey\n'
-                'MAILHOG_HOST=127.0.0.1\n',
+            '.env': 'PG_HOST=127.0.0.1\nREDIS_HOST=::1\nTYPESENSE_HOST=localhost\nMAILHOG_HOST=127.0.0.1\n',
           },
         );
         expect(r.exitCode, 0);
-        // The gate waited for every declared service...
-        for (final service in ['postgres', 'redis', 'typesense', 'mailhog']) {
-          expect(r.stdout, contains('$service: healthy'));
-        }
-        // ...and only then opencode started (after every service start).
-        final opencodeAt = r.calls.indexOf(
-          r.calls.firstWhere((c) => c.startsWith('opencode')),
+        expect(r.lastCallTo('pg_ctl'), contains('-p 5432'));
+        expect(r.lastCallTo('redis-server'), contains('--port 6379'));
+        expect(r.lastCallTo('typesense-server'), contains('--api-port=8108'));
+        expect(
+          r.lastCallTo('typesense-server'),
+          contains('--api-address=127.0.0.1'),
         );
-        for (final prefix in [
-          'pg_ctl',
-          'redis-server',
-          'typesense-server',
-          'mailhog',
-        ]) {
-          final at = r.calls.indexOf(
-            r.calls.firstWhere((c) => c.startsWith(prefix)),
+        expect(
+          r.lastCallTo('mailhog'),
+          contains('--api-bind-addr 127.0.0.1:8025'),
+        );
+        expect(
+          r.lastCallTo('mailhog'),
+          contains('--ui-bind-addr 127.0.0.1:8025'),
+        );
+        expect(
+          r.lastCallTo('mailhog'),
+          contains('--smtp-bind-addr 127.0.0.1:1025'),
+        );
+      });
+
+      test('a non-local host is logged and ignored', () async {
+        final r = await h.run(
+          firstStart: true,
+          workspaceFiles: {'.env': 'PG_HOST=db.internal.example.com\n'},
+        );
+        expect(r.exitCode, 0);
+        expect(r.called('pg_ctl'), isFalse);
+        expect(r.called('initdb'), isFalse);
+        expect(r.stdout, contains('postgres: host'));
+        expect(r.stdout, contains('not local'));
+        expect(r.called('opencode'), isTrue, reason: 'the orb still boots');
+      });
+
+      test('an undeclared service is not started', () async {
+        final r = await h.run(
+          firstStart: true,
+          workspaceFiles: {'.env': 'PG_HOST=127.0.0.1\n'},
+        );
+        expect(r.called('redis-server'), isFalse);
+        expect(r.called('typesense-server'), isFalse);
+        expect(r.called('mailhog'), isFalse);
+      });
+
+      test('.env.example files are never a declaration', () async {
+        final r = await h.run(
+          firstStart: true,
+          workspaceFiles: {
+            '.env.example': 'PG_HOST=127.0.0.1\nREDIS_HOST=localhost\n',
+          },
+        );
+        expect(r.exitCode, 0);
+        expect(r.called('pg_ctl'), isFalse);
+        expect(r.called('redis-server'), isFalse);
+        expect(r.stdout, isNot(contains('stage: health')));
+      });
+
+      test('a later .env file overrides an earlier one', () async {
+        final r = await h.run(
+          firstStart: true,
+          workspaceFiles: {
+            '.env': 'PG_HOST=127.0.0.1\n',
+            '.env.local': 'PG_HOST=remote.example.com\n',
+          },
+        );
+        expect(
+          r.called('pg_ctl'),
+          isFalse,
+          reason: '.env.local wins: the host is not local',
+        );
+        expect(r.stdout, contains('not local'));
+      });
+
+      test(
+        'service data lives on the data volume, not the workspace',
+        () async {
+          final r = await h.run(
+            firstStart: true,
+            workspaceFiles: {
+              '.env': 'PG_HOST=127.0.0.1\nREDIS_HOST=localhost\n',
+            },
           );
           expect(
-            at,
-            lessThan(opencodeAt),
-            reason: '$prefix must precede opencode',
+            r.lastCallTo('initdb'),
+            contains('-D ${h.data.path}/postgres'),
           );
-        }
-        expect(r.lastCallTo('opencode'), contains('--port 4096'));
-        expect(r.stdout, contains('[orb] stage: ready'));
-      },
-    );
+          expect(
+            r.lastCallTo('pg_ctl'),
+            contains('-D ${h.data.path}/postgres'),
+          );
+          expect(
+            r.lastCallTo('redis-server'),
+            contains('--dir ${h.data.path}/redis'),
+          );
+        },
+      );
 
-    test(
-      'a declared service that never becomes healthy fails the boot',
-      () async {
-        // The gate timeout is a named constant in the boot script (spec
-        // §6.5); the test-local copy shortens it (the embedded file keeps
-        // the ~30 s default).
-        final script = OrbEmbedded.files['orb-entrypoint.sh']!.replaceFirst(
-          'SERVICE_HEALTH_TIMEOUT_SECONDS=30',
-          'SERVICE_HEALTH_TIMEOUT_SECONDS=1',
-        );
-        expect(script, contains('SERVICE_HEALTH_TIMEOUT_SECONDS=1'));
+      test('postgres is provisioned from the .env (role + database)', () async {
         final r = await h.run(
           firstStart: true,
-          script: script,
-          workspaceFiles: {'.env': 'PG_HOST=127.0.0.1\n'},
-          stateFiles: {'postgres-never': ''},
-        );
-        expect(
-          r.exitCode,
-          isNot(0),
-          reason: 'the entrypoint exits non-zero: the boot fails',
-        );
-        expect(r.called('pg_ctl'), isTrue, reason: 'the start was attempted');
-        expect(
-          r.called('opencode'),
-          isFalse,
-          reason: 'opencode never starts behind an unhealthy service',
-        );
-        expect(r.stdout, contains('FATAL'));
-        expect(r.stdout, contains('postgres'));
-      },
-    );
-
-    test(
-      'no declared services: no gate, opencode starts immediately',
-      () async {
-        final r = await h.run(
-          firstStart: true,
-          workspaceFiles: {'.env': 'APP_DEBUG=1\n'},
+          workspaceFiles: {
+            '.env': 'PG_HOST=127.0.0.1\nPG_USER=appuser\nPG_PASSWORD=apppass\nPG_DB_NAME=appdb\n',
+          },
         );
         expect(r.exitCode, 0);
-        expect(r.stdout, isNot(contains('stage: health')));
-        expect(r.called('pg_isready'), isFalse);
-        expect(r.called('opencode'), isTrue);
-      },
-    );
-  });
+        expect(r.called('psql'), isTrue);
+        expect(h.psqlSql(), contains('CREATE ROLE "appuser" LOGIN'));
+        expect(h.psqlSql(), contains("PASSWORD 'apppass'"));
+        expect(
+          h.psqlSql(),
+          contains('CREATE DATABASE "appdb" OWNER "appuser"'),
+        );
+      });
 
-  group('the boot stages (issue #94, spec §9.3/§9.4)', () {
-    test('a first start streams the stages in order', () async {
-      final r = await h.run(
-        firstStart: true,
-        workspaceFiles: {'package.json': '{}', '.env': 'PG_HOST=127.0.0.1\n'},
-      );
-      expect(r.stages, [
-        'cloning',
-        'installing',
-        'services',
-        'health',
-        'shell',
-        'ready',
-      ]);
+      test('no PG_USER / PG_DB_NAME: no provisioning', () async {
+        final r = await h.run(
+          firstStart: true,
+          workspaceFiles: {'.env': 'PG_HOST=127.0.0.1\n'},
+        );
+        expect(r.called('psql'), isFalse);
+      });
+
+      test('typesense is provisioned with the .env API key', () async {
+        final r = await h.run(
+          firstStart: true,
+          workspaceFiles: {
+            '.env': 'TYPESENSE_HOST=127.0.0.1\nTYPESENSE_API_KEY=tskey\n',
+          },
+        );
+        expect(r.exitCode, 0);
+        expect(r.lastCallTo('typesense-server'), contains('--api-key=tskey'));
+        expect(
+          r.lastCallTo('typesense-server'),
+          contains('--data-dir=${h.data.path}/typesense'),
+        );
+      });
+
+      test('an already-healthy service is not (re)started '
+          '(health-check before start)', () async {
+        final r = await h.run(
+          firstStart: true,
+          workspaceFiles: {'.env': 'PG_HOST=127.0.0.1\nREDIS_HOST=localhost\n'},
+          env: {'FAKE_PG_HEALTHY_AFTER': '1'},
+          stateFiles: {'redis-up': ''},
+        );
+        expect(r.exitCode, 0);
+        expect(
+          r.called('pg_ctl'),
+          isFalse,
+          reason: 'postgres was already healthy',
+        );
+        expect(r.called('initdb'), isFalse);
+        expect(
+          r.called('redis-server'),
+          isFalse,
+          reason: 'redis was already healthy',
+        );
+        expect(r.stdout, contains('postgres: already healthy'));
+        expect(r.stdout, contains('redis: already healthy'));
+      });
     });
 
-    test('a wake streams no clone/install stages', () async {
-      final r = await h.run(
-        firstStart: false,
-        workspaceFiles: {'.env': 'PG_HOST=127.0.0.1\n'},
-      );
-      expect(r.stages, ['services', 'health', 'shell', 'ready']);
-    });
-
-    test('a wake with no declared services skips the health stage', () async {
-      final r = await h.run(firstStart: false);
-      expect(r.stages, ['services', 'shell', 'ready']);
-    });
-  });
-
-  group('the first-start path (issue #93, kept intact)', () {
-    test('a first start clones, installs the hook, then boots', () async {
-      // Since #497 the push branch is derived at commit time, so the
-      // install-time hook body carries the derivation — `PUSH_BRANCH=` from
-      // `git symbolic-ref --short HEAD`, with the `${ORB_BRANCH:-orb/${ORB_ID}}`
-      // detached-HEAD fallback left literal — not a baked branch; the
-      // resolved-branch behavior is asserted by the issue-#497 branch-contract
-      // group. The derivation text is static, so a leaked ORB_BRANCH in the
-      // parent environment cannot invert this assertion (it would only change
-      // the fallback's value at commit time, which this test never observes):
-      // the former ORB_BRANCH self-skip guard went away with the baked-shape
-      // assertion it protected.
-      final r = await h.run(firstStart: true);
-      expect(r.exitCode, 0);
-      expect(r.callsTo('git init').first, endsWith(h.workspace.path));
-      final hook = File('${h.workspace.path}/.git/hooks/post-commit');
-      final hookBody = hook.readAsStringSync();
-      expect(hookBody, contains('PUSH_BRANCH='));
-      expect(hookBody, contains('git symbolic-ref --short HEAD'));
-      expect(r.called('opencode'), isTrue);
-    });
-
-    test(
-      'a first start without a base checks out the remote default',
-      () async {
-        // The harness spawns the entrypoint with includeParentEnvironment
-        // (default), so an ORB_BASE_BRANCH already exported in the parent
-        // environment leaks into the fake container and steers the clone to
-        // the seed branch instead of the remote default. That is a property
-        // of the sandbox, not of the entrypoint: skip it there.
-        if (Platform.environment.containsKey('ORB_BASE_BRANCH')) {
-          markTestSkipped(
-            'ORB_BASE_BRANCH is set in the parent environment and leaks '
-            'into the fake container',
+    group('the health gate (issue #94, spec §6.5)', () {
+      test(
+        'opencode starts only after every declared service is healthy',
+        () async {
+          final r = await h.run(
+            firstStart: true,
+            workspaceFiles: {
+              '.env':
+                  'PG_HOST=127.0.0.1\nPG_PORT=5543\nPG_USER=u\nPG_PASSWORD=p\nPG_DB_NAME=d\n'
+                  'REDIS_HOST=localhost\nREDIS_PORT=6380\n'
+                  'TYPESENSE_HOST=::1\nTYPESENSE_API_KEY=tskey\n'
+                  'MAILHOG_HOST=127.0.0.1\n',
+            },
           );
-          return;
-        }
-        // The fake git answers `symbolic-ref` with `origin/main` (the fake
-        // default branch).
+          expect(r.exitCode, 0);
+          // The gate waited for every declared service...
+          for (final service in ['postgres', 'redis', 'typesense', 'mailhog']) {
+            expect(r.stdout, contains('$service: healthy'));
+          }
+          // ...and only then opencode started (after every service start).
+          final opencodeAt = r.calls.indexOf(
+            r.calls.firstWhere((c) => c.startsWith('opencode')),
+          );
+          for (final prefix in [
+            'pg_ctl',
+            'redis-server',
+            'typesense-server',
+            'mailhog',
+          ]) {
+            final at = r.calls.indexOf(
+              r.calls.firstWhere((c) => c.startsWith(prefix)),
+            );
+            expect(
+              at,
+              lessThan(opencodeAt),
+              reason: '$prefix must precede opencode',
+            );
+          }
+          expect(r.lastCallTo('opencode'), contains('--port 4096'));
+          expect(r.stdout, contains('[orb] stage: ready'));
+        },
+      );
+
+      test(
+        'a declared service that never becomes healthy fails the boot',
+        () async {
+          // The gate timeout is a named constant in the boot script (spec
+          // §6.5); the test-local copy shortens it (the embedded file keeps
+          // the ~30 s default).
+          final script = OrbEmbedded.files['orb-entrypoint.sh']!.replaceFirst(
+            'SERVICE_HEALTH_TIMEOUT_SECONDS=30',
+            'SERVICE_HEALTH_TIMEOUT_SECONDS=1',
+          );
+          expect(script, contains('SERVICE_HEALTH_TIMEOUT_SECONDS=1'));
+          final r = await h.run(
+            firstStart: true,
+            script: script,
+            workspaceFiles: {'.env': 'PG_HOST=127.0.0.1\n'},
+            stateFiles: {'postgres-never': ''},
+          );
+          expect(
+            r.exitCode,
+            isNot(0),
+            reason: 'the entrypoint exits non-zero: the boot fails',
+          );
+          expect(r.called('pg_ctl'), isTrue, reason: 'the start was attempted');
+          expect(
+            r.called('opencode'),
+            isFalse,
+            reason: 'opencode never starts behind an unhealthy service',
+          );
+          expect(r.stdout, contains('FATAL'));
+          expect(r.stdout, contains('postgres'));
+        },
+      );
+
+      test(
+        'no declared services: no gate, opencode starts immediately',
+        () async {
+          final r = await h.run(
+            firstStart: true,
+            workspaceFiles: {'.env': 'APP_DEBUG=1\n'},
+          );
+          expect(r.exitCode, 0);
+          expect(r.stdout, isNot(contains('stage: health')));
+          expect(r.called('pg_isready'), isFalse);
+          expect(r.called('opencode'), isTrue);
+        },
+      );
+    });
+
+    group('the boot stages (issue #94, spec §9.3/§9.4)', () {
+      test('a first start streams the stages in order', () async {
+        final r = await h.run(
+          firstStart: true,
+          workspaceFiles: {'package.json': '{}', '.env': 'PG_HOST=127.0.0.1\n'},
+        );
+        expect(r.stages, [
+          'cloning',
+          'installing',
+          'services',
+          'health',
+          'shell',
+          'ready',
+        ]);
+      });
+
+      test('a wake streams no clone/install stages', () async {
+        final r = await h.run(
+          firstStart: false,
+          workspaceFiles: {'.env': 'PG_HOST=127.0.0.1\n'},
+        );
+        expect(r.stages, ['services', 'health', 'shell', 'ready']);
+      });
+
+      test('a wake with no declared services skips the health stage', () async {
+        final r = await h.run(firstStart: false);
+        expect(r.stages, ['services', 'shell', 'ready']);
+      });
+    });
+
+    group('the first-start path (issue #93, kept intact)', () {
+      test('a first start clones, installs the hook, then boots', () async {
+        // Since #497 the push branch is derived at commit time, so the
+        // install-time hook body carries the derivation — `PUSH_BRANCH=` from
+        // `git symbolic-ref --short HEAD`, with the `${ORB_BRANCH:-orb/${ORB_ID}}`
+        // detached-HEAD fallback left literal — not a baked branch; the
+        // resolved-branch behavior is asserted by the issue-#497 branch-contract
+        // group. The derivation text is static, so a leaked ORB_BRANCH in the
+        // parent environment cannot invert this assertion (it would only change
+        // the fallback's value at commit time, which this test never observes):
+        // the former ORB_BRANCH self-skip guard went away with the baked-shape
+        // assertion it protected.
         final r = await h.run(firstStart: true);
         expect(r.exitCode, 0);
-        expect(
-          r.lastCallTo('git -C ${h.workspace.path} checkout'),
-          contains('origin/main'),
-        );
-      },
-    );
+        expect(r.callsTo('git init').first, endsWith(h.workspace.path));
+        final hook = File('${h.workspace.path}/.git/hooks/post-commit');
+        final hookBody = hook.readAsStringSync();
+        expect(hookBody, contains('PUSH_BRANCH='));
+        expect(hookBody, contains('git symbolic-ref --short HEAD'));
+        expect(r.called('opencode'), isTrue);
+      });
 
-    test(
-      'a seeded first start checks out the seed branch (ORB_BASE_BRANCH)',
-      () async {
-        // The seed (spec §3.3): the bridge passes the seed's branch; the
-        // clone checks out the remote's branch tip, never the default.
+      test(
+        'a first start without a base checks out the remote default',
+        () async {
+          // The harness spawns the entrypoint with includeParentEnvironment
+          // (default), so an ORB_BASE_BRANCH already exported in the parent
+          // environment leaks into the fake container and steers the clone to
+          // the seed branch instead of the remote default. That is a property
+          // of the sandbox, not of the entrypoint: skip it there.
+          if (Platform.environment.containsKey('ORB_BASE_BRANCH')) {
+            markTestSkipped(
+              'ORB_BASE_BRANCH is set in the parent environment and leaks '
+              'into the fake container',
+            );
+            return;
+          }
+          // The fake git answers `symbolic-ref` with `origin/main` (the fake
+          // default branch).
+          final r = await h.run(firstStart: true);
+          expect(r.exitCode, 0);
+          expect(
+            r.lastCallTo('git -C ${h.workspace.path} checkout'),
+            contains('origin/main'),
+          );
+        },
+      );
+
+      test(
+        'a seeded first start checks out the seed branch (ORB_BASE_BRANCH)',
+        () async {
+          // The seed (spec §3.3): the bridge passes the seed's branch; the
+          // clone checks out the remote's branch tip, never the default.
+          final r = await h.run(
+            firstStart: true,
+            env: {'ORB_BASE_BRANCH': 'orb/seedid'},
+          );
+          expect(r.exitCode, 0);
+          expect(
+            r.lastCallTo('git -C ${h.workspace.path} checkout'),
+            contains('origin/orb/seedid'),
+          );
+        },
+      );
+
+      test(
+        'the ssh known-hosts fallback seeds a container-local copy',
+        () async {
+          final r = await h.run(firstStart: false, knownHosts: false);
+          expect(r.exitCode, 0);
+          expect(r.called('ssh-keyscan'), isTrue);
+          expect(
+            File('${h.state.path}/orb-ssh/known_hosts').readAsStringSync(),
+            contains('github.com'),
+          );
+        },
+      );
+    });
+
+    group('the branch contract (issue #353, hardened by issue #497)', () {
+      // The one branch per orb: the task names the branch (the bridge passes
+      // ORB_BRANCH at `docker create`), and the post-commit hook pushes HEAD
+      // to it — derived from git state at commit time (the checked-out
+      // branch), using ORB_BRANCH (else `orb/<id>`) only as the detached-HEAD
+      // fallback, so a stale ORB_BRANCH can no longer redirect a fresh orb's
+      // first push to a stray branch. Every relevant variable is set
+      // EXPLICITLY in the fake env (FAKE_GIT_BRANCH / FAKE_GIT_HEAD /
+      // ORB_BRANCH / ORB_ID — both the entrypoint's env and the hook's: the
+      // hook inherits the container's env in reality, and the harness
+      // replaces the hook's env wholesale, so an explicit map is the only
+      // faithful model), never left to the parent environment: the sandbox
+      // leaks ORB_BRANCH into the fake container, and these tests assert the
+      // checked-out branch wins, so an unset var would invert the assertion
+      // rather than the sandbox skip saving it.
+
+      test('a checked-out branch wins over a stale ORB_BRANCH env', () async {
+        // The v1.0.0 #473 regression: a stale ORB_BRANCH/ORB_ID env redirected
+        // a fresh orb's first push to a stray branch. The clone lands on the
+        // checked-out branch (here 'v1/t497-post-commit-hook'); the hook must
+        // push to THAT, not the stale env — the stale env is present in the
+        // hook's env (the container's, as in reality), and the git-state
+        // derivation must still win.
+        const checkedOut = 'v1/t497-post-commit-hook';
+        const stale = 'stale-branch-497';
         final r = await h.run(
           firstStart: true,
-          env: {'ORB_BASE_BRANCH': 'orb/seedid'},
+          env: {'ORB_BRANCH': stale, 'ORB_ID': 'testorb1'},
         );
-        expect(r.exitCode, 0);
-        expect(
-          r.lastCallTo('git -C ${h.workspace.path} checkout'),
-          contains('origin/orb/seedid'),
-        );
-      },
-    );
-
-    test('the ssh known-hosts fallback seeds a container-local copy', () async {
-      final r = await h.run(firstStart: false, knownHosts: false);
-      expect(r.exitCode, 0);
-      expect(r.called('ssh-keyscan'), isTrue);
-      expect(
-        File('${h.state.path}/orb-ssh/known_hosts').readAsStringSync(),
-        contains('github.com'),
-      );
-    });
-  });
-
-  group('the branch contract (issue #353, hardened by issue #497)', () {
-    // The one branch per orb: the task names the branch (the bridge passes
-    // ORB_BRANCH at `docker create`), and the post-commit hook pushes HEAD
-    // to it — derived from git state at commit time (the checked-out
-    // branch), using ORB_BRANCH (else `orb/<id>`) only as the detached-HEAD
-    // fallback, so a stale ORB_BRANCH can no longer redirect a fresh orb's
-    // first push to a stray branch. Every relevant variable is set
-    // EXPLICITLY in the fake env (FAKE_GIT_BRANCH / FAKE_GIT_HEAD /
-    // ORB_BRANCH / ORB_ID — both the entrypoint's env and the hook's: the
-    // hook inherits the container's env in reality, and the harness
-    // replaces the hook's env wholesale, so an explicit map is the only
-    // faithful model), never left to the parent environment: the sandbox
-    // leaks ORB_BRANCH into the fake container, and these tests assert the
-    // checked-out branch wins, so an unset var would invert the assertion
-    // rather than the sandbox skip saving it.
-
-    test('a checked-out branch wins over a stale ORB_BRANCH env', () async {
-      // The v1.0.0 #473 regression: a stale ORB_BRANCH/ORB_ID env redirected
-      // a fresh orb's first push to a stray branch. The clone lands on the
-      // checked-out branch (here 'v1/t497-post-commit-hook'); the hook must
-      // push to THAT, not the stale env — the stale env is present in the
-      // hook's env (the container's, as in reality), and the git-state
-      // derivation must still win.
-      const checkedOut = 'v1/t497-post-commit-hook';
-      const stale = 'stale-branch-497';
-      final r = await h.run(
-        firstStart: true,
-        env: {'ORB_BRANCH': stale, 'ORB_ID': 'testorb1'},
-      );
-      expect(r.exitCode, 0);
-      final exit = await _runHook(
-        h,
-        hookEnv: {
-          'FAKE_GIT_BRANCH': checkedOut,
-          'ORB_BRANCH': stale,
-          'ORB_ID': 'testorb1',
-        },
-      );
-      expect(exit, 0);
-      expect(
-        h.callCount('git push origin HEAD:refs/heads/$checkedOut'),
-        1,
-        reason: 'the checked-out branch is the push target',
-      );
-      expect(
-        h.callCount('git push origin HEAD:refs/heads/$stale'),
-        0,
-        reason: 'the stale env can no longer redirect the push',
-      );
-      expect(
-        h.callCount('git push origin HEAD:refs/heads/orb/testorb1'),
-        0,
-        reason: 'nor the internal orb/<id> default',
-      );
-    });
-
-    test('a detached HEAD falls back to the env branch (ORB_BRANCH)', () async {
-      // Detached HEAD (e.g. a fresh clone right after `checkout -f`, before
-      // any commit): `git symbolic-ref --short HEAD` fails, so the hook
-      // falls back to the env branch. This is the legitimate use of
-      // ORB_BRANCH — as the detached-HEAD fallback, never as the primary
-      // source.
-      const envBranch = 't353-branch-contract';
-      final r = await h.run(
-        firstStart: true,
-        env: {'ORB_BRANCH': envBranch, 'ORB_ID': 'testorb1'},
-      );
-      expect(r.exitCode, 0);
-      final exit = await _runHook(
-        h,
-        hookEnv: {
-          'FAKE_GIT_HEAD': 'detached',
-          'ORB_BRANCH': envBranch,
-          'ORB_ID': 'testorb1',
-        },
-      );
-      expect(exit, 0);
-      expect(
-        h.callCount('git push origin HEAD:refs/heads/$envBranch'),
-        1,
-        reason: 'the detached-HEAD fallback pushes to the env branch',
-      );
-    });
-
-    test(
-      'a detached HEAD with no ORB_BRANCH falls back to the orb/<id> default',
-      () async {
-        // The deepest fallback: detached HEAD and no env branch — the
-        // internal `orb/<id>` default. Both env vars are set explicitly
-        // (the container's env, as in reality): ORB_ID so the parent leak
-        // (the sandbox leaks ORB_ID too) cannot change the target, and
-        // ORB_BRANCH EMPTY to model "no ORB_BRANCH" — the runtime merges
-        // the parent's environment into an explicit `environment:` map, so
-        // an omitted var would leak the sandbox's ORB_BRANCH in and invert
-        // the assertion; the hook's `:-` treats the empty value as unset,
-        // exactly the state under test.
-        final r = await h.run(firstStart: true, env: {'ORB_ID': 'testorb1'});
         expect(r.exitCode, 0);
         final exit = await _runHook(
           h,
           hookEnv: {
-            'FAKE_GIT_HEAD': 'detached',
+            'FAKE_GIT_BRANCH': checkedOut,
+            'ORB_BRANCH': stale,
             'ORB_ID': 'testorb1',
-            'ORB_BRANCH': '',
           },
         );
         expect(exit, 0);
         expect(
-          h.callCount('git push origin HEAD:refs/heads/orb/testorb1'),
+          h.callCount('git push origin HEAD:refs/heads/$checkedOut'),
           1,
-          reason: 'the internal orb/<id> default is the last fallback',
+          reason: 'the checked-out branch is the push target',
         );
-      },
-    );
+        expect(
+          h.callCount('git push origin HEAD:refs/heads/$stale'),
+          0,
+          reason: 'the stale env can no longer redirect the push',
+        );
+        expect(
+          h.callCount('git push origin HEAD:refs/heads/orb/testorb1'),
+          0,
+          reason: 'nor the internal orb/<id> default',
+        );
+      });
 
-    test(
-      'a fresh first commit pushes to the task-named branch, verified',
-      () async {
-        // The AC's "no stray branch, push verified": on a fresh orb the
-        // first commit lands on the task-named branch on the remote. The
-        // clone checks out the remote's default branch (the entrypoint's
-        // first-start checkout — the seed/default-branch logic the
-        // first-start group tests); the first commit fires the hook, which
-        // pushes HEAD to the checked-out branch (derived from git state).
-        // The hook's env carries the container's ORB_BRANCH/ORB_ID, as in
-        // reality — but the derivation must not need them. A passing push
-        // clears any push-failed marker, so the push is verified.
-        const taskBranch = 'v1/t497-post-commit-hook';
+      test(
+        'a detached HEAD falls back to the env branch (ORB_BRANCH)',
+        () async {
+          // Detached HEAD (e.g. a fresh clone right after `checkout -f`, before
+          // any commit): `git symbolic-ref --short HEAD` fails, so the hook
+          // falls back to the env branch. This is the legitimate use of
+          // ORB_BRANCH — as the detached-HEAD fallback, never as the primary
+          // source.
+          const envBranch = 't353-branch-contract';
+          final r = await h.run(
+            firstStart: true,
+            env: {'ORB_BRANCH': envBranch, 'ORB_ID': 'testorb1'},
+          );
+          expect(r.exitCode, 0);
+          final exit = await _runHook(
+            h,
+            hookEnv: {
+              'FAKE_GIT_HEAD': 'detached',
+              'ORB_BRANCH': envBranch,
+              'ORB_ID': 'testorb1',
+            },
+          );
+          expect(exit, 0);
+          expect(
+            h.callCount('git push origin HEAD:refs/heads/$envBranch'),
+            1,
+            reason: 'the detached-HEAD fallback pushes to the env branch',
+          );
+        },
+      );
+
+      test(
+        'a detached HEAD with no ORB_BRANCH falls back to the orb/<id> default',
+        () async {
+          // The deepest fallback: detached HEAD and no env branch — the
+          // internal `orb/<id>` default. Both env vars are set explicitly
+          // (the container's env, as in reality): ORB_ID so the parent leak
+          // (the sandbox leaks ORB_ID too) cannot change the target, and
+          // ORB_BRANCH EMPTY to model "no ORB_BRANCH" — the runtime merges
+          // the parent's environment into an explicit `environment:` map, so
+          // an omitted var would leak the sandbox's ORB_BRANCH in and invert
+          // the assertion; the hook's `:-` treats the empty value as unset,
+          // exactly the state under test.
+          final r = await h.run(firstStart: true, env: {'ORB_ID': 'testorb1'});
+          expect(r.exitCode, 0);
+          final exit = await _runHook(
+            h,
+            hookEnv: {
+              'FAKE_GIT_HEAD': 'detached',
+              'ORB_ID': 'testorb1',
+              'ORB_BRANCH': '',
+            },
+          );
+          expect(exit, 0);
+          expect(
+            h.callCount('git push origin HEAD:refs/heads/orb/testorb1'),
+            1,
+            reason: 'the internal orb/<id> default is the last fallback',
+          );
+        },
+      );
+
+      test(
+        'a fresh first commit pushes to the task-named branch, verified',
+        () async {
+          // The AC's "no stray branch, push verified": on a fresh orb the
+          // first commit lands on the task-named branch on the remote. The
+          // clone checks out the remote's default branch (the entrypoint's
+          // first-start checkout — the seed/default-branch logic the
+          // first-start group tests); the first commit fires the hook, which
+          // pushes HEAD to the checked-out branch (derived from git state).
+          // The hook's env carries the container's ORB_BRANCH/ORB_ID, as in
+          // reality — but the derivation must not need them. A passing push
+          // clears any push-failed marker, so the push is verified.
+          const taskBranch = 'v1/t497-post-commit-hook';
+          final r = await h.run(
+            firstStart: true,
+            env: {'ORB_BRANCH': taskBranch, 'ORB_ID': 'testorb1'},
+          );
+          expect(r.exitCode, 0);
+          // The clone checked out the remote's default branch (the fake git
+          // answers the default-branch lookup with `origin/main`).
+          expect(
+            r.lastCallTo('git -C ${h.workspace.path} checkout'),
+            contains('origin/main'),
+            reason: 'the clone checks out the default branch',
+          );
+          // No push-failed marker before the first commit.
+          final marker = File('${h.state.path}/push-failed');
+          expect(marker.existsSync(), isFalse);
+          // The first commit fires the hook (the fake git is on PATH when the
+          // hook runs); the push lands on the checked-out branch.
+          final exit = await _runHook(
+            h,
+            hookEnv: {
+              'FAKE_GIT_BRANCH': taskBranch,
+              'ORB_BRANCH': taskBranch,
+              'ORB_ID': 'testorb1',
+            },
+          );
+          expect(exit, 0, reason: 'a verified push exits 0');
+          expect(
+            h.callCount('git push origin HEAD:refs/heads/$taskBranch'),
+            1,
+            reason: 'the first commit pushes to the checked-out branch',
+          );
+          // The push verified: the marker is (still) absent.
+          expect(marker.existsSync(), isFalse, reason: 'the push verified');
+        },
+      );
+    });
+
+    group('the staged gh credentials (issue #120)', () {
+      test('a staged gh config redirects gh: GH_CONFIG_DIR is exported and '
+          'baked into the hook', () async {
+        // The bridge staged the container-local gh credentials before the
+        // start (the state dir mount carries them, host-authoritative).
+        Directory('${h.state.path}/gh').createSync(recursive: true);
+        File('${h.state.path}/gh/hosts.yml').writeAsStringSync(
+          'github.com:\n    users:\n        u:\n            oauth_token: t\n'
+          '    user: u\n',
+        );
+        final r = await h.run(firstStart: true);
+        expect(r.exitCode, 0);
+        // opencode (and every shell it spawns — the hook, the agent's gh)
+        // inherits the config dir pointing at the staged credentials.
+        expect(
+          r.lastCallTo('opencode'),
+          contains('ghconfig=${h.state.path}/gh'),
+        );
+        // The hook carries it too: a hook run outside opencode's shell
+        // still finds the credentials.
+        final hook = File('${h.workspace.path}/.git/hooks/post-commit');
+        expect(hook.readAsStringSync(), contains('GH_CONFIG_DIR'));
+        expect(hook.readAsStringSync(), contains('${h.state.path}/gh'));
+      });
+
+      test(
+        'no staged gh config: gh keeps the default (mounted) config',
+        () async {
+          // The harness spawns the entrypoint with includeParentEnvironment
+          // (default), so a GH_CONFIG_DIR already exported in the parent
+          // environment leaks into the fake container and is picked up as the
+          // "staged" config — the default-config assertion then fails. That is
+          // a property of the sandbox, not of the entrypoint: skip it there.
+          if (Platform.environment.containsKey('GH_CONFIG_DIR')) {
+            markTestSkipped(
+              'GH_CONFIG_DIR is set in the parent environment and leaks into '
+              'the fake container',
+            );
+            return;
+          }
+          // A host whose gh config is self-sufficient (or has no token at
+          // all): nothing is staged, nothing is redirected — the §4 mount
+          // stays the surface.
+          final r = await h.run(firstStart: true);
+          expect(r.exitCode, 0);
+          expect(r.lastCallTo('opencode'), contains('ghconfig=unset'));
+          final hook = File('${h.workspace.path}/.git/hooks/post-commit');
+          expect(hook.readAsStringSync(), isNot(contains('GH_CONFIG_DIR')));
+        },
+      );
+    });
+
+    group('the shell probe (issue #149, spec §6.8)', () {
+      /// The probe records through the shell it runs (the image's `sh`, on the
+      /// PATH — the harness's fake): the call log line is
+      /// `sh -c printf ok` (the fake logs its whole argv, joined).
+      const probe = 'sh -c printf ok';
+
+      test('the probe runs a smoke command before opening opencode', () async {
+        final r = await h.run(firstStart: true);
+        expect(r.exitCode, 0);
+        expect(r.called(probe), isTrue, reason: 'the probe ran');
+        // It precedes the serve: an orb whose agent has no shell is never
+        // offered as a workspace.
+        final probeAt = r.calls.indexWhere((c) => c.startsWith(probe));
+        final serveAt = r.calls.indexWhere((c) => c.startsWith('opencode'));
+        expect(probeAt, lessThan(serveAt));
+        expect(r.stdout, contains('shell: usable'));
+        // The stage streams so the card can show it while preparing.
+        expect(r.stages, contains('shell'));
+        expect(r.stages.last, 'ready');
+      });
+
+      test('no usable shell: the boot fails with the reason, opencode never '
+          'serves', () async {
+        // A shell that exists but cannot execute the command: exactly the
+        // silent shell-less orb the ticket reported.
+        final r = await h.run(firstStart: true, env: {'FAKE_SH_EXIT': '127'});
+        expect(r.exitCode, isNot(0));
+        expect(
+          r.called('opencode'),
+          isFalse,
+          reason: 'a shell-less orb must not come up ready',
+        );
+        expect(r.stdout, contains('FATAL: no usable shell'));
+        expect(r.stdout, contains("sh -c 'printf ok'"));
+        expect(r.stages, isNot(contains('ready')));
+      });
+
+      test('a failed probe leaves the no-shell marker on the state mount, a '
+          'passing one clears it', () async {
+        final failed = await h.run(
+          firstStart: true,
+          env: {'FAKE_SH_EXIT': '127'},
+        );
+        expect(failed.exitCode, isNot(0));
+        final marker = File('${h.state.path}/no-shell');
+        expect(marker.existsSync(), isTrue);
+        expect(marker.readAsStringSync(), contains("sh -c 'printf ok'"));
+
+        // The next boot passes: the marker is gone (it describes this boot,
+        // like push-failed).
+        final passed = await h.run(firstStart: false);
+        expect(passed.exitCode, 0);
+        expect(marker.existsSync(), isFalse);
+      });
+
+      test('a missing shell binary fails the boot the same way', () async {
         final r = await h.run(
           firstStart: true,
-          env: {'ORB_BRANCH': taskBranch, 'ORB_ID': 'testorb1'},
+          env: {'ORB_PROBE_SHELL': '/bin/nosuchshell'},
         );
-        expect(r.exitCode, 0);
-        // The clone checked out the remote's default branch (the fake git
-        // answers the default-branch lookup with `origin/main`).
-        expect(
-          r.lastCallTo('git -C ${h.workspace.path} checkout'),
-          contains('origin/main'),
-          reason: 'the clone checks out the default branch',
-        );
-        // No push-failed marker before the first commit.
-        final marker = File('${h.state.path}/push-failed');
-        expect(marker.existsSync(), isFalse);
-        // The first commit fires the hook (the fake git is on PATH when the
-        // hook runs); the push lands on the checked-out branch.
-        final exit = await _runHook(
-          h,
-          hookEnv: {
-            'FAKE_GIT_BRANCH': taskBranch,
-            'ORB_BRANCH': taskBranch,
-            'ORB_ID': 'testorb1',
-          },
-        );
-        expect(exit, 0, reason: 'a verified push exits 0');
-        expect(
-          h.callCount('git push origin HEAD:refs/heads/$taskBranch'),
-          1,
-          reason: 'the first commit pushes to the checked-out branch',
-        );
-        // The push verified: the marker is (still) absent.
-        expect(marker.existsSync(), isFalse, reason: 'the push verified');
-      },
-    );
-  });
+        expect(r.exitCode, isNot(0));
+        expect(r.called('opencode'), isFalse);
+        expect(r.stdout, contains('FATAL: no usable shell'));
+        expect(r.stdout, contains('/bin/nosuchshell'));
+      });
 
-  group('the staged gh credentials (issue #120)', () {
-    test('a staged gh config redirects gh: GH_CONFIG_DIR is exported and '
-        'baked into the hook', () async {
-      // The bridge staged the container-local gh credentials before the
-      // start (the state dir mount carries them, host-authoritative).
-      Directory('${h.state.path}/gh').createSync(recursive: true);
-      File('${h.state.path}/gh/hosts.yml').writeAsStringSync(
-        'github.com:\n    users:\n        u:\n            oauth_token: t\n'
-        '    user: u\n',
+      test('the probe runs on every start (create AND wake)', () async {
+        final create = await h.run(firstStart: true);
+        expect(create.called(probe), isTrue, reason: 'the create');
+        final wake = await h.run(firstStart: false);
+        expect(wake.called(probe), isTrue, reason: 'the wake');
+      });
+    });
+
+    group('the post-commit push marker (issue #120)', () {
+      test(
+        'a failed push marks the state dir and still fails the hook',
+        () async {
+          // Since #497 the marker names the push target through the literal
+          // `${PUSH_BRANCH}` placeholder (the hook evaluates it at commit
+          // time), not a baked branch name — and the only consumer of the
+          // marker is its EXISTENCE (`orb_state_machine.pushFailed`), which
+          // this test keeps asserting. The placeholder text is static, so a
+          // leaked ORB_BRANCH in the parent environment cannot invert this
+          // assertion: the former ORB_BRANCH self-skip guard went away with
+          // the baked-shape assertion it protected.
+          final r = await h.run(firstStart: true);
+          expect(r.exitCode, 0);
+          final marker = File('${h.state.path}/push-failed');
+          expect(marker.existsSync(), isFalse);
+
+          final exit = await _runHook(h, pushExit: '1');
+          // The hook still reports the failure to the committing agent.
+          expect(exit, isNot(0));
+          // And the bridge-readable marker exists and names the push-target
+          // placeholder (the resolved branch is the hook's own output). The
+          // raw string keeps `${...}` literal (no Dart interpolation).
+          expect(marker.existsSync(), isTrue);
+          expect(marker.readAsStringSync(), contains(r'${PUSH_BRANCH}'));
+        },
       );
-      final r = await h.run(firstStart: true);
-      expect(r.exitCode, 0);
-      // opencode (and every shell it spawns — the hook, the agent's gh)
-      // inherits the config dir pointing at the staged credentials.
-      expect(r.lastCallTo('opencode'), contains('ghconfig=${h.state.path}/gh'));
-      // The hook carries it too: a hook run outside opencode's shell
-      // still finds the credentials.
-      final hook = File('${h.workspace.path}/.git/hooks/post-commit');
-      expect(hook.readAsStringSync(), contains('GH_CONFIG_DIR'));
-      expect(hook.readAsStringSync(), contains('${h.state.path}/gh'));
-    });
 
-    test(
-      'no staged gh config: gh keeps the default (mounted) config',
-      () async {
-        // The harness spawns the entrypoint with includeParentEnvironment
-        // (default), so a GH_CONFIG_DIR already exported in the parent
-        // environment leaks into the fake container and is picked up as the
-        // "staged" config — the default-config assertion then fails. That is
-        // a property of the sandbox, not of the entrypoint: skip it there.
-        if (Platform.environment.containsKey('GH_CONFIG_DIR')) {
-          markTestSkipped(
-            'GH_CONFIG_DIR is set in the parent environment and leaks into '
-            'the fake container',
-          );
-          return;
-        }
-        // A host whose gh config is self-sufficient (or has no token at
-        // all): nothing is staged, nothing is redirected — the §4 mount
-        // stays the surface.
-        final r = await h.run(firstStart: true);
-        expect(r.exitCode, 0);
-        expect(r.lastCallTo('opencode'), contains('ghconfig=unset'));
-        final hook = File('${h.workspace.path}/.git/hooks/post-commit');
-        expect(hook.readAsStringSync(), isNot(contains('GH_CONFIG_DIR')));
-      },
-    );
-  });
-
-  group('the shell probe (issue #149, spec §6.8)', () {
-    /// The probe records through the shell it runs (the image's `sh`, on the
-    /// PATH — the harness's fake): the call log line is
-    /// `sh -c printf ok` (the fake logs its whole argv, joined).
-    const probe = 'sh -c printf ok';
-
-    test('the probe runs a smoke command before opening opencode', () async {
-      final r = await h.run(firstStart: true);
-      expect(r.exitCode, 0);
-      expect(r.called(probe), isTrue, reason: 'the probe ran');
-      // It precedes the serve: an orb whose agent has no shell is never
-      // offered as a workspace.
-      final probeAt = r.calls.indexWhere((c) => c.startsWith(probe));
-      final serveAt = r.calls.indexWhere((c) => c.startsWith('opencode'));
-      expect(probeAt, lessThan(serveAt));
-      expect(r.stdout, contains('shell: usable'));
-      // The stage streams so the card can show it while preparing.
-      expect(r.stages, contains('shell'));
-      expect(r.stages.last, 'ready');
-    });
-
-    test('no usable shell: the boot fails with the reason, opencode never '
-        'serves', () async {
-      // A shell that exists but cannot execute the command: exactly the
-      // silent shell-less orb the ticket reported.
-      final r = await h.run(firstStart: true, env: {'FAKE_SH_EXIT': '127'});
-      expect(r.exitCode, isNot(0));
-      expect(
-        r.called('opencode'),
-        isFalse,
-        reason: 'a shell-less orb must not come up ready',
-      );
-      expect(r.stdout, contains('FATAL: no usable shell'));
-      expect(r.stdout, contains("sh -c 'printf ok'"));
-      expect(r.stages, isNot(contains('ready')));
-    });
-
-    test('a failed probe leaves the no-shell marker on the state mount, a '
-        'passing one clears it', () async {
-      final failed = await h.run(
-        firstStart: true,
-        env: {'FAKE_SH_EXIT': '127'},
-      );
-      expect(failed.exitCode, isNot(0));
-      final marker = File('${h.state.path}/no-shell');
-      expect(marker.existsSync(), isTrue);
-      expect(marker.readAsStringSync(), contains("sh -c 'printf ok'"));
-
-      // The next boot passes: the marker is gone (it describes this boot,
-      // like push-failed).
-      final passed = await h.run(firstStart: false);
-      expect(passed.exitCode, 0);
-      expect(marker.existsSync(), isFalse);
-    });
-
-    test('a missing shell binary fails the boot the same way', () async {
-      final r = await h.run(
-        firstStart: true,
-        env: {'ORB_PROBE_SHELL': '/bin/nosuchshell'},
-      );
-      expect(r.exitCode, isNot(0));
-      expect(r.called('opencode'), isFalse);
-      expect(r.stdout, contains('FATAL: no usable shell'));
-      expect(r.stdout, contains('/bin/nosuchshell'));
-    });
-
-    test('the probe runs on every start (create AND wake)', () async {
-      final create = await h.run(firstStart: true);
-      expect(create.called(probe), isTrue, reason: 'the create');
-      final wake = await h.run(firstStart: false);
-      expect(wake.called(probe), isTrue, reason: 'the wake');
-    });
-  });
-
-  group('the post-commit push marker (issue #120)', () {
-    test(
-      'a failed push marks the state dir and still fails the hook',
-      () async {
-        // Since #497 the marker names the push target through the literal
-        // `${PUSH_BRANCH}` placeholder (the hook evaluates it at commit
-        // time), not a baked branch name — and the only consumer of the
-        // marker is its EXISTENCE (`orb_state_machine.pushFailed`), which
-        // this test keeps asserting. The placeholder text is static, so a
-        // leaked ORB_BRANCH in the parent environment cannot invert this
-        // assertion: the former ORB_BRANCH self-skip guard went away with
-        // the baked-shape assertion it protected.
+      test('a successful push after a failure clears the marker', () async {
         final r = await h.run(firstStart: true);
         expect(r.exitCode, 0);
         final marker = File('${h.state.path}/push-failed');
-        expect(marker.existsSync(), isFalse);
-
-        final exit = await _runHook(h, pushExit: '1');
-        // The hook still reports the failure to the committing agent.
-        expect(exit, isNot(0));
-        // And the bridge-readable marker exists and names the push-target
-        // placeholder (the resolved branch is the hook's own output). The
-        // raw string keeps `${...}` literal (no Dart interpolation).
+        await _runHook(h, pushExit: '1');
         expect(marker.existsSync(), isTrue);
-        expect(marker.readAsStringSync(), contains(r'${PUSH_BRANCH}'));
-      },
-    );
 
-    test('a successful push after a failure clears the marker', () async {
-      final r = await h.run(firstStart: true);
-      expect(r.exitCode, 0);
-      final marker = File('${h.state.path}/push-failed');
-      await _runHook(h, pushExit: '1');
-      expect(marker.existsSync(), isTrue);
-
-      expect(await _runHook(h, pushExit: '0'), 0);
-      expect(marker.existsSync(), isFalse);
+        expect(await _runHook(h, pushExit: '0'), 0);
+        expect(marker.existsSync(), isFalse);
+      });
     });
-  });
+  }); // posixSkipGroup
 }

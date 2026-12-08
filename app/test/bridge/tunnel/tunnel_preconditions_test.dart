@@ -4,8 +4,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_binary.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_config.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_preconditions.dart';
+import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 
+/// The cloudflared binary file name for the current host OS: `cloudflared.exe`
+/// on Windows (the executable suffix the process identity and the PATH lookup
+/// carry), `cloudflared` elsewhere (Linux/macOS). Used by test fixtures that
+/// write the binary file for [CloudflaredBinary.ensure] to find.
+String get kCloudflaredBinaryName =>
+    Platform.isWindows ? 'cloudflared.exe' : 'cloudflared';
 const String _kCredentialsUuid = '11111111-2222-3333-4444-555555555555';
 
 void main() {
@@ -20,13 +27,14 @@ void main() {
   });
 
   Future<void> writeBinary() async {
-    await File('${dir.path}/cloudflared').writeAsString('the binary');
-    await File('${dir.path}/version')
+    await File(joinUnderHome(dir.path, kCloudflaredBinaryName))
+        .writeAsString('the binary');
+    await File(joinUnderHome(dir.path, 'version'))
         .writeAsString(CloudflaredBinary.pinnedVersion);
   }
 
   Future<CloudflaredConfigFile> writeConfig({String? source}) async {
-    final file = File('${dir.path}/cloudflared.yml');
+    final file = File(joinUnderHome(dir.path, 'cloudflared.yml'));
     await file.writeAsString(
       source ??
           'tunnel: my-tunnel\n'
@@ -39,7 +47,7 @@ void main() {
   }
 
   Future<void> writeCredentials() async {
-    await File('${dir.path}/$_kCredentialsUuid.json')
+    await File(joinUnderHome(dir.path, '$_kCredentialsUuid.json'))
         .writeAsString('{"TunnelID": "$_kCredentialsUuid"}');
   }
 
@@ -79,7 +87,7 @@ void main() {
       await writeBinary();
       await writeCredentials();
       final config = CloudflaredConfigFile(
-        file: File('${dir.path}/cloudflared.yml'),
+        file: File(joinUnderHome(dir.path, 'cloudflared.yml')),
       );
       final check = await checker(configFile: config).check();
 
@@ -186,6 +194,157 @@ void main() {
       expect(check.missing.map((s) => s.id), [TunnelSetupStep.access]);
     });
   });
+
+  group(
+    'TunnelPreconditionChecker on the Windows-shaped adapter (issue #545)',
+    () {
+      // The preconditions resolve every home-derived path through the
+      // host-platform adapter (issue #545): under the fake Windows profile
+      // the `~`-shaped credentials-file expands to the profile, and a
+      // missing step stays visibly missing with the Windows-shaped path in
+      // the report.
+
+      late FakeHostPlatformAdapter adapter;
+
+      setUp(() {
+        adapter = FakeHostPlatformAdapter();
+      });
+
+      test(
+        'a ~ credentials-file resolves under the adapter home and is met',
+        () async {
+          // The Windows home is a real temp dir on this host (the fake
+          // drives the shape; the filesystem stays Linux): the profile-
+          // shaped credentials file lives under `<home>/.cloudflared/`,
+          // exactly where cloudflared writes it on the host.
+          adapter.home = dir.path;
+          await Directory(joinUnderHome(dir.path, '.cloudflared')).create();
+          await File(
+            joinUnderHome(dir.path, '.cloudflared/$_kCredentialsUuid.json'),
+          ).writeAsString('{"TunnelID": "$_kCredentialsUuid"}');
+          final configFile = File(joinUnderHome(dir.path, 'cloudflared.yml'));
+          await configFile.writeAsString(
+            'tunnel: my-tunnel\n'
+            'credentials-file: ~/.cloudflared/$_kCredentialsUuid.json\n'
+            'ingress:\n'
+            '  - hostname: bridge.example.com\n'
+            '    service: http://127.0.0.1:48201\n',
+          );
+          final binaryDir = Directory(joinUnderHome(dir.path, 'bin'));
+          await binaryDir.create();
+          await File(joinUnderHome(binaryDir.path, kCloudflaredBinaryName))
+              .writeAsString('b');
+          await File(joinUnderHome(binaryDir.path, 'version'))
+              .writeAsString(CloudflaredBinary.pinnedVersion);
+          final check = await TunnelPreconditionChecker(
+            binary: CloudflaredBinary(
+              dir: binaryDir,
+              resolveArch: () async => 'amd64',
+              downloader: (Uri url, File target) async {},
+              makeExecutable: (String path) async {},
+            ),
+            configFile: CloudflaredConfigFile(file: configFile),
+            bridgePort: 48201,
+            host: adapter,
+            dnsResolves: (String hostname) async => true,
+            accessProbe: (String hostname) async => AccessVerdict.enforcing,
+          ).check();
+
+          expect(
+            check.missing.map((s) => s.id),
+            isEmpty,
+            reason:
+                'the ~ credentials-file resolved through the adapter home: '
+                '${check.missing.map((m) => m.message).join('; ')}',
+          );
+        },
+      );
+
+      test('a ~ credentials-file resolves with the home separator under a '
+          'Windows profile', () async {
+        // A backslash home (the Windows profile shape) joins the
+        // `~`-relative path with backslashes (issue #546): the expanded
+        // probe path stays Windows-shaped — no mixed `/` separator — and
+        // the credentials under it are met.
+        final profile = Directory(joinUnderHome(dir.path, 'winprofile'));
+        await profile.create(recursive: true);
+        adapter.home = profile.path;
+        await Directory('${profile.path}${Platform.pathSeparator}.cloudflared')
+            .create(recursive: true);
+        await File(
+          '${profile.path}${Platform.pathSeparator}.cloudflared'
+          '${Platform.pathSeparator}$_kCredentialsUuid.json',
+        ).writeAsString('{"TunnelID": "$_kCredentialsUuid"}');
+        final configFile = File(joinUnderHome(dir.path, 'cloudflared.yml'));
+        await configFile.writeAsString(
+          'tunnel: my-tunnel\n'
+          'credentials-file: ~/.cloudflared/$_kCredentialsUuid.json\n'
+          'ingress:\n'
+          '  - hostname: bridge.example.com\n'
+          '    service: http://127.0.0.1:48201\n',
+        );
+        final binaryDir = Directory(joinUnderHome(dir.path, 'bin'));
+        await binaryDir.create();
+        await File(joinUnderHome(binaryDir.path, kCloudflaredBinaryName))
+            .writeAsString('b');
+        await File(joinUnderHome(binaryDir.path, 'version'))
+            .writeAsString(CloudflaredBinary.pinnedVersion);
+        final check = await TunnelPreconditionChecker(
+          binary: CloudflaredBinary(
+            dir: binaryDir,
+            resolveArch: () async => 'amd64',
+            downloader: (Uri url, File target) async {},
+          ),
+          configFile: CloudflaredConfigFile(file: configFile),
+          bridgePort: 48201,
+          host: adapter,
+          dnsResolves: (String hostname) async => true,
+          accessProbe: (String hostname) async => AccessVerdict.enforcing,
+        ).check();
+
+        expect(
+          check.missing.map((s) => s.id),
+          isEmpty,
+          reason:
+              'the ~ credentials-file resolved under the Windows profile '
+              'with the home separator: '
+              '${check.missing.map((m) => m.message).join('; ')}',
+        );
+      });
+
+      test('the missing config is reported with the Windows path', () async {
+        // The default config lives under the adapter's home: with the fake
+        // Windows profile the missing-config message names the profile's
+        // config path, and the step is visibly missing.
+        adapter.home = dir.path;
+        final check = await TunnelPreconditionChecker(
+          binary: CloudflaredBinary(
+            dir: Directory(dir.path),
+            resolveArch: () async => 'amd64',
+            downloader: (Uri url, File target) async {},
+          ),
+          configFile: CloudflaredConfigFile(host: adapter),
+          bridgePort: 48201,
+          host: adapter,
+          dnsResolves: (String hostname) async => true,
+          accessProbe: (String hostname) async => AccessVerdict.enforcing,
+        ).check();
+
+        expect(check.allMet, isFalse);
+        expect(
+          check.missing.map((s) => s.id),
+          contains(TunnelSetupStep.config),
+        );
+        expect(
+          check.missing.first.message,
+          contains(
+            joinUnderHome(dir.path, '.config/opencodebridge/cloudflared.yml'),
+          ),
+          reason: 'the report names the adapter-home config path',
+        );
+      });
+    },
+  );
 
   group('the default access probe', () {
     late HttpServer server;

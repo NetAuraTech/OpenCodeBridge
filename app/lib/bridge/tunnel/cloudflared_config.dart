@@ -2,22 +2,34 @@ import 'dart:io';
 
 import 'package:yaml/yaml.dart';
 
+import '../../../core/host/host_path_join.dart';
+import '../../../core/host/host_platform_adapter.dart';
 import '../core/host_paths.dart';
+
+export '../../../core/host/host_path_join.dart' show joinUnderHome;
 
 /// The app-owned tunnel config, `~/.config/opencodebridge/cloudflared.yml`
 /// (ADR-0002): written by the user once during the guided setup, spawned
 /// with `--config`, isolated from the default cloudflared paths. The app
 /// verifies it at server-mode start and on every recheck.
 class CloudflaredConfigFile {
-  CloudflaredConfigFile({File? file})
-    : file = file ?? CloudflaredConfigFile.host();
+  CloudflaredConfigFile({File? file, HostPlatformAdapter? host})
+    : file = file ?? CloudflaredConfigFile.host(host);
 
   /// The app-owned config file.
   final File file;
 
-  /// The host path: `~/.config/opencodebridge/cloudflared.yml`.
-  static File host() =>
-      File('${homeDirectory()}/.config/opencodebridge/cloudflared.yml');
+  /// The host path: `~/.config/opencodebridge/cloudflared.yml`. [host] is
+  /// the host-platform adapter (issue #537) the home resolves through;
+  /// `null` keeps the historical `$HOME`-based resolution. The join keeps
+  /// the home's own separator (issue #545): a Windows profile joins with
+  /// `\`, a POSIX home with `/` — the same relative shape on both hosts.
+  static File host([HostPlatformAdapter? host]) => File(
+    joinUnderHome(
+      host?.homeDirectory ?? homeDirectory(),
+      '.config/opencodebridge/cloudflared.yml',
+    ),
+  );
 
   /// The parsed config, or `null` when the file is missing.
   ///
@@ -113,4 +125,26 @@ class CloudflaredConfigError implements Exception {
 
   @override
   String toString() => 'CloudflaredConfigError: $message';
+}
+
+/// Joins [relative] onto [home] with the home's own separator (issue
+/// #545): a Windows profile (`C:\Users\…`) joins with `\`, a POSIX home
+/// with `/` — the app-owned tunnel paths (config, credentials) keep the
+/// home's native shape on both hosts. A pure string fact, so the tunnel
+/// domain needs no `Platform` check of its own. The shared implementation
+/// lives in `core/host/host_path_join.dart` (the AFK store joins the same
+/// way); this re-export keeps the tunnel domain's import surface.
+
+/// Expands a leading `~` in [path] to [home] with the home's own separator
+/// (issue #546): cloudflared itself expands `~` in `credentials-file`, so
+/// the checker probes the same path — a Windows profile (`C:\Users\…`)
+/// joins with `\`, a POSIX home with `/`, exactly like [joinUnderHome]. A
+/// pure string fact, so the tunnel domain needs no `Platform` check of its
+/// own; absolute and unrelated paths come back untouched.
+String expandHomeUnder(String path, String home) {
+  if (path == '~') return home;
+  if (!path.startsWith('~/')) return path;
+  final rest = path.substring(2);
+  // The root home keeps the historical rooted shape (`/x`, not `//x`).
+  return home == '/' ? '/$rest' : joinUnderHome(home, rest);
 }

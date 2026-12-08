@@ -103,5 +103,43 @@ void main() {
       expect(find.text('port 48201 is already in use'), findsOneWidget);
       expect(reported, isNull);
     });
+
+    testWidgets('server mode is always selectable: the phase-1 gate is removed '
+        '(issue #544)', (tester) async {
+      SharedPreferences.setMockInitialValues(const {
+        SettingsRepository.keyLastMode: 'server',
+      });
+      final settings = await SettingsRepository.load();
+      AppMode? reported;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appSettingsProvider.overrideWithValue(settings),
+            appModeProvider.overrideWithValue(const AppModeEntry()),
+          ],
+          child: MaterialApp(
+            home: ModeChoiceScreen(onSelected: (m) => reported = m),
+          ),
+        ),
+      );
+
+      // No "not supported on this host" explanation anywhere: server mode
+      // runs on every desktop host now (Linux and Windows).
+      expect(find.textContaining('not supported on this host'), findsNothing);
+      // The server radio is enabled (no gate: `enabled` defaults to true).
+      final serverTile = find.ancestor(
+        of: find.text('Server'),
+        matching: find.byType(RadioListTile<AppMode>),
+      );
+      expect(
+        tester.widget<RadioListTile<AppMode>>(serverTile).enabled ?? true,
+        isTrue,
+      );
+      // The persisted server mode preselects server, and Start launches it.
+      expect(groupValue(tester), AppMode.server);
+      await tester.tap(find.text('Start'));
+      await tester.pump();
+      expect(reported, AppMode.server);
+    });
   });
 }

@@ -1,6 +1,6 @@
 # ADR-0002: Server mode process model — app-owned tunnel child, no autostart
 
-- **Status**: accepted (2026-10-28, ticket #11) — **amended by ADR-0013**: the bridge itself moves from in-process to an app-owned child process (the app's third child); this ADR's tunnel ownership, lifecycle, and orphan handling stand unchanged.
+- **Status**: accepted (2026-10-28, ticket #11) — **amended by ADR-0013**: the bridge itself moves from in-process to an app-owned child process (the app's third child); this ADR's tunnel ownership, lifecycle, and orphan handling stand unchanged — **amended 2026-12-07 (ticket #549, spec #536)**: the Windows port lands; see the Amendment section.
 
 ## Context
 
@@ -22,3 +22,12 @@ Server mode must run a locally-managed (named) Cloudflare tunnel in front of the
 - A bridge restart (crash, app update) is UX-lossless: service-owned PTY + resumption cursors + durable SSE seqs (ADR-0001) make attach re-attach and event catch-up work without data loss.
 - The systemd-user-unit alternative (free Restart=on-failure, tunnel independent of app crashes) was considered and rejected: it splits ownership into two control planes, contradicts the single on/off switch, and does not generalize to Windows.
 - A second server-mode instance is detected by the port conflict: the app errors, it never spawns a second tunnel. The same port-conflict ordering extends to the opencode service (ADR-0008): the boot runs after the port bind, so a second instance never spawns a second `opencode serve` either.
+
+## Amendment (Windows port, 2026-12-07, ticket #549, spec #536)
+
+The Decision text above stands unchanged; this amendment records that its staged plan is **implemented for both phases** of the Windows port (spec #536, PRs #556–#566):
+
+- **"The app targets Linux now and a Windows host later"**: the Windows host has landed. The app builds and runs on Windows (`windows-latest` CI test + build jobs, a zip release artifact), in **both** client mode and server mode — the staged plan's two phases: phase 1 (client mode) and phase 2 (server mode: binaries, lifecycle, port resolution, tunnel, assisted setup + login, orbs via Docker Desktop, the AFK agent).
+- **"Windows runs in client mode until then"**: completed — server mode runs on Windows end-to-end. Orbs remain Linux containers through Docker Desktop (Linux containers); the docker CLI invocation is unchanged.
+- **"Host-side capabilities … sit behind per-OS adapters, so a future Windows host is a new adapter, not a core refactor"**: made concrete as the **host-platform adapter** contract (`app/lib/core/host/`, ticket #537): home directory, process termination (lifecycle semantics — terminate-then-force, not raw signals, since Windows has none), pid liveness, process-identity classification, port-holder resolution, executable resolution/making-executable, archive handling, browser opening, and PATH lookup. The Linux implementation is today's code moved behind the contract (behavior-preserving); the Windows implementation is new; both are injected at the composition root and domains depend on the contract, never on inline `Platform` checks. The signal-based lifecycle above (SIGTERM, then SIGKILL) is expressed through the adapter as terminate-then-force semantics; the supervisor logic (capped tunnel respawn, orphan handling) is unchanged and platform-agnostic.
+- The out-of-scope list of the port stays out of scope here: no installer/signing/auto-update (a zip bundle), macOS, Android changes, or desktop notification parity.

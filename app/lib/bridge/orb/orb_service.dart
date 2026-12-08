@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import '../../core/host/host_path_join.dart';
+import '../../core/host/host_platform_adapter.dart';
+import '../../core/host/host_platform_adapter_selector.dart';
 import '../../orbs/model/orb.dart';
 import '../../sessions/model/session.dart';
 import '../docker/docker_repository_contract.dart';
@@ -47,23 +50,35 @@ typedef GitRunner = Future<GitCliResult> Function(
 });
 
 /// Resolves the git CLI on this host's PATH, or `null` when it is not
-/// found. [path] overrides `PATH` (tests). Mirrors [findHostDocker].
-String? findHostGit({String? path}) {
-  final pathValue = path ?? Platform.environment['PATH'] ?? '';
-  for (final dir in pathValue.split(':')) {
-    if (dir.isEmpty) continue;
-    try {
-      final candidate = File('$dir/git');
-      final stat = candidate.statSync();
-      if (stat.type != FileSystemEntityType.file) continue;
-      if ((stat.mode & 0x49) == 0) continue; // No exec bit (u/g/o).
-      return candidate.path;
-    } on FileSystemException {
-      // Missing file or broken symlink: not this entry.
-      continue;
+/// found. The lookup goes through the host-platform adapter's `findOnPath`
+/// (issue #537's contract — the per-OS PATH shape), so the domains never
+/// re-implement the host fact inline. [adapter] overrides the ambient
+/// adapter (the composition roots thread their injected instance through);
+/// [path] overrides `PATH` (tests): a non-null [path] keeps the direct scan
+/// (the tests pin the Linux-adapter exec-bit internals and must not depend
+/// on the ambient adapter). Mirrors [findHostDocker].
+Future<String?> findHostGit({
+  String? path,
+  HostPlatformAdapter? adapter,
+}) async {
+  if (path != null) {
+    for (final dir in path.split(':')) {
+      if (dir.isEmpty) continue;
+      try {
+        final candidate = File('$dir/git');
+        final stat = candidate.statSync();
+        if (stat.type != FileSystemEntityType.file) continue;
+        if ((stat.mode & 0x49) == 0) continue; // No exec bit (u/g/o).
+        return candidate.path;
+      } on FileSystemException {
+        // Missing file or broken symlink: not this entry.
+        continue;
+      }
     }
+    return null;
   }
-  return null;
+  final host = adapter ?? hostPlatformAdapter();
+  return await host.findOnPath('git') ?? await host.findOnPath('git.exe');
 }
 
 /// The host git CLI's [GitRunner] seam (like [DockerRepository.hostCli] is for
@@ -77,23 +92,32 @@ GitRunner hostGitRunner(String binary) =>
 typedef GhRunner = Future<GitCliResult> Function(List<String> argv);
 
 /// Resolves the gh CLI on this host's PATH, or `null` when it is not
-/// found. [path] overrides `PATH` (tests). Mirrors [findHostGit].
-String? findHostGh({String? path}) {
-  final pathValue = path ?? Platform.environment['PATH'] ?? '';
-  for (final dir in pathValue.split(':')) {
-    if (dir.isEmpty) continue;
-    try {
-      final candidate = File('$dir/gh');
-      final stat = candidate.statSync();
-      if (stat.type != FileSystemEntityType.file) continue;
-      if ((stat.mode & 0x49) == 0) continue; // No exec bit (u/g/o).
-      return candidate.path;
-    } on FileSystemException {
-      // Missing file or broken symlink: not this entry.
-      continue;
+/// found. The lookup goes through the host-platform adapter's `findOnPath`
+/// (issue #537's contract), so the domains never re-implement the host fact
+/// inline. [adapter] overrides the ambient adapter (the composition roots
+/// thread their injected instance through); [path] overrides `PATH` (tests):
+/// a non-null [path] keeps the direct scan (the tests pin the Linux-adapter
+/// exec-bit internals and must not depend on the ambient adapter). Mirrors
+/// [findHostGit].
+Future<String?> findHostGh({String? path, HostPlatformAdapter? adapter}) async {
+  if (path != null) {
+    for (final dir in path.split(':')) {
+      if (dir.isEmpty) continue;
+      try {
+        final candidate = File('$dir/gh');
+        final stat = candidate.statSync();
+        if (stat.type != FileSystemEntityType.file) continue;
+        if ((stat.mode & 0x49) == 0) continue; // No exec bit (u/g/o).
+        return candidate.path;
+      } on FileSystemException {
+        // Missing file or broken symlink: not this entry.
+        continue;
+      }
     }
+    return null;
   }
-  return null;
+  final host = adapter ?? hostPlatformAdapter();
+  return await host.findOnPath('gh') ?? await host.findOnPath('gh.exe');
 }
 
 /// The host gh CLI's [GhRunner] seam: the same host invocation the default
@@ -124,6 +148,36 @@ Future<String> hostDockerHostIp() async {
   }
   return '172.17.0.1';
 }
+
+/// Joins the host user's home with a sub-path for the docker CLI's mount
+/// source (issue #547): the host-side mounts resolve through the
+/// host-platform adapter's home, and the joined path is handed to the
+/// docker CLI **verbatim in the host's own path shape** — a Windows home
+/// (`C:\Users\…`, the adapter's `homeDirectory` on Windows) joins with
+/// backslashes (Docker Desktop translates them; the docker CLI invocation
+/// itself is unchanged), a POSIX home joins with `/` as today. The
+/// container side of every mount is a Linux path and never changes.
+String hostMountPath(String home, String subPath) {
+  final windows = _isWindowsPath(home);
+  final separator = windows ? r'\' : '/';
+  // The sub-path's own separators normalize to the host's shape (the
+  // caller may pass either form: `.config/gh` is the Linux-shaped spelling
+  // of the same path).
+  final normalized = subPath
+      .replaceAll('/', separator)
+      .replaceAll(r'\', separator);
+  final trimmed = normalized.startsWith(separator)
+      ? normalized.substring(1)
+      : normalized;
+  return '$home$separator$trimmed';
+}
+
+/// Whether [path] is a Windows-shaped path (a drive-letter root, the
+/// adapter's `homeDirectory` on Windows — `C:\Users\…`): the mount-shape
+/// decision of [hostMountPath], read off the path itself so the service
+/// needs no platform flag (the fake-driven tests drive the Windows shape
+/// on Linux, the spec's "developing on Linux is a first-class constraint").
+bool _isWindowsPath(String path) => RegExp(r'^[A-Za-z]:[\\\/]').hasMatch(path);
 
 /// One host provider credential for the post-boot credential sync (issue
 /// #138, spec §6.7): the integration the orb's opencode stores its key
@@ -432,7 +486,7 @@ class OrbService implements OrbMoveContract {
       created,
       base,
     );
-    final stateDir = Directory('${stateRoot.path}/$id')
+    final stateDir = Directory(joinUnderHome(stateRoot.path, id))
       ..createSync(recursive: true);
 
     // `docker create` first, with every flag (spec §2.3 step 5): the orb is
@@ -447,9 +501,9 @@ class OrbService implements OrbMoveContract {
       '--add-host',
       'host.docker.internal:$host',
       '-v',
-      '$home/.ssh:/root/.ssh:ro',
+      '${hostMountPath(home, '.ssh')}:/root/.ssh:ro',
       '-v',
-      '$home/.config/gh:/root/.config/gh:ro',
+      '${hostMountPath(home, '.config/gh')}:/root/.config/gh:ro',
       '-v',
       'orb-$id-workspace:/workspace',
       '-v',
@@ -489,7 +543,7 @@ class OrbService implements OrbMoveContract {
       await _runOrThrow([
         'cp',
         file.path,
-        '$container:/workspace/${file.path.split('/').last}',
+        '$container:/workspace/${hostPathBasename(file.path)}',
       ]);
     }
 
@@ -730,7 +784,8 @@ class OrbService implements OrbMoveContract {
           bootStage: lastStage(log),
           bootPasswordSeen: lastServerPassword(log) != null,
           workspaceVolumePresent: volumeNames.contains('orb-$id-workspace'),
-          stateDirPresent: Directory('${stateRoot.path}/$id').existsSync(),
+          stateDirPresent: Directory(joinUnderHome(stateRoot.path, id))
+              .existsSync(),
           markers: markers,
           inContainerPort: inContainerPort,
         );
@@ -955,7 +1010,8 @@ class OrbService implements OrbMoveContract {
       bootPasswordSeen: lastServerPassword(log) != null,
       workspaceVolumePresent: _lines(volumes.stdout)
           .contains('orb-$id-workspace'),
-      stateDirPresent: Directory('${stateRoot.path}/$id').existsSync(),
+      stateDirPresent: Directory(joinUnderHome(stateRoot.path, id))
+          .existsSync(),
       markers: markers,
       inContainerPort: inContainerPort,
     );
@@ -1247,7 +1303,10 @@ class OrbService implements OrbMoveContract {
     try {
       for (final session in all) {
         final file = File(
-          '${Directory.systemTemp.path}/ocb-stop-$id-${session.id}.json',
+          joinUnderHome(
+            Directory.systemTemp.path,
+            'ocb-stop-$id-${session.id}.json',
+          ),
         );
         final extras = <String>[];
         try {
@@ -1267,8 +1326,10 @@ class OrbService implements OrbMoveContract {
                 _exportDocumentId(extras[i]) ?? '${session.id}-document-$i';
             if (files.containsKey(documentId)) continue;
             final documentFile = File(
-              '${Directory.systemTemp.path}/'
-              'ocb-stop-$id-$documentId-$i.json',
+              joinUnderHome(
+                Directory.systemTemp.path,
+                'ocb-stop-$id-$documentId-$i.json',
+              ),
             );
             await documentFile.writeAsString(extras[i]);
             files[documentId] = documentFile;
@@ -1573,7 +1634,7 @@ class OrbService implements OrbMoveContract {
     // The fresh state dir: what `_withBrokenState` found missing; the wake
     // then runs its full start path over it (and `_stageConfig` finds the
     // per-orb dir it needs).
-    Directory('${stateRoot.path}/$id').createSync(recursive: true);
+    Directory(joinUnderHome(stateRoot.path, id)).createSync(recursive: true);
     return wake(id);
   }
 
@@ -1613,7 +1674,7 @@ class OrbService implements OrbMoveContract {
           await _runOrThrow([
             'cp',
             file.path,
-            '$container:/workspace/${file.path.split('/').last}',
+            '$container:/workspace/${hostPathBasename(file.path)}',
           ]);
         }
       }
@@ -1690,7 +1751,10 @@ class OrbService implements OrbMoveContract {
       );
     }
     final file = File(
-      '${Directory.systemTemp.path}/ocb-move-$session-${DateTime.now().millisecondsSinceEpoch}.json',
+      joinUnderHome(
+        Directory.systemTemp.path,
+        'ocb-move-$session-${DateTime.now().millisecondsSinceEpoch}.json',
+      ),
     );
     try {
       await _exportStaged(
@@ -2027,7 +2091,7 @@ class OrbService implements OrbMoveContract {
   /// the state root, bridge-owned): a throwaway of the injection, gone with
   /// the deletion (nothing orb-related remains, spec §2.7).
   void _removeStagedConfig(String id) {
-    final staged = Directory('${stateRoot.path}/staged-$id');
+    final staged = Directory(joinUnderHome(stateRoot.path, 'staged-$id'));
     if (staged.existsSync()) staged.deleteSync(recursive: true);
   }
 
@@ -2039,7 +2103,7 @@ class OrbService implements OrbMoveContract {
   /// and the host removes the now-empty dir. [image] is any image present
   /// on the host for the throwaway run.
   Future<void> _removeStateDir(String id, String image) async {
-    final stateDir = Directory('${stateRoot.path}/$id');
+    final stateDir = Directory(joinUnderHome(stateRoot.path, id));
     if (!stateDir.existsSync()) return;
     try {
       stateDir.deleteSync(recursive: true);
@@ -2116,7 +2180,7 @@ class OrbService implements OrbMoveContract {
         );
       }
     }
-    final stateDir = Directory('${stateRoot.path}/$id');
+    final stateDir = Directory(joinUnderHome(stateRoot.path, id));
     if (!stateDir.existsSync()) {
       throw const OrbRefusalError(
         OrbRefusalError.notUpdatable,
@@ -2142,9 +2206,9 @@ class OrbService implements OrbMoveContract {
       '--add-host',
       'host.docker.internal:$host',
       '-v',
-      '$home/.ssh:/root/.ssh:ro',
+      '${hostMountPath(home, '.ssh')}:/root/.ssh:ro',
       '-v',
-      '$home/.config/gh:/root/.config/gh:ro',
+      '${hostMountPath(home, '.config/gh')}:/root/.config/gh:ro',
       '-v',
       'orb-$id-workspace:/workspace',
       '-v',
@@ -2180,7 +2244,7 @@ class OrbService implements OrbMoveContract {
           await _runOrThrow([
             'cp',
             file.path,
-            '$container:/workspace/${file.path.split('/').last}',
+            '$container:/workspace/${hostPathBasename(file.path)}',
           ]);
         }
       }
@@ -2600,7 +2664,7 @@ class OrbService implements OrbMoveContract {
       record.id,
       DateTime.now().toUtc(),
     );
-    final target = '$targetDir/$fileName';
+    final target = joinUnderHome(targetDir, fileName);
     if (!OrbState.parse(record.state).isOrphan) {
       final state = await _inspectState('orb-$id');
       if (state == 'running') {
@@ -2957,10 +3021,10 @@ class OrbService implements OrbMoveContract {
     // Outside the per-orb state dir: that dir is bind-mounted into the
     // container as /root/.local, so anything staged there would leak into
     // the orb's home (and survive there after the start).
-    final staged = Directory('${stateRoot.path}/staged-$id');
+    final staged = Directory(joinUnderHome(stateRoot.path, 'staged-$id'));
     if (staged.existsSync()) staged.deleteSync(recursive: true);
     staged.createSync(recursive: true);
-    final source = Directory('$home/.config/opencode');
+    final source = Directory(hostMountPath(home, '.config/opencode'));
     if (source.existsSync()) {
       _copyTree(source, staged);
     }
@@ -2983,9 +3047,9 @@ class OrbService implements OrbMoveContract {
   /// absent on the host stages nothing, and the orb is unchanged.
   void _stageCompatSkillRoots(Directory staged) {
     for (final name in const ['.agents', '.claude']) {
-      final sourceSkills = Directory('$home/$name/skills');
+      final sourceSkills = Directory(hostMountPath(home, '$name/skills'));
       if (!sourceSkills.existsSync()) continue;
-      final dest = Directory('${staged.path}/$name/skills')
+      final dest = Directory(joinUnderHome(staged.path, '$name/skills'))
         ..createSync(recursive: true);
       _copyTree(sourceSkills, dest);
     }
@@ -2996,12 +3060,13 @@ class OrbService implements OrbMoveContract {
   /// orb derives its own descriptor, never inherits the host service's).
   void _copyTree(Directory from, Directory to) {
     for (final entity in from.listSync(followLinks: false)) {
-      final name = entity.path.split('/').last;
+      final name = hostPathBasename(entity.path);
       if (name == 'service.json') continue;
       if (entity is File) {
-        entity.copySync('${to.path}/$name');
+        entity.copySync(joinUnderHome(to.path, name));
       } else if (entity is Directory) {
-        final sub = Directory('${to.path}/$name')..createSync(recursive: true);
+        final sub = Directory(joinUnderHome(to.path, name))
+          ..createSync(recursive: true);
         _copyTree(entity, sub);
       }
     }
@@ -3015,7 +3080,7 @@ class OrbService implements OrbMoveContract {
     final url = 'http://host.docker.internal:$bridgePort';
     String? configPath;
     for (final name in const ['opencode.jsonc', 'opencode.json']) {
-      final file = File('${staged.path}/$name');
+      final file = File(joinUnderHome(staged.path, name));
       if (file.existsSync()) {
         configPath = file.path;
         break;
@@ -3024,7 +3089,7 @@ class OrbService implements OrbMoveContract {
     if (configPath == null) {
       // No host opencode config: a minimal one, so the bridge URL still has
       // a home (the orb's tool reads it from the config, spec §6.2).
-      configPath = '${staged.path}/opencode.json';
+      configPath = joinUnderHome(staged.path, 'opencode.json');
       File(configPath).writeAsStringSync('{}\n');
     }
     final file = File(configPath);
@@ -3050,7 +3115,7 @@ class OrbService implements OrbMoveContract {
   /// modified (host-authoritative, §6.2).
   void _rewriteLoopbackUrls(Directory staged) {
     for (final name in const ['opencode.jsonc', 'opencode.json']) {
-      final file = File('${staged.path}/$name');
+      final file = File(joinUnderHome(staged.path, name));
       if (!file.existsSync()) continue;
       final text = file.readAsStringSync();
       final updated = rewriteLoopbackUrls(text);
@@ -3077,7 +3142,7 @@ class OrbService implements OrbMoveContract {
     // `cp <src-dir>/. <dest>/`: the merge form, which also creates a
     // missing destination (the create path). Files copy plain (overwrite).
     for (final entry in staged.listSync(followLinks: false)) {
-      final name = entry.path.split('/').last;
+      final name = hostPathBasename(entry.path);
       final isDir = entry is Directory;
       // The two compatibility skill roots ride to their NATIVE paths (the
       // orb's `~/.agents` / `~/.claude`), not into the opencode config dir —
@@ -3091,14 +3156,14 @@ class OrbService implements OrbMoveContract {
           : '/root/.config/opencode';
       await _runOrThrow([
         'cp',
-        isDir ? '${entry.path}/.' : entry.path,
+        isDir ? joinUnderHome(entry.path, '.') : entry.path,
         '$container:$inContainerBase/$name${isDir ? '/' : ''}',
       ]);
     }
   }
 
   Future<void> _copyAuth(String container) async {
-    final auth = File('$home/.local/share/opencode/auth.json');
+    final auth = File(hostMountPath(home, '.local/share/opencode/auth.json'));
     if (!auth.existsSync()) return; // Copy-if-exists (host-authoritative).
     await _runOrThrow([
       'cp',
@@ -3202,9 +3267,9 @@ class OrbService implements OrbMoveContract {
       await _markGhAuthFailed(id, failure);
       return false;
     }
-    final dir = Directory('${stateRoot.path}/$id/gh')
+    final dir = Directory(joinUnderHome(stateRoot.path, '$id/gh'))
       ..createSync(recursive: true);
-    final hostsFile = File('${dir.path}/hosts.yml');
+    final hostsFile = File(joinUnderHome(dir.path, 'hosts.yml'));
     // The gh hosts.yml shape (4-space indent).
     hostsFile.writeAsStringSync(
       'github.com:\n'
@@ -3287,7 +3352,7 @@ class OrbService implements OrbMoveContract {
     String id,
     String container,
   ) async {
-    final staged = File('${stateRoot.path}/$id/gh/hosts.yml');
+    final staged = File(joinUnderHome(stateRoot.path, '$id/gh/hosts.yml'));
     if (!staged.existsSync()) {
       // Nothing staged: the tokenless mount is the surface (an ssh remote
       // still pushes), and gh may legitimately have no API work to do.
@@ -3329,7 +3394,7 @@ class OrbService implements OrbMoveContract {
     final dir = Directory(checkout);
     if (!dir.existsSync()) return const [];
     final files = dir.listSync(followLinks: false).whereType<File>().where((f) {
-      final name = f.path.split('/').last;
+      final name = hostPathBasename(f.path);
       if (name == '.env') return true;
       return name.startsWith('.env.') && !name.endsWith('.example');
     }).toList()..sort((a, b) => a.path.compareTo(b.path));
@@ -3544,7 +3609,9 @@ class OrbService implements OrbMoveContract {
   /// backend uses); no descriptor — no credentials (the orb boots as before
   /// the sync existed). The [hostCredentials] seam overrides it.
   Future<List<OrbCredential>> _hostCredentialsFromDescriptor() async {
-    final file = File('$home/.local/state/opencode/service.json');
+    final file = File(
+      hostMountPath(home, '.local/state/opencode/service.json'),
+    );
     if (!file.existsSync()) return const [];
     final raw = jsonDecode(await file.readAsString());
     if (raw is! Map<String, Object?>) return const [];

@@ -10,6 +10,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:opencodebridge/bridge/bridge_child_contract.dart';
+import 'package:opencodebridge/core/host/host_platform_adapter.dart';
+import 'package:opencodebridge/core/host/host_platform_adapter_selector.dart';
 
 /// A spawned bridge child as the launcher sees it: the surface of
 /// [Process.start] the lifecycle needs. The real path adapts a [Process];
@@ -63,24 +65,30 @@ const String kBridgeCommandEnvOverride = 'OPENCODEBRIDGE_BRIDGE_COMMAND';
 
 /// Resolves the bridge child command: the [kBridgeCommandEnvOverride] when
 /// set (split on whitespace), else the standalone bridge binary
-/// ([kBridgeChildBinaryName]) next to the app executable. Throws
+/// ([kBridgeChildBinaryName]) next to the app executable, with the Windows
+/// executable suffix (`.exe`) when [isWindows] — the compiled child carries
+/// the platform suffix there (issue #538; the host-platform adapter's
+/// executable resolution absorbs this flag later). Throws
 /// [BridgeLaunchFailed] when neither yields a command — the mode-choice
 /// screen's `'Could not start the bridge: $error'`.
 ///
-/// [environment] and [executablePath] default to the real ones; the tests
-/// inject them (Platform.environment is not mutable).
+/// [environment], [executablePath], and [isWindows] default to the real ones;
+/// the tests inject them (Platform.environment is not mutable).
 List<String> resolveBridgeChildCommand({
   Map<String, String>? environment,
   String? executablePath,
+  bool? isWindows,
 }) {
   final env = environment ?? Platform.environment;
   final override = env[kBridgeCommandEnvOverride]?.trim();
   if (override != null && override.isNotEmpty) {
     return override.split(RegExp(r'\s+'));
   }
+  final windows = isWindows ?? Platform.isWindows;
   final exe = executablePath ?? Platform.resolvedExecutable;
   final candidate = File(
-    '${File(exe).parent.path}${Platform.pathSeparator}$kBridgeChildBinaryName',
+    '${File(exe).parent.path}${Platform.pathSeparator}'
+    '$kBridgeChildBinaryName${windows ? '.exe' : ''}',
   );
   if (!candidate.existsSync()) {
     throw BridgeLaunchFailed(
@@ -97,6 +105,14 @@ typedef BridgeProcessSpawner = Future<BridgeChild> Function(
 );
 
 /// Signals a process by pid: the ADR-0002 escalation past the child handle.
+///
+/// The historical shape (a raw signal): kept for the injection seam's
+/// compatibility. The launcher's real escalation goes through the
+/// host-platform adapter's [HostPlatformAdapter.forceKillPid] (issue
+/// #543): Windows has no signals, so the contract's terminate-then-force
+/// semantics are the platform-agnostic escalation — the adapter owns the
+/// Windows mapping (`Process.killPid` ignores the signal and
+/// force-terminates).
 typedef BridgeProcessKiller = Future<void> Function(
   int pid,
   ProcessSignal signal,
@@ -156,10 +172,27 @@ class ProcessBridgeLauncher implements BridgeLauncher {
   ProcessBridgeLauncher({
     this._command,
     this._spawner = spawnBridgeProcess,
-    this._killer = hostKillBridgePid,
+    BridgeProcessKiller? killer,
     this.readyTimeout = kBridgeReadyTimeout,
     this.killGrace = kBridgeKillGrace,
-  });
+    HostPlatformAdapter? host,
+  }) : _killer = killer ?? _adapterKiller(host);
+
+  /// The adapter-backed killer (issue #543): the contract's
+  /// terminate-then-force semantics — the adapter owns the Windows
+  /// mapping (no signals; `Process.killPid` ignores the signal and
+  /// force-terminates). The historical raw-signal killer stays available
+  /// through the [killer] seam.
+  static BridgeProcessKiller _adapterKiller(HostPlatformAdapter? host) {
+    final adapter = host ?? hostPlatformAdapter();
+    return (int pid, ProcessSignal signal) async {
+      if (signal == ProcessSignal.sigkill) {
+        await adapter.forceKillPid(pid);
+      } else {
+        await adapter.terminatePid(pid);
+      }
+    };
+  }
 
   /// The child command argv (executable first), overriding the resolution at
   /// start; `null` (production) resolves via [resolveBridgeChildCommand] —

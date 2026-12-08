@@ -61,15 +61,30 @@ const List<String> _kPreferredImageTargets = [
 /// The default clipboard image reader (issue #72): desktop Linux only, with
 /// no new package dependency — X11 via `xclip`, Wayland via `wl-paste`. The
 /// reader lists the clipboard's targets, picks an image one, and reads its
-/// bytes; any other platform, a failing read, or a clipboard with no image
-/// reads as no image. A missing tool reports how to install it, so the user
-/// can enable image paste.
+/// bytes; a failing read, or a clipboard with no image, reads as no image. A
+/// missing tool reports how to install it, so the user can enable image paste.
+///
+/// On Windows (issue #538) there is no clipboard-image reader in this phase
+/// (spec #536's out of scope): the read degrades with a clear
+/// [ClipboardImageRead.failureMessage] instead of a silent no-image, so the
+/// user knows why paste does not work. [isWindows] injects the platform check
+/// (the tests fake it; the default reads the real `Platform.isWindows`).
 ///
 /// This is the `dart:io`-using process-platform default (issue #285): the
 /// structured view references it as the fallback for its injectable
 /// [ClipboardImageReader], but the `Platform` / `Process` access lives here,
 /// not in the view.
-Future<ClipboardImageRead> readClipboardImage() async {
+Future<ClipboardImageRead> readClipboardImage({
+  bool Function()? isWindows,
+}) async {
+  final windows = isWindows != null ? isWindows() : Platform.isWindows;
+  if (windows) {
+    return const ClipboardImageRead(
+      failureMessage:
+          'Image paste is not supported on Windows yet — attach the image '
+          'as a file instead.',
+    );
+  }
   if (!Platform.isLinux || Platform.isAndroid) {
     return const ClipboardImageRead();
   }

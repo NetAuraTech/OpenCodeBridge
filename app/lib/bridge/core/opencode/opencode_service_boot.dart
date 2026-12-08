@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../../../core/host/host_platform_adapter.dart';
 import 'opencode_binary.dart';
 import 'opencode_cli.dart';
 import '../host_paths.dart';
@@ -57,20 +58,35 @@ typedef OpencodeServiceProbe = Future<bool> Function(Uri url, String password);
 typedef OpencodeProcessIdentity = bool Function(int pid);
 
 /// The host opencode CLI resolver (issue #153): `OPENCODE_CLI` when set, else
-/// `opencode` on the PATH (the existing [findHostOpencode]), else the
-/// app-managed pinned install ([OpencodeBinary], the ADR-0002 app-owned
-/// binary pattern). `null` when none of the three is available.
+/// `opencode` on the PATH (the adapter-routed [findHostOpencode] when
+/// [host] is given — the #537 rule: the domain depends on the contract,
+/// never on inline `Platform` checks; the direct [path]/[windows] scan when
+/// the tests pin the per-OS scan internals), else the app-managed pinned
+/// install ([OpencodeBinary], the ADR-0002 app-owned binary pattern).
+/// `null` when none of the three is available. The fallback chain keeps
+/// working on Windows (issue #542): `OPENCODE_CLI` first, then the PATH
+/// lookup (the adapter's per-OS shape — `opencode.exe`, `;`-separated — or
+/// the direct scan), then the app-managed Windows install.
 Future<String?> resolveHostOpencodeCli({
   Map<String, String>? environment,
   Future<File> Function()? appManaged,
+  HostPlatformAdapter? host,
+  bool? windows,
 }) async {
   final env = environment ?? Platform.environment;
   final override = env['OPENCODE_CLI'];
   if (override != null && override.trim().isNotEmpty) return override;
-  final onPath = findHostOpencode(path: env['PATH']);
+  // The production path ([host] given) routes through the adapter's
+  // findOnPath; the test path (no adapter) keeps the direct scan the
+  // per-OS-internal tests pin.
+  final onPath = host != null
+      ? await findHostOpencode(adapter: host)
+      : await findHostOpencode(path: env['PATH'], windows: windows);
   if (onPath != null) return onPath;
   try {
-    return (await (appManaged?.call() ?? OpencodeBinary().ensure())).path;
+    return (await (appManaged?.call() ??
+            OpencodeBinary(host: host, windows: windows).ensure()))
+        .path;
   } catch (_) {
     // The app-managed download failed (no network): no CLI at all.
     return null;
@@ -98,14 +114,14 @@ Future<String?> resolveHostOpencodeCli({
 /// stall the service).
 class OpencodeServiceBooter {
   OpencodeServiceBooter({
-    this._cli = resolveHostOpencodeCli,
-    this._spawner = hostSpawnOpencode,
-    this._kill = hostKillPid,
-    this._pidAlive = hostPidAlive,
-    this._portHolder = portHolderProbe,
-    this._isPortFree = hostPortFree,
-    this._serviceProbe = probeOpencodeService,
-    this._processIsOpencode = isOpencodeProcess,
+    OpencodeCliResolver? cli,
+    OpencodeSpawner? spawner,
+    Future<bool> Function(int pid, ProcessSignal signal)? kill,
+    bool Function(int pid)? pidAlive,
+    PortHolderProbe? portHolder,
+    Future<bool> Function(int port)? isPortFree,
+    OpencodeServiceProbe? serviceProbe,
+    OpencodeProcessIdentity? processIsOpencode,
     this.startTimeout = const Duration(seconds: 20),
     this.killGrace = const Duration(seconds: 5),
     this.portBase = 4096,
@@ -113,19 +129,57 @@ class OpencodeServiceBooter {
     File? marker,
     File? descriptor,
     this.emit,
-  }) : _markerFile = marker ?? markerFile(),
-       _descriptorFile = descriptor ?? descriptorFile();
+    HostPlatformAdapter? host,
+  }) : _cli =
+           cli ??
+           (host == null
+               ? resolveHostOpencodeCli
+               : () => resolveHostOpencodeCli(host: host)),
+       _spawner = spawner ?? hostSpawnOpencode,
+       _isPortFree = isPortFree ?? hostPortFree,
+       _serviceProbe = serviceProbe ?? probeOpencodeService,
+       _markerFile = marker ?? markerFile(host),
+       _descriptorFile = descriptor ?? descriptorFile(host),
+       _kill = kill ?? _adapterKill(host) ?? hostKillPid,
+       _pidAlive = pidAlive ?? host?.isPidAlive ?? hostPidAlive,
+       _portHolder = portHolder ?? host?.resolvePortHolder ?? portHolderProbe,
+       _processIsOpencode =
+           processIsOpencode ??
+           (host == null
+               ? isOpencodeProcess
+               : (pid) => host.processHasIdentity(
+                   pid,
+                   HostProcessIdentity.opencode,
+                 ));
+
+  /// The adapter's terminate-then-force mapping (issue #537): the graceful
+  /// step is the adapter's `terminatePid`, the escalation its
+  /// `forceKillPid` (Windows has no signals — `Process.killPid` ignores the
+  /// signal and force-terminates; the adapter owns the mapping). `null` when
+  /// no adapter is injected (the historical default applies).
+  static Future<bool> Function(int, ProcessSignal)? _adapterKill(
+    HostPlatformAdapter? host,
+  ) => host == null
+      ? null
+      : (pid, signal) => signal == ProcessSignal.sigkill
+            ? host.forceKillPid(pid)
+            : host.terminatePid(pid);
 
   /// The app's ownership marker (written while the app owns the service,
-  /// deleted on stop): `{url, password}`.
-  static File markerFile() => File(
-    '${homeDirectory()}/.local/state/opencode/opencodebridge-child.json',
+  /// deleted on stop): `{url, password}`. [host] is the host-platform
+  /// adapter (issue #537) the home resolves through; `null` keeps the
+  /// historical `$HOME`-based resolution.
+  static File markerFile([HostPlatformAdapter? host]) => File(
+    '${(host?.homeDirectory ?? homeDirectory())}/.local/state/opencode/opencodebridge-child.json',
   );
 
   /// The shared-service descriptor the bridge reads (`~/.local/state/opencode/`
-  /// `service.json`): `{url, password}`.
-  static File descriptorFile() =>
-      File('${homeDirectory()}/.local/state/opencode/service.json');
+  /// `service.json`): `{url, password}`. [host] is the host-platform adapter
+  /// (issue #537) the home resolves through; `null` keeps the historical
+  /// `$HOME`-based resolution.
+  static File descriptorFile([HostPlatformAdapter? host]) => File(
+    '${(host?.homeDirectory ?? homeDirectory())}/.local/state/opencode/service.json',
+  );
 
   /// Resolves the opencode CLI (issue #153).
   final OpencodeCliResolver _cli;

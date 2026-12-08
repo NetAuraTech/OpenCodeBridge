@@ -17,19 +17,12 @@ library;
 
 import 'dart:io';
 
+import '../../core/host/host_platform_adapter.dart';
+
+export '../../core/host/host_platform_adapter.dart' show PortHolder;
+
 /// The `/proc` root for the Linux host reads below.
 const String procPath = '/proc/';
-
-/// The process listening on a port, as resolved on the host.
-class PortHolder {
-  const PortHolder({required this.pid, required this.isCloudflared});
-
-  /// The pid of the listening process.
-  final int pid;
-
-  /// Whether the listener is a cloudflared process (an orphaned tunnel).
-  final bool isCloudflared;
-}
 
 /// Resolves who listens on [port], or `null` when nothing does.
 typedef PortHolderProbe = Future<PortHolder?> Function(int port);

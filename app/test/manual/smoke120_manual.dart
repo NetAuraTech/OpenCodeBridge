@@ -60,9 +60,9 @@ Future<void> _until(
 
 void main() {
   test('smoke #120: keyring token injection + push marker, live', () async {
-    final docker = DockerRepository.hostCli();
-    final gitBinary = findHostGit();
-    final ghBinary = findHostGh();
+    final docker = await DockerRepository.hostCli();
+    final gitBinary = await findHostGit();
+    final ghBinary = await findHostGh();
     if (docker == null || gitBinary == null || ghBinary == null) {
       fail('this smoke needs the host docker, git AND gh CLIs on PATH');
     }

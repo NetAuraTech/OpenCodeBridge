@@ -7,6 +7,7 @@ import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
+import 'package:opencodebridge/core/host/host_path_join.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_cli.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/sessions/model/command.dart';
@@ -555,10 +556,12 @@ void main() {
 
     setUp(() async {
       root = await Directory.systemTemp.createTemp('oc-orb-sw');
-      home = Directory('${root.path}/home')..createSync();
-      checkout = Directory('${root.path}/checkout')..createSync();
-      stateRoot = Directory('${root.path}/state');
-      final context = OrbBuildContext(dir: Directory('${root.path}/ctx'));
+      home = Directory(joinUnderHome(root.path, 'home'))..createSync();
+      checkout = Directory(joinUnderHome(root.path, 'checkout'))..createSync();
+      stateRoot = Directory(joinUnderHome(root.path, 'state'));
+      final context = OrbBuildContext(
+        dir: Directory(joinUnderHome(root.path, 'ctx')),
+      );
       await context.materialize();
       git = _FakeGit();
       // The git calls run at the project checkout (issue #240): the identity
@@ -618,30 +621,34 @@ void main() {
     }
 
     void stateDir() {
-      Directory('${stateRoot.path}/$orbId').createSync(recursive: true);
+      Directory(joinUnderHome(stateRoot.path, orbId))
+          .createSync(recursive: true);
     }
 
     void setMarker() {
-      File('${stateRoot.path}/$orbId/stopped')
+      File(joinUnderHome(stateRoot.path, '$orbId/stopped'))
         ..createSync(recursive: true)
         ..writeAsStringSync(DateTime.now().toUtc().toIso8601String());
     }
 
     bool markerPresent() =>
-        File('${stateRoot.path}/$orbId/stopped').existsSync();
+        File(joinUnderHome(stateRoot.path, '$orbId/stopped')).existsSync();
 
     void hostConfig() {
-      final config = Directory('${home.path}/.config/opencode');
+      final config = Directory(joinUnderHome(home.path, '.config/opencode'));
       config.createSync(recursive: true);
-      File('${config.path}/opencode.jsonc')
+      File(joinUnderHome(config.path, 'opencode.jsonc'))
           .writeAsStringSync('{\n  "model": "test"\n}\n');
-      File('${config.path}/service.json').writeAsStringSync('{}\n');
+      File(joinUnderHome(config.path, 'service.json'))
+          .writeAsStringSync('{}\n');
     }
 
     void checkoutEnv() {
-      File('${checkout.path}/.env').writeAsStringSync('A=1\n');
-      File('${checkout.path}/.env.local').writeAsStringSync('B=2\n');
-      File('${checkout.path}/.env.example').writeAsStringSync('EXAMPLE\n');
+      File(joinUnderHome(checkout.path, '.env')).writeAsStringSync('A=1\n');
+      File(joinUnderHome(checkout.path, '.env.local'))
+          .writeAsStringSync('B=2\n');
+      File(joinUnderHome(checkout.path, '.env.example'))
+          .writeAsStringSync('EXAMPLE\n');
     }
 
     Future<HttpServer> bootServer() async {
@@ -711,9 +718,11 @@ void main() {
         setMarker();
         // A stale marker from a pre-fix boot and a stale staged config
         // from a rotated-out token: the wake replaces both.
-        File('${stateRoot.path}/$orbId/push-failed').writeAsStringSync('x\n');
-        Directory('${stateRoot.path}/$orbId/gh').createSync(recursive: true);
-        File('${stateRoot.path}/$orbId/gh/hosts.yml')
+        File(joinUnderHome(stateRoot.path, '$orbId/push-failed'))
+            .writeAsStringSync('x\n');
+        Directory(joinUnderHome(stateRoot.path, '$orbId/gh'))
+            .createSync(recursive: true);
+        File(joinUnderHome(stateRoot.path, '$orbId/gh/hosts.yml'))
             .writeAsStringSync('github.com:\n    stale: true\n');
 
         final record = await service(gh: hostGh().run).wake(orbId);
@@ -721,11 +730,13 @@ void main() {
 
         expect(record.state, 'running');
         expect(
-          File('${stateRoot.path}/$orbId/push-failed').existsSync(),
+          File(joinUnderHome(stateRoot.path, '$orbId/push-failed'))
+              .existsSync(),
           isFalse,
         );
         expect(
-          File('${stateRoot.path}/$orbId/gh/hosts.yml').readAsStringSync(),
+          File(joinUnderHome(stateRoot.path, '$orbId/gh/hosts.yml'))
+              .readAsStringSync(),
           contains('oauth_token: gho_ROTATED'),
         );
       });
@@ -741,9 +752,9 @@ void main() {
         addOrb(state: 'exited', restartPort: http.port);
         stateDir();
         setMarker();
-        File('${stateRoot.path}/$orbId/gh/hosts.yml')
+        File(joinUnderHome(stateRoot.path, '$orbId/gh/hosts.yml'))
             .createSync(recursive: true);
-        File('${stateRoot.path}/$orbId/gh/hosts.yml')
+        File(joinUnderHome(stateRoot.path, '$orbId/gh/hosts.yml'))
             .writeAsStringSync('github.com:\n    user: dev\n');
 
         final record = await service(gh: hostGh().run).wake(orbId);
@@ -762,7 +773,8 @@ void main() {
         );
         expect(execs.single, contains('gh api user'));
         expect(
-          File('${stateRoot.path}/$orbId/gh-auth-failed').existsSync(),
+          File(joinUnderHome(stateRoot.path, '$orbId/gh-auth-failed'))
+              .existsSync(),
           isFalse,
           reason: 'the probed gh authenticated',
         );
@@ -774,9 +786,9 @@ void main() {
         addOrb(state: 'exited', restartPort: http.port);
         stateDir();
         setMarker();
-        File('${stateRoot.path}/$orbId/gh/hosts.yml')
+        File(joinUnderHome(stateRoot.path, '$orbId/gh/hosts.yml'))
             .createSync(recursive: true);
-        File('${stateRoot.path}/$orbId/gh/hosts.yml')
+        File(joinUnderHome(stateRoot.path, '$orbId/gh/hosts.yml'))
             .writeAsStringSync('github.com:\n    user: dev\n');
         docker.execRespond = (argv) => const DockerCliResult(
           exitCode: 1,
@@ -790,7 +802,9 @@ void main() {
         // The orb is still a working workspace...
         expect(record.state, 'running');
         // ...but its gh is flagged, with the in-container cause.
-        final marker = File('${stateRoot.path}/$orbId/gh-auth-failed');
+        final marker = File(
+          joinUnderHome(stateRoot.path, '$orbId/gh-auth-failed'),
+        );
         expect(marker.existsSync(), isTrue);
         expect(marker.readAsStringSync(), contains('Bad credentials'));
       });
@@ -801,16 +815,19 @@ void main() {
         addOrb(state: 'exited', restartPort: http.port);
         stateDir();
         setMarker();
-        Directory('${stateRoot.path}/$orbId/gh').createSync(recursive: true);
-        File('${stateRoot.path}/$orbId/gh/hosts.yml')
+        Directory(joinUnderHome(stateRoot.path, '$orbId/gh'))
+            .createSync(recursive: true);
+        File(joinUnderHome(stateRoot.path, '$orbId/gh/hosts.yml'))
             .writeAsStringSync('github.com:\n    user: dev\n');
-        File('${stateRoot.path}/$orbId/gh-auth-failed').writeAsStringSync('x');
+        File(joinUnderHome(stateRoot.path, '$orbId/gh-auth-failed'))
+            .writeAsStringSync('x');
 
         await service(gh: hostGh().run).wake(orbId);
         await http.close(force: true);
 
         expect(
-          File('${stateRoot.path}/$orbId/gh-auth-failed').existsSync(),
+          File(joinUnderHome(stateRoot.path, '$orbId/gh-auth-failed'))
+              .existsSync(),
           isFalse,
         );
       });
@@ -821,7 +838,8 @@ void main() {
         addOrb(state: 'exited', restartPort: http.port);
         stateDir();
         setMarker();
-        File('${stateRoot.path}/$orbId/push-failed').writeAsStringSync('x\n');
+        File(joinUnderHome(stateRoot.path, '$orbId/push-failed'))
+            .writeAsStringSync('x\n');
 
         final record = await service().wake(orbId);
         await http.close(force: true);
@@ -830,10 +848,14 @@ void main() {
         // No token to re-inject: the marker (the one honest push signal)
         // survives — the wake fixed nothing about the push.
         expect(
-          File('${stateRoot.path}/$orbId/push-failed').existsSync(),
+          File(joinUnderHome(stateRoot.path, '$orbId/push-failed'))
+              .existsSync(),
           isTrue,
         );
-        expect(Directory('${stateRoot.path}/$orbId/gh').existsSync(), isFalse);
+        expect(
+          Directory(joinUnderHome(stateRoot.path, '$orbId/gh')).existsSync(),
+          isFalse,
+        );
       });
     });
 
@@ -1499,10 +1521,10 @@ void main() {
         hostConfig();
         // A global compatibility skill root present on the host (issue #350):
         // wake must re-stage and re-copy it, host-authoritative.
-        File('${home.path}/.agents/skills/tdd/SKILL.md')
+        File(joinUnderHome(home.path, '.agents/skills/tdd/SKILL.md'))
           ..createSync(recursive: true)
           ..writeAsStringSync('---\nname: tdd\n---\ntdd body\n');
-        File('${home.path}/.local/share/opencode/auth.json')
+        File(joinUnderHome(home.path, '.local/share/opencode/auth.json'))
           ..createSync(recursive: true)
           ..writeAsStringSync('{}\n');
         checkoutEnv();
@@ -1523,10 +1545,14 @@ void main() {
         expect(
           copies,
           containsAll([
-            ['cp', '${checkout.path}/.env', '$container:/workspace/.env'],
             [
               'cp',
-              '${checkout.path}/.env.local',
+              joinUnderHome(checkout.path, '.env'),
+              '$container:/workspace/.env',
+            ],
+            [
+              'cp',
+              joinUnderHome(checkout.path, '.env.local'),
               '$container:/workspace/.env.local',
             ],
           ]),
@@ -1535,14 +1561,17 @@ void main() {
 
         // The config re-copy: the staged entries (the host service
         // descriptor is never copied), the auth re-copy.
-        final staged = '${stateRoot.path}/staged-$orbId';
-        expect(File('$staged/opencode.jsonc').existsSync(), isTrue);
+        final staged = joinUnderHome(stateRoot.path, 'staged-$orbId');
+        expect(
+          File(joinUnderHome(staged, 'opencode.jsonc')).existsSync(),
+          isTrue,
+        );
         expect(
           copies,
           contains(
             equals([
               'cp',
-              '$staged/opencode.jsonc',
+              joinUnderHome(staged, 'opencode.jsonc'),
               '$container:/root/.config/opencode/opencode.jsonc',
             ]),
           ),
@@ -1553,7 +1582,7 @@ void main() {
           contains(
             equals([
               'cp',
-              '${home.path}/.local/share/opencode/auth.json',
+              joinUnderHome(home.path, '.local/share/opencode/auth.json'),
               '$container:/root/.local/share/opencode/auth.json',
             ]),
           ),
@@ -1561,13 +1590,18 @@ void main() {
         // The compatibility skill root re-stages (host-authoritative) and
         // rides to its native orb path (issue #350).
         expect(
-          File('$staged/.agents/skills/tdd/SKILL.md').existsSync(),
+          File(joinUnderHome(staged, '.agents/skills/tdd/SKILL.md'))
+              .existsSync(),
           isTrue,
         );
         expect(
           copies,
           contains(
-            equals(['cp', '$staged/.agents/.', '$container:/root/.agents/']),
+            equals([
+              'cp',
+              joinUnderHome(staged, '.agents/.'),
+              '$container:/root/.agents/',
+            ]),
           ),
         );
 
@@ -1607,7 +1641,7 @@ void main() {
           stateDir();
           setMarker();
           hostConfig();
-          File('${home.path}/.local/share/opencode/auth.json')
+          File(joinUnderHome(home.path, '.local/share/opencode/auth.json'))
             ..createSync(recursive: true)
             ..writeAsStringSync('{}\n');
 

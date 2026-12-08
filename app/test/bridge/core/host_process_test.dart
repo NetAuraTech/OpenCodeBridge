@@ -3,12 +3,16 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/core/host_process.dart';
 
+import '../../support/posix_skip.dart';
+
 /// The pid of the test process (dart:io has no current-pid API;
 /// `/proc/self` is a symlink to `/proc/<pid>`).
 int get selfPid => int.parse(Link('/proc/self').targetSync().split('/').last);
 
 void main() {
-  group('portHolderProbe', () {
+  posixSkipGroup('portHolderProbe', () {
+    // The whole file exercises the /proc-based port-holder probe — the
+    // Linux-implementation internals (issue #539's skip family).
     test('a port nothing listens on resolves to null', () async {
       // Bind on 0 to get a free port, close the listener, probe the now
       // quiet port.

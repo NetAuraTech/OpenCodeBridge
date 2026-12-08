@@ -89,9 +89,17 @@ void main() {
         final account = FirebaseServiceAccount.install(_raw(), path: file.path);
         expect(file.existsSync(), isTrue);
         expect(file.readAsStringSync(), '${_raw().trim()}\n');
-        // The private key is not world-readable (0600 octal = 384 decimal;
-        // Dart has no octal literals).
-        expect(file.statSync().mode & 0xFFF, 384);
+        if (Platform.isWindows) {
+          // The 0600 mode is a POSIX file-mode fact: on Windows the mode
+          // carries no unix permission bits (the chmod call is
+          // best-effort, as the install documents) — the owner-only
+          // assertion is the POSIX hosts'.
+          expect(file.statSync().mode & 0xFFF, isNot(384));
+        } else {
+          // The private key is not world-readable (0600 octal = 384
+          // decimal; Dart has no octal literals).
+          expect(file.statSync().mode & 0xFFF, 384);
+        }
 
         final reloaded = FirebaseServiceAccount.tryLoad(path: file.path);
         expect(reloaded, isNotNull);

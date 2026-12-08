@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../../../core/host/host_platform_adapter.dart';
 import '../core/host_paths.dart';
 
 /// The bridge's persisted `sessionID -> position` map (issue #237): the
@@ -16,14 +17,19 @@ import '../core/host_paths.dart';
 /// event-driven cleanup through [clear]) — a list read keeps every stored
 /// position, even the ones of sessions it does not see.
 class SessionOrderStore {
-  SessionOrderStore({File? file}) : file = file ?? SessionOrderStore.host();
+  SessionOrderStore({File? file, HostPlatformAdapter? host})
+    : file = file ?? SessionOrderStore.host(host);
 
   /// The app-owned order file.
   final File file;
 
-  /// The host path: `~/.config/opencodebridge/session-order.json`.
-  static File host() =>
-      File('${homeDirectory()}/.config/opencodebridge/session-order.json');
+  /// The host path: `~/.config/opencodebridge/session-order.json`. [host] is
+  /// the host-platform adapter (issue #537) the home resolves through;
+  /// `null` keeps the historical `$HOME`-based resolution.
+  static File host([HostPlatformAdapter? host]) => File(
+    '${(host?.homeDirectory ?? homeDirectory())}'
+    '/.config/opencodebridge/session-order.json',
+  );
 
   /// The current map, re-read fresh from the file on every call (a restarted
   /// bridge, or a second instance, sees the latest). A missing file reads

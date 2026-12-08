@@ -5,6 +5,9 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/bridge_child_contract.dart';
 import 'package:opencodebridge/core/app/bridge_launcher.dart';
+import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
+
+import '../../support/posix_skip.dart';
 
 /// The launcher's fake child: a controllable stdout, a completable exit, and
 /// a kill that terminates it (unless the test wants the grace escalation).
@@ -211,6 +214,11 @@ void main() {
     test(
       'a blank override falls through to the binary next to the executable',
       () {
+        // The fallthrough names the POSIX binary (`opencodebridge-bridge`,
+        // no suffix) and the fixture is an `sh` script — the POSIX shape
+        // of the resolution (issue #539's skip family; the Windows
+        // `.exe` shape has its own test below).
+        if (skipOnNonPosixHost()) return;
         final dir = Directory.systemTemp.createTempSync('ocb512');
         addTearDown(() => dir.deleteSync(recursive: true));
         final binary = File(
@@ -232,6 +240,112 @@ void main() {
           executablePath: '/nonexistent-opencodebridge-dir/app',
         ),
         throwsA(isA<BridgeLaunchFailed>()),
+      );
+    });
+
+    test('on Windows the binary carries the .exe suffix (issue #538)', () {
+      final dir = Directory.systemTemp.createTempSync('ocb538');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final binary = File(
+        '${dir.path}${Platform.pathSeparator}opencodebridge-bridge.exe',
+      );
+      binary.writeAsStringSync('MZ');
+      final command = resolveBridgeChildCommand(
+        environment: const {},
+        executablePath:
+            '${dir.path}${Platform.pathSeparator}opencodebridge.exe',
+        isWindows: true,
+      );
+      expect(command, [binary.path]);
+    });
+
+    test('on Windows a missing suffixed binary still fails with '
+        'BridgeLaunchFailed', () {
+      expect(
+        () => resolveBridgeChildCommand(
+          environment: const {},
+          executablePath: 'C:\\app\\opencodebridge.exe',
+          isWindows: true,
+        ),
+        throwsA(isA<BridgeLaunchFailed>()),
+      );
+    });
+  });
+
+  group('ProcessBridgeLauncher on the Windows-shaped adapter (issue #543)', () {
+    // The launcher's lifecycle is the ADR-0002 terminate-then-force; the
+    // escalation past the child handle goes through the host-platform
+    // adapter (the contract's lifecycle semantics — Windows has no
+    // signals). These tests drive the launcher with a
+    // [FakeHostPlatformAdapter] and assert the adapter's recorded call
+    // order.
+    final health = Uri.parse('http://127.0.0.1:48201/api/health');
+
+    test(
+      'the pid escalation goes through the adapter, never a raw signal',
+      () async {
+        final adapter = FakeHostPlatformAdapter();
+        final child = _FakeChild(4244, diesOnKill: false);
+        final launcher = ProcessBridgeLauncher(
+          command: ['bridge-child'],
+          spawner: (argv) async => child,
+          host: adapter,
+          readyTimeout: const Duration(milliseconds: 200),
+          killGrace: const Duration(milliseconds: 100),
+        );
+
+        await expectLater(launcher.start(), throwsA(isA<BridgeLaunchFailed>()));
+
+        // The child handle took the graceful kill(); the escalation past
+        // the grace went through the adapter's force step.
+        expect(child.kills, 1);
+        expect(adapter.lifecycleCalls, [
+          const HostLifecycleCall(4244, LifecycleStep.force),
+        ]);
+      },
+    );
+
+    test('stop escalates through the adapter past the grace', () async {
+      final adapter = FakeHostPlatformAdapter();
+      final child = _FakeChild(4245, diesOnKill: false);
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async => child,
+        host: adapter,
+        killGrace: const Duration(milliseconds: 100),
+      );
+
+      final started = launcher.start();
+      child.emit(bridgeReadyLine(health));
+      await started;
+
+      await launcher.stop();
+
+      expect(child.kills, 1, reason: 'the child handle took the SIGTERM');
+      expect(adapter.lifecycleCalls, [
+        const HostLifecycleCall(4245, LifecycleStep.force),
+      ], reason: 'the escalation went through the adapter');
+    });
+
+    test('a well-behaved child is never force-killed', () async {
+      final adapter = FakeHostPlatformAdapter();
+      final child = _FakeChild(4246);
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async => child,
+        host: adapter,
+      );
+
+      final started = launcher.start();
+      child.emit(bridgeReadyLine(health));
+      await started;
+
+      await launcher.stop();
+
+      expect(
+        adapter.lifecycleCalls,
+        isEmpty,
+        reason: 'the graceful stop was enough: no force',
       );
     });
   });

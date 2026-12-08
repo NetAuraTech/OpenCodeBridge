@@ -1,6 +1,6 @@
 # OpenCodeBridge
 
-A cross-platform app (Android first, desktop Linux) for viewing and controlling, in real time, opencode sessions and Docker containers running on a host PC.
+A cross-platform app (Android first, desktop Linux + Windows) for viewing and controlling, in real time, opencode sessions and Docker containers running on a host PC.
 
 ## Language
 

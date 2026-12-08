@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_cli.dart';
 
+import '../../../support/posix_skip.dart';
+
 void main() {
   late Directory tmp;
 
@@ -28,35 +30,42 @@ void main() {
     return file;
   }
 
-  group('findHostOpencode', () {
-    test('finds an executable on the given PATH', () {
+  posixSkipGroup('findHostOpencode', () {
+    // The PATH scan is the POSIX exec-bit scan (`:` split, mode & 0x49)
+    // and the fixtures are `sh` scripts made executable with chmod — the
+    // Linux-implementation internals (issue #539's skip family).
+    test('finds an executable on the given PATH', () async {
       final bin = Directory('${tmp.path}/bin')..createSync();
       fakeOpencode(bin);
-      final found = findHostOpencode(path: '${bin.path}:${tmp.path}/empty');
+      final found = await findHostOpencode(
+        path: '${bin.path}:${tmp.path}/empty',
+      );
       expect(found, equals('${bin.path}/opencode'));
     });
 
-    test('skips an entry without the exec bit', () {
+    test('skips an entry without the exec bit', () async {
       final bin = Directory('${tmp.path}/bin')..createSync();
       File('${bin.path}/opencode').writeAsStringSync('#!/bin/sh\n');
       // No chmod: the file is created without the exec bit.
-      final found = findHostOpencode(path: bin.path);
+      final found = await findHostOpencode(path: bin.path);
       expect(found, isNull);
     });
 
-    test('skips a directory entry named opencode', () {
+    test('skips a directory entry named opencode', () async {
       final dir = Directory('${tmp.path}/opencode')..createSync();
-      final found = findHostOpencode(path: dir.parent.path);
+      final found = await findHostOpencode(path: dir.parent.path);
       expect(found, isNull);
     });
 
-    test('returns null when the PATH has no opencode', () {
-      final found = findHostOpencode(path: '${tmp.path}/missing');
+    test('returns null when the PATH has no opencode', () async {
+      final found = await findHostOpencode(path: '${tmp.path}/missing');
       expect(found, isNull);
     });
   });
 
-  group('hostOpencodeRunner', () {
+  posixSkipGroup('hostOpencodeRunner', () {
+    // The runner executes the `sh` script fixture directly — a POSIX
+    // fixture, not the contract (issue #539's skip family).
     test('runs the CLI and reports exit code, stdout, stderr', () async {
       final bin = Directory('${tmp.path}/bin')..createSync();
       final file = File('${bin.path}/opencode')

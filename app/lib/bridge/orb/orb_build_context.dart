@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import '../../core/host/host_path_join.dart';
+import '../../core/host/host_platform_adapter.dart';
 import '../core/host_paths.dart';
 import 'orb_embedded.dart';
 
@@ -24,13 +26,18 @@ import 'orb_embedded.dart';
 /// - reset = the user deletes the files, and the next startup re-materializes
 ///   them from the embedded copy.
 class OrbBuildContext {
-  OrbBuildContext({Directory? dir}) : dir = dir ?? OrbBuildContext.hostDir();
+  OrbBuildContext({Directory? dir, HostPlatformAdapter? host})
+    : dir = dir ?? OrbBuildContext.hostDir(host);
 
   /// The app-owned build-context dir on the host, `~/.config/opencodebridge/
   /// orb/`: the `docker build` context, same "app-owned files" pattern as the
-  /// tunnel's `cloudflared.yml` (ADR-0002).
-  static Directory hostDir() =>
-      Directory('${homeDirectory()}/.config/opencodebridge/orb');
+  /// tunnel's `cloudflared.yml` (ADR-0002). [host] is the host-platform
+  /// adapter (issue #537) the home resolves through; `null` keeps the
+  /// historical `$HOME`-based resolution.
+  static Directory hostDir([HostPlatformAdapter? host]) => Directory(
+    '${host?.homeDirectory ?? homeDirectory()}'
+    '/.config/opencodebridge/orb',
+  );
 
   /// The build-context dir on disk (the `docker build` context).
   final Directory dir;
@@ -67,7 +74,7 @@ class OrbBuildContext {
     final root = dir.path;
     await dir.create(recursive: true);
     for (final entry in OrbEmbedded.files.entries) {
-      final file = File('$root/${entry.key}');
+      final file = File(joinUnderHome(root, entry.key));
       if (OrbEmbedded.pinnedFiles.contains(entry.key)) {
         // The user's pins: the on-disk copy wins.
         if (file.existsSync()) continue;

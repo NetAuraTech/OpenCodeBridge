@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../../core/host/host_path_join.dart';
+import '../../core/host/host_platform_adapter.dart';
+import '../../core/host/host_platform_adapter_selector.dart';
 import '../../docker/model/compose_project.dart';
 import '../../docker/model/container.dart';
 import '../events/bridge_event.dart';
@@ -65,8 +68,9 @@ class DockerRepository implements DockerRepositoryContract {
   static Future<DockerRepository?> host({
     EventPublisher? emit,
     String? path,
+    HostPlatformAdapter? adapter,
   }) async {
-    final binary = findHostDocker(path: path);
+    final binary = await findHostDocker(path: path, adapter: adapter);
     if (binary == null) return null;
     return DockerRepository(
       run: (argv, {workingDirectory}) =>
@@ -81,8 +85,11 @@ class DockerRepository implements DockerRepositoryContract {
   /// the same host invocations [DockerRepository.host] uses, for the components
   /// that shell out to the docker CLI on their own (the orb image builder).
   /// `null` when this host has no docker CLI.
-  static ({DockerRunner run, DockerSpawner spawn})? hostCli({String? path}) {
-    final binary = findHostDocker(path: path);
+  static Future<({DockerRunner run, DockerSpawner spawn})?> hostCli({
+    String? path,
+    HostPlatformAdapter? adapter,
+  }) async {
+    final binary = await findHostDocker(path: path, adapter: adapter);
     if (binary == null) return null;
     return (
       run: (argv, {workingDirectory}) =>
@@ -234,10 +241,11 @@ class DockerRepository implements DockerRepositoryContract {
 
   /// The compose project name the docker CLI derives for a directory: the
   /// directory's basename, lower-cased, with characters outside
-  /// `[a-z0-9_-]` replaced by `-` (as `docker compose` does).
+  /// `[a-z0-9_-]` replaced by `-` (as `docker compose` does). The basename
+  /// splits on `/` and `\` alike (the shared [hostPathBasename]), so a
+  /// Windows host path yields the directory name, not the whole path.
   static String _composeProjectName(String dir) {
-    final trimmed = dir.endsWith('/') ? dir.substring(0, dir.length - 1) : dir;
-    final base = trimmed.split('/').last;
+    final base = hostPathBasename(dir);
     return base.toLowerCase().replaceAll(RegExp('[^a-z0-9_-]'), '-');
   }
 
@@ -423,23 +431,36 @@ DockerContainer _parseContainerLine(Map<String, Object?> row) {
 }
 
 /// Resolves the docker CLI on this host's PATH, or `null` when it is not
-/// found. [path] overrides `PATH` (tests).
-String? findHostDocker({String? path}) {
-  final pathValue = path ?? Platform.environment['PATH'] ?? '';
-  for (final dir in pathValue.split(':')) {
-    if (dir.isEmpty) continue;
-    try {
-      final candidate = File('$dir/docker');
-      final stat = candidate.statSync();
-      if (stat.type != FileSystemEntityType.file) continue;
-      if ((stat.mode & 0x49) == 0) continue; // No exec bit (u/g/o).
-      return candidate.path;
-    } on FileSystemException {
-      // Missing file or broken symlink: not this entry.
-      continue;
+/// found. The lookup goes through the host-platform adapter's `findOnPath`
+/// (issue #537's contract — the per-OS PATH shape: `:`-joined POSIX PATH vs
+/// Windows `;`, the `.exe` suffix, the exec-bit rule), so the domains never
+/// re-implement the host fact inline. [adapter] overrides the ambient
+/// adapter (the composition roots thread their injected instance through);
+/// [path] overrides `PATH` (tests): a non-null [path] keeps the direct scan
+/// (the tests pin the Linux-adapter exec-bit internals and must not depend
+/// on the ambient adapter).
+Future<String?> findHostDocker({
+  String? path,
+  HostPlatformAdapter? adapter,
+}) async {
+  if (path != null) {
+    for (final dir in path.split(':')) {
+      if (dir.isEmpty) continue;
+      try {
+        final candidate = File('$dir/docker');
+        final stat = candidate.statSync();
+        if (stat.type != FileSystemEntityType.file) continue;
+        if ((stat.mode & 0x49) == 0) continue; // No exec bit (u/g/o).
+        return candidate.path;
+      } on FileSystemException {
+        // Missing file or broken symlink: not this entry.
+        continue;
+      }
     }
+    return null;
   }
-  return null;
+  final host = adapter ?? hostPlatformAdapter();
+  return await host.findOnPath('docker') ?? await host.findOnPath('docker.exe');
 }
 
 Future<DockerCliResult> _hostRun(
