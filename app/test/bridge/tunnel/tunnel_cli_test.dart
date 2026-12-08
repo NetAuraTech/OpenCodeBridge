@@ -6,6 +6,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_binary.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_cli.dart';
 
+/// The cloudflared binary file name for the current host OS: `cloudflared.exe`
+/// on Windows (the executable suffix the process identity and the PATH lookup
+/// carry), `cloudflared` elsewhere (Linux/macOS). Used by test fixtures that
+/// write the binary file for [CloudflaredBinary.ensure] to find.
+String get kCloudflaredBinaryName =>
+    Platform.isWindows ? 'cloudflared.exe' : 'cloudflared';
 const int _kPid = 991;
 
 /// A fake CLI child: exits with a fixed code, carries fixed output, and
@@ -61,7 +67,8 @@ void main() {
   setUp(() async {
     argvs = [];
     dir = await Directory.systemTemp.createTemp('opencodebridge-tunnel-cli');
-    await File('${dir.path}/cloudflared').writeAsString('the binary');
+    await File('${dir.path}/$kCloudflaredBinaryName')
+        .writeAsString('the binary');
     await File('${dir.path}/version')
         .writeAsString(CloudflaredBinary.pinnedVersion);
     binary = CloudflaredBinary(
@@ -96,7 +103,7 @@ void main() {
     final run = await cliWith(spawned: spawned).login();
 
     expect(argvs, [
-      ['${dir.path}/cloudflared', 'tunnel', 'login'],
+      ['${dir.path}/$kCloudflaredBinaryName', 'tunnel', 'login'],
     ]);
     expect(run.success, isTrue);
     expect(run.stdout, 'Browser auth succeeded for a@b.c');
@@ -107,7 +114,7 @@ void main() {
     final run = await cliWith(spawned: spawned).createTunnel('my-tunnel');
 
     expect(argvs, [
-      ['${dir.path}/cloudflared', 'tunnel', 'create', 'my-tunnel'],
+      ['${dir.path}/$kCloudflaredBinaryName', 'tunnel', 'create', 'my-tunnel'],
     ]);
     expect(run.success, isTrue);
   });

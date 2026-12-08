@@ -39,3 +39,13 @@ bool skipOnNonPosixHost() {
   markTestSkipped(kPosixHostSkipReason);
   return true;
 }
+
+/// Skips the whole [description] group by [kPosixHostSkipReason] on a
+/// non-POSIX host: the group's tests never RUN there (a group-level skip
+/// is a real skip — `markTestSkipped` in a `setUp` only marks the result,
+/// the body still executes). For a file whose every test exercises the
+/// Linux-implementation internals (the `sh` fake toolchain harness, the
+/// `/proc` probes); the mixed files keep the per-test guard.
+void posixSkipGroup(String description, void Function() body) {
+  group(description, body, skip: isPosixHost ? false : kPosixHostSkipReason);
+}

@@ -10,6 +10,12 @@ import 'package:opencodebridge/bridge/tunnel/tunnel_supervisor.dart';
 import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 
+/// The cloudflared binary file name for the current host OS: `cloudflared.exe`
+/// on Windows (the executable suffix the process identity and the PATH lookup
+/// carry), `cloudflared` elsewhere (Linux/macOS). Used by test fixtures that
+/// write the binary file for [CloudflaredBinary.ensure] to find.
+String get kCloudflaredBinaryName =>
+    Platform.isWindows ? 'cloudflared.exe' : 'cloudflared';
 const String _kCredentialsUuid = '11111111-2222-3333-4444-555555555555';
 const int _kChildPid = 4242;
 
@@ -72,7 +78,8 @@ class FakeHost {
   late final TunnelPreconditionChecker preconditions;
 
   Future<void> setup({bool withConfig = true}) async {
-    await File('${dir.path}/cloudflared').writeAsString('the binary');
+    await File('${dir.path}/$kCloudflaredBinaryName')
+        .writeAsString('the binary');
     await File('${dir.path}/version')
         .writeAsString(CloudflaredBinary.pinnedVersion);
     configFile = File('${dir.path}/cloudflared.yml');
@@ -167,7 +174,7 @@ void main() {
         // argument; anything else makes the CLI refuse the command.
         expect(host.argvs, [
           [
-            '${dir.path}/cloudflared',
+            '${dir.path}/$kCloudflaredBinaryName',
             'tunnel',
             '--config',
             '${dir.path}/cloudflared.yml',

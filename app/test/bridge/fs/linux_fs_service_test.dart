@@ -7,7 +7,7 @@ import 'package:opencodebridge/bridge/fs/linux_fs_service.dart';
 import '../../support/posix_skip.dart';
 
 void main() {
-  group('LinuxFsService', () {
+  posixSkipGroup('LinuxFsService', () {
     late Directory tmp;
     late File mountsFile;
     late LinuxFsService service;
@@ -16,8 +16,6 @@ void main() {
     // permission-denial fixtures are chmod-based POSIX behavior
     // (issue #539's skip family). The root-sandbox self-skips below stay
     // the root family's; this guard is the host-OS family's.
-    setUp(() => skipOnNonPosixHost());
-
     setUp(() async {
       tmp = await Directory.systemTemp.createTemp('fs-service');
       mountsFile = File('${tmp.path}/mounts');

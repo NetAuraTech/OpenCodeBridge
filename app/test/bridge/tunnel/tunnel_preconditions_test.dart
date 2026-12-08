@@ -7,6 +7,12 @@ import 'package:opencodebridge/bridge/tunnel/tunnel_preconditions.dart';
 import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 
+/// The cloudflared binary file name for the current host OS: `cloudflared.exe`
+/// on Windows (the executable suffix the process identity and the PATH lookup
+/// carry), `cloudflared` elsewhere (Linux/macOS). Used by test fixtures that
+/// write the binary file for [CloudflaredBinary.ensure] to find.
+String get kCloudflaredBinaryName =>
+    Platform.isWindows ? 'cloudflared.exe' : 'cloudflared';
 const String _kCredentialsUuid = '11111111-2222-3333-4444-555555555555';
 
 void main() {
@@ -21,7 +27,8 @@ void main() {
   });
 
   Future<void> writeBinary() async {
-    await File('${dir.path}/cloudflared').writeAsString('the binary');
+    await File('${dir.path}/$kCloudflaredBinaryName')
+        .writeAsString('the binary');
     await File('${dir.path}/version')
         .writeAsString(CloudflaredBinary.pinnedVersion);
   }
@@ -224,7 +231,8 @@ void main() {
           );
           final binaryDir = Directory('${dir.path}/bin');
           await binaryDir.create();
-          await File('${binaryDir.path}/cloudflared').writeAsString('b');
+          await File('${binaryDir.path}/$kCloudflaredBinaryName')
+              .writeAsString('b');
           await File('${binaryDir.path}/version')
               .writeAsString(CloudflaredBinary.pinnedVersion);
           final check = await TunnelPreconditionChecker(
@@ -276,7 +284,8 @@ void main() {
         );
         final binaryDir = Directory('${dir.path}/bin');
         await binaryDir.create();
-        await File('${binaryDir.path}/cloudflared').writeAsString('b');
+        await File('${binaryDir.path}/$kCloudflaredBinaryName')
+            .writeAsString('b');
         await File('${binaryDir.path}/version')
             .writeAsString(CloudflaredBinary.pinnedVersion);
         final check = await TunnelPreconditionChecker(

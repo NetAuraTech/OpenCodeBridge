@@ -10,11 +10,9 @@ import '../../support/posix_skip.dart';
 int get selfPid => int.parse(Link('/proc/self').targetSync().split('/').last);
 
 void main() {
-  group('portHolderProbe', () {
+  posixSkipGroup('portHolderProbe', () {
     // The whole file exercises the /proc-based port-holder probe — the
     // Linux-implementation internals (issue #539's skip family).
-    setUp(() => skipOnNonPosixHost());
-
     test('a port nothing listens on resolves to null', () async {
       // Bind on 0 to get a free port, close the listener, probe the now
       // quiet port.

@@ -481,8 +481,6 @@ void main() {
     // The host resolution scans the POSIX exec-bit PATH (`:` split,
     // mode & 0x49) and the fixture is an `sh` script chmod-755'd
     // (issue #539's skip family). The fake-seam groups above never skip.
-    setUp(() => skipOnNonPosixHost());
-
     test('resolves the docker CLI on the given PATH', () async {
       final dir = await Directory.systemTemp.createTemp('oc-docker-host');
       try {
@@ -507,10 +505,8 @@ void main() {
     });
   });
 
-  group('findHostDocker', () {
+  posixSkipGroup('findHostDocker', () {
     // The exec-bit PATH scan internals (issue #539's skip family).
-    setUp(() => skipOnNonPosixHost());
-
     test('skips non-executable files and keeps going', () async {
       final dir = await Directory.systemTemp.createTemp('oc-docker-exec');
       try {

@@ -131,11 +131,7 @@ class TunnelSetup {
   /// directory does not exist yet.
   Set<String> _credentialFiles(Directory dir) {
     if (!dir.existsSync()) return <String>{};
-    return dir
-        .listSync()
-        .whereType<File>()
-        .map((file) => file.uri.path)
-        .toSet();
+    return dir.listSync().whereType<File>().map((file) => file.path).toSet();
   }
 
   /// Writes the app-owned files (issue #34): the pasted credentials verbatim
