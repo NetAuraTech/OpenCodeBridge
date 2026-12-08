@@ -225,12 +225,21 @@ class WindowsHostPlatformAdapter implements HostPlatformAdapter {
     // The shell's default opener: `cmd /c start` hands the URL to the
     // registered handler (the url_launcher external-application path also
     // supports Windows; the adapter owns the desktop-opener fact).
-    final process = await Process.start('cmd', [
-      '/c',
-      'start',
-      '',
-      url.toString(),
-    ]);
+    final process = await Process.start('cmd', browserOpenArgv(url));
     await process.exitCode;
   }
 }
+
+/// The `cmd /c start` argv that opens [url] in the default browser, with the
+/// URL quoted for the shell: an unquoted URL would hand `&`, `|`, `>` — which
+/// legal URLs carry (query strings, fragments) — to cmd as metacharacters.
+/// The empty title argument is the `start` command's window-title slot; the
+/// quoted URL survives Dart's own argument quoting to cmd, which strips the
+/// outer quotes and passes the URL to the registered handler. Public for the
+/// tests (the argv shape is assertable on any host).
+List<String> browserOpenArgv(Uri url) => [
+  '/c',
+  'start',
+  '',
+  '"${url.toString()}"',
+];

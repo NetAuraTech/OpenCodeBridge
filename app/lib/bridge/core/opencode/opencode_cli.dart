@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../../../core/host/host_platform_adapter.dart';
+import '../../../core/host/host_platform_adapter_selector.dart';
+
 /// The result of one short opencode CLI invocation (the session export and
 /// import of the orb stop/wake sequence, issue #97).
 class OpencodeCliResult {
@@ -26,33 +29,42 @@ typedef OpencodeCliRunner = Future<OpencodeCliResult> Function(
 });
 
 /// Resolves the opencode CLI on this host's PATH, or `null` when it is not
-/// found. [path] overrides `PATH` (tests); [windows] selects the Windows
-/// lookup (`;`-separated `PATH`, `opencode.exe` candidates, no executable
-/// bit — issue #542), defaulting to the running OS. Mirrors the
-/// `findHostGit` / `findHostGh` pattern in `orb_service.dart` (duplicated
-/// here to keep the sessions slice free of an orb import — the orb service
-/// imports this file, not the other way round).
-String? findHostOpencode({String? path, bool? windows}) {
-  final isWindows = windows ?? Platform.isWindows;
-  final pathValue = path ?? Platform.environment['PATH'] ?? '';
-  final separator = isWindows ? ';' : ':';
-  final fileName = isWindows ? 'opencode.exe' : 'opencode';
-  for (final dir in pathValue.split(separator)) {
-    if (dir.isEmpty) continue;
-    try {
-      final candidate = File('$dir/$fileName');
-      final stat = candidate.statSync();
-      if (stat.type != FileSystemEntityType.file) continue;
-      // Windows executables carry no executable bit (issue #542): the file
-      // existing is the hit.
-      if (!isWindows && (stat.mode & 0x49) == 0) continue;
-      return candidate.path;
-    } on FileSystemException {
-      // Missing file or broken symlink: not this entry.
-      continue;
+/// found. The production lookup goes through the host-platform adapter's
+/// `findOnPath` ([adapter], or the ambient adapter when neither [adapter]
+/// nor [path] is given — issue #537's rule: the domain depends on the
+/// contract, never on inline `Platform` checks; the per-OS PATH shape —
+/// `:`-joined POSIX vs `;`-joined Windows, the `.exe` suffix, the exec-bit
+/// rule — lives in the adapter). [path] (with the optional [windows] flag)
+/// keeps the direct scan the per-OS-internal tests pin. Mirrors
+/// `findHostDocker` / `findHostGit` / `findHostGh`.
+Future<String?> findHostOpencode({
+  String? path,
+  bool? windows,
+  HostPlatformAdapter? adapter,
+}) async {
+  if (path != null) {
+    final isWindows = windows ?? Platform.isWindows;
+    final separator = isWindows ? ';' : ':';
+    final fileName = isWindows ? 'opencode.exe' : 'opencode';
+    for (final dir in path.split(separator)) {
+      if (dir.isEmpty) continue;
+      try {
+        final candidate = File('$dir/$fileName');
+        final stat = candidate.statSync();
+        if (stat.type != FileSystemEntityType.file) continue;
+        // Windows executables carry no executable bit (issue #542).
+        if (!isWindows && (stat.mode & 0x49) == 0) continue;
+        return candidate.path;
+      } on FileSystemException {
+        // Missing file or broken symlink: not this entry.
+        continue;
+      }
     }
+    return null;
   }
-  return null;
+  final host = adapter ?? hostPlatformAdapter();
+  return await host.findOnPath('opencode') ??
+      await host.findOnPath('opencode.exe');
 }
 
 /// The host opencode CLI's [OpencodeCliRunner] seam: the same host

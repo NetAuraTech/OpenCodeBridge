@@ -58,14 +58,15 @@ typedef OpencodeServiceProbe = Future<bool> Function(Uri url, String password);
 typedef OpencodeProcessIdentity = bool Function(int pid);
 
 /// The host opencode CLI resolver (issue #153): `OPENCODE_CLI` when set, else
-/// `opencode` on the PATH (the existing [findHostOpencode]), else the
-/// app-managed pinned install ([OpencodeBinary], the ADR-0002 app-owned
-/// binary pattern). `null` when none of the three is available. [host] is
-/// the host-platform adapter (issue #537) the app-managed install's host
-/// paths and executable-bit setter resolve through; `null` keeps the
-/// historical resolution. The fallback chain keeps working on Windows
-/// (issue #542): `OPENCODE_CLI` first, then the Windows PATH lookup
-/// (`opencode.exe`, `;`-separated), then the app-managed Windows install.
+/// `opencode` on the PATH (the adapter-routed [findHostOpencode] when
+/// [host] is given — the #537 rule: the domain depends on the contract,
+/// never on inline `Platform` checks; the direct [path]/[windows] scan when
+/// the tests pin the per-OS scan internals), else the app-managed pinned
+/// install ([OpencodeBinary], the ADR-0002 app-owned binary pattern).
+/// `null` when none of the three is available. The fallback chain keeps
+/// working on Windows (issue #542): `OPENCODE_CLI` first, then the PATH
+/// lookup (the adapter's per-OS shape — `opencode.exe`, `;`-separated — or
+/// the direct scan), then the app-managed Windows install.
 Future<String?> resolveHostOpencodeCli({
   Map<String, String>? environment,
   Future<File> Function()? appManaged,
@@ -73,14 +74,18 @@ Future<String?> resolveHostOpencodeCli({
   bool? windows,
 }) async {
   final env = environment ?? Platform.environment;
-  final isWindows = windows ?? Platform.isWindows;
   final override = env['OPENCODE_CLI'];
   if (override != null && override.trim().isNotEmpty) return override;
-  final onPath = findHostOpencode(path: env['PATH'], windows: isWindows);
+  // The production path ([host] given) routes through the adapter's
+  // findOnPath; the test path (no adapter) keeps the direct scan the
+  // per-OS-internal tests pin.
+  final onPath = host != null
+      ? await findHostOpencode(adapter: host)
+      : await findHostOpencode(path: env['PATH'], windows: windows);
   if (onPath != null) return onPath;
   try {
     return (await (appManaged?.call() ??
-            OpencodeBinary(host: host, windows: isWindows).ensure()))
+            OpencodeBinary(host: host, windows: windows).ensure()))
         .path;
   } catch (_) {
     // The app-managed download failed (no network): no CLI at all.

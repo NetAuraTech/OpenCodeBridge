@@ -82,7 +82,7 @@ class OpencodeBinary {
     final arch = await _resolveArch();
     final url = Uri.parse(releaseUrl(arch, windows: _windows));
     await dir.create(recursive: true);
-    final archive = File('${dir.path}/$binaryName.download.zip');
+    final archive = File('${dir.path}/$binaryName.download.tar.gz');
     final staged = File('${dir.path}/$binaryName.download');
     try {
       await _downloader(url, archive);

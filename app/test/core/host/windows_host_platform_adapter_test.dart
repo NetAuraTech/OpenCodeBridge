@@ -47,5 +47,19 @@ void main() {
         throwsUnsupportedError,
       );
     });
+
+    test('the browser opener quotes the URL for cmd (the shell metacharacters '
+        'of a legal URL are not handed to the shell)', () {
+      // A URL carrying `&` (legal in query strings — Uri does not escape it):
+      // unquoted, cmd would treat it as a command separator and break the
+      // hand-off; the argv keeps the whole URL inside one quoted token. (`>`
+      // is escaped by Uri.parse itself — %3E — a second layer of safety.)
+      final argv = browserOpenArgv(
+        Uri.parse('https://example.com/login?a=1&b=2'),
+      );
+      expect(argv, ['/c', 'start', '', '"https://example.com/login?a=1&b=2"']);
+      expect(argv.last.startsWith('"'), isTrue);
+      expect(argv.last.endsWith('"'), isTrue);
+    });
   });
 }

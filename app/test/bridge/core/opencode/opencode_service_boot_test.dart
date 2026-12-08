@@ -679,7 +679,7 @@ void main() {
 
     test('spawns the real service, writes a readable descriptor, and '
         'stops it cleanly', () async {
-      final binary = findHostOpencode();
+      final binary = await findHostOpencode();
       if (binary == null) {
         markTestSkipped('no opencode CLI on the host PATH');
         return;

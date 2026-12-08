@@ -36,29 +36,31 @@ void main() {
     // Linux-implementation internals (issue #539's skip family).
     setUp(() => skipOnNonPosixHost());
 
-    test('finds an executable on the given PATH', () {
+    test('finds an executable on the given PATH', () async {
       final bin = Directory('${tmp.path}/bin')..createSync();
       fakeOpencode(bin);
-      final found = findHostOpencode(path: '${bin.path}:${tmp.path}/empty');
+      final found = await findHostOpencode(
+        path: '${bin.path}:${tmp.path}/empty',
+      );
       expect(found, equals('${bin.path}/opencode'));
     });
 
-    test('skips an entry without the exec bit', () {
+    test('skips an entry without the exec bit', () async {
       final bin = Directory('${tmp.path}/bin')..createSync();
       File('${bin.path}/opencode').writeAsStringSync('#!/bin/sh\n');
       // No chmod: the file is created without the exec bit.
-      final found = findHostOpencode(path: bin.path);
+      final found = await findHostOpencode(path: bin.path);
       expect(found, isNull);
     });
 
-    test('skips a directory entry named opencode', () {
+    test('skips a directory entry named opencode', () async {
       final dir = Directory('${tmp.path}/opencode')..createSync();
-      final found = findHostOpencode(path: dir.parent.path);
+      final found = await findHostOpencode(path: dir.parent.path);
       expect(found, isNull);
     });
 
-    test('returns null when the PATH has no opencode', () {
-      final found = findHostOpencode(path: '${tmp.path}/missing');
+    test('returns null when the PATH has no opencode', () async {
+      final found = await findHostOpencode(path: '${tmp.path}/missing');
       expect(found, isNull);
     });
   });

@@ -64,7 +64,7 @@ void main() {
       ]);
       // The archive is extracted (the zip holds `opencode.exe`), the extracted
       // file is staged and promoted onto the binary.
-      expect(extractions.single.$1, '${dir.path}/opencode.exe.download.zip');
+      expect(extractions.single.$1, '${dir.path}/opencode.exe.download.tar.gz');
       expect(madeExecutable, ['${dir.path}/opencode.exe.download']);
 
       expect(ensured.path, '${dir.path}/opencode.exe');
@@ -93,7 +93,7 @@ void main() {
       expect(File('${dir.path}/opencode.exe').existsSync(), isFalse);
       expect(File('${dir.path}/opencode.exe.download').existsSync(), isFalse);
       expect(
-        File('${dir.path}/opencode.exe.download.zip').existsSync(),
+        File('${dir.path}/opencode.exe.download.tar.gz').existsSync(),
         isFalse,
       );
     });

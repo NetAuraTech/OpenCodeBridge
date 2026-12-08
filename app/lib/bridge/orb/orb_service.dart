@@ -76,7 +76,8 @@ Future<String?> findHostGit({
     }
     return null;
   }
-  return (adapter ?? hostPlatformAdapter()).findOnPath('git');
+  final host = adapter ?? hostPlatformAdapter();
+  return await host.findOnPath('git') ?? await host.findOnPath('git.exe');
 }
 
 /// The host git CLI's [GitRunner] seam (like [DockerRepository.hostCli] is for
@@ -114,7 +115,8 @@ Future<String?> findHostGh({String? path, HostPlatformAdapter? adapter}) async {
     }
     return null;
   }
-  return (adapter ?? hostPlatformAdapter()).findOnPath('gh');
+  final host = adapter ?? hostPlatformAdapter();
+  return await host.findOnPath('gh') ?? await host.findOnPath('gh.exe');
 }
 
 /// The host gh CLI's [GhRunner] seam: the same host invocation the default
@@ -3011,7 +3013,7 @@ class OrbService implements OrbMoveContract {
     final staged = Directory('${stateRoot.path}/staged-$id');
     if (staged.existsSync()) staged.deleteSync(recursive: true);
     staged.createSync(recursive: true);
-    final source = Directory('$home/.config/opencode');
+    final source = Directory(hostMountPath(home, '.config/opencode'));
     if (source.existsSync()) {
       _copyTree(source, staged);
     }
@@ -3034,7 +3036,7 @@ class OrbService implements OrbMoveContract {
   /// absent on the host stages nothing, and the orb is unchanged.
   void _stageCompatSkillRoots(Directory staged) {
     for (final name in const ['.agents', '.claude']) {
-      final sourceSkills = Directory('$home/$name/skills');
+      final sourceSkills = Directory(hostMountPath(home, '$name/skills'));
       if (!sourceSkills.existsSync()) continue;
       final dest = Directory('${staged.path}/$name/skills')
         ..createSync(recursive: true);
@@ -3149,7 +3151,7 @@ class OrbService implements OrbMoveContract {
   }
 
   Future<void> _copyAuth(String container) async {
-    final auth = File('$home/.local/share/opencode/auth.json');
+    final auth = File(hostMountPath(home, '.local/share/opencode/auth.json'));
     if (!auth.existsSync()) return; // Copy-if-exists (host-authoritative).
     await _runOrThrow([
       'cp',
@@ -3595,7 +3597,9 @@ class OrbService implements OrbMoveContract {
   /// backend uses); no descriptor — no credentials (the orb boots as before
   /// the sync existed). The [hostCredentials] seam overrides it.
   Future<List<OrbCredential>> _hostCredentialsFromDescriptor() async {
-    final file = File('$home/.local/state/opencode/service.json');
+    final file = File(
+      hostMountPath(home, '.local/state/opencode/service.json'),
+    );
     if (!file.existsSync()) return const [];
     final raw = jsonDecode(await file.readAsString());
     if (raw is! Map<String, Object?>) return const [];

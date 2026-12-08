@@ -1160,7 +1160,7 @@ class BridgeServer {
     // project-checkout lookup. Each degrades to `null` — the lifecycle
     // endpoints then answer 503 `opencode_unavailable` — so a host missing
     // one of them still gets the orb list/create/delete.
-    final opencodeBinary = findHostOpencode();
+    final opencodeBinary = await findHostOpencode(adapter: host);
     OpencodeService? hostService;
     try {
       hostService = await OpencodeHttpService.fromHost();
