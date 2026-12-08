@@ -202,10 +202,14 @@ void main() {
 
   tearDown(() async {
     if (root.existsSync()) root.deleteSync(recursive: true);
-    // The Windows-profile state file the arming test writes: on this
-    // (Linux) test host the profile path `C:\Users\tester` is a LITERAL
-    // directory (dart:io has no drive letters), so the arming's write lands
-    // there — clean it up (a Windows host never sees this path shape).
+    // The Windows-profile state file the arming tests write: on this
+    // (Linux) test host the backslash-joined path `C:\Users\tester\.config
+    // \opencodebridge\afk.json` is ONE literal file NAME under the cwd
+    // (dart:io splits paths on `/` only, so no directory segments exist —
+    // there is no literal `C:\Users\tester` directory). Delete the exact
+    // file the store wrote (its path carries the profile shape), and the
+    // profile directory when some other write did create one.
+    if (store.file.existsSync()) store.file.deleteSync();
     final literal = Directory(r'C:\Users\tester');
     if (literal.existsSync()) literal.deleteSync(recursive: true);
   });
