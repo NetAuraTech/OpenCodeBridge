@@ -486,7 +486,7 @@ class OrbService implements OrbMoveContract {
       created,
       base,
     );
-    final stateDir = Directory('${stateRoot.path}/$id')
+    final stateDir = Directory(joinUnderHome(stateRoot.path, id))
       ..createSync(recursive: true);
 
     // `docker create` first, with every flag (spec §2.3 step 5): the orb is
@@ -784,7 +784,8 @@ class OrbService implements OrbMoveContract {
           bootStage: lastStage(log),
           bootPasswordSeen: lastServerPassword(log) != null,
           workspaceVolumePresent: volumeNames.contains('orb-$id-workspace'),
-          stateDirPresent: Directory('${stateRoot.path}/$id').existsSync(),
+          stateDirPresent: Directory(joinUnderHome(stateRoot.path, id))
+              .existsSync(),
           markers: markers,
           inContainerPort: inContainerPort,
         );
@@ -1009,7 +1010,8 @@ class OrbService implements OrbMoveContract {
       bootPasswordSeen: lastServerPassword(log) != null,
       workspaceVolumePresent: _lines(volumes.stdout)
           .contains('orb-$id-workspace'),
-      stateDirPresent: Directory('${stateRoot.path}/$id').existsSync(),
+      stateDirPresent: Directory(joinUnderHome(stateRoot.path, id))
+          .existsSync(),
       markers: markers,
       inContainerPort: inContainerPort,
     );
@@ -1301,7 +1303,10 @@ class OrbService implements OrbMoveContract {
     try {
       for (final session in all) {
         final file = File(
-          '${Directory.systemTemp.path}/ocb-stop-$id-${session.id}.json',
+          joinUnderHome(
+            Directory.systemTemp.path,
+            'ocb-stop-$id-${session.id}.json',
+          ),
         );
         final extras = <String>[];
         try {
@@ -1321,8 +1326,10 @@ class OrbService implements OrbMoveContract {
                 _exportDocumentId(extras[i]) ?? '${session.id}-document-$i';
             if (files.containsKey(documentId)) continue;
             final documentFile = File(
-              '${Directory.systemTemp.path}/'
-              'ocb-stop-$id-$documentId-$i.json',
+              joinUnderHome(
+                Directory.systemTemp.path,
+                'ocb-stop-$id-$documentId-$i.json',
+              ),
             );
             await documentFile.writeAsString(extras[i]);
             files[documentId] = documentFile;
@@ -1627,7 +1634,7 @@ class OrbService implements OrbMoveContract {
     // The fresh state dir: what `_withBrokenState` found missing; the wake
     // then runs its full start path over it (and `_stageConfig` finds the
     // per-orb dir it needs).
-    Directory('${stateRoot.path}/$id').createSync(recursive: true);
+    Directory(joinUnderHome(stateRoot.path, id)).createSync(recursive: true);
     return wake(id);
   }
 
@@ -2081,7 +2088,7 @@ class OrbService implements OrbMoveContract {
   /// the state root, bridge-owned): a throwaway of the injection, gone with
   /// the deletion (nothing orb-related remains, spec §2.7).
   void _removeStagedConfig(String id) {
-    final staged = Directory('${stateRoot.path}/staged-$id');
+    final staged = Directory(joinUnderHome(stateRoot.path, 'staged-$id'));
     if (staged.existsSync()) staged.deleteSync(recursive: true);
   }
 
@@ -2093,7 +2100,7 @@ class OrbService implements OrbMoveContract {
   /// and the host removes the now-empty dir. [image] is any image present
   /// on the host for the throwaway run.
   Future<void> _removeStateDir(String id, String image) async {
-    final stateDir = Directory('${stateRoot.path}/$id');
+    final stateDir = Directory(joinUnderHome(stateRoot.path, id));
     if (!stateDir.existsSync()) return;
     try {
       stateDir.deleteSync(recursive: true);
@@ -2170,7 +2177,7 @@ class OrbService implements OrbMoveContract {
         );
       }
     }
-    final stateDir = Directory('${stateRoot.path}/$id');
+    final stateDir = Directory(joinUnderHome(stateRoot.path, id));
     if (!stateDir.existsSync()) {
       throw const OrbRefusalError(
         OrbRefusalError.notUpdatable,
@@ -2654,7 +2661,7 @@ class OrbService implements OrbMoveContract {
       record.id,
       DateTime.now().toUtc(),
     );
-    final target = '$targetDir/$fileName';
+    final target = joinUnderHome(targetDir, fileName);
     if (!OrbState.parse(record.state).isOrphan) {
       final state = await _inspectState('orb-$id');
       if (state == 'running') {
@@ -3011,7 +3018,7 @@ class OrbService implements OrbMoveContract {
     // Outside the per-orb state dir: that dir is bind-mounted into the
     // container as /root/.local, so anything staged there would leak into
     // the orb's home (and survive there after the start).
-    final staged = Directory('${stateRoot.path}/staged-$id');
+    final staged = Directory(joinUnderHome(stateRoot.path, 'staged-$id'));
     if (staged.existsSync()) staged.deleteSync(recursive: true);
     staged.createSync(recursive: true);
     final source = Directory(hostMountPath(home, '.config/opencode'));
@@ -3039,7 +3046,7 @@ class OrbService implements OrbMoveContract {
     for (final name in const ['.agents', '.claude']) {
       final sourceSkills = Directory(hostMountPath(home, '$name/skills'));
       if (!sourceSkills.existsSync()) continue;
-      final dest = Directory('${staged.path}/$name/skills')
+      final dest = Directory(joinUnderHome(staged.path, '$name/skills'))
         ..createSync(recursive: true);
       _copyTree(sourceSkills, dest);
     }
@@ -3053,9 +3060,10 @@ class OrbService implements OrbMoveContract {
       final name = hostPathBasename(entity.path);
       if (name == 'service.json') continue;
       if (entity is File) {
-        entity.copySync('${to.path}/$name');
+        entity.copySync(joinUnderHome(to.path, name));
       } else if (entity is Directory) {
-        final sub = Directory('${to.path}/$name')..createSync(recursive: true);
+        final sub = Directory(joinUnderHome(to.path, name))
+          ..createSync(recursive: true);
         _copyTree(entity, sub);
       }
     }
@@ -3069,7 +3077,7 @@ class OrbService implements OrbMoveContract {
     final url = 'http://host.docker.internal:$bridgePort';
     String? configPath;
     for (final name in const ['opencode.jsonc', 'opencode.json']) {
-      final file = File('${staged.path}/$name');
+      final file = File(joinUnderHome(staged.path, name));
       if (file.existsSync()) {
         configPath = file.path;
         break;
@@ -3078,7 +3086,7 @@ class OrbService implements OrbMoveContract {
     if (configPath == null) {
       // No host opencode config: a minimal one, so the bridge URL still has
       // a home (the orb's tool reads it from the config, spec §6.2).
-      configPath = '${staged.path}/opencode.json';
+      configPath = joinUnderHome(staged.path, 'opencode.json');
       File(configPath).writeAsStringSync('{}\n');
     }
     final file = File(configPath);
@@ -3104,7 +3112,7 @@ class OrbService implements OrbMoveContract {
   /// modified (host-authoritative, §6.2).
   void _rewriteLoopbackUrls(Directory staged) {
     for (final name in const ['opencode.jsonc', 'opencode.json']) {
-      final file = File('${staged.path}/$name');
+      final file = File(joinUnderHome(staged.path, name));
       if (!file.existsSync()) continue;
       final text = file.readAsStringSync();
       final updated = rewriteLoopbackUrls(text);
@@ -3256,9 +3264,9 @@ class OrbService implements OrbMoveContract {
       await _markGhAuthFailed(id, failure);
       return false;
     }
-    final dir = Directory('${stateRoot.path}/$id/gh')
+    final dir = Directory(joinUnderHome(stateRoot.path, '$id/gh'))
       ..createSync(recursive: true);
-    final hostsFile = File('${dir.path}/hosts.yml');
+    final hostsFile = File(joinUnderHome(dir.path, 'hosts.yml'));
     // The gh hosts.yml shape (4-space indent).
     hostsFile.writeAsStringSync(
       'github.com:\n'
@@ -3341,7 +3349,7 @@ class OrbService implements OrbMoveContract {
     String id,
     String container,
   ) async {
-    final staged = File('${stateRoot.path}/$id/gh/hosts.yml');
+    final staged = File(joinUnderHome(stateRoot.path, '$id/gh/hosts.yml'));
     if (!staged.existsSync()) {
       // Nothing staged: the tokenless mount is the surface (an ssh remote
       // still pushes), and gh may legitimately have no API work to do.

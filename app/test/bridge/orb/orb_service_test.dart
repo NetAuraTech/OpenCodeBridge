@@ -526,7 +526,7 @@ void main() {
         // (the state dir is bind-mounted into the container), the bridge
         // URL injected, the service descriptor never copied.
         final staged = joinUnderHome(stateRoot.path, 'staged-$id');
-        final stagedConfig = File('$staged/opencode.jsonc');
+        final stagedConfig = File(joinUnderHome(staged, 'opencode.jsonc'));
         expect(stagedConfig.existsSync(), isTrue);
         final configText = stagedConfig.readAsStringSync();
         expect(
@@ -540,8 +540,14 @@ void main() {
               .readAsStringSync(),
           isNot(contains('host.docker.internal')),
         );
-        expect(File('$staged/service.json').existsSync(), isFalse);
-        expect(File('$staged/plugins/p.txt').existsSync(), isTrue);
+        expect(
+          File(joinUnderHome(staged, 'service.json')).existsSync(),
+          isFalse,
+        );
+        expect(
+          File(joinUnderHome(staged, 'plugins/p.txt')).existsSync(),
+          isTrue,
+        );
         // The staged entries ride in per TOP-LEVEL entry: directories as
         // the merge form (`<src>/. -> <dest>/`: a plain directory cp into an
         // existing destination lands inside it — `plugins/plugins/… — on
@@ -553,12 +559,12 @@ void main() {
           containsAll([
             [
               'cp',
-              '$staged/opencode.jsonc',
+              joinUnderHome(staged, 'opencode.jsonc'),
               '$container:/root/.config/opencode/opencode.jsonc',
             ],
             [
               'cp',
-              '$staged/plugins/.',
+              joinUnderHome(staged, 'plugins/.'),
               '$container:/root/.config/opencode/plugins/',
             ],
           ]),
@@ -734,17 +740,29 @@ void main() {
 
         // Each root's skills/ is staged, with its dotfiles intact…
         expect(
-          File('$staged/.agents/skills/tdd/SKILL.md').existsSync(),
+          File(joinUnderHome(staged, '.agents/skills/tdd/SKILL.md'))
+              .existsSync(),
           isTrue,
         );
         expect(
-          File('$staged/.agents/skills/.hidden-note').existsSync(),
+          File(joinUnderHome(staged, '.agents/skills/.hidden-note'))
+              .existsSync(),
           isTrue,
         );
-        expect(File('$staged/.claude/skills/pr/SKILL.md').existsSync(), isTrue);
+        expect(
+          File(joinUnderHome(staged, '.claude/skills/pr/SKILL.md'))
+              .existsSync(),
+          isTrue,
+        );
         // …but the rest of the root (Claude state/credentials) never is:
-        expect(File('$staged/.claude/settings.json').existsSync(), isFalse);
-        expect(Directory('$staged/.claude/projects').existsSync(), isFalse);
+        expect(
+          File(joinUnderHome(staged, '.claude/settings.json')).existsSync(),
+          isFalse,
+        );
+        expect(
+          Directory(joinUnderHome(staged, '.claude/projects')).existsSync(),
+          isFalse,
+        );
 
         // They ride to their NATIVE orb paths (not into the opencode config
         // dir), as the top-level-dir merge form.
@@ -752,8 +770,16 @@ void main() {
         expect(
           copies,
           containsAll([
-            ['cp', '$staged/.agents/.', '$container:/root/.agents/'],
-            ['cp', '$staged/.claude/.', '$container:/root/.claude/'],
+            [
+              'cp',
+              joinUnderHome(staged, '.agents/.'),
+              '$container:/root/.agents/',
+            ],
+            [
+              'cp',
+              joinUnderHome(staged, '.claude/.'),
+              '$container:/root/.claude/',
+            ],
           ]),
         );
         // …and the §6.2 config entries still land where they always did.
@@ -762,7 +788,7 @@ void main() {
           containsAll([
             [
               'cp',
-              '$staged/opencode.jsonc',
+              joinUnderHome(staged, 'opencode.jsonc'),
               '$container:/root/.config/opencode/opencode.jsonc',
             ],
           ]),
@@ -797,8 +823,14 @@ void main() {
           final id = container.substring('orb-'.length);
           final staged = joinUnderHome(stateRoot.path, 'staged-$id');
 
-          expect(Directory('$staged/.agents').existsSync(), isFalse);
-          expect(Directory('$staged/.claude').existsSync(), isFalse);
+          expect(
+            Directory(joinUnderHome(staged, '.agents')).existsSync(),
+            isFalse,
+          );
+          expect(
+            Directory(joinUnderHome(staged, '.claude')).existsSync(),
+            isFalse,
+          );
           final copies = docker.runArgs.where((a) => a.first == 'cp').toList();
           expect(
             copies.where((a) => a.last.contains('/root/.agents')),

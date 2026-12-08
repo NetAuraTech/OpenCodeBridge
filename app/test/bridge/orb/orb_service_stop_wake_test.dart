@@ -1562,13 +1562,16 @@ void main() {
         // The config re-copy: the staged entries (the host service
         // descriptor is never copied), the auth re-copy.
         final staged = joinUnderHome(stateRoot.path, 'staged-$orbId');
-        expect(File('$staged/opencode.jsonc').existsSync(), isTrue);
+        expect(
+          File(joinUnderHome(staged, 'opencode.jsonc')).existsSync(),
+          isTrue,
+        );
         expect(
           copies,
           contains(
             equals([
               'cp',
-              '$staged/opencode.jsonc',
+              joinUnderHome(staged, 'opencode.jsonc'),
               '$container:/root/.config/opencode/opencode.jsonc',
             ]),
           ),
@@ -1587,13 +1590,18 @@ void main() {
         // The compatibility skill root re-stages (host-authoritative) and
         // rides to its native orb path (issue #350).
         expect(
-          File('$staged/.agents/skills/tdd/SKILL.md').existsSync(),
+          File(joinUnderHome(staged, '.agents/skills/tdd/SKILL.md'))
+              .existsSync(),
           isTrue,
         );
         expect(
           copies,
           contains(
-            equals(['cp', '$staged/.agents/.', '$container:/root/.agents/']),
+            equals([
+              'cp',
+              joinUnderHome(staged, '.agents/.'),
+              '$container:/root/.agents/',
+            ]),
           ),
         );
 

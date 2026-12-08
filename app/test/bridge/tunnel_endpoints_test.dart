@@ -107,7 +107,8 @@ class FakeHost {
     configFile = File('${dir.path}/cloudflared.yml');
     await configFile.writeAsString(
       'tunnel: my-tunnel\n'
-      'credentials-file: ${dir.path}/$_kCredentialsUuid.json\n'
+      'credentials-file: '
+      '${joinUnderHome(dir.path, '$_kCredentialsUuid.json')}\n'
       'ingress:\n'
       '  - hostname: bridge.example.com\n'
       '    service: http://127.0.0.1:48201\n',
@@ -308,7 +309,8 @@ void main() {
       expect(
         configText,
         contains(
-          'credentials-file: ${dir.path}/.cloudflared/$_kCredentialsUuid.json',
+          'credentials-file: '
+          '${joinUnderHome(dir.path, '.cloudflared/$_kCredentialsUuid.json')}',
         ),
       );
       expect(configText, contains('hostname: setup.example.com'));

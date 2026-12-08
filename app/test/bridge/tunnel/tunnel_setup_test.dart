@@ -203,7 +203,9 @@ void main() {
   test(
     'apply writes the credentials verbatim and the generated config',
     () async {
-      await build(credentialsDir: Directory('${dir.path}/.cloudflared'));
+      await build(
+        credentialsDir: Directory(joinUnderHome(dir.path, '.cloudflared')),
+      );
 
       await setup.apply(payload());
 
@@ -214,7 +216,8 @@ void main() {
       expect(
         host.config.file.readAsStringSync(),
         'tunnel: my-tunnel\n'
-        'credentials-file: ${dir.path}/.cloudflared/$_kCredentialsUuid.json\n'
+        'credentials-file: '
+        '${joinUnderHome(dir.path, '.cloudflared/$_kCredentialsUuid.json')}\n'
         'ingress:\n'
         '  - hostname: bridge.example.com\n'
         '    service: http://127.0.0.1:48201\n'
@@ -224,7 +227,9 @@ void main() {
   );
 
   test('apply (re)starts the tunnel child when every step is met', () async {
-    await build(credentialsDir: Directory('${dir.path}/.cloudflared'));
+    await build(
+      credentialsDir: Directory(joinUnderHome(dir.path, '.cloudflared')),
+    );
 
     await setup.apply(payload());
 
@@ -246,7 +251,9 @@ void main() {
   });
 
   test('apply is idempotent: the same files, the child (re)started', () async {
-    await build(credentialsDir: Directory('${dir.path}/.cloudflared'));
+    await build(
+      credentialsDir: Directory(joinUnderHome(dir.path, '.cloudflared')),
+    );
 
     await setup.apply(payload());
     final first = host.config.file.readAsStringSync();
@@ -263,7 +270,9 @@ void main() {
   });
 
   test('an invalid payload throws and leaves no files behind', () async {
-    await build(credentialsDir: Directory('${dir.path}/.cloudflared'));
+    await build(
+      credentialsDir: Directory(joinUnderHome(dir.path, '.cloudflared')),
+    );
 
     for (final body in [
       payload(credentials: '{nope'),
@@ -286,7 +295,9 @@ void main() {
   test('unwriteable files are a TunnelSetupWriteError', () async {
     // A regular file where the credentials directory must go.
     await File('${dir.path}/.cloudflared').writeAsString('a file');
-    await build(credentialsDir: Directory('${dir.path}/.cloudflared'));
+    await build(
+      credentialsDir: Directory(joinUnderHome(dir.path, '.cloudflared')),
+    );
 
     await expectLater(
       setup.apply(payload()),
@@ -297,7 +308,7 @@ void main() {
 
   test('apply without pasted credentials drives the CLI create', () async {
     await build(
-      credentialsDir: Directory('${dir.path}/.cloudflared'),
+      credentialsDir: Directory(joinUnderHome(dir.path, '.cloudflared')),
       cliEffect: (List<String> argv) async {
         // The real `tunnel create` writes the credentials file itself.
         await Directory('${dir.path}/.cloudflared').create(recursive: true);
@@ -318,7 +329,8 @@ void main() {
     expect(
       host.config.file.readAsStringSync(),
       'tunnel: my-tunnel\n'
-      'credentials-file: ${dir.path}/.cloudflared/$_kCreatedUuid.json\n'
+      'credentials-file: '
+      '${joinUnderHome(dir.path, '.cloudflared/$_kCreatedUuid.json')}\n'
       'ingress:\n'
       '  - hostname: bridge.example.com\n'
       '    service: http://127.0.0.1:48201\n'
@@ -329,7 +341,7 @@ void main() {
 
   test('a failed create throws and writes nothing', () async {
     await build(
-      credentialsDir: Directory('${dir.path}/.cloudflared'),
+      credentialsDir: Directory(joinUnderHome(dir.path, '.cloudflared')),
       cliCode: 1,
       cliErr: 'Error: not logged in',
     );
@@ -350,7 +362,9 @@ void main() {
   });
 
   test('a create that writes no credentials file throws', () async {
-    await build(credentialsDir: Directory('${dir.path}/.cloudflared'));
+    await build(
+      credentialsDir: Directory(joinUnderHome(dir.path, '.cloudflared')),
+    );
 
     await expectLater(
       setup.apply(payload(includeCredentials: false)),
