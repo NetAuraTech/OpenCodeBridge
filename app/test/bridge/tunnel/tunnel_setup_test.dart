@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_binary.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_config.dart';
+// joinUnderHome is exported from cloudflared_config
 import 'package:opencodebridge/bridge/tunnel/tunnel_cli.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_preconditions.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_setup.dart';
@@ -404,17 +405,19 @@ void main() {
       await setup.apply(payload());
 
       expect(
-        File('${winHome.path}/.cloudflared/$_kCredentialsUuid.json')
-            .readAsStringSync(),
+        File(
+          joinUnderHome(winHome.path, '.cloudflared/$_kCredentialsUuid.json'),
+        ).readAsStringSync(),
         _kCredentialsJson,
         reason: 'the credentials landed under <home>/.cloudflared',
       );
       expect(
-        File('${winHome.path}/.config/opencodebridge/cloudflared.yml')
-            .readAsStringSync(),
+        File(
+          joinUnderHome(winHome.path, '.config/opencodebridge/cloudflared.yml'),
+        ).readAsStringSync(),
         'tunnel: my-tunnel\n'
         'credentials-file: '
-        '${winHome.path}/.cloudflared/$_kCredentialsUuid.json\n'
+        '${joinUnderHome(winHome.path, '.cloudflared/$_kCredentialsUuid.json')}\n'
         'ingress:\n'
         '  - hostname: bridge.example.com\n'
         '    service: http://127.0.0.1:48201\n'

@@ -241,9 +241,17 @@ class DockerRepository implements DockerRepositoryContract {
   /// The compose project name the docker CLI derives for a directory: the
   /// directory's basename, lower-cased, with characters outside
   /// `[a-z0-9_-]` replaced by `-` (as `docker compose` does).
+
+  /// The last segment of a HOST path in either shape: split on `/` and `\`
+  /// alike, so a Windows host path (`C:\Users\...\repo`) yields the directory
+  /// name and a POSIX path yields the same as a `/`-only split.
+  static String _pathBasename(String path) {
+    final trimmed = path.replaceAll(r'\', '/');
+    return trimmed.split('/').last;
+  }
+
   static String _composeProjectName(String dir) {
-    final trimmed = dir.endsWith('/') ? dir.substring(0, dir.length - 1) : dir;
-    final base = trimmed.split('/').last;
+    final base = _pathBasename(dir);
     return base.toLowerCase().replaceAll(RegExp('[^a-z0-9_-]'), '-');
   }
 

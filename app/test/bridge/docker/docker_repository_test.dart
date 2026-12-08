@@ -477,7 +477,7 @@ void main() {
     });
   });
 
-  group('DockerRepository.host', () {
+  posixSkipGroup('DockerRepository.host', () {
     // The host resolution scans the POSIX exec-bit PATH (`:` split,
     // mode & 0x49) and the fixture is an `sh` script chmod-755'd
     // (issue #539's skip family). The fake-seam groups above never skip.
@@ -758,11 +758,10 @@ void main() {
 }
 
 /// The directory's basename as the repository derives the compose project name
-/// (lower-cased; the temp names are all `[a-z0-9]`, so this is exact).
+/// (lower-cased; splits on `/` and `\` alike so a Windows temp path yields the
+/// directory name, not the whole path).
 String _basename(String path) {
-  final trimmed = path.endsWith('/')
-      ? path.substring(0, path.length - 1)
-      : path;
+  final trimmed = path.replaceAll(r'\', '/');
   return trimmed.split('/').last.toLowerCase();
 }
 
