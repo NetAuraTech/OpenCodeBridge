@@ -2,8 +2,11 @@ import 'dart:io';
 
 import 'package:yaml/yaml.dart';
 
+import '../../../core/host/host_path_join.dart';
 import '../../../core/host/host_platform_adapter.dart';
 import '../core/host_paths.dart';
+
+export '../../../core/host/host_path_join.dart' show joinUnderHome;
 
 /// The app-owned tunnel config, `~/.config/opencodebridge/cloudflared.yml`
 /// (ADR-0002): written by the user once during the guided setup, spawned
@@ -128,11 +131,9 @@ class CloudflaredConfigError implements Exception {
 /// #545): a Windows profile (`C:\Users\…`) joins with `\`, a POSIX home
 /// with `/` — the app-owned tunnel paths (config, credentials) keep the
 /// home's native shape on both hosts. A pure string fact, so the tunnel
-/// domain needs no `Platform` check of its own.
-String joinUnderHome(String home, String relative) {
-  final separator = home.contains(r'\') ? r'\' : '/';
-  return '$home$separator${relative.split('/').join(separator)}';
-}
+/// domain needs no `Platform` check of its own. The shared implementation
+/// lives in `core/host/host_path_join.dart` (the AFK store joins the same
+/// way); this re-export keeps the tunnel domain's import surface.
 
 /// Expands a leading `~` in [path] to [home] with the home's own separator
 /// (issue #546): cloudflared itself expands `~` in `credentials-file`, so

@@ -12,6 +12,7 @@ import 'package:opencodebridge/bridge/events/event_publisher.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
+import 'package:opencodebridge/core/host/host_path_join.dart';
 import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
 
@@ -66,9 +67,9 @@ void main() {
   setUp(() async {
     root = await Directory.systemTemp.createTemp('ocb547-orbs-windows');
     adapter = FakeHostPlatformAdapter(home: profile);
-    checkout = Directory('${root.path}/checkout')..createSync();
-    stateRoot = Directory('${root.path}/state');
-    context = OrbBuildContext(dir: Directory('${root.path}/ctx'));
+    checkout = Directory(joinUnderHome(root.path, 'checkout'))..createSync();
+    stateRoot = Directory(joinUnderHome(root.path, 'state'));
+    context = OrbBuildContext(dir: Directory(joinUnderHome(root.path, 'ctx')));
     await context.materialize();
     docker = _FakeDocker();
     git = _FakeGit();
@@ -109,7 +110,7 @@ void main() {
     // `$C:\Users\tester\...` path, which does not exist here, so the
     // staging stages nothing (the create proceeds — a config-less host is
     // valid). The git fakes are keyed on the checkout, which is real.
-    File('${checkout.path}/.env').writeAsStringSync('A=1\n');
+    File(joinUnderHome(checkout.path, '.env')).writeAsStringSync('A=1\n');
   });
 
   tearDown(() async {
@@ -218,7 +219,7 @@ void main() {
       // The state dir exists under the state root (the bind mount's host
       // side — the same dir the docker CLI receives).
       expect(
-        Directory('${stateRoot.path}/$createdId').existsSync(),
+        Directory(joinUnderHome(stateRoot.path, createdId)).existsSync(),
         isTrue,
         reason:
             'the orb state root resolves through the adapter home — '
@@ -232,7 +233,7 @@ void main() {
         contains(
           equals([
             'cp',
-            '${checkout.path}/.env',
+            joinUnderHome(checkout.path, '.env'),
             'orb-$createdId:/workspace/.env',
           ]),
         ),
@@ -262,7 +263,8 @@ void main() {
         ),
       );
       stateRoot.createSync(recursive: true);
-      Directory('${stateRoot.path}/$orbId').createSync(recursive: true);
+      Directory(joinUnderHome(stateRoot.path, orbId))
+          .createSync(recursive: true);
 
       await service(
         cli: cli.run,
@@ -294,7 +296,7 @@ void main() {
       expect(host.deleted, isEmpty);
       // The marker is set (the wake's gate) — the same marker seam.
       expect(
-        File('${stateRoot.path}/$orbId/stopped').existsSync(),
+        File(joinUnderHome(stateRoot.path, '$orbId/stopped')).existsSync(),
         isTrue,
         reason: 'the stop marker (the wake gate) is the same on Windows',
       );
@@ -311,8 +313,9 @@ void main() {
           restartPort: bootServer.port,
         ),
       );
-      Directory('${stateRoot.path}/$orbId').createSync(recursive: true);
-      File('${stateRoot.path}/$orbId/stopped')
+      Directory(joinUnderHome(stateRoot.path, orbId))
+          .createSync(recursive: true);
+      File(joinUnderHome(stateRoot.path, '$orbId/stopped'))
         ..createSync(recursive: true)
         ..writeAsStringSync(DateTime.now().toUtc().toIso8601String());
 
@@ -340,7 +343,7 @@ void main() {
             'restored untouched)',
       );
       expect(
-        File('${stateRoot.path}/$orbId/stopped').existsSync(),
+        File(joinUnderHome(stateRoot.path, '$orbId/stopped')).existsSync(),
         isFalse,
         reason: 'the wake clears the stop marker on success',
       );

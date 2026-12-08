@@ -7,6 +7,7 @@ import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
+import 'package:opencodebridge/core/host/host_path_join.dart';
 import 'package:opencodebridge/bridge/events/event_publisher.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
 
@@ -279,10 +280,12 @@ void main() {
 
     setUp(() async {
       root = await Directory.systemTemp.createTemp('oc-orb-service');
-      home = Directory('${root.path}/home')..createSync();
-      checkout = Directory('${root.path}/checkout')..createSync();
-      stateRoot = Directory('${root.path}/state');
-      context = OrbBuildContext(dir: Directory('${root.path}/ctx'));
+      home = Directory(joinUnderHome(root.path, 'home'))..createSync();
+      checkout = Directory(joinUnderHome(root.path, 'checkout'))..createSync();
+      stateRoot = Directory(joinUnderHome(root.path, 'state'));
+      context = OrbBuildContext(
+        dir: Directory(joinUnderHome(root.path, 'ctx')),
+      );
       await context.materialize();
       // The git calls run at the project checkout (the remote probe and the
       // identity read, issue #240): the fake is keyed on the working
@@ -351,21 +354,25 @@ void main() {
     }
 
     void hostConfig({bool withPlugins = true}) {
-      final config = Directory('${home.path}/.config/opencode');
+      final config = Directory(joinUnderHome(home.path, '.config/opencode'));
       config.createSync(recursive: true);
-      File('${config.path}/opencode.jsonc')
+      File(joinUnderHome(config.path, 'opencode.jsonc'))
           .writeAsStringSync('{\n  "model": "test"\n}\n');
-      File('${config.path}/service.json').writeAsStringSync('{}\n');
+      File(joinUnderHome(config.path, 'service.json'))
+          .writeAsStringSync('{}\n');
       if (withPlugins) {
-        Directory('${config.path}/plugins').createSync();
-        File('${config.path}/plugins/p.txt').writeAsStringSync('plugin\n');
+        Directory(joinUnderHome(config.path, 'plugins')).createSync();
+        File(joinUnderHome(config.path, 'plugins/p.txt'))
+            .writeAsStringSync('plugin\n');
       }
     }
 
     void checkoutEnv() {
-      File('${checkout.path}/.env').writeAsStringSync('A=1\n');
-      File('${checkout.path}/.env.local').writeAsStringSync('B=2\n');
-      File('${checkout.path}/.env.example').writeAsStringSync('EXAMPLE\n');
+      File(joinUnderHome(checkout.path, '.env')).writeAsStringSync('A=1\n');
+      File(joinUnderHome(checkout.path, '.env.local'))
+          .writeAsStringSync('B=2\n');
+      File(joinUnderHome(checkout.path, '.env.example'))
+          .writeAsStringSync('EXAMPLE\n');
     }
 
     test(
@@ -463,7 +470,10 @@ void main() {
         ]);
 
         // The state dir exists (the bind mount) and the volumes are labeled.
-        expect(Directory('${stateRoot.path}/$id').existsSync(), isTrue);
+        expect(
+          Directory(joinUnderHome(stateRoot.path, id)).existsSync(),
+          isTrue,
+        );
         for (final suffix in const ['workspace', 'data']) {
           final volume = docker.runArgs.firstWhere(
             (a) => a.first == 'volume' && a[3] == 'orb-$id-$suffix',
@@ -498,10 +508,14 @@ void main() {
         expect(
           copies,
           containsAll([
-            ['cp', '${checkout.path}/.env', '$container:/workspace/.env'],
             [
               'cp',
-              '${checkout.path}/.env.local',
+              joinUnderHome(checkout.path, '.env'),
+              '$container:/workspace/.env',
+            ],
+            [
+              'cp',
+              joinUnderHome(checkout.path, '.env.local'),
               '$container:/workspace/.env.local',
             ],
           ]),
@@ -511,7 +525,7 @@ void main() {
         // The host opencode config, staged outside the per-orb state dir
         // (the state dir is bind-mounted into the container), the bridge
         // URL injected, the service descriptor never copied.
-        final staged = '${stateRoot.path}/staged-$id';
+        final staged = joinUnderHome(stateRoot.path, 'staged-$id');
         final stagedConfig = File('$staged/opencode.jsonc');
         expect(stagedConfig.existsSync(), isTrue);
         final configText = stagedConfig.readAsStringSync();
@@ -522,7 +536,7 @@ void main() {
         expect(configText, contains('"model": "test"'));
         // The host config file itself is never modified (#117).
         expect(
-          File('${home.path}/.config/opencode/opencode.jsonc')
+          File(joinUnderHome(home.path, '.config/opencode/opencode.jsonc'))
               .readAsStringSync(),
           isNot(contains('host.docker.internal')),
         );
@@ -632,7 +646,7 @@ void main() {
 
     test('the host auth.json is copied in when it exists', () async {
       hostConfig(withPlugins: false);
-      File('${home.path}/.local/share/opencode/auth.json')
+      File(joinUnderHome(home.path, '.local/share/opencode/auth.json'))
         ..createSync(recursive: true)
         ..writeAsStringSync('{}\n');
       const password = 'pw';
@@ -660,7 +674,7 @@ void main() {
         containsAll([
           [
             'cp',
-            '${home.path}/.local/share/opencode/auth.json',
+            joinUnderHome(home.path, '.local/share/opencode/auth.json'),
             '$container:/root/.local/share/opencode/auth.json',
           ],
         ]),
@@ -674,18 +688,21 @@ void main() {
       /// `projects/` state dir that must NOT ride into the orb (only `skills/`
       /// is staged).
       void compatRoots() {
-        final agents = Directory('${home.path}/.agents/skills')
+        final agents = Directory(joinUnderHome(home.path, '.agents/skills'))
           ..createSync(recursive: true);
-        File('${agents.path}/tdd/SKILL.md')
+        File(joinUnderHome(agents.path, 'tdd/SKILL.md'))
           ..createSync(recursive: true)
           ..writeAsStringSync('---\nname: tdd\n---\ntdd body\n');
-        File('${agents.path}/.hidden-note').writeAsStringSync('dot\n');
-        final claude = Directory('${home.path}/.claude')..createSync();
-        File('${claude.path}/skills/pr/SKILL.md')
+        File(joinUnderHome(agents.path, '.hidden-note'))
+            .writeAsStringSync('dot\n');
+        final claude = Directory(joinUnderHome(home.path, '.claude'))
+          ..createSync();
+        File(joinUnderHome(claude.path, 'skills/pr/SKILL.md'))
           ..createSync(recursive: true)
           ..writeAsStringSync('---\nname: pr\n---\npr body\n');
-        File('${claude.path}/settings.json').writeAsStringSync('{}\n');
-        Directory('${claude.path}/projects').createSync();
+        File(joinUnderHome(claude.path, 'settings.json'))
+            .writeAsStringSync('{}\n');
+        Directory(joinUnderHome(claude.path, 'projects')).createSync();
       }
 
       test('create stages ~/.agents/skills and ~/.claude/skills (only skills) '
@@ -713,7 +730,7 @@ void main() {
           (a) => a.first == 'create',
         )[2];
         final id = container.substring('orb-'.length);
-        final staged = '${stateRoot.path}/staged-$id';
+        final staged = joinUnderHome(stateRoot.path, 'staged-$id');
 
         // Each root's skills/ is staged, with its dotfiles intact…
         expect(
@@ -778,7 +795,7 @@ void main() {
             (a) => a.first == 'create',
           )[2];
           final id = container.substring('orb-'.length);
-          final staged = '${stateRoot.path}/staged-$id';
+          final staged = joinUnderHome(stateRoot.path, 'staged-$id');
 
           expect(Directory('$staged/.agents').existsSync(), isFalse);
           expect(Directory('$staged/.claude').existsSync(), isFalse);
@@ -1417,7 +1434,7 @@ void main() {
         ].join('\n'),
         stderr: '',
       );
-      Directory('${stateRoot.path}/$b').createSync(recursive: true);
+      Directory(joinUnderHome(stateRoot.path, b)).createSync(recursive: true);
 
       final rows = await service().list();
 
@@ -1570,9 +1587,9 @@ void main() {
             'orb-$a-workspace\norb-$a-data\norb-$b-workspace\norb-$b-data\n',
         stderr: '',
       );
-      Directory('${stateRoot.path}/$a').createSync(recursive: true);
-      Directory('${stateRoot.path}/$b').createSync(recursive: true);
-      File('${stateRoot.path}/$a/no-shell')
+      Directory(joinUnderHome(stateRoot.path, a)).createSync(recursive: true);
+      Directory(joinUnderHome(stateRoot.path, b)).createSync(recursive: true);
+      File(joinUnderHome(stateRoot.path, '$a/no-shell'))
           .writeAsStringSync("no usable shell: sh -c 'printf ok' exited 127\n");
 
       final rows = await service().list();
@@ -1766,7 +1783,7 @@ void main() {
                 .toList(),
             ['auth status --json hosts', 'auth token --user dev'],
           );
-          final hosts = File('${stateRoot.path}/$id/gh/hosts.yml');
+          final hosts = File(joinUnderHome(stateRoot.path, '$id/gh/hosts.yml'));
           expect(hosts.existsSync(), isTrue);
           expect(
             hosts.readAsStringSync(),
@@ -1800,7 +1817,10 @@ void main() {
         await http.close(force: true);
         final create = docker.runArgs.firstWhere((a) => a.first == 'create');
         final id = create[2].substring('orb-'.length);
-        expect(Directory('${stateRoot.path}/$id/gh').existsSync(), isFalse);
+        expect(
+          Directory(joinUnderHome(stateRoot.path, '$id/gh')).existsSync(),
+          isFalse,
+        );
       });
 
       test('a login whose token is gone stages nothing and is flagged '
@@ -1819,8 +1839,13 @@ void main() {
           stderr: 'no oauth token found for github.com',
         );
         final (id: id, gh: _) = await createWithGh(gh);
-        expect(Directory('${stateRoot.path}/$id/gh').existsSync(), isFalse);
-        final marker = File('${stateRoot.path}/$id/gh-auth-failed');
+        expect(
+          Directory(joinUnderHome(stateRoot.path, '$id/gh')).existsSync(),
+          isFalse,
+        );
+        final marker = File(
+          joinUnderHome(stateRoot.path, '$id/gh-auth-failed'),
+        );
         expect(marker.existsSync(), isTrue);
         expect(
           marker.readAsStringSync(),
@@ -1835,9 +1860,13 @@ void main() {
         // is staged — the mount may carry a stale token, the staged copy
         // is host-authoritative.
         final (id: id, gh: _) = await createWithGh(hostGh());
-        expect(File('${stateRoot.path}/$id/gh/hosts.yml').existsSync(), isTrue);
         expect(
-          File('${stateRoot.path}/$id/gh-auth-failed').existsSync(),
+          File(joinUnderHome(stateRoot.path, '$id/gh/hosts.yml')).existsSync(),
+          isTrue,
+        );
+        expect(
+          File(joinUnderHome(stateRoot.path, '$id/gh-auth-failed'))
+              .existsSync(),
           isFalse,
         );
       });
@@ -1868,8 +1897,9 @@ void main() {
         );
 
         final (id: id, gh: _) = await createWithGh(gh);
-        final staged = await File('${stateRoot.path}/$id/gh/hosts.yml')
-            .readAsString();
+        final staged = await File(
+          joinUnderHome(stateRoot.path, '$id/gh/hosts.yml'),
+        ).readAsString();
 
         expect(staged, contains('oauth_token: gho_SECRET'));
         expect(staged, contains('user: dev'));
@@ -1906,12 +1936,13 @@ void main() {
         final (id: id, gh: _FakeGh()) = await createWithGh(gh);
 
         expect(
-          File('${stateRoot.path}/$id/gh-auth-failed').existsSync(),
+          File(joinUnderHome(stateRoot.path, '$id/gh-auth-failed'))
+              .existsSync(),
           isTrue,
           reason: 'a silent stage failure must surface, not be swallowed',
         );
         expect(
-          File('${stateRoot.path}/$id/gh/hosts.yml').existsSync(),
+          File(joinUnderHome(stateRoot.path, '$id/gh/hosts.yml')).existsSync(),
           isFalse,
         );
       });
@@ -2124,9 +2155,9 @@ void main() {
           }
           unawaited(request.response.close());
         });
-        Directory('${home.path}/.local/state/opencode')
+        Directory(joinUnderHome(home.path, '.local/state/opencode'))
             .createSync(recursive: true);
-        File('${home.path}/.local/state/opencode/service.json')
+        File(joinUnderHome(home.path, '.local/state/opencode/service.json'))
             .writeAsStringSync(
               jsonEncode({
                 'url': 'http://127.0.0.1:${hostService.port}',
@@ -2194,14 +2225,18 @@ void main() {
           stderr: '',
         );
         if (markerOnA) {
-          Directory('${stateRoot.path}/$a').createSync(recursive: true);
-          File('${stateRoot.path}/$a/push-failed').writeAsStringSync(
-            'git push origin HEAD:refs/heads/orb/$a failed\n',
-          );
+          Directory(joinUnderHome(stateRoot.path, a))
+              .createSync(recursive: true);
+          File(joinUnderHome(stateRoot.path, '$a/push-failed'))
+              .writeAsStringSync(
+                'git push origin HEAD:refs/heads/orb/$a failed\n',
+              );
         }
         if (markerOnB) {
-          Directory('${stateRoot.path}/$b').createSync(recursive: true);
-          File('${stateRoot.path}/$b/push-failed').writeAsStringSync('x\n');
+          Directory(joinUnderHome(stateRoot.path, b))
+              .createSync(recursive: true);
+          File(joinUnderHome(stateRoot.path, '$b/push-failed'))
+              .writeAsStringSync('x\n');
         }
         return service().list();
       }
@@ -2242,7 +2277,8 @@ void main() {
           stderr: '',
         );
         for (final id in [a, b]) {
-          Directory('${stateRoot.path}/$id').createSync(recursive: true);
+          Directory(joinUnderHome(stateRoot.path, id))
+              .createSync(recursive: true);
         }
         docker.stateResult = const DockerCliResult(
           exitCode: 0,
@@ -2258,7 +2294,7 @@ void main() {
           stderr: '',
         );
         if (ghReasonOnA != null) {
-          File('${stateRoot.path}/$a/gh-auth-failed')
+          File(joinUnderHome(stateRoot.path, '$a/gh-auth-failed'))
               .writeAsStringSync(ghReasonOnA);
         }
         return service().list();
@@ -2332,7 +2368,7 @@ void main() {
         stdout: 'orb-$id-workspace\norb-$id-data\n',
         stderr: '',
       );
-      final stateDir = Directory('${stateRoot.path}/$id')
+      final stateDir = Directory(joinUnderHome(stateRoot.path, id))
         ..createSync(recursive: true);
 
       await service().deleteOrphan(id);
@@ -2442,7 +2478,7 @@ void main() {
       () async {
         // A host config with a loopback provider + MCP server and a remote
         // provider (json, not jsonc — the rewrite must cover both names).
-        final config = Directory('${home.path}/.config/opencode')
+        final config = Directory(joinUnderHome(home.path, '.config/opencode'))
           ..createSync(recursive: true);
         const hostText =
             '{\n'
@@ -2457,7 +2493,8 @@ void main() {
             '  },\n'
             '  "mcp": { "local": { "url": "http://127.0.0.1:3000" } }\n'
             '}\n';
-        File('${config.path}/opencode.json').writeAsStringSync(hostText);
+        File(joinUnderHome(config.path, 'opencode.json'))
+            .writeAsStringSync(hostText);
         const password = 'pw';
         final http = await HttpServer.bind('127.0.0.1', 0);
         http.listen((request) {
@@ -2479,8 +2516,9 @@ void main() {
           (a) => a.first == 'create',
         )[2];
         final id = container.substring('orb-'.length);
-        final stagedText = File('${stateRoot.path}/staged-$id/opencode.json')
-            .readAsStringSync();
+        final stagedText = File(
+          joinUnderHome(stateRoot.path, 'staged-$id/opencode.json'),
+        ).readAsStringSync();
         // Loopback URLs rewritten to host.docker.internal, port kept.
         expect(
           stagedText,
@@ -2495,7 +2533,7 @@ void main() {
         expect(stagedText, contains('"model": "local-machine/qwen"'));
         // The host config file itself is never modified.
         expect(
-          File('${config.path}/opencode.json').readAsStringSync(),
+          File(joinUnderHome(config.path, 'opencode.json')).readAsStringSync(),
           hostText,
         );
       },
@@ -2524,8 +2562,9 @@ void main() {
         (a) => a.first == 'create',
       )[2];
       final id = container.substring('orb-'.length);
-      final stagedText = File('${stateRoot.path}/staged-$id/opencode.jsonc')
-          .readAsStringSync();
+      final stagedText = File(
+        joinUnderHome(stateRoot.path, 'staged-$id/opencode.jsonc'),
+      ).readAsStringSync();
       // Untouched apart from the injected bridge URL.
       expect(stagedText, contains('"model": "test"'));
     });

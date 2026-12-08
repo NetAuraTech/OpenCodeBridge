@@ -336,7 +336,9 @@ void main() {
         );
         expect(
           check.missing.first.message,
-          contains('${dir.path}/.config/opencodebridge/cloudflared.yml'),
+          contains(
+            joinUnderHome(dir.path, '.config/opencodebridge/cloudflared.yml'),
+          ),
           reason: 'the report names the adapter-home config path',
         );
       });

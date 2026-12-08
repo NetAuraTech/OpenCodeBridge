@@ -144,8 +144,15 @@ class TunnelSetup {
     required bool fromPaste,
   }) async {
     try {
-      final credentialsPath =
-          '${credentialsDir.path}/${credentials.tunnelId}.json';
+      // The credentials path keeps the credentials dir's own separator
+      // (issue #546): a Windows profile (`C:\Users\…`) yields
+      // `…\.cloudflared\<uuid>.json`, a POSIX home `…/.cloudflared/<uuid>.json`
+      // — the path is written into the config's `credentials-file:` and
+      // probed by the checker, so both sides must agree on the shape.
+      final credentialsPath = joinUnderHome(
+        credentialsDir.path,
+        '${credentials.tunnelId}.json',
+      );
       if (fromPaste) {
         await credentialsDir.create(recursive: true);
         await File(credentialsPath).writeAsString(credentials.source);

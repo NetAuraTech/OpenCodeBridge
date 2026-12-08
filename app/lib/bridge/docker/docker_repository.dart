@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../../core/host/host_path_join.dart';
 import '../../core/host/host_platform_adapter.dart';
 import '../../core/host/host_platform_adapter_selector.dart';
 import '../../docker/model/compose_project.dart';
@@ -240,18 +241,11 @@ class DockerRepository implements DockerRepositoryContract {
 
   /// The compose project name the docker CLI derives for a directory: the
   /// directory's basename, lower-cased, with characters outside
-  /// `[a-z0-9_-]` replaced by `-` (as `docker compose` does).
-
-  /// The last segment of a HOST path in either shape: split on `/` and `\`
-  /// alike, so a Windows host path (`C:\Users\...\repo`) yields the directory
-  /// name and a POSIX path yields the same as a `/`-only split.
-  static String _pathBasename(String path) {
-    final trimmed = path.replaceAll(r'\', '/');
-    return trimmed.split('/').last;
-  }
-
+  /// `[a-z0-9_-]` replaced by `-` (as `docker compose` does). The basename
+  /// splits on `/` and `\` alike (the shared [hostPathBasename]), so a
+  /// Windows host path yields the directory name, not the whole path.
   static String _composeProjectName(String dir) {
-    final base = _pathBasename(dir);
+    final base = hostPathBasename(dir);
     return base.toLowerCase().replaceAll(RegExp('[^a-z0-9_-]'), '-');
   }
 

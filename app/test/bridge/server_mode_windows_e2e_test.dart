@@ -522,17 +522,18 @@ void main() {
       // The app-owned files landed under the Windows profile, in the
       // profile's own separator shape (issue #546).
       expect(
-        File('${winHome.path}/.cloudflared/$createdUuid.json')
+        File(joinUnderHome(winHome.path, '.cloudflared/$createdUuid.json'))
             .readAsStringSync(),
         createdJson,
         reason: 'the credentials landed under <profile>/.cloudflared',
       );
       expect(
-        File('${winHome.path}/.config/opencodebridge/cloudflared.yml')
-            .readAsStringSync(),
+        File(
+          joinUnderHome(winHome.path, '.config/opencodebridge/cloudflared.yml'),
+        ).readAsStringSync(),
         'tunnel: my-tunnel\n'
         'credentials-file: '
-        '${winHome.path}/.cloudflared/$createdUuid.json\n'
+        '${joinUnderHome(winHome.path, '.cloudflared/$createdUuid.json')}\n'
         'ingress:\n'
         '  - hostname: bridge.example.com\n'
         '    service: http://127.0.0.1:48201\n'

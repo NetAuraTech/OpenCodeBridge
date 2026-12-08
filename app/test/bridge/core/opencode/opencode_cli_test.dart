@@ -30,7 +30,7 @@ void main() {
     return file;
   }
 
-  group('findHostOpencode', () {
+  posixSkipGroup('findHostOpencode', () {
     // The PATH scan is the POSIX exec-bit scan (`:` split, mode & 0x49)
     // and the fixtures are `sh` scripts made executable with chmod — the
     // Linux-implementation internals (issue #539's skip family).

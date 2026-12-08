@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import '../../core/host/host_path_join.dart';
 import '../../core/host/host_platform_adapter.dart';
 import '../../core/host/host_platform_adapter_selector.dart';
 import '../../orbs/model/orb.dart';
@@ -177,17 +178,6 @@ String hostMountPath(String home, String subPath) {
 /// needs no platform flag (the fake-driven tests drive the Windows shape
 /// on Linux, the spec's "developing on Linux is a first-class constraint").
 bool _isWindowsPath(String path) => RegExp(r'^[A-Za-z]:[\\\/]').hasMatch(path);
-
-/// The last segment of a HOST path in either shape: split on `/` and `\`
-/// alike, so a Windows host path (`C:\Users\…\checkout\.env`) yields the
-/// file name and a POSIX path yields the same as a `/`-only split (the
-/// `.env`-injection and staged-config copies — the container side of every
-/// path is a Linux path and never changes; only the host-side basename is
-/// read here).
-String _pathBasename(String path) {
-  final trimmed = path.replaceAll(r'\', '/');
-  return trimmed.split('/').last;
-}
 
 /// One host provider credential for the post-boot credential sync (issue
 /// #138, spec §6.7): the integration the orb's opencode stores its key
@@ -553,7 +543,7 @@ class OrbService implements OrbMoveContract {
       await _runOrThrow([
         'cp',
         file.path,
-        '$container:/workspace/${_pathBasename(file.path)}',
+        '$container:/workspace/${hostPathBasename(file.path)}',
       ]);
     }
 
@@ -1677,7 +1667,7 @@ class OrbService implements OrbMoveContract {
           await _runOrThrow([
             'cp',
             file.path,
-            '$container:/workspace/${_pathBasename(file.path)}',
+            '$container:/workspace/${hostPathBasename(file.path)}',
           ]);
         }
       }
@@ -2244,7 +2234,7 @@ class OrbService implements OrbMoveContract {
           await _runOrThrow([
             'cp',
             file.path,
-            '$container:/workspace/${_pathBasename(file.path)}',
+            '$container:/workspace/${hostPathBasename(file.path)}',
           ]);
         }
       }
@@ -3060,7 +3050,7 @@ class OrbService implements OrbMoveContract {
   /// orb derives its own descriptor, never inherits the host service's).
   void _copyTree(Directory from, Directory to) {
     for (final entity in from.listSync(followLinks: false)) {
-      final name = _pathBasename(entity.path);
+      final name = hostPathBasename(entity.path);
       if (name == 'service.json') continue;
       if (entity is File) {
         entity.copySync('${to.path}/$name');
@@ -3141,7 +3131,7 @@ class OrbService implements OrbMoveContract {
     // `cp <src-dir>/. <dest>/`: the merge form, which also creates a
     // missing destination (the create path). Files copy plain (overwrite).
     for (final entry in staged.listSync(followLinks: false)) {
-      final name = _pathBasename(entry.path);
+      final name = hostPathBasename(entry.path);
       final isDir = entry is Directory;
       // The two compatibility skill roots ride to their NATIVE paths (the
       // orb's `~/.agents` / `~/.claude`), not into the opencode config dir —
@@ -3393,7 +3383,7 @@ class OrbService implements OrbMoveContract {
     final dir = Directory(checkout);
     if (!dir.existsSync()) return const [];
     final files = dir.listSync(followLinks: false).whereType<File>().where((f) {
-      final name = _pathBasename(f.path);
+      final name = hostPathBasename(f.path);
       if (name == '.env') return true;
       return name.startsWith('.env.') && !name.endsWith('.example');
     }).toList()..sort((a, b) => a.path.compareTo(b.path));

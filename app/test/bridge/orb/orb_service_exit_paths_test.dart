@@ -7,6 +7,7 @@ import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
+import 'package:opencodebridge/core/host/host_path_join.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
 
@@ -529,10 +530,12 @@ void main() {
 
     setUp(() async {
       root = await Directory.systemTemp.createTemp('oc-orb-exit');
-      home = Directory('${root.path}/home')..createSync();
-      checkout = Directory('${root.path}/checkout')..createSync();
-      stateRoot = Directory('${root.path}/state');
-      final context = OrbBuildContext(dir: Directory('${root.path}/ctx'));
+      home = Directory(joinUnderHome(root.path, 'home'))..createSync();
+      checkout = Directory(joinUnderHome(root.path, 'checkout'))..createSync();
+      stateRoot = Directory(joinUnderHome(root.path, 'state'));
+      final context = OrbBuildContext(
+        dir: Directory(joinUnderHome(root.path, 'ctx')),
+      );
       await context.materialize();
       git = _FakeGit();
       docker = _FakeDocker();
@@ -587,38 +590,43 @@ void main() {
     }
 
     void stateDir() {
-      Directory('${stateRoot.path}/$orbId').createSync(recursive: true);
+      Directory(joinUnderHome(stateRoot.path, orbId))
+          .createSync(recursive: true);
     }
 
     /// The last injection's staging copy (bridge-owned, deleted with the
     /// orb — spec §2.7: nothing orb-related remains).
     void stagedDir() {
-      final staged = Directory('${stateRoot.path}/staged-$orbId')
+      final staged = Directory(joinUnderHome(stateRoot.path, 'staged-$orbId'))
         ..createSync(recursive: true);
-      File('${staged.path}/opencode.jsonc').writeAsStringSync('{}');
+      File(joinUnderHome(staged.path, 'opencode.jsonc'))
+          .writeAsStringSync('{}');
     }
 
     void setMarker() {
-      File('${stateRoot.path}/$orbId/stopped')
+      File(joinUnderHome(stateRoot.path, '$orbId/stopped'))
         ..createSync(recursive: true)
         ..writeAsStringSync(DateTime.now().toUtc().toIso8601String());
     }
 
     bool markerPresent() =>
-        File('${stateRoot.path}/$orbId/stopped').existsSync();
+        File(joinUnderHome(stateRoot.path, '$orbId/stopped')).existsSync();
 
     void hostConfig() {
-      final config = Directory('${home.path}/.config/opencode');
+      final config = Directory(joinUnderHome(home.path, '.config/opencode'));
       config.createSync(recursive: true);
-      File('${config.path}/opencode.jsonc')
+      File(joinUnderHome(config.path, 'opencode.jsonc'))
           .writeAsStringSync('{\n  "model": "test"\n}\n');
-      File('${config.path}/service.json').writeAsStringSync('{}\n');
+      File(joinUnderHome(config.path, 'service.json'))
+          .writeAsStringSync('{}\n');
     }
 
     void checkoutEnv() {
-      File('${checkout.path}/.env').writeAsStringSync('A=1\n');
-      File('${checkout.path}/.env.local').writeAsStringSync('B=2\n');
-      File('${checkout.path}/.env.example').writeAsStringSync('EXAMPLE\n');
+      File(joinUnderHome(checkout.path, '.env')).writeAsStringSync('A=1\n');
+      File(joinUnderHome(checkout.path, '.env.local'))
+          .writeAsStringSync('B=2\n');
+      File(joinUnderHome(checkout.path, '.env.example'))
+          .writeAsStringSync('EXAMPLE\n');
     }
 
     Future<HttpServer> bootServer() async {
@@ -669,7 +677,8 @@ void main() {
       docker.containerEnv = jsonEncode(['ORB_ID=$orbId']);
       // A stale marker from a pre-fix boot: the credentials re-stage
       // clears it (the marker's verdict is no longer known).
-      File('${stateRoot.path}/$orbId/push-failed').writeAsStringSync('x\n');
+      File(joinUnderHome(stateRoot.path, '$orbId/push-failed'))
+          .writeAsStringSync('x\n');
       final gh = _FakeGh();
       gh.results['auth status --json hosts'] = const GitCliResult(
         exitCode: 0,
@@ -688,11 +697,12 @@ void main() {
 
       expect(record.state, 'stopped');
       expect(
-        File('${stateRoot.path}/$orbId/gh/hosts.yml').readAsStringSync(),
+        File(joinUnderHome(stateRoot.path, '$orbId/gh/hosts.yml'))
+            .readAsStringSync(),
         contains('oauth_token: gho_UPDATE'),
       );
       expect(
-        File('${stateRoot.path}/$orbId/push-failed').existsSync(),
+        File(joinUnderHome(stateRoot.path, '$orbId/push-failed')).existsSync(),
         isFalse,
       );
     });
@@ -1140,7 +1150,10 @@ void main() {
           // Nothing was removed.
           expect(argsIndex(docker.runArgs, ['rm', '-f', container]), -1);
           expect(docker.volumeRmNames, isEmpty);
-          expect(Directory('${stateRoot.path}/$orbId').existsSync(), isTrue);
+          expect(
+            Directory(joinUnderHome(stateRoot.path, orbId)).existsSync(),
+            isTrue,
+          );
         },
       );
 
@@ -1163,7 +1176,8 @@ void main() {
         await service().delete(orbId, force: true);
 
         expect(
-          Directory('${stateRoot.path}/staged-$orbId').existsSync(),
+          Directory(joinUnderHome(stateRoot.path, 'staged-$orbId'))
+              .existsSync(),
           isFalse,
         );
 
@@ -1175,7 +1189,10 @@ void main() {
           'orb-$orbId-workspace',
           'orb-$orbId-data',
         ]);
-        expect(Directory('${stateRoot.path}/$orbId').existsSync(), isFalse);
+        expect(
+          Directory(joinUnderHome(stateRoot.path, orbId)).existsSync(),
+          isFalse,
+        );
         expect(docker.rows, isEmpty);
       });
 
@@ -1200,10 +1217,10 @@ void main() {
         addOrb(port: 49101);
         // The state dir as the container leaves it: content the host user
         // cannot unlink (a directory the recursive delete cannot enter).
-        final dir = Directory('${stateRoot.path}/$orbId')
+        final dir = Directory(joinUnderHome(stateRoot.path, orbId))
           ..createSync(recursive: true);
-        final sub = Directory('${dir.path}/state')..createSync();
-        File('${sub.path}/data').writeAsStringSync('x');
+        final sub = Directory(joinUnderHome(dir.path, 'state'))..createSync();
+        File(joinUnderHome(sub.path, 'data')).writeAsStringSync('x');
         Process.runSync('chmod', ['555', sub.path]);
         docker.execRespond = (argv) => argv.last == '--porcelain'
             ? const DockerCliResult(
@@ -1271,7 +1288,10 @@ void main() {
             'orb-$orbId-workspace',
             'orb-$orbId-data',
           ]);
-          expect(Directory('${stateRoot.path}/$orbId').existsSync(), isFalse);
+          expect(
+            Directory(joinUnderHome(stateRoot.path, orbId)).existsSync(),
+            isFalse,
+          );
         },
       );
 
@@ -1286,9 +1306,13 @@ void main() {
           'orb-$orbId-workspace',
           'orb-$orbId-data',
         ]);
-        expect(Directory('${stateRoot.path}/$orbId').existsSync(), isFalse);
         expect(
-          Directory('${stateRoot.path}/staged-$orbId').existsSync(),
+          Directory(joinUnderHome(stateRoot.path, orbId)).existsSync(),
+          isFalse,
+        );
+        expect(
+          Directory(joinUnderHome(stateRoot.path, 'staged-$orbId'))
+              .existsSync(),
           isFalse,
         );
       });
@@ -1432,7 +1456,7 @@ void main() {
           stateDir();
           setMarker();
           hostConfig();
-          File('${home.path}/.local/share/opencode/auth.json')
+          File(joinUnderHome(home.path, '.local/share/opencode/auth.json'))
             ..createSync(recursive: true)
             ..writeAsStringSync('{}\n');
           checkoutEnv();
@@ -1465,8 +1489,8 @@ void main() {
           final create = docker.runArgs.singleWhere((a) => a.first == 'create');
           expect(create.last, builder.expectedTag);
           for (final mount in [
-            '${home.path}/.ssh:/root/.ssh:ro',
-            '${home.path}/.config/gh:/root/.config/gh:ro',
+            '${hostMountPath(home.path, '.ssh')}:/root/.ssh:ro',
+            '${hostMountPath(home.path, '.config/gh')}:/root/.config/gh:ro',
             'orb-$orbId-workspace:/workspace',
             'orb-$orbId-data:/var/lib/orb-data',
             '${stateRoot.path}/$orbId:/root/.local',
@@ -1485,7 +1509,7 @@ void main() {
           expect(
             argsIndex(docker.runArgs, [
               'cp',
-              '${checkout.path}/.env',
+              joinUnderHome(checkout.path, '.env'),
               '$container:/workspace/.env',
             ]),
             isNonNegative,
@@ -1493,7 +1517,7 @@ void main() {
           expect(
             argsIndex(docker.runArgs, [
               'cp',
-              '${checkout.path}/.env.local',
+              joinUnderHome(checkout.path, '.env.local'),
               '$container:/workspace/.env.local',
             ]),
             isNonNegative,
@@ -1501,7 +1525,7 @@ void main() {
           expect(
             argsIndex(docker.runArgs, [
               'cp',
-              '${stateRoot.path}/staged-$orbId/opencode.jsonc',
+              joinUnderHome(stateRoot.path, 'staged-$orbId/opencode.jsonc'),
               '$container:/root/.config/opencode/opencode.jsonc',
             ]),
             isNonNegative,
@@ -1509,7 +1533,7 @@ void main() {
           expect(
             argsIndex(docker.runArgs, [
               'cp',
-              '${home.path}/.local/share/opencode/auth.json',
+              joinUnderHome(home.path, '.local/share/opencode/auth.json'),
               '$container:/root/.local/share/opencode/auth.json',
             ]),
             isNonNegative,
@@ -1524,7 +1548,7 @@ void main() {
         addOrb(port: 49101);
         stateDir();
         hostConfig();
-        File('${home.path}/.local/share/opencode/auth.json')
+        File(joinUnderHome(home.path, '.local/share/opencode/auth.json'))
           ..createSync(recursive: true)
           ..writeAsStringSync('{}\n');
         checkoutEnv();
@@ -1632,7 +1656,7 @@ void main() {
         ).export(orbId);
 
         final name = target.split('/').last;
-        expect(target, '${root.path}/$name');
+        expect(target, joinUnderHome(root.path, name));
         expect(runs.single, [
           'run',
           '--rm',
@@ -1664,7 +1688,7 @@ void main() {
         ).export(orbId);
 
         final name = target.split('/').last;
-        expect(target, '${root.path}/$name');
+        expect(target, joinUnderHome(root.path, name));
         expect(runs.single, [
           'run',
           '--rm',

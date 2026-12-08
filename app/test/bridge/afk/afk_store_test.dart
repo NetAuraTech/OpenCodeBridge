@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/afk/afk_store.dart';
 import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
+import 'package:opencodebridge/core/host/host_path_join.dart';
 
 /// The bridge's persisted AFK machine state (spec #407, T1): the app-owned
 /// file, now keyed **per repo identity** — one AFK session id per repo
@@ -131,7 +132,13 @@ void main() {
       final home = await Directory.systemTemp.createTemp('ocb548-home');
       addTearDown(() => home.delete(recursive: true));
       final store = AfkStore(host: FakeHostPlatformAdapter(home: home.path));
-      expect(store.file.path, '${home.path}/.config/opencodebridge/afk.json');
+      // The join keeps the home's own separator (the shared
+      // `joinUnderHome`): the temp home is a real dir on the test host —
+      // slashes on POSIX, backslashes on Windows.
+      expect(
+        store.file.path,
+        joinUnderHome(home.path, '.config/opencodebridge/afk.json'),
+      );
       await store.setSessionId('o/r', 'ses_afk_1');
       expect(
         AfkStore(host: FakeHostPlatformAdapter(home: home.path))

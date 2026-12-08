@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../../core/host/host_path_join.dart';
 import '../../core/host/host_platform_adapter.dart';
 import '../../core/host/host_platform_adapter_selector.dart';
 
@@ -244,16 +245,12 @@ class AfkStore {
   /// home resolves through the host-platform adapter (issue #548): `$HOME`
   /// on Linux, the user profile (`C:\Users\…`) on Windows — the app-owned
   /// AFK state keeps the same relative shape on both hosts, joined with
-  /// the home's own separator (a pure string fact, the tunnel's
-  /// `joinUnderHome` shape: a Windows profile joins with `\`, a POSIX home
-  /// with `/`).
-  static File host(HostPlatformAdapter host) {
-    final home = host.homeDirectory;
-    final separator = home.contains(r'\') ? r'\' : '/';
-    return File(
-      '$home$separator.config${separator}opencodebridge${separator}afk.json',
-    );
-  }
+  /// the home's own separator (the shared [joinUnderHome] of
+  /// `core/host/host_path_join.dart`: a Windows profile joins with `\`, a
+  /// POSIX home with `/`).
+  static File host(HostPlatformAdapter host) => File(
+    joinUnderHome(host.homeDirectory, '.config/opencodebridge/afk.json'),
+  );
 
   /// The default staging file factory: a plain [File] at the given path
   /// (issue #418). A test injects its own to observe the staging step.

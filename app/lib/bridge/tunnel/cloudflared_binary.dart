@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import '../../../core/host/host_platform_adapter.dart';
+import '../../../core/host/host_path_join.dart';
 import '../core/host_paths.dart';
 
 /// The app-managed cloudflared binary (ADR-0002): a pinned version,
@@ -122,8 +123,15 @@ class CloudflaredBinary {
   static Directory _hostDir(HostPlatformAdapter? host, bool windows) {
     final home = host?.homeDirectory ?? homeDirectory();
     if (windows) {
-      final localAppData = Platform.environment['LOCALAPPDATA'];
-      final base = localAppData ?? '$home\\AppData\\Local';
+      // The injected adapter wins over the process environment (issue
+      // #542): the fake-driven tests script the profile, and the
+      // composition root injects the real adapter — reading the process
+      // `LOCALAPPDATA` ahead of an injected home made the fake lose to
+      // the runner's own profile. Only the historical (no-adapter)
+      // resolution reads the environment, as before.
+      final base = host == null
+          ? (Platform.environment['LOCALAPPDATA'] ?? '$home\\AppData\\Local')
+          : joinUnderHome(home, 'AppData/Local');
       return Directory('$base\\opencodebridge\\cloudflared');
     }
     final dataHome =

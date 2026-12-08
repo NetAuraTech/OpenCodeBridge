@@ -374,7 +374,7 @@ void main() {
         expect(reported, {'status': 'ok'});
         // The bridge ran the app-managed binary's `tunnel login`.
         expect(cliArgvs, [
-          ['${dir.path}/cloudflared', 'tunnel', 'login'],
+          ['${dir.path}/$kCloudflaredBinaryName', 'tunnel', 'login'],
         ]);
       },
     );
