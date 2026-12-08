@@ -183,7 +183,7 @@ void main() {
           '-v',
           'orb-$createdId-data:/var/lib/orb-data',
           '-v',
-          '${stateRoot.path}/$createdId:/root/.local',
+          '${joinUnderHome(stateRoot.path, createdId)}:/root/.local',
         ]),
       );
       // The `-p` mapping and the `--add-host` are separate flag pairs;

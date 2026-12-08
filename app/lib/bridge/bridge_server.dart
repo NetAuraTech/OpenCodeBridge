@@ -1175,7 +1175,7 @@ class BridgeServer {
       spawn: cli.spawn,
       git: git,
       home: home,
-      stateRoot: Directory('$home/.config/opencodebridge/orbs'),
+      stateRoot: Directory(joinUnderHome(home, '.config/opencodebridge/orbs')),
       bridgePort: defaultPort,
       emit: emit,
       opencodeCli: opencodeBinary == null

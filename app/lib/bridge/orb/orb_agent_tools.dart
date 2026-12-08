@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 
+import '../../core/host/host_path_join.dart';
 import '../../core/host/host_platform_adapter.dart';
 import '../core/host_paths.dart';
 
@@ -36,8 +37,10 @@ abstract class OrbAgentTools {
   /// (issue #537) the home resolves through; `null` keeps the historical
   /// `$HOME`-based resolution.
   static Directory hostDir([HostPlatformAdapter? host]) => Directory(
-    '${host?.homeDirectory ?? homeDirectory()}'
-    '/.config/opencode/$pluginDirName',
+    joinUnderHome(
+      host?.homeDirectory ?? homeDirectory(),
+      '.config/opencode/$pluginDirName',
+    ),
   );
 
   /// The plugin sources, keyed by file name.
@@ -112,7 +115,7 @@ abstract class OrbAgentTools {
     final dir = into ?? hostDir(host);
     await dir.create(recursive: true);
     for (final entry in files.entries) {
-      final file = File('${dir.path}/${entry.key}');
+      final file = File(joinUnderHome(dir.path, entry.key));
       if (!file.existsSync()) {
         await file.writeAsString(entry.value);
         continue;

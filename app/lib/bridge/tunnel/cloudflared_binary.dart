@@ -62,8 +62,8 @@ class CloudflaredBinary {
   /// (downloading it first when missing or outdated).
   Future<File> ensure() async {
     final binaryName = _binaryFileName;
-    final binary = File('${dir.path}/$binaryName');
-    final versionFile = File('${dir.path}/$_versionFileName');
+    final binary = File(joinUnderHome(dir.path, binaryName));
+    final versionFile = File(joinUnderHome(dir.path, _versionFileName));
     if (binary.existsSync() && await _readPinned(versionFile)) {
       return binary;
     }
@@ -74,7 +74,7 @@ class CloudflaredBinary {
     // extractor — the download is the install.
     final url = Uri.parse(releaseUrl(arch, windows: _windows));
     await dir.create(recursive: true);
-    final tmp = File('${dir.path}/$binaryName.download');
+    final tmp = File(joinUnderHome(dir.path, '$binaryName.download'));
     try {
       await _downloader(url, tmp);
       await _makeExecutable(tmp.path);

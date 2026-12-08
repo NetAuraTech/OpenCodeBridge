@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import '../../core/host/host_path_join.dart';
 import '../../core/host/host_platform_adapter.dart';
 import '../core/host_paths.dart';
 import 'orb_embedded.dart';
@@ -73,7 +74,7 @@ class OrbBuildContext {
     final root = dir.path;
     await dir.create(recursive: true);
     for (final entry in OrbEmbedded.files.entries) {
-      final file = File('$root/${entry.key}');
+      final file = File(joinUnderHome(root, entry.key));
       if (OrbEmbedded.pinnedFiles.contains(entry.key)) {
         // The user's pins: the on-disk copy wins.
         if (file.existsSync()) continue;

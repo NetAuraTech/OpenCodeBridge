@@ -26,6 +26,8 @@
 
 import 'dart:io';
 
+import '../../core/host/host_path_join.dart';
+
 /// The named states an orb can be in (spec §2.1/§2.2). One per base, the
 /// sub-state detail (the preparing stage word, the cleanup-pending reason)
 /// carried on the wire string, not as a kind of its own.
@@ -424,9 +426,10 @@ class FileOrbMarkerStore implements OrbMarkerStore {
   final Directory stateRoot;
 
   @override
-  Directory stateDir(String id) => Directory('${stateRoot.path}/$id');
+  Directory stateDir(String id) => Directory(joinUnderHome(stateRoot.path, id));
 
-  File _marker(String id, String name) => File('${stateRoot.path}/$id/$name');
+  File _marker(String id, String name) =>
+      File(joinUnderHome(stateRoot.path, '$id/$name'));
 
   // -- The stop's gate.
 

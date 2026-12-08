@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_binary.dart';
 import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
+import 'package:opencodebridge/core/host/host_path_join.dart';
 
 /// The app-managed opencode binary's Windows artifact tests (issue #542,
 /// spec #536): the pinned Windows release asset, the app data directory, the
@@ -64,13 +65,18 @@ void main() {
       ]);
       // The archive is extracted (the zip holds `opencode.exe`), the extracted
       // file is staged and promoted onto the binary.
-      expect(extractions.single.$1, '${dir.path}/opencode.exe.download.tar.gz');
-      expect(madeExecutable, ['${dir.path}/opencode.exe.download']);
+      expect(
+        extractions.single.$1,
+        joinUnderHome(dir.path, 'opencode.exe.download.tar.gz'),
+      );
+      expect(madeExecutable, [
+        joinUnderHome(dir.path, 'opencode.exe.download'),
+      ]);
 
-      expect(ensured.path, '${dir.path}/opencode.exe');
+      expect(ensured.path, joinUnderHome(dir.path, 'opencode.exe'));
       expect(await ensured.readAsString(), 'the opencode binary');
       expect(
-        await File('${dir.path}/version').readAsString(),
+        await File(joinUnderHome(dir.path, 'version')).readAsString(),
         OpencodeBinary.pinnedVersion,
       );
     });
@@ -90,10 +96,17 @@ void main() {
       final binary = await binaryWith(failDownload: true);
 
       await expectLater(binary.ensure(), throwsA(isA<OpencodeBinaryError>()));
-      expect(File('${dir.path}/opencode.exe').existsSync(), isFalse);
-      expect(File('${dir.path}/opencode.exe.download').existsSync(), isFalse);
       expect(
-        File('${dir.path}/opencode.exe.download.tar.gz').existsSync(),
+        File(joinUnderHome(dir.path, 'opencode.exe')).existsSync(),
+        isFalse,
+      );
+      expect(
+        File(joinUnderHome(dir.path, 'opencode.exe.download')).existsSync(),
+        isFalse,
+      );
+      expect(
+        File(joinUnderHome(dir.path, 'opencode.exe.download.tar.gz'))
+            .existsSync(),
         isFalse,
       );
     });
@@ -109,10 +122,10 @@ void main() {
       () async {
         // A real zip (built with the host's tar) holding `opencode.exe`: the
         // extraction seam runs the host's zip tool and lands the member.
-        final archive = File('${dir.path}/archive.zip');
+        final archive = File(joinUnderHome(dir.path, 'archive.zip'));
         final staging = await Directory.systemTemp.createTemp('zip-member');
         addTearDown(() => staging.deleteSync(recursive: true));
-        final member = File('${staging.path}/opencode.exe');
+        final member = File(joinUnderHome(staging.path, 'opencode.exe'));
         await member.writeAsString('the opencode binary');
         await Process.run('tar', [
           '-a',
@@ -122,7 +135,7 @@ void main() {
           staging.path,
           'opencode.exe',
         ]);
-        final target = File('${dir.path}/opencode.exe');
+        final target = File(joinUnderHome(dir.path, 'opencode.exe'));
 
         await OpencodeBinary.extractWindowsArchiveMember(
           archive.path,

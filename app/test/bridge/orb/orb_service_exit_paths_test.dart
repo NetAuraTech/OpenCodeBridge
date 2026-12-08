@@ -1252,7 +1252,7 @@ void main() {
         expect(clean, isNonNegative);
         expect(
           docker.runArgs[clean].join(' '),
-          contains('${stateRoot.path}/$orbId:/ocb-state'),
+          contains('${joinUnderHome(stateRoot.path, orbId)}:/ocb-state'),
         );
         expect(dir.existsSync(), isFalse);
       });
@@ -1493,7 +1493,7 @@ void main() {
             '${hostMountPath(home.path, '.config/gh')}:/root/.config/gh:ro',
             'orb-$orbId-workspace:/workspace',
             'orb-$orbId-data:/var/lib/orb-data',
-            '${stateRoot.path}/$orbId:/root/.local',
+            '${joinUnderHome(stateRoot.path, orbId)}:/root/.local',
           ]) {
             expect(create, contains(mount));
           }
@@ -1611,8 +1611,8 @@ void main() {
             checkoutFor: (projectId) async => checkout.path,
           ).export(orbId);
 
-          final name = target.split('/').last;
-          expect(target, startsWith('${root.path}/'));
+          final name = hostPathBasename(target);
+          expect(target, joinUnderHome(root.path, name));
           final pattern = RegExp(
             '^dev-${RegExp.escape(orbId)}-'
             r'\d{8}-\d{6}UTC\.tar\.gz$',
@@ -1655,7 +1655,7 @@ void main() {
           checkoutFor: (projectId) async => checkout.path,
         ).export(orbId);
 
-        final name = target.split('/').last;
+        final name = hostPathBasename(target);
         expect(target, joinUnderHome(root.path, name));
         expect(runs.single, [
           'run',
@@ -1687,7 +1687,7 @@ void main() {
           checkoutFor: (projectId) async => checkout.path,
         ).export(orbId);
 
-        final name = target.split('/').last;
+        final name = hostPathBasename(target);
         expect(target, joinUnderHome(root.path, name));
         expect(runs.single, [
           'run',

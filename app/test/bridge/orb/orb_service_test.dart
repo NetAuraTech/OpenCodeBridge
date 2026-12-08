@@ -443,7 +443,7 @@ void main() {
           '-v',
           'orb-$id-data:/var/lib/orb-data',
           '-v',
-          '${stateRoot.path}/$id:/root/.local',
+          '${joinUnderHome(stateRoot.path, id)}:/root/.local',
           '-e',
           'ORB_ID=$id',
           '-e',

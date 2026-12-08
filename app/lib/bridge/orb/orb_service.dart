@@ -1751,7 +1751,10 @@ class OrbService implements OrbMoveContract {
       );
     }
     final file = File(
-      '${Directory.systemTemp.path}/ocb-move-$session-${DateTime.now().millisecondsSinceEpoch}.json',
+      joinUnderHome(
+        Directory.systemTemp.path,
+        'ocb-move-$session-${DateTime.now().millisecondsSinceEpoch}.json',
+      ),
     );
     try {
       await _exportStaged(
@@ -3153,7 +3156,7 @@ class OrbService implements OrbMoveContract {
           : '/root/.config/opencode';
       await _runOrThrow([
         'cp',
-        isDir ? '${entry.path}/.' : entry.path,
+        isDir ? joinUnderHome(entry.path, '.') : entry.path,
         '$container:$inContainerBase/$name${isDir ? '/' : ''}',
       ]);
     }

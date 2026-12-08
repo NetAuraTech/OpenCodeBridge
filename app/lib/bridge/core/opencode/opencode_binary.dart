@@ -75,16 +75,18 @@ class OpencodeBinary {
   /// re-download of an outdated binary keeps the previously installed one.
   Future<File> ensure() async {
     final binaryName = _binaryFileName;
-    final binary = File('${dir.path}/$binaryName');
-    final versionFile = File('${dir.path}/$_versionFileName');
+    final binary = File(joinUnderHome(dir.path, binaryName));
+    final versionFile = File(joinUnderHome(dir.path, _versionFileName));
     if (binary.existsSync() && await _readPinned(versionFile)) {
       return binary;
     }
     final arch = await _resolveArch();
     final url = Uri.parse(releaseUrl(arch, windows: _windows));
     await dir.create(recursive: true);
-    final archive = File('${dir.path}/$binaryName.download.tar.gz');
-    final staged = File('${dir.path}/$binaryName.download');
+    final archive = File(
+      joinUnderHome(dir.path, '$binaryName.download.tar.gz'),
+    );
+    final staged = File(joinUnderHome(dir.path, '$binaryName.download'));
     try {
       await _downloader(url, archive);
       // The release asset is an archive holding a single top-level member
@@ -156,8 +158,9 @@ class OpencodeBinary {
       return Directory('$base\\opencodebridge\\opencode');
     }
     final dataHome =
-        Platform.environment['XDG_DATA_HOME'] ?? '$home/.local/share';
-    return Directory('$dataHome/opencodebridge/opencode');
+        Platform.environment['XDG_DATA_HOME'] ??
+        joinUnderHome(home, '.local/share');
+    return Directory(joinUnderHome(dataHome, 'opencodebridge/opencode'));
   }
 
   /// The host CPU architecture, as the release asset names it (`x64` /

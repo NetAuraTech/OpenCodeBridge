@@ -204,7 +204,7 @@ void main() {
         tunnelSetup: (supervisor) => TunnelSetup(
           supervisor: supervisor,
           bridgePort: 48201,
-          credentialsDir: Directory('${dir.path}/.cloudflared'),
+          credentialsDir: Directory(joinUnderHome(dir.path, '.cloudflared')),
           configFile: host.config,
           cli: TunnelCli(
             binary: host.binary,
