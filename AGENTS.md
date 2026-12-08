@@ -39,6 +39,7 @@ Skips are named by the reason that triggers them (what to look for, never a numb
 ## Orb sandbox
 
 Dispatched orbs run a git clone of this repo at `/workspace`. The toolchain (pinned versions) is carried by the sandbox image definition and reported by the `orb_spawn` / `orb_wait` tool answers — single source; it is not restated here.
+Before the first commit, the orb sets its git identity to the maintainer's (the `git config user.name`/`user.email` lines the dispatch task text carries) — the sandbox image's default identity (`OpenCode Agent <agent@opencodebridge.local>` and friends) must not reach the remote's commit history. The identity lives in the dispatch task text, never in a committed file.
 The sandbox runs as **root**: the tests affected there are the named self-skips of the clean-base signature (including the focus-inheritance self-skip on the diverged sandbox engine), not failures — see the `## Verification` section above for the exact list and the canonical signature.
 Before merging any orb work, verify its branch actually reached the remote — see `docs/agents/orb-verify-remote-merge.md` (the orb's self-report is a claim, not a fact: `git ls-remote origin <branch>` after it reports done, before the merger is invoked).
 
