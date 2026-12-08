@@ -108,11 +108,13 @@ class FakeHost {
   late final CloudflaredBinary binary;
 
   Future<void> setup() async {
-    await File('${dir.path}/$kCloudflaredBinaryName')
+    await File(joinUnderHome(dir.path, kCloudflaredBinaryName))
         .writeAsString('the binary');
-    await File('${dir.path}/version')
+    await File(joinUnderHome(dir.path, 'version'))
         .writeAsString(CloudflaredBinary.pinnedVersion);
-    config = CloudflaredConfigFile(file: File('${dir.path}/cloudflared.yml'));
+    config = CloudflaredConfigFile(
+      file: File(joinUnderHome(dir.path, 'cloudflared.yml')),
+    );
     binary = CloudflaredBinary(
       dir: Directory(dir.path),
       resolveArch: () async => 'amd64',
@@ -210,7 +212,7 @@ void main() {
       await setup.apply(payload());
 
       final credentialsFile = File(
-        '${dir.path}/.cloudflared/$_kCredentialsUuid.json',
+        joinUnderHome(dir.path, '.cloudflared/$_kCredentialsUuid.json'),
       );
       expect(credentialsFile.readAsStringSync(), _kCredentialsJson);
       expect(
@@ -238,10 +240,10 @@ void main() {
     // command options go before `run`, the tunnel name is the last
     // argument.
     expect(host.argvs.single, [
-      '${dir.path}/$kCloudflaredBinaryName',
+      joinUnderHome(dir.path, kCloudflaredBinaryName),
       'tunnel',
       '--config',
-      '${dir.path}/cloudflared.yml',
+      joinUnderHome(dir.path, 'cloudflared.yml'),
       '--no-autoupdate',
       '--metrics',
       '127.0.0.1:20241',
@@ -261,7 +263,7 @@ void main() {
 
     expect(host.config.file.readAsStringSync(), first);
     expect(
-      File('${dir.path}/.cloudflared/$_kCredentialsUuid.json')
+      File(joinUnderHome(dir.path, '.cloudflared/$_kCredentialsUuid.json'))
           .readAsStringSync(),
       _kCredentialsJson,
     );
@@ -284,7 +286,7 @@ void main() {
     }
 
     expect(host.config.file.existsSync(), isFalse);
-    final credentialsDir = Directory('${dir.path}/.cloudflared');
+    final credentialsDir = Directory(joinUnderHome(dir.path, '.cloudflared'));
     expect(
       !credentialsDir.existsSync() || credentialsDir.listSync().isEmpty,
       isTrue,
@@ -294,7 +296,7 @@ void main() {
 
   test('unwriteable files are a TunnelSetupWriteError', () async {
     // A regular file where the credentials directory must go.
-    await File('${dir.path}/.cloudflared').writeAsString('a file');
+    await File(joinUnderHome(dir.path, '.cloudflared')).writeAsString('a file');
     await build(
       credentialsDir: Directory(joinUnderHome(dir.path, '.cloudflared')),
     );
@@ -311,8 +313,9 @@ void main() {
       credentialsDir: Directory(joinUnderHome(dir.path, '.cloudflared')),
       cliEffect: (List<String> argv) async {
         // The real `tunnel create` writes the credentials file itself.
-        await Directory('${dir.path}/.cloudflared').create(recursive: true);
-        await File('${dir.path}/.cloudflared/$_kCreatedUuid.json')
+        await Directory(joinUnderHome(dir.path, '.cloudflared'))
+            .create(recursive: true);
+        await File(joinUnderHome(dir.path, '.cloudflared/$_kCreatedUuid.json'))
             .writeAsString(_kCreatedJson);
       },
     );
@@ -320,10 +323,16 @@ void main() {
     await setup.apply(payload(includeCredentials: false));
 
     expect(cliArgvs, [
-      ['${dir.path}/$kCloudflaredBinaryName', 'tunnel', 'create', 'my-tunnel'],
+      [
+        joinUnderHome(dir.path, kCloudflaredBinaryName),
+        'tunnel',
+        'create',
+        'my-tunnel',
+      ],
     ]);
     expect(
-      File('${dir.path}/.cloudflared/$_kCreatedUuid.json').readAsStringSync(),
+      File(joinUnderHome(dir.path, '.cloudflared/$_kCreatedUuid.json'))
+          .readAsStringSync(),
       _kCreatedJson,
     );
     expect(
@@ -386,7 +395,7 @@ void main() {
     setUp(() async {
       // The fake Windows profile is a real temp dir on this host (the
       // filesystem stays Linux; the fake drives the shape).
-      winHome = Directory('${dir.path}/winhome');
+      winHome = Directory(joinUnderHome(dir.path, 'winhome'));
       await winHome.create(recursive: true);
       adapter = FakeHostPlatformAdapter(home: winHome.path);
     });

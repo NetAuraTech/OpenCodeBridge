@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:opencodebridge/core/host/host_path_join.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_binary.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_cli.dart';
@@ -67,9 +68,9 @@ void main() {
   setUp(() async {
     argvs = [];
     dir = await Directory.systemTemp.createTemp('opencodebridge-tunnel-cli');
-    await File('${dir.path}/$kCloudflaredBinaryName')
+    await File(joinUnderHome(dir.path, kCloudflaredBinaryName))
         .writeAsString('the binary');
-    await File('${dir.path}/version')
+    await File(joinUnderHome(dir.path, 'version'))
         .writeAsString(CloudflaredBinary.pinnedVersion);
     binary = CloudflaredBinary(
       dir: Directory(dir.path),
@@ -103,7 +104,7 @@ void main() {
     final run = await cliWith(spawned: spawned).login();
 
     expect(argvs, [
-      ['${dir.path}/$kCloudflaredBinaryName', 'tunnel', 'login'],
+      [joinUnderHome(dir.path, kCloudflaredBinaryName), 'tunnel', 'login'],
     ]);
     expect(run.success, isTrue);
     expect(run.stdout, 'Browser auth succeeded for a@b.c');
@@ -114,7 +115,12 @@ void main() {
     final run = await cliWith(spawned: spawned).createTunnel('my-tunnel');
 
     expect(argvs, [
-      ['${dir.path}/$kCloudflaredBinaryName', 'tunnel', 'create', 'my-tunnel'],
+      [
+        joinUnderHome(dir.path, kCloudflaredBinaryName),
+        'tunnel',
+        'create',
+        'my-tunnel',
+      ],
     ]);
     expect(run.success, isTrue);
   });

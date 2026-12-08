@@ -100,11 +100,11 @@ class FakeHost {
   late final TunnelPreconditionChecker preconditions;
 
   Future<void> setup() async {
-    await File('${dir.path}/$kCloudflaredBinaryName')
+    await File(joinUnderHome(dir.path, kCloudflaredBinaryName))
         .writeAsString('the binary');
-    await File('${dir.path}/version')
+    await File(joinUnderHome(dir.path, 'version'))
         .writeAsString(CloudflaredBinary.pinnedVersion);
-    configFile = File('${dir.path}/cloudflared.yml');
+    configFile = File(joinUnderHome(dir.path, 'cloudflared.yml'));
     await configFile.writeAsString(
       'tunnel: my-tunnel\n'
       'credentials-file: '
@@ -113,7 +113,7 @@ class FakeHost {
       '  - hostname: bridge.example.com\n'
       '    service: http://127.0.0.1:48201\n',
     );
-    await File('${dir.path}/$_kCredentialsUuid.json')
+    await File(joinUnderHome(dir.path, '$_kCredentialsUuid.json'))
         .writeAsString('{"TunnelID": "$_kCredentialsUuid"}');
     config = CloudflaredConfigFile(file: configFile);
     binary = CloudflaredBinary(
@@ -230,7 +230,10 @@ void main() {
       'BridgeServer.start supervises the tunnel (the child is spawned)',
       () async {
         expect(host.argvs, hasLength(1));
-        expect(host.argvs.single.first, '${dir.path}/$kCloudflaredBinaryName');
+        expect(
+          host.argvs.single.first,
+          joinUnderHome(dir.path, kCloudflaredBinaryName),
+        );
         expect(host.argvs.single, contains('--no-autoupdate'));
         expect(host.argvs.single, contains('127.0.0.1:$kPrimaryMetricsPort'));
         expect(tunnel.active, isTrue);
@@ -298,7 +301,7 @@ void main() {
 
       // The pasted credentials are written verbatim.
       expect(
-        File('${dir.path}/.cloudflared/$_kCredentialsUuid.json')
+        File(joinUnderHome(dir.path, '.cloudflared/$_kCredentialsUuid.json'))
             .readAsStringSync(),
         credentials,
       );
@@ -376,7 +379,7 @@ void main() {
         expect(reported, {'status': 'ok'});
         // The bridge ran the app-managed binary's `tunnel login`.
         expect(cliArgvs, [
-          ['${dir.path}/$kCloudflaredBinaryName', 'tunnel', 'login'],
+          [joinUnderHome(dir.path, kCloudflaredBinaryName), 'tunnel', 'login'],
         ]);
       },
     );

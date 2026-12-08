@@ -78,11 +78,11 @@ class FakeHost {
   late final TunnelPreconditionChecker preconditions;
 
   Future<void> setup({bool withConfig = true}) async {
-    await File('${dir.path}/$kCloudflaredBinaryName')
+    await File(joinUnderHome(dir.path, kCloudflaredBinaryName))
         .writeAsString('the binary');
-    await File('${dir.path}/version')
+    await File(joinUnderHome(dir.path, 'version'))
         .writeAsString(CloudflaredBinary.pinnedVersion);
-    configFile = File('${dir.path}/cloudflared.yml');
+    configFile = File(joinUnderHome(dir.path, 'cloudflared.yml'));
     if (withConfig) {
       await configFile.writeAsString(
         'tunnel: my-tunnel\n'
@@ -92,7 +92,7 @@ class FakeHost {
         '    service: http://127.0.0.1:48201\n',
       );
     }
-    await File('${dir.path}/$_kCredentialsUuid.json')
+    await File(joinUnderHome(dir.path, '$_kCredentialsUuid.json'))
         .writeAsString('{"TunnelID": "$_kCredentialsUuid"}');
     config = CloudflaredConfigFile(file: configFile);
     binary = CloudflaredBinary(
@@ -174,10 +174,10 @@ void main() {
         // argument; anything else makes the CLI refuse the command.
         expect(host.argvs, [
           [
-            '${dir.path}/$kCloudflaredBinaryName',
+            joinUnderHome(dir.path, kCloudflaredBinaryName),
             'tunnel',
             '--config',
-            '${dir.path}/cloudflared.yml',
+            joinUnderHome(dir.path, 'cloudflared.yml'),
             '--no-autoupdate',
             '--metrics',
             '127.0.0.1:$kPrimaryMetricsPort',

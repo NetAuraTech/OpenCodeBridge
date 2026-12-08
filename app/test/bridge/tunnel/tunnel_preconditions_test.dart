@@ -27,14 +27,14 @@ void main() {
   });
 
   Future<void> writeBinary() async {
-    await File('${dir.path}/$kCloudflaredBinaryName')
+    await File(joinUnderHome(dir.path, kCloudflaredBinaryName))
         .writeAsString('the binary');
-    await File('${dir.path}/version')
+    await File(joinUnderHome(dir.path, 'version'))
         .writeAsString(CloudflaredBinary.pinnedVersion);
   }
 
   Future<CloudflaredConfigFile> writeConfig({String? source}) async {
-    final file = File('${dir.path}/cloudflared.yml');
+    final file = File(joinUnderHome(dir.path, 'cloudflared.yml'));
     await file.writeAsString(
       source ??
           'tunnel: my-tunnel\n'
@@ -47,7 +47,7 @@ void main() {
   }
 
   Future<void> writeCredentials() async {
-    await File('${dir.path}/$_kCredentialsUuid.json')
+    await File(joinUnderHome(dir.path, '$_kCredentialsUuid.json'))
         .writeAsString('{"TunnelID": "$_kCredentialsUuid"}');
   }
 
@@ -87,7 +87,7 @@ void main() {
       await writeBinary();
       await writeCredentials();
       final config = CloudflaredConfigFile(
-        file: File('${dir.path}/cloudflared.yml'),
+        file: File(joinUnderHome(dir.path, 'cloudflared.yml')),
       );
       final check = await checker(configFile: config).check();
 
@@ -218,10 +218,11 @@ void main() {
           // shaped credentials file lives under `<home>/.cloudflared/`,
           // exactly where cloudflared writes it on the host.
           adapter.home = dir.path;
-          await Directory('${dir.path}/.cloudflared').create();
-          await File('${dir.path}/.cloudflared/$_kCredentialsUuid.json')
-              .writeAsString('{"TunnelID": "$_kCredentialsUuid"}');
-          final configFile = File('${dir.path}/cloudflared.yml');
+          await Directory(joinUnderHome(dir.path, '.cloudflared')).create();
+          await File(
+            joinUnderHome(dir.path, '.cloudflared/$_kCredentialsUuid.json'),
+          ).writeAsString('{"TunnelID": "$_kCredentialsUuid"}');
+          final configFile = File(joinUnderHome(dir.path, 'cloudflared.yml'));
           await configFile.writeAsString(
             'tunnel: my-tunnel\n'
             'credentials-file: ~/.cloudflared/$_kCredentialsUuid.json\n'
@@ -229,11 +230,11 @@ void main() {
             '  - hostname: bridge.example.com\n'
             '    service: http://127.0.0.1:48201\n',
           );
-          final binaryDir = Directory('${dir.path}/bin');
+          final binaryDir = Directory(joinUnderHome(dir.path, 'bin'));
           await binaryDir.create();
-          await File('${binaryDir.path}/$kCloudflaredBinaryName')
+          await File(joinUnderHome(binaryDir.path, kCloudflaredBinaryName))
               .writeAsString('b');
-          await File('${binaryDir.path}/version')
+          await File(joinUnderHome(binaryDir.path, 'version'))
               .writeAsString(CloudflaredBinary.pinnedVersion);
           final check = await TunnelPreconditionChecker(
             binary: CloudflaredBinary(
@@ -265,7 +266,7 @@ void main() {
         // `~`-relative path with backslashes (issue #546): the expanded
         // probe path stays Windows-shaped — no mixed `/` separator — and
         // the credentials under it are met.
-        final profile = Directory('${dir.path}/winprofile');
+        final profile = Directory(joinUnderHome(dir.path, 'winprofile'));
         await profile.create(recursive: true);
         adapter.home = profile.path;
         await Directory('${profile.path}${Platform.pathSeparator}.cloudflared')
@@ -274,7 +275,7 @@ void main() {
           '${profile.path}${Platform.pathSeparator}.cloudflared'
           '${Platform.pathSeparator}$_kCredentialsUuid.json',
         ).writeAsString('{"TunnelID": "$_kCredentialsUuid"}');
-        final configFile = File('${dir.path}/cloudflared.yml');
+        final configFile = File(joinUnderHome(dir.path, 'cloudflared.yml'));
         await configFile.writeAsString(
           'tunnel: my-tunnel\n'
           'credentials-file: ~/.cloudflared/$_kCredentialsUuid.json\n'
@@ -282,11 +283,11 @@ void main() {
           '  - hostname: bridge.example.com\n'
           '    service: http://127.0.0.1:48201\n',
         );
-        final binaryDir = Directory('${dir.path}/bin');
+        final binaryDir = Directory(joinUnderHome(dir.path, 'bin'));
         await binaryDir.create();
-        await File('${binaryDir.path}/$kCloudflaredBinaryName')
+        await File(joinUnderHome(binaryDir.path, kCloudflaredBinaryName))
             .writeAsString('b');
-        await File('${binaryDir.path}/version')
+        await File(joinUnderHome(binaryDir.path, 'version'))
             .writeAsString(CloudflaredBinary.pinnedVersion);
         final check = await TunnelPreconditionChecker(
           binary: CloudflaredBinary(

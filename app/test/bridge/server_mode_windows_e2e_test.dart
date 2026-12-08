@@ -69,11 +69,11 @@ void main() {
   /// host (the resolver's `appManaged` step is injected, so the path is
   /// never read as a Windows path by the real filesystem).
   Future<File> seededManagedBinary() async {
-    final managed = Directory('${dir.path}/managed-opencode');
+    final managed = Directory(joinUnderHome(dir.path, 'managed-opencode'));
     await managed.create(recursive: true);
-    final binary = File('${managed.path}/opencode.exe');
+    final binary = File(joinUnderHome(managed.path, 'opencode.exe'));
     await binary.writeAsString('the app-managed windows binary');
-    await File('${managed.path}/version')
+    await File(joinUnderHome(managed.path, 'version'))
         .writeAsString(OpencodeBinary.pinnedVersion);
     return binary;
   }
@@ -92,7 +92,7 @@ void main() {
 
       final spawnOrder = <String>[];
       final spawnedChildren = <_FakeServiceChild>[];
-      final bootDir = Directory('${dir.path}/boot');
+      final bootDir = Directory(joinUnderHome(dir.path, 'boot'));
       await bootDir.create(recursive: true);
       final booter = OpencodeServiceBooter(
         // The chain under test: the real resolver, adapter-driven.
@@ -127,8 +127,8 @@ void main() {
         serviceProbe: (Uri url, String password) async => true,
         startTimeout: const Duration(seconds: 5),
         killGrace: const Duration(milliseconds: 50),
-        marker: File('${bootDir.path}/opencodebridge-child.json'),
-        descriptor: File('${bootDir.path}/service.json'),
+        marker: File(joinUnderHome(bootDir.path, 'opencodebridge-child.json')),
+        descriptor: File(joinUnderHome(bootDir.path, 'service.json')),
       );
 
       // The boot runs as the server launch does (the child entry wires the
@@ -178,13 +178,13 @@ void main() {
       try {
         // The tunnel: the default's seam mapping (the app-managed Windows
         // binary, the adapter's lifecycle), spawn faked.
-        final tunnelDir = Directory('${dir.path}/cloudflared');
+        final tunnelDir = Directory(joinUnderHome(dir.path, 'cloudflared'));
         await tunnelDir.create(recursive: true);
-        await File('${tunnelDir.path}/cloudflared.exe')
+        await File(joinUnderHome(tunnelDir.path, 'cloudflared.exe'))
             .writeAsString('the windows binary');
-        await File('${tunnelDir.path}/version')
+        await File(joinUnderHome(tunnelDir.path, 'version'))
             .writeAsString(CloudflaredBinary.pinnedVersion);
-        final configFile = File('${dir.path}/cloudflared.yml');
+        final configFile = File(joinUnderHome(dir.path, 'cloudflared.yml'));
         await configFile.writeAsString(
           'tunnel: my-tunnel\n'
           'credentials-file: ${dir.path}/creds.json\n'
@@ -254,16 +254,16 @@ void main() {
       // The quit cascade under test is the child's `server.stop()`: the
       // tunnel supervisor and the owned opencode service both go down
       // with the terminate-then-force lifecycle, through the adapter.
-      final tunnelDir = Directory('${dir.path}/cloudflared');
+      final tunnelDir = Directory(joinUnderHome(dir.path, 'cloudflared'));
       await tunnelDir.create(recursive: true);
       // The seeded install is the Windows shape: the binary name carries
       // the `.exe` suffix and the version file pins it, so `ensure()`
       // resolves without a download.
-      await File('${tunnelDir.path}/cloudflared.exe')
+      await File(joinUnderHome(tunnelDir.path, 'cloudflared.exe'))
           .writeAsString('the windows binary');
-      await File('${tunnelDir.path}/version')
+      await File(joinUnderHome(tunnelDir.path, 'version'))
           .writeAsString(CloudflaredBinary.pinnedVersion);
-      final configFileFile = File('${dir.path}/cloudflared.yml');
+      final configFileFile = File(joinUnderHome(dir.path, 'cloudflared.yml'));
       await configFileFile.writeAsString(
         'tunnel: my-tunnel\n'
         'credentials-file: ${dir.path}/creds.json\n'
@@ -273,7 +273,7 @@ void main() {
       );
       // The credentials file the config points at (the precondition's
       // credentials step reads it: `{"TunnelID": <uuid>}`).
-      await File('${dir.path}/creds.json')
+      await File(joinUnderHome(dir.path, 'creds.json'))
           .writeAsString('{"TunnelID": "creds"}');
 
       // The tunnel child ignores its graceful step: the force escalation
@@ -330,7 +330,7 @@ void main() {
       // The owned opencode service: spawned, marked, then stopped like the
       // server launch's quit does. The spawn emits the ready lines a beat
       // later (the real service's pace), so the boot loop sees them.
-      final bootDir = Directory('${dir.path}/boot');
+      final bootDir = Directory(joinUnderHome(dir.path, 'boot'));
       await bootDir.create(recursive: true);
       final spawnedServiceChildren = <_FakeServiceChild>[];
       final serviceChild = _FakeServiceChild(pid: kOpencodePid);
@@ -358,8 +358,8 @@ void main() {
         serviceProbe: (Uri url, String password) async => true,
         startTimeout: const Duration(seconds: 5),
         killGrace: const Duration(milliseconds: 50),
-        marker: File('${bootDir.path}/opencodebridge-child.json'),
-        descriptor: File('${bootDir.path}/service.json'),
+        marker: File(joinUnderHome(bootDir.path, 'opencodebridge-child.json')),
+        descriptor: File(joinUnderHome(bootDir.path, 'service.json')),
       );
 
       await tunnel.start();
@@ -415,17 +415,17 @@ void main() {
 
       // The fake Windows profile is a real temp dir on this host (the
       // filesystem stays Linux; the fake drives the shape).
-      final winHome = Directory('${dir.path}/winhome');
+      final winHome = Directory(joinUnderHome(dir.path, 'winhome'));
       await winHome.create(recursive: true);
       final winAdapter = FakeHostPlatformAdapter(home: winHome.path);
 
       // The app-managed Windows cloudflared binary, seeded (the `.exe`
       // install shape, no download needed).
-      final tunnelDir = Directory('${dir.path}/cloudflared');
+      final tunnelDir = Directory(joinUnderHome(dir.path, 'cloudflared'));
       await tunnelDir.create(recursive: true);
-      await File('${tunnelDir.path}/cloudflared.exe')
+      await File(joinUnderHome(tunnelDir.path, 'cloudflared.exe'))
           .writeAsString('the windows binary');
-      await File('${tunnelDir.path}/version')
+      await File(joinUnderHome(tunnelDir.path, 'version'))
           .writeAsString(CloudflaredBinary.pinnedVersion);
       final binary = CloudflaredBinary(
         dir: tunnelDir,
@@ -455,9 +455,11 @@ void main() {
           if (argv.contains('create')) {
             // The real `tunnel create` writes the credentials file itself,
             // under the user's profile `.cloudflared` on Windows.
-            final credsDir = Directory('${winHome.path}/.cloudflared');
+            final credsDir = Directory(
+              joinUnderHome(winHome.path, '.cloudflared'),
+            );
             await credsDir.create(recursive: true);
-            await File('${credsDir.path}/$createdUuid.json')
+            await File(joinUnderHome(credsDir.path, '$createdUuid.json'))
                 .writeAsString(createdJson);
           }
           return _FakeCliChild();
@@ -501,7 +503,7 @@ void main() {
       final login = await cli.login();
       expect(login.success, isTrue, reason: 'the login ran');
       expect(cliArgvs.single, [
-        '${tunnelDir.path}/cloudflared.exe',
+        joinUnderHome(tunnelDir.path, 'cloudflared.exe'),
         'tunnel',
         'login',
       ]);
