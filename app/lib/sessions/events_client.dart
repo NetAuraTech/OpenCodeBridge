@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:opencodebridge/sessions/model/event_frame.dart'
     show BridgeEvent, Durable, parseEventFrame;
 import 'package:opencodebridge/core/net/authenticated_http.dart';
+import 'package:opencodebridge/core/net/client_pool.dart' show bridgeHttpClient;
 import 'package:opencodebridge/core/net/sse.dart';
 
 // The event envelope ([BridgeEvent], [Durable], and the one session-identity
@@ -161,7 +162,10 @@ class EventsClient implements EventSource {
   }
 
   Future<void> _connectOnce() async {
-    final client = HttpClient();
+    // The loopback proxy policy (issue #577): the stream's client is built
+    // outside the pool, so it rides the same shared factory — a loopback
+    // base always bypasses any proxy, a tunnel base keeps the default.
+    final client = bridgeHttpClient(_base);
     _client = client;
     try {
       final response = await bridgeRequest(
