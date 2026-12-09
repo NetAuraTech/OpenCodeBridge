@@ -75,7 +75,6 @@ class NotificationService {
 
   FirebaseMessaging? _messaging;
   StreamSubscription<RemoteMessage>? _openedSub;
-  StreamSubscription<RemoteMessage>? _foregroundSub;
   StreamSubscription<String>? _tokenRefreshSub;
   String? _token;
 
@@ -100,9 +99,11 @@ class NotificationService {
     _messaging = FirebaseMessaging.instance;
     // A tapped notification: the hot start (the app was suspended) and the
     // foreground tap alike; the cold start is [getInitialMessage] below.
-    // (The 17.x streams are static, not per-instance.)
+    // (The 17.x streams are static, not per-instance.) The foreground
+    // *receive* feed (`onMessage`) is deliberately NOT wired: it fires for
+    // every message received while the app runs, so routing it here would
+    // navigate the app on its own — no tap, no navigation (issue #579).
     _openedSub = FirebaseMessaging.onMessageOpenedApp.listen(_open);
-    _foregroundSub = FirebaseMessaging.onMessage.listen(_open);
     unawaited(_startTokenFlow());
   }
 
@@ -188,7 +189,6 @@ class NotificationService {
   /// Releases the streams (the app's `dispose`).
   Future<void> stop() async {
     await _openedSub?.cancel();
-    await _foregroundSub?.cancel();
     await _tokenRefreshSub?.cancel();
     await _deepLinks.close();
   }

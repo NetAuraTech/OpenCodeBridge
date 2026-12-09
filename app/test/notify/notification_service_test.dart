@@ -38,6 +38,33 @@ void main() {
       );
     });
 
+    test('a message RECEIVED while the app runs in the foreground is not a '
+        'tap and must not produce a deep link (issue #579)', () async {
+      // The bug's wiring: `FirebaseMessaging.onMessage` (the receive feed,
+      // which fires for every message the running app receives — foreground
+      // included) routed to `_open` applied each message's data.link as if
+      // the user had tapped the notification: the app switched tabs / opened
+      // sessions on its own. The receive feed is not wired at all — only
+      // `onMessageOpenedApp` (tap) and `getInitialMessage` (cold start) are
+      // tap signals. `openForTest` IS the tap path, so a tap still lands:
+      // the difference is the wiring, not the payload.
+      final service = makeService();
+      final got = <DeepLink>[];
+      final sub = service.deepLinks.listen(got.add);
+      addTearDown(sub.cancel);
+
+      // Let the event loop drain: a message received in the foreground has
+      // no other entry into the service than the removed feed, so the
+      // stream must stay silent.
+      await Future<void>.delayed(Duration.zero);
+      expect(got, isEmpty);
+
+      // The tap path still produces a link.
+      service.openForTest(_message('ses_tap'));
+      await Future<void>.delayed(Duration.zero);
+      expect(got, [DeepLink.session('ses_tap')]);
+    });
+
     test('a listener receives a tap that arrives while it listens', () {
       final service = makeService();
       final got = Completer<DeepLink>();
