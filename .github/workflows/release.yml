@@ -218,8 +218,13 @@ jobs:
       - name: Package Windows installer (.exe)
         shell: pwsh
         run: |
+          # VersionInfoVersion must be a bare X.Y.Z[.W] number (Inno Setup
+          # rejects letters and dashes); the release tags carry a pre-release
+          # suffix (v0.11.0-pre.2 -> 0.11.0-pre.2), so cut at the first '-'.
+          $numericVersion = $env:VERSION.Split('-')[0]
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" `
             /DMyAppVersion="$env:VERSION" `
+            /DMyAppVersionNumeric="$numericVersion" `
             "/DMySetupName=opencodebridge_${env:VERSION}_windows_x64-setup" `
             "packaging\windows\setup.iss"
           if ($LASTEXITCODE -ne 0) {
