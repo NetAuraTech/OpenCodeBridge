@@ -23,7 +23,12 @@ import 'notify_service.dart';
 /// dispatcher decodes each frame with [parseEventFrame] and never re-derives
 /// the session id by hand (issue #256, S2c).
 class PushDispatcher implements EventConnection {
-  PushDispatcher(this._service, {this.sessionLabel, this.afkSession});
+  PushDispatcher(
+    this._service, {
+    this.sessionLabel,
+    this.afkSession,
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now;
 
   final NotifyService _service;
 
@@ -42,6 +47,24 @@ class PushDispatcher implements EventConnection {
   final Future<String?> Function(String repo)? afkSession;
 
   final Completer<void> _done = Completer<void>();
+
+  /// The wall clock the container throttle window is measured against (the
+  /// tests inject it; the dispatcher itself never advances it).
+  final DateTime Function() _now;
+
+  /// The container-push throttle window (issue #580): at most one push per
+  /// container name per window — a container that dies twice in quick
+  /// succession (a crash then a restart, or a rapid die/restart cycle) is
+  /// announced once, not per exit. Five minutes keeps a restarted orb's
+  /// later exit from stacking while a flapping container stays quiet.
+  static const Duration _containerPushWindow = Duration(minutes: 5);
+
+  /// The per-name container push throttle (issue #580): the last time this
+  /// dispatcher sent a push for each container name. A die inside the
+  /// window of a previous one for the same name is dropped. Only names
+  /// that actually pushed land here — the ephemeral filter (see [_docker])
+  /// drops the one-shot containers before they reach the map.
+  final Map<String, DateTime> _lastContainerPush = {};
 
   /// The cancel's follow-on dedup (issues #164, #258): the service settles
   /// a cancelled turn with its own terminal `session.execution.interrupted`,
@@ -136,9 +159,51 @@ class PushDispatcher implements EventConnection {
     );
   }
 
+  /// The docker container exit (clean or crash): issue #580 — short-lived
+  /// containers (one-shot orb probes, throwaway spawns) were spamming the
+  /// notification tray with ~50 "Container stopped" pushes in 30 minutes
+  /// because every `die` event was pushed verbatim, with no filter and no
+  /// dedup.
+  ///
+  /// Two rules, both on the push path only — the docker repository's
+  /// emission and the hub's fan-out are untouched, so the Docker tab and
+  /// the container detail screen still see every event:
+  ///
+  /// 1. **Ephemeral container filter**: the spam is the bridge's own
+  ///    one-shot containers — the `docker run --rm` probes and spawns (the
+  ///    orb deletion guard's git probe, the workspace export's tar, ...) —
+  ///    which carry no `--name`, so the daemon names them itself: two
+  ///    lowercase words joined by a single underscore (`sweet_gauss`,
+  ///    `recursing_black`, ...), the whole lifecycle (create → start →
+  ///    die → destroy) inside a second. A die for such an auto-named
+  ///    container is an exit the user cannot act on: no push. A container
+  ///    with a name a human chose — an orb's `orb-<id>`, a compose stack's
+  ///    `<project>_<service>_<n>`, a plain `postgres` — is not this shape
+  ///    and keeps pushing. The dispatcher cannot observe create/start (the
+  ///    repository's event watch emits only `die` — `_handleEventLine`
+  ///    filters `Action != 'die'`), so the daemon's naming shape is the
+  ///    one-shot signature observable on the dispatcher's side of the hub.
+  ///
+  /// 2. **Per-name throttle**: at most one push per container name within
+  ///    [_containerPushWindow] — a container that dies twice in quick
+  ///    succession (a crash then a restart, or a rapid die/restart cycle)
+  ///    is announced once, not per exit; a die after the window pushes
+  ///    again.
   Future<void> _docker(BridgeEvent event) async {
     final name = event.data['name'];
     if (name is! String || name.isEmpty) return;
+    // The ephemeral filter (issue #580, rule 1): the daemon's own naming
+    // shape is the one-shot signature — no push for it, however it exited.
+    if (_isEphemeralName(name)) return;
+    // The per-name throttle (issue #580, rule 2): a die inside the window
+    // of a previous push for the same name is dropped; a die after the
+    // window pushes again.
+    final now = _now();
+    final lastPush = _lastContainerPush[name];
+    if (lastPush != null && now.difference(lastPush) < _containerPushWindow) {
+      return;
+    }
+    _lastContainerPush[name] = now;
     final link = DeepLink.containerUri(name).toString();
     if (event.type == BridgeEventType.dockerContainerStopped) {
       await _service.send(
@@ -157,6 +222,22 @@ class PushDispatcher implements EventConnection {
       );
     }
   }
+
+  /// The docker daemon's auto-generated container name (issue #580): two
+  /// lowercase words joined by a single underscore — the name the daemon
+  /// assigns to a `docker run` that carries no `--name` (the bridge's
+  /// one-shot `--rm` probes and spawns). A name a human chose (an orb's
+  /// `orb-<id>`, a compose stack's `<project>_<service>_<n>`, a plain
+  /// `postgres`) is not this shape; a container a human named `word_word`
+  /// would be indistinguishable from the daemon's — the known limit of the
+  /// heuristic, accepted because the spam it suppresses is the daemon's
+  /// own naming, not the human's.
+  static final RegExp _autoGeneratedName = RegExp(r'^[a-z]+_[a-z]+$');
+
+  /// Whether [name] is the daemon's auto-generated shape (issue #580): the
+  /// ephemeral one-shot container, whose die is not pushed.
+  static bool _isEphemeralName(String name) =>
+      _autoGeneratedName.hasMatch(name);
 
   /// An AFK run reached `pr-open` (spec #376, T5): one high-priority
   /// `afkRun` push — "look now", the human-review boundary. The deep-link is
