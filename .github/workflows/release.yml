@@ -23,9 +23,9 @@ concurrency:
   group: release-${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
   cancel-in-progress: false
 
-# Tag-driven release: Linux tarball + .deb + Android APK + Windows zip,
-# published as a GitHub release (pre-release by default for -pre/-rc/-alpha
-# tags). The AAB is built
+# Tag-driven release: Linux tarball + .deb + Android APK + Windows zip +
+# Windows installer (.exe, Inno Setup), published as a GitHub release
+# (pre-release by default for -pre/-rc/-alpha tags). The AAB is built
 # too but only kept as a run artifact (the `play-aab` artifact on the release
 # run) — it is the Google Play upload format and is deliberately NOT attached
 # to the public release, so the signed bundle cannot be republished on a
@@ -206,6 +206,31 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path artifacts | Out-Null
           Compress-Archive -Path app/build/windows/x64/runner/Release/* -DestinationPath "artifacts/opencodebridge_${env:VERSION}_windows_x64.zip"
+
+      # The installed Windows artifact (issue #572): an Inno Setup installer
+      # over the same release output the zip carries (app exe + bridge child +
+      # data/), installed per-user under %LOCALAPPDATA%\Programs — the Windows
+      # counterpart of the .deb. Unsigned: SmartScreen will warn on first run
+      # (no code-signing certificate in this repo yet).
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Package Windows installer (.exe)
+        shell: pwsh
+        run: |
+          # VersionInfoVersion must be a bare X.Y.Z[.W] number (Inno Setup
+          # rejects letters and dashes); the release tags carry a pre-release
+          # suffix (v0.11.0-pre.2 -> 0.11.0-pre.2), so cut at the first '-'.
+          $numericVersion = $env:VERSION.Split('-')[0]
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" `
+            /DMyAppVersion="$env:VERSION" `
+            /DMyAppVersionNumeric="$numericVersion" `
+            "/DMySetupName=opencodebridge_${env:VERSION}_windows_x64-setup" `
+            "packaging\windows\setup.iss"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "iscc failed with exit code $LASTEXITCODE"
+            exit 1
+          }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7

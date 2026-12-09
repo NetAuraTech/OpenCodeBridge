@@ -82,6 +82,16 @@ sudo apt install ./opencodebridge_<version>_amd64.deb   # or: sudo dpkg -i <deb>
 
 The packaging lives in `scripts/package-linux-deb.sh` (the same script the release workflow runs); the app icon is the converted logo from `branding/` (`packaging/linux/opencodebridge.png`).
 
+### Install (Windows)
+
+Each release ships a portable **zip** (unzip anywhere and run — same as the tarball on Linux) and an **installer `.exe`** built with [Inno Setup](https://jrsoftware.org/isinfo.php) (`packaging/windows/setup.iss`, compiled by the release workflow). The installer puts the app under `%LOCALAPPDATA%\Programs\OpenCodeBridge` with a Start-menu shortcut; it installs per-user, so no admin rights are needed:
+
+```powershell
+.\opencodebridge_<version>_windows_x64-setup.exe
+```
+
+The installer is **unsigned** — SmartScreen shows a warning on first run ("Windows protected your PC" → More info → Run anyway). `opencode` and `cloudflared` are not bundled: the app downloads them at runtime.
+
 ### Tests
 
 The single local verification command (see [AGENTS.md](AGENTS.md)):
