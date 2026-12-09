@@ -184,8 +184,9 @@ const int kBridgeStderrTailLines = 8;
 /// The app-owned stderr log the bridge child's stderr is teed into
 /// (issue #575): where the crash trace goes after the ready line, so a
 /// post-ready death leaves a trace instead of an unread pipe. The log is
-/// truncated per launcher run (a fresh child, a fresh log — one run's
-/// diagnostics never mix with the next run's).
+/// truncated on the run's first stderr line (a fresh child that writes to
+/// stderr starts a fresh log — one run's diagnostics never mix with the
+/// next run's; a stderr-silent run leaves the previous run's file intact).
 String defaultBridgeStderrLogPath({HostPlatformAdapter? host}) => joinUnderHome(
   (host ?? hostPlatformAdapter()).homeDirectory,
   '.config/opencodebridge/bridge-child-stderr.log',
