@@ -43,6 +43,20 @@ const _solo = QuestionForm(
   ],
 );
 
+const _custom = QuestionForm(
+  id: 'form_c',
+  title: 'Ship it?',
+  questions: [
+    Question(
+      header: 'Ship it?',
+      question: 'Should I ship it?',
+      multiple: false,
+      custom: true,
+      options: [QuestionOption(label: 'Yes', description: 'ship it')],
+    ),
+  ],
+);
+
 Future<void> _pumpPanel(
   WidgetTester tester, {
   List<QuestionForm> pending = const [],
@@ -357,6 +371,85 @@ void main() {
         ]);
       },
     );
+
+    testWidgets('Enter in the free text walks to the next question, then '
+        'submits from the last one', (tester) async {
+      final submissions = <(QuestionForm, List<List<String>>)>[];
+      await _pumpPanel(
+        tester,
+        pending: const [_form],
+        submissions: submissions,
+      );
+
+      // Enter on the first of two questions: next question, no submit.
+      await tester.enterText(
+        find.byKey(const ValueKey('question-text-form_q-0')),
+        'ship, but quietly',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+
+      expect(submissions, isEmpty);
+      expect(find.text('Which areas do you want?'), findsOneWidget);
+
+      // Enter on the last question: the form submits with the typed answer.
+      await tester.enterText(
+        find.byKey(const ValueKey('question-text-form_q-1')),
+        'both',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+
+      expect(submissions, hasLength(1));
+      _expectAnswers(submissions.single.$2, [
+        ['ship, but quietly'],
+        ['both'],
+      ]);
+    });
+
+    testWidgets('Enter in the free text submits a single-question form', (
+      tester,
+    ) async {
+      final submissions = <(QuestionForm, List<List<String>>)>[];
+      await _pumpPanel(
+        tester,
+        pending: const [_custom],
+        submissions: submissions,
+      );
+
+      await tester.enterText(
+        find.byKey(const ValueKey('question-text-form_c-0')),
+        'quietly',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+
+      expect(submissions, hasLength(1));
+      expect(submissions.single.$1, _custom);
+      _expectAnswers(submissions.single.$2, [
+        ['quietly'],
+      ]);
+    });
+
+    testWidgets('Enter in the free text does nothing while the form is busy', (
+      tester,
+    ) async {
+      final submissions = <(QuestionForm, List<List<String>>)>[];
+      await _pumpPanel(
+        tester,
+        pending: const [_form],
+        submissions: submissions,
+        busyId: 'form_q',
+      );
+
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+
+      expect(submissions, isEmpty);
+      // Still on the first question: no walk either.
+      expect(find.text('Should I ship it?'), findsOneWidget);
+      expect(find.text('Which areas do you want?'), findsNothing);
+    });
 
     testWidgets('dismiss sends the form to onDismiss', (tester) async {
       final dismissed = <QuestionForm>[];
