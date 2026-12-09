@@ -6,9 +6,14 @@ import 'dart:io';
 /// assigns cannot be read back off the client — so the seam's assignment is
 /// observed here instead: the spy records the assigned policy function and
 /// resolves it for a sample URL, an observable equivalent that needs no real
-/// proxy environment. Everything else forwards to a real inner [HttpClient]
-/// (constructed OUTSIDE any [HttpOverrides.runZoned] zone, so the spy is not
-/// handed to itself), so the seam's traffic still runs for real.
+/// proxy environment.
+///
+/// Only [openUrl] and [close] forward to a real inner [HttpClient]; every
+/// other member falls through [noSuchMethod] and throws — drive traffic
+/// through [openUrl] only. The inner client is constructed in the test's
+/// default zone: construct the spy OUTSIDE any [HttpOverrides.runZoned]
+/// zone (and with [HttpOverrides.global] unset), or the factory hands the
+/// spy to itself and [openUrl] recurses.
 class ProxyPolicySpy implements HttpClient {
   ProxyPolicySpy() : _inner = HttpClient();
 
