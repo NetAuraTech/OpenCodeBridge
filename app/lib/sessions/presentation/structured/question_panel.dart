@@ -11,7 +11,9 @@ import '../../model/question.dart';
 ///
 /// A multi-question form walks its questions one at a time (a tab per
 /// question, Next / Back between them) and ends on a recap of the answers
-/// before the Submit; a single-question form submits it directly.
+/// before the Submit; a single-question form submits it directly. Enter in
+/// the free-text field does the same as the card's primary button: the next
+/// question, or the submission on the last one.
 ///
 /// Mirrors [PermissionBanner] (spec §6): kept live by the `form.created` /
 /// `form.replied` / `form.cancelled` events. The structured view places it in
@@ -139,6 +141,18 @@ class _QuestionFormCardState extends State<_QuestionFormCard> {
     });
   }
 
+  /// What Enter in the free-text field does: the same as the card's primary
+  /// button — the next question when one follows, the form's submission on
+  /// the last question (or the only one).
+  void _onTextSubmitted() {
+    if (widget.busy) return;
+    if (_tab < widget.form.questions.length - 1) {
+      setState(() => _tab++);
+    } else {
+      widget.onSubmit(_answers());
+    }
+  }
+
   /// The form's answers, one entry per question in field order. A
   /// single-select question answers with its free text when present (custom),
   /// else its selected option, else nothing; a multiple-select question
@@ -237,6 +251,7 @@ class _QuestionFormCardState extends State<_QuestionFormCard> {
               controller: _controllers[_tab],
               enabled: !widget.busy,
               onSelect: (label) => _select(_tab, label),
+              onTextSubmitted: _onTextSubmitted,
             ),
           Row(
             children: [
@@ -408,6 +423,7 @@ class _QuestionBody extends StatelessWidget {
     required this.controller,
     required this.enabled,
     required this.onSelect,
+    required this.onTextSubmitted,
   });
 
   final Question question;
@@ -417,6 +433,7 @@ class _QuestionBody extends StatelessWidget {
   final TextEditingController controller;
   final bool enabled;
   final ValueChanged<String> onSelect;
+  final VoidCallback onTextSubmitted;
 
   @override
   Widget build(BuildContext context) {
@@ -447,9 +464,12 @@ class _QuestionBody extends StatelessWidget {
               controller: controller,
               enabled: enabled,
               maxLines: 1,
-              textInputAction: question.multiple
-                  ? TextInputAction.newline
-                  : null,
+              // Enter confirms like the primary button: next question, or
+              // submit on the last one. The keyboard action is the platform's
+              // submit action (Done / Go), not a line break — a multi-line
+              // answer stays a no-go here (maxLines: 1).
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => onTextSubmitted(),
               decoration: InputDecoration(
                 isDense: true,
                 hintText: 'Or type an answer…',
