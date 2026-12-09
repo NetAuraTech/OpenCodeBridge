@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/sessions/events_client.dart';
 
+import '../support/proxy_policy_spy.dart';
+
 void main() {
   late HttpServer server;
   late Uri base;
@@ -396,6 +398,29 @@ void main() {
           reason: 'disconnect() must stop the loop, not start a reconnect',
         );
         await eventsSub.cancel();
+      } finally {
+        await client.disconnect();
+      }
+    });
+
+    test('the stream\'s own client carries the loopback DIRECT policy '
+        '(issue #577)', () async {
+      // The event stream builds its client outside the pool; the same
+      // loopback proxy policy must reach it. Observed through the spy
+      // (HttpClient.findProxy is write-only) — no real proxy env involved.
+      final spy = ProxyPolicySpy();
+      final client = EventsClient(base, reconnectDelay: _tick);
+      try {
+        await HttpOverrides.runZoned(() async {
+          client.connect();
+          await _until(() => spy.assignedPolicy != null);
+        }, createHttpClient: (_) => spy);
+
+        expect(
+          spy.policyFor(base.replace(path: 'api/events')),
+          'DIRECT',
+          reason: 'the loopback event stream must bypass any proxy',
+        );
       } finally {
         await client.disconnect();
       }
