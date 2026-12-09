@@ -11,7 +11,6 @@ library;
 import 'dart:async';
 import 'dart:io';
 
-import '../../access/browser_opener.dart';
 import 'host_platform_adapter.dart';
 
 /// The Linux implementation of the [HostPlatformAdapter] contract: the
@@ -105,7 +104,18 @@ class LinuxHostPlatformAdapter implements HostPlatformAdapter {
   }
 
   @override
-  Future<void> openBrowser(Uri url) => openInBrowser(url);
+  Future<void> openBrowser(Uri url) async {
+    // Desktop Linux: hands the URL to the desktop's default opener. The
+    // process exits right after handing off; its streams are drained so a
+    // full pipe cannot hold it up. Inlined here (not imported from
+    // access/browser_opener.dart) because the bridge child compiles this
+    // adapter with plain `dart compile exe`: browser_opener.dart pulls
+    // url_launcher, which needs dart:ui and is not a pure-Dart library.
+    final process = await Process.start('xdg-open', [url.toString()]);
+    unawaited(process.stdout.drain<void>());
+    unawaited(process.stderr.drain<void>());
+    await process.exitCode;
+  }
 
   /// The argv[0] basename of [pid]'s process, `null` when unreadable.
   String? _argv0Base(int pid) {
