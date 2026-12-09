@@ -36,6 +36,11 @@ void main() {
       'durable': {'aggregateID': session, 'seq': 1, 'version': 1},
   });
 
+  String docker(String type, String name, {int? exitCode}) => jsonEncode({
+    'type': type,
+    'data': {'name': name, 'exitCode': ?exitCode},
+  });
+
   test('permission.asked pushes permissionAsked to the session link', () async {
     await dispatcher.write(opencode('permission.asked'));
     expect(sender.sent, hasLength(1));
@@ -207,6 +212,73 @@ void main() {
       }),
     );
     expect(sender.sent, isEmpty);
+  });
+
+  test('issue #580: a die for a daemon-auto-named one-shot container is not '
+      'a push (the ephemeral filter)', () async {
+    // The bridge's `docker run --rm` probes and spawns carry no --name:
+    // the daemon names them itself (two lowercase words joined by an
+    // underscore), their whole lifecycle (create → start → die →
+    // destroy) fits within a second, and their exit is not something the
+    // user can act on — the ~50-pushes-in-30-minutes spam of issue
+    // #580. No create/start is observed through the dispatcher (the
+    // repository emits only dies): the auto-named shape is the
+    // ephemeral signature on its side of the hub.
+    for (final name in ['sweet_gauss', 'recursing_black', 'wonderful_lewin']) {
+      await dispatcher.write(docker('docker.container.stopped', name));
+    }
+    // A crashed one-shot is filtered the same way.
+    await dispatcher.write(
+      docker('docker.container.crashed', 'ephemeral_probe', exitCode: 1),
+    );
+    expect(sender.sent, isEmpty);
+  });
+
+  test(
+    'issue #580: a named long-running container\'s stop still pushes',
+    () async {
+      // The names a human chose are not the auto-named shape: an orb's
+      // `orb-<id>` and a compose stack's `<project>_<service>_<n>` keep
+      // pushing (the plain-name case is the postgres test above).
+      await dispatcher.write(docker('docker.container.stopped', 'orb-abc123'));
+      await dispatcher.write(docker('docker.container.stopped', 'myapp_web_1'));
+      expect(sender.sent.map((s) => s.title), [
+        'Container stopped',
+        'Container stopped',
+      ]);
+      expect(sender.sent.map((s) => s.body), ['orb-abc123', 'myapp_web_1']);
+    },
+  );
+
+  test('issue #580: two dies of the same container within the throttle window '
+      'coalesce into one push', () async {
+    var clock = DateTime(2026, 12, 9, 10);
+    final timed = PushDispatcher(service, now: () => clock);
+    await timed.write(
+      docker('docker.container.crashed', 'postgres', exitCode: 137),
+    );
+    // One minute later the same container dies again (a restart that
+    // exits): inside the window — the second die adds no push.
+    clock = clock.add(const Duration(minutes: 1));
+    await timed.write(docker('docker.container.stopped', 'postgres'));
+    expect(sender.sent, hasLength(1));
+    expect(sender.sent.single.title, 'Container crashed');
+    await timed.close();
+  });
+
+  test('issue #580: a die after the throttle window pushes again', () async {
+    var clock = DateTime(2026, 12, 9, 10);
+    final timed = PushDispatcher(service, now: () => clock);
+    await timed.write(docker('docker.container.stopped', 'postgres'));
+    // Still inside the 5-minute window: no second push.
+    clock = clock.add(const Duration(minutes: 4, seconds: 59));
+    await timed.write(docker('docker.container.stopped', 'postgres'));
+    expect(sender.sent, hasLength(1));
+    // Past the window (5m01s since the first push): the die pushes again.
+    clock = clock.add(const Duration(seconds: 2));
+    await timed.write(docker('docker.container.stopped', 'postgres'));
+    expect(sender.sent, hasLength(2));
+    await timed.close();
   });
 
   group('the AFK runs (spec #376, T5): the two "look now" moments', () {
