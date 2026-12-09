@@ -9,8 +9,9 @@ import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 
 import '../../support/posix_skip.dart';
 
-/// The launcher's fake child: a controllable stdout, a completable exit, and
-/// a kill that terminates it (unless the test wants the grace escalation).
+/// The launcher's fake child: a controllable stdout, a controllable stderr
+/// (issue #575), a completable exit, and a kill that terminates it (unless
+/// the test wants the grace escalation).
 class _FakeChild implements BridgeChild {
   _FakeChild(this._pid, {this.diesOnKill = true});
 
@@ -23,6 +24,15 @@ class _FakeChild implements BridgeChild {
   var kills = 0;
 
   final _stdout = StreamController<List<int>>();
+
+  /// Whether anything listens on stderr right now (the drain's liveness —
+  /// issue #575: a full stderr pipe must never block the child).
+  var stderrDraining = false;
+
+  // late: the onListen closure references the instance field above.
+  late final _stderr = StreamController<List<int>>(
+    onListen: () => stderrDraining = true,
+  );
   final _exit = Completer<int>();
 
   @override
@@ -33,6 +43,9 @@ class _FakeChild implements BridgeChild {
 
   @override
   Stream<List<int>> get stdout => _stdout.stream;
+
+  @override
+  Stream<List<int>> get stderr => _stderr.stream;
 
   @override
   bool kill() {
@@ -46,9 +59,17 @@ class _FakeChild implements BridgeChild {
   /// (a `LineSplitter` holds unterminated content until stdout closes).
   void emit(String line) => _stdout.add(utf8.encode('$line\n'));
 
+  /// Emits one stderr line, as the child's start-failure diagnostics and
+  /// crash trace do (issue #575).
+  void emitError(String line) => _stderr.add(utf8.encode('$line\n'));
+
   /// Ends the child with [code] (an early exit, or the clean stop's end).
+  /// The child's stderr ends with it: a dead process holds no pipes open,
+  /// and the launcher's stderr drain relies on that to settle the failure
+  /// tail (issue #575).
   void die([int code = 0]) {
     if (!_exit.isCompleted) _exit.complete(code);
+    if (!_stderr.isClosed) _stderr.close();
   }
 }
 
@@ -197,6 +218,185 @@ void main() {
       expect(spawns, 2);
       await launcher.stop();
       expect(second.kills, 1);
+    });
+  });
+
+  group('ProcessBridgeLauncher stderr capture (issue #575)', () {
+    final health = Uri.parse('http://127.0.0.1:48203/api/health');
+
+    /// A throwaway dir for the injected app-owned stderr log, reaped with
+    /// the test.
+    Directory stderrLogDir(String tag) {
+      final dir = Directory.systemTemp.createTempSync('ocb575-$tag');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      return dir;
+    }
+
+    test('a failed start surfaces the child\'s stderr diagnostics, not just '
+        'the exit code', () async {
+      final child = _FakeChild(4250);
+      final logDir = stderrLogDir('fail');
+      final logPath =
+          '${logDir.path}${Platform.pathSeparator}bridge-child-stderr.log';
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async => child,
+        stderrLogPath: logPath,
+      );
+
+      final started = launcher.start();
+      child.emitError('FATAL: the bridge port 48201 is already held');
+      child.emitError('opencodeboot: giving up');
+      child.die(1);
+
+      Object? caught;
+      try {
+        await started;
+      } on BridgeLaunchFailed catch (e) {
+        caught = e;
+      }
+      expect(caught, isA<BridgeLaunchFailed>());
+      final message = (caught! as BridgeLaunchFailed).message;
+      expect(message, contains('exited (code 1)'));
+      expect(message, contains('the bridge port 48201 is already held'));
+      expect(message, contains('opencodeboot: giving up'));
+      // The same diagnostics also landed in the app-owned log: the
+      // failed run leaves a trace too.
+      final log = File(logPath);
+      expect(log.readAsStringSync(), contains('already held'));
+      expect(log.readAsStringSync(), contains('giving up'));
+
+      // The failed start left nothing running: stop is a clean no-op.
+      await launcher.stop();
+    });
+
+    test('the ready timeout carries the stderr tail too', () async {
+      final child = _FakeChild(4251);
+      final logDir = stderrLogDir('timeout');
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async => child,
+        readyTimeout: const Duration(milliseconds: 150),
+        stderrLogPath:
+            '${logDir.path}${Platform.pathSeparator}bridge-child-stderr.log',
+      );
+
+      final started = launcher.start();
+      child.emitError('binding 48201: address already in use');
+
+      await expectLater(
+        started,
+        throwsA(
+          isA<BridgeLaunchFailed>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              contains('did not become ready'),
+              contains('address already in use'),
+            ),
+          ),
+        ),
+      );
+      await launcher.stop();
+    });
+
+    test('the child\'s post-ready stderr lands in the app-owned log (the '
+        'crash trace)', () async {
+      final child = _FakeChild(4252);
+      // The relaunch spawns a fresh child (a single-subscription stream
+      // is listened to once — the same pattern as the #513 relaunch
+      // test above).
+      final replacement = _FakeChild(4253);
+      final logDir = stderrLogDir('crash');
+      final logPath =
+          '${logDir.path}${Platform.pathSeparator}bridge-child-stderr.log';
+      var spawns = 0;
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async {
+          spawns++;
+          return spawns == 1 ? child : replacement;
+        },
+        stderrLogPath: logPath,
+      );
+
+      final started = launcher.start();
+      child.emit(bridgeReadyLine(health));
+      expect(await started, health);
+      expect(spawns, 1);
+
+      // The child crashes after its ready line: the trace goes to stderr
+      // and then it exits (a crash, or a kill from outside).
+      child.emitError('Unhandled exception: SocketException ...');
+      child.emitError('  #0 BridgeServer.start');
+      child.die(70);
+
+      // The drain settles once the child's streams close on exit; the
+      // log then carries the trace.
+      final log = File(logPath);
+      await _waitUntil(
+        () =>
+            log.existsSync() &&
+            log.readAsStringSync().contains('#0 BridgeServer.start'),
+      );
+      expect(log.readAsStringSync(), contains('Unhandled exception'));
+
+      // The death observation is unchanged (issue #513): the cached URI
+      // is dropped, so the relaunch spawns a fresh child instead of
+      // returning the dead one's URI.
+      await Future<void>.delayed(Duration.zero);
+      final relaunched = launcher.start();
+      replacement.emit(bridgeReadyLine(health));
+      expect(await relaunched, health);
+      expect(spawns, 2);
+      await launcher.stop();
+    });
+
+    test('both child streams are drained from the spawn — a stderr-heavy '
+        'child never stalls', () async {
+      final child = _FakeChild(4260);
+      final logDir = stderrLogDir('drain');
+      final logPath =
+          '${logDir.path}${Platform.pathSeparator}bridge-child-stderr.log';
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async => child,
+        stderrLogPath: logPath,
+      );
+
+      final started = launcher.start();
+      // The drain subscription is live before the ready line arrives: a
+      // full stderr pipe can never block the child (issue #575).
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        child.stderrDraining,
+        isTrue,
+        reason: 'the stderr drain is live from the spawn on',
+      );
+
+      // A stderr-heavy child: more than a pipe buffer of lines before
+      // the ready line — the drain keeps up and the start still succeeds.
+      for (var i = 0; i < 1000; i++) {
+        child.emitError('boot noise $i');
+      }
+      child.emit(bridgeReadyLine(health));
+      expect(await started, health);
+
+      // The child ends: the drain finishes the backlog and the log
+      // carries all of it.
+      child.die(0);
+      final log = File(logPath);
+      await _waitUntil(() {
+        if (!log.existsSync()) return false;
+        return log.readAsStringSync().contains(RegExp(r'boot noise 999\s*$'));
+      });
+      expect(
+        log.readAsStringSync().split('\n').where((l) => l.isNotEmpty).length,
+        1000,
+        reason: 'every stderr line was logged, none dropped',
+      );
+
+      await launcher.stop();
     });
   });
 
@@ -349,4 +549,19 @@ void main() {
       );
     });
   });
+}
+
+/// Waits until [condition] holds (the drain settles asynchronously after
+/// the child's exit — the log write lands on the stream's last event).
+Future<void> _waitUntil(
+  bool Function() condition, {
+  Duration timeout = const Duration(seconds: 5),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!condition()) {
+    if (DateTime.now().isAfter(deadline)) {
+      throw StateError('condition not met within $timeout');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
 }
