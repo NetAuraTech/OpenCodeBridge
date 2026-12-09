@@ -20,6 +20,22 @@
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0"
 #endif
+; VersionInfoVersion must be a bare X.Y.Z[.W] number (Inno Setup rejects
+; letters and dashes); the release tags carry a pre-release suffix
+; (v0.11.0-pre.2 -> 0.11.0-pre.2), so derive the numeric part by cutting at
+; the first '-'. AppVersion/AppVerName keep the full string for display.
+function NumericVersionPart(V: String): String;
+var
+  Dash: Integer;
+begin
+  Dash := Pos("-", V);
+  if Dash > 0 then
+    Result := Copy(V, 1, Dash - 1)
+  else
+    Result := V;
+end;
+
+#define MyAppVersionNumeric NumericVersionPart(MyAppVersion)
 #ifndef MySetupName
   #define MySetupName "opencodebridge_windows_x64-setup"
 #endif
@@ -37,7 +53,7 @@ AppId={{D7A3C1E8-5F2B-4A96-8E1D-3B7C0F4A6D29}
 AppName=OpenCodeBridge
 AppVersion={#MyAppVersion}
 AppVerName=OpenCodeBridge {#MyAppVersion}
-VersionInfoVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppVersionNumeric}
 DefaultDirName={autopf}\OpenCodeBridge
 DisableDirPage=yes
 DefaultGroupName=OpenCodeBridge
