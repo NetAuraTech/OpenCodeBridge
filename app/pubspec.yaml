@@ -46,7 +46,7 @@ dependencies:
   # Push (issue #24): the bridge-side FCM sender (server mode only) and the
   # app-side token collection (Android only).
   firebase_admin_sdk: ^0.6.0
-  googleapis_auth: ^2.3.7
+  googleapis_auth: ^2.4.0
   firebase_core: ^5.2.0
   firebase_messaging: ^17.1.0
   permission_handler: ^13.1.1
