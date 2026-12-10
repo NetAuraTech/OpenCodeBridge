@@ -120,15 +120,11 @@ Future<int> runBridgeChild(List<String> argv) async {
     if (!signaled.isCompleted) signaled.complete(signal);
   }
 
-  final subscriptions = <StreamSubscription<ProcessSignal>>[];
-  for (final signal in const [ProcessSignal.sigterm, ProcessSignal.sigint]) {
-    try {
-      subscriptions.add(signal.watch().listen(onSignal));
-    } catch (_) {
-      // The signal is not available on this host (Windows has no SIGTERM):
-      // the stop is driven by the other signal or the launcher's kill.
-    }
-  }
+  // The stop-signal arm (issue #589): a watch that cannot arm on this host
+  // (Windows has no SIGTERM) degrades instead of taking the process down —
+  // the stop is driven by whatever signal does arm (SIGINT) or the launcher's
+  // pid-based force-kill.
+  final subscriptions = armStopSignals(onSignal);
 
   await signaled.future;
   for (final subscription in subscriptions) {
@@ -138,6 +134,64 @@ Future<int> runBridgeChild(List<String> argv) async {
   // process exits 0.
   await server.stop();
   return 0;
+}
+
+/// Resolves the [Stream] to [listen] for [signal]: the real
+/// `signal.watch()` by default, the injected one in the tests (the seam that
+/// reproduces the host-specific watch failures the tests cannot otherwise
+/// reach — see [armStopSignals]).
+typedef SignalWatch = Stream<ProcessSignal> Function(ProcessSignal signal);
+
+/// Arms the stop-signal watches (issue #589, root cause in #576): one
+/// subscription per signal in [signals] (SIGTERM and SIGINT by default), each
+/// delivering to [onSignal], returned so the caller cancels them after the
+/// stop.
+///
+/// A signal that cannot be watched on this host (Windows has no SIGTERM)
+/// degrades to "not available" instead of taking the process down. The
+/// failure arrives in **two shapes**, and both are swallowed:
+///
+///  * a **sync throw** at the arm — guarded by the `try/catch` (a future SDK
+///    may report it this way); and
+///  * an **asynchronous stream error** on the `watch()` stream — the current
+///    SDK's actual failure mode (the Windows SIGTERM watch, errno = 50 /
+///    WSAEAFNOSUPPORT), caught by the subscription's `onError`. A sync
+///    `try/catch` alone does not catch this one: it lands after the arm
+///    returns, and unhandled it kills the process (the #576 crash — the child
+///    exited 255 one millisecond after its ready line).
+///
+/// The stop is still driven by whatever signal *does* arm (SIGINT) or the
+/// launcher's pid-based force-kill — a watch that fails to arm is not a start
+/// failure: the child is up and serving, and the launcher stops it.
+List<StreamSubscription<ProcessSignal>> armStopSignals(
+  void Function(ProcessSignal signal) onSignal, {
+  List<ProcessSignal> signals = const [
+    ProcessSignal.sigterm,
+    ProcessSignal.sigint,
+  ],
+  SignalWatch? watch,
+}) {
+  final resolve = watch ?? (ProcessSignal signal) => signal.watch();
+  final subscriptions = <StreamSubscription<ProcessSignal>>[];
+  for (final signal in signals) {
+    try {
+      subscriptions.add(
+        resolve(signal).listen(
+          onSignal,
+          // The async failure mode (the current SDK's actual one on Windows):
+          // the un-watchable signal reports itself as a stream error, not a
+          // sync throw — this handler is what swallows it so it cannot take
+          // the process down. Degradation is exactly the sync path's: the
+          // stop is driven by the other signal or the launcher's kill.
+          onError: (Object _) {},
+        ),
+      );
+    } catch (_) {
+      // The sync failure mode: a future SDK may throw at the arm. Same
+      // degradation as the async path.
+    }
+  }
+  return subscriptions;
 }
 
 /// Parses `--port <n>` out of [argv]: the port the child listens on, `null`
