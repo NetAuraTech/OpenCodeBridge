@@ -7,6 +7,7 @@ import '../../../sessions/model/message.dart';
 import '../../../sessions/model/permission.dart';
 import '../../../sessions/model/question.dart';
 import '../../../sessions/model/session_detail.dart';
+import 'descriptor_url.dart';
 import 'opencode_service.dart';
 import '../host_paths.dart';
 
@@ -43,8 +44,11 @@ class OpencodeHttpService implements OpencodeService {
   static Future<OpencodeHttpService> fromHost({String? statePath}) async {
     final file = File(statePath ?? defaultStatePath());
     final raw = jsonDecode(await file.readAsString()) as Map<String, Object?>;
+    // The descriptor's url is the CLI's LISTEN address (0.0.0.0 on recent
+    // versions); connect through its loopback form (issue #591 — connecting
+    // to 0.0.0.0 is invalid on Windows).
     return OpencodeHttpService(
-      baseUrl: Uri.parse(raw['url'] as String),
+      baseUrl: Uri.parse(connectableDescriptorUrl(raw['url'] as String)),
       password: raw['password'] as String,
     );
   }

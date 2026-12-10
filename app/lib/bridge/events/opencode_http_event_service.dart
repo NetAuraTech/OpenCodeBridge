@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../core/opencode/descriptor_url.dart';
 import '../core/host_paths.dart';
 import '../../core/net/sse.dart';
 import 'opencode_event_service.dart';
@@ -52,8 +53,11 @@ class OpencodeHttpEventService implements OpencodeEventService {
   static Future<OpencodeHttpEventService> fromHost({String? statePath}) async {
     final file = File(statePath ?? defaultStatePath());
     final raw = jsonDecode(await file.readAsString()) as Map<String, Object?>;
+    // The descriptor's url is the CLI's LISTEN address (0.0.0.0 on recent
+    // versions); connect through its loopback form (issue #591 — connecting
+    // to 0.0.0.0 is invalid on Windows).
     return OpencodeHttpEventService(
-      baseUrl: Uri.parse(raw['url'] as String),
+      baseUrl: Uri.parse(connectableDescriptorUrl(raw['url'] as String)),
       password: raw['password'] as String,
     );
   }

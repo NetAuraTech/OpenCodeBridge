@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../../../core/host/host_platform_adapter.dart';
+import 'descriptor_url.dart';
 import 'opencode_binary.dart';
 import 'opencode_cli.dart';
 import '../host_paths.dart';
@@ -433,7 +434,10 @@ class OpencodeServiceBooter {
     String? password;
     for (final line in lines) {
       final listening = _parseListening(line);
-      if (listening != null) url = listening;
+      // A child that reports a wildcard listen url is normalized to the
+      // loopback connect form too (issue #591): the probe, the written
+      // descriptor, and the result all carry the connectable url.
+      if (listening != null) url = connectableDescriptorUrl(listening);
       final pw = _parsePassword(line);
       if (pw != null) password = pw;
     }
@@ -540,13 +544,18 @@ class OpencodeServiceBooter {
     emit?.call(line);
   }
 
+  /// Reads a `{url, password}` file (the marker, the descriptor). The url is
+  /// normalized to its loopback connect form (issue #591): the CLI records a
+  /// LISTEN address (`0.0.0.0`), and connecting to it is invalid on Windows
+  /// — every probe, the attached result, and the port-based stop read it
+  /// through [connectableDescriptorUrl].
   (String url, String password)? _read(File file) {
     try {
       final raw = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
       final url = raw['url'];
       final password = raw['password'];
       if (url is String && url.isNotEmpty && password is String) {
-        return (url, password);
+        return (connectableDescriptorUrl(url), password);
       }
     } catch (_) {
       // Missing or malformed file: treat as absent.
