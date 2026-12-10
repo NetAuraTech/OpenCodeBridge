@@ -2112,6 +2112,70 @@ class OrbTaskService {
     }
   }
 
+  /// The question-asked notification (issue #587): when an orb's agent asks a
+  /// question via the `question` tool, notify the calling session (the one
+  /// that dispatched the task via `orb_spawn`) with a push + injected message,
+  /// the same way the completion path does.
+  ///
+  /// [session] is the orb session the `form.created` event carries (a running
+  /// task's [OrbTask.session]); the task is looked up by it — the orb has at
+  /// most one running task (the busy-orb refusal, issue #351), so the match is
+  /// unique. A session with no running task is a manual session (never
+  /// dispatched via `orb_spawn`), so no notification is owed and this returns.
+  ///
+  /// The push deep-links to the **orb's session** (where the question panel
+  /// is) — the caller navigates straight to answer it — while the injected
+  /// message lands in the calling session:
+  /// `"Orb <name> is asking: <question> — answer in its session"`. Both
+  /// halves are best-effort (a failing push or a dead caller session never
+  /// breaks the event that triggered this).
+  Future<void> handleQuestionAsked({
+    required String session,
+    required String question,
+  }) async {
+    // Find the running task by session.
+    OrbTask? task;
+    for (final t in _tasks) {
+      if (t.session == session && !t.isDone) {
+        task = t;
+        break;
+      }
+    }
+    // No running task for this session: the question is for a manual session
+    // (not dispatched via orb_spawn), so no notification is owed.
+    if (task == null) return;
+
+    final caller = task.callerSession;
+    if (caller == null || caller.isEmpty) return;
+
+    // The push deep-links to the orb's session (where the question panel is).
+    final service = notifyProvider();
+    if (service != null) {
+      try {
+        await service.send(
+          NotifyKind.permissionAsked,
+          title: 'Orb ${task.orbName} asking',
+          body: question,
+          link: DeepLink.sessionUri(session).toString(),
+        );
+      } catch (_) {
+        // Push is best-effort out-of-band: a delivery failure never fails
+        // the notification — the in-app injection still owns the delivery.
+      }
+    }
+
+    // The in-app injection into the calling session.
+    final message =
+        'Orb ${task.orbName} is asking: $question — answer in its session';
+    try {
+      await sessions.service.prompt(caller, message);
+    } catch (_) {
+      // The injection is best-effort: a dead caller session (a prompt failure)
+      // means the notification is dropped, but the task continues to run and
+      // its completion will be delivered when the caller becomes reachable.
+    }
+  }
+
   void _persist() {
     // The retention policy (behavior change #2) applies on every persist:
     // the pruned settled tail is dropped from the heap and from the file at

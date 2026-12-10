@@ -50,6 +50,7 @@ import 'tunnel/tunnel_supervisor.dart';
 import 'orb/orb_build_context.dart';
 import 'orb/orb_agent_tools.dart';
 import 'orb/orb_image_builder.dart';
+import 'orb/orb_question_route.dart';
 import 'orb/orb_service.dart';
 import 'orb/http/orb_http.dart';
 import 'orb/orb_task_service.dart';
@@ -734,6 +735,17 @@ class BridgeServer {
       );
     }
     bridge._tasks = taskService;
+    // The orb question listener (issue #587): a downstream connection on the
+    // hub that turns a `form.created` event on an orb session with a running
+    // task into a question-asked notification to the calling session (push +
+    // injected message — the same shape as the completion notify). It reads
+    // the task service through a lazy closure: this bridge may not have built
+    // one yet (no host service descriptor at start), and the re-arm
+    // ([_armTasksWhenBackendResolves], issue #211) builds it later — a direct
+    // reference would miss the re-armed instance.
+    if (eventHub != null) {
+      eventHub.add(OrbQuestionRoute(() => bridge._tasks));
+    }
     // The AFK run service's pass (spec #376, T3): it runs for the life of
     // the bridge, armed or not — the arming gates only its new-work steps,
     // so a disarm mid-run lets the in-flight runs finish (user story #24).
