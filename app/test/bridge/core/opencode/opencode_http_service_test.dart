@@ -1426,6 +1426,31 @@ void main() {
         await dir.delete(recursive: true);
       }
     });
+
+    test('fromHost connects a 0.0.0.0 descriptor through the loopback form '
+        '(issue #591)', () async {
+      // The url the opencode CLI (v2.5.1) records: the LISTEN address.
+      // Connecting to 0.0.0.0 is invalid on Windows (errno 10057), so the
+      // client must aim at 127.0.0.1 — the loopback form of the wildcard.
+      final dir = await Directory.systemTemp.createTemp('opencode-service');
+      final file = File('${dir.path}/service.json');
+      await file.writeAsString(
+        jsonEncode({
+          'url': 'http://0.0.0.0:${server.port}',
+          'password': password,
+          'pid': 1,
+          'id': 'x',
+        }),
+      );
+      try {
+        final fromHost = await OpencodeHttpService.fromHost(
+          statePath: file.path,
+        );
+        expect((await fromHost.listSessions()).length, allSessions.length);
+      } finally {
+        await dir.delete(recursive: true);
+      }
+    });
   });
 
   group('OpencodeHttpService message retry replay (issue #155)', () {

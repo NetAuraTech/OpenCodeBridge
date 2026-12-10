@@ -107,6 +107,9 @@ class FakeHost {
   /// first entry models a transient failure (the re-check path).
   final List<bool> probeResults = [];
 
+  /// Where each probe was aimed (issue #591): the url string, in call order.
+  final List<String> probeUrls = [];
+
   /// Whether the port holder is the opencode service (the case-2 stop's
   /// identity check).
   bool holderIsOpencode = true;
@@ -162,8 +165,12 @@ class FakeHost {
       },
       portHolder: (int port) async => portHolder,
       isPortFree: (int port) async => port == portBase ? basePortFree : true,
-      serviceProbe: (Uri url, String password) async =>
-          probeResults.isNotEmpty ? probeResults.removeAt(0) : serviceAnswers,
+      serviceProbe: (Uri url, String password) async {
+        probeUrls.add(url.toString());
+        return probeResults.isNotEmpty
+            ? probeResults.removeAt(0)
+            : serviceAnswers;
+      },
       processIsOpencode: (int pid) => holderIsOpencode,
       startTimeout: startTimeout,
       killGrace: killGrace,
@@ -640,6 +647,114 @@ void main() {
         ]),
       );
       expect(lines, contains('server password pw'));
+    });
+  });
+
+  group('the wildcard descriptor url (issue #591)', () {
+    // The shape the opencode CLI (v2.5.1) actually writes: the LISTEN
+    // address, `0.0.0.0`. Connecting to it is invalid on Windows
+    // (errno 10057 — no Linux-style aliasing), so the attach probes and
+    // the attached result must aim at the loopback connect form.
+    test(
+      'case 3: a 0.0.0.0 descriptor attaches through the loopback probe',
+      () async {
+        final host = FakeHost(dir);
+        host.cli = '/bin/opencode';
+        host.serviceAnswers = true;
+        await host.descriptorFile.writeAsString(
+          '{"url":"http://0.0.0.0:4200","password":"user"}',
+        );
+        final booter = host.booter();
+
+        final result = await booter.start();
+
+        expect(
+          result.succeeded,
+          isTrue,
+          reason:
+              'the user service behind a wildcard listen url is reachable '
+              '(the #591 attach failure: probing 0.0.0.0 as written)',
+        );
+        expect(result.owned, isFalse, reason: 'attached, never the app’s');
+        expect(
+          host.probeUrls,
+          isNotEmpty,
+          reason: 'the probe ran — aimed at the loopback form',
+        );
+        expect(
+          host.probeUrls.first,
+          'http://127.0.0.1:4200',
+          reason: 'the wildcard 0.0.0.0 connects as 127.0.0.1',
+        );
+        expect(
+          result.url,
+          'http://127.0.0.1:4200',
+          reason: 'the attached url the bridge talks to is the connect form',
+        );
+        expect(host.argvs, isEmpty, reason: 'never spawn over a live service');
+      },
+    );
+
+    test(
+      'case 2: a 0.0.0.0 marker re-attaches through the loopback probe',
+      () async {
+        final host = FakeHost(dir);
+        host.cli = '/bin/opencode';
+        host.serviceAnswers = true;
+        await host.markerFile.writeAsString(
+          '{"url":"http://0.0.0.0:4100","password":"old"}',
+        );
+        final booter = host.booter();
+
+        final result = await booter.start();
+
+        expect(result.succeeded, isTrue);
+        expect(
+          result.owned,
+          isTrue,
+          reason: 'a re-attached child is the app’s',
+        );
+        expect(
+          host.probeUrls.first,
+          'http://127.0.0.1:4100',
+          reason: 'the marker’s wildcard url probes as loopback',
+        );
+        expect(result.url, 'http://127.0.0.1:4100');
+      },
+    );
+
+    test('the IPv6 wildcard [::] connects as [::1]', () async {
+      final host = FakeHost(dir);
+      host.cli = '/bin/opencode';
+      host.serviceAnswers = true;
+      await host.descriptorFile.writeAsString(
+        '{"url":"http://[::]:4200","password":"user"}',
+      );
+      final booter = host.booter();
+
+      final result = await booter.start();
+
+      expect(result.succeeded, isTrue);
+      expect(
+        host.probeUrls.first,
+        'http://[::1]:4200',
+        reason: 'the IPv6 wildcard connects as loopback IPv6',
+      );
+    });
+
+    test('a concrete host is probed as written (no rewriting)', () async {
+      final host = FakeHost(dir);
+      host.cli = '/bin/opencode';
+      host.serviceAnswers = true;
+      await host.descriptorFile.writeAsString(
+        '{"url":"http://opencode.local:4200","password":"user"}',
+      );
+      final booter = host.booter();
+
+      final result = await booter.start();
+
+      expect(result.succeeded, isTrue);
+      expect(host.probeUrls.first, 'http://opencode.local:4200');
     });
   });
 
