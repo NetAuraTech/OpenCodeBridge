@@ -90,6 +90,10 @@ abstract class OrbAgentTools {
       // #495: the model-unavailable settle gains its recovery-path render
       // line. The version every install holds before this change.
       '8d5dc90a80a2892592bd70fa8ed1559fc0c34321fc407977c29851f8661557d2',
+      // #588: the spawn/wait answers render a failed bridge result instead of
+      // crashing on a null row. The version every install holds before this
+      // change.
+      'be9158c067d964de55d37b2908f00ce1c9b4ab09f80808e2930b691be1b7896f',
     },
   };
 
@@ -246,8 +250,20 @@ async function post(pathname, body) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   })
-  const row = await response.json().catch(() => null)
-  return { ok: response.ok, status: response.status, row }
+  // Issue #588: keep the raw body text alongside the parsed row. A 2xx
+  // answer whose body is not the task record (an empty body, or non-JSON —
+  // a proxy page, a truncated response) parses to a null row, and the raw
+  // text is the only diagnostic left for what the bridge actually sent.
+  const raw = await response.text().catch(() => "")
+  let row = null
+  if (raw) {
+    try {
+      row = JSON.parse(raw)
+    } catch {
+      row = null
+    }
+  }
+  return { ok: response.ok, status: response.status, row, raw }
 }
 
 export default {
@@ -409,6 +425,23 @@ export default {
             }
             return { output: "Orb spawn failed: " + code + (result.row && result.row.details ? " — " + result.row.details : "") }
           }
+          // Issue #588: a 2xx answer whose body is not the task record (an
+          // empty or non-JSON body parses to null) used to crash describe()
+          // on "row.orbName" — the answer names the HTTP status and, when
+          // the body carried text, that text (the only diagnostic left).
+          if (!result.row) {
+            const detail =
+              result.raw && result.raw.trim()
+                ? " — body: " + result.raw.trim().slice(0, 200)
+                : ""
+            return {
+              output:
+                "Orb spawn failed: the bridge answered HTTP " +
+                result.status +
+                " without a task record (the body carried no task row)." +
+                detail,
+            }
+          }
           return { output: describe(result.row) }
         },
       })
@@ -450,6 +483,22 @@ export default {
               return { output: "Orb wait refused: that task's orb is outside this session's spawn tree." }
             }
             return { output: "Orb wait failed: " + code }
+          }
+          // Issue #588: same null-row guard as orb_spawn — a 2xx answer with
+          // no task record is an error answer, never a describe() crash. The
+          // raw body (when it carried text) is surfaced as the diagnostic.
+          if (!result.row) {
+            const detail =
+              result.raw && result.raw.trim()
+                ? " — body: " + result.raw.trim().slice(0, 200)
+                : ""
+            return {
+              output:
+                "Orb wait failed: the bridge answered HTTP " +
+                result.status +
+                " without a task record (the body carried no task row)." +
+                detail,
+            }
           }
           return { output: describe(result.row) }
         },
