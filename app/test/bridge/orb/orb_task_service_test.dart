@@ -12,6 +12,7 @@ import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/notify/fcm_sender.dart';
 import 'package:opencodebridge/bridge/notify/notify_service.dart';
 import 'package:opencodebridge/bridge/notify/notify_service_contract.dart';
+import 'package:opencodebridge/bridge/orb/orb_question_route.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_task.dart';
 import 'package:opencodebridge/bridge/orb/orb_task_service.dart';
@@ -406,6 +407,25 @@ class _Push {
   final String title;
   final String body;
   final String link;
+}
+
+/// A notify seam that refuses every send (the dead-token / dead-service
+/// delivery failure): the question-asked push fallback (issue #587) is
+/// best-effort, so a refusal must not break the notification path.
+class _RefusingNotify implements NotifyServiceContract {
+  @override
+  Future<int> send(
+    NotifyKind kind, {
+    required String title,
+    required String body,
+    required String link,
+    bool highPriority = false,
+  }) async {
+    throw StateError('the sender refuses every delivery');
+  }
+
+  @override
+  Future<void> close() async {}
 }
 
 /// The settle path's push-fallback holder (issue #260's closure seam): the
@@ -3696,6 +3716,285 @@ void main() {
       expect(settled.summary, contains('re-dispatch'));
       expect(backend.opencode.prompts, isEmpty);
     });
+  });
+
+  group('the question-asked notification (issue #587)', () {
+    test(
+      'a form.created on a running task\'s session notifies the caller: the '
+      'push deep-links to the orb session, the injection lands in the caller',
+      () async {
+        scriptDispatch();
+        // The empty orb list takes the create path: the created orb carries
+        // the record the task is addressed to.
+        orbs.createResult = _runningOrb();
+        notifyHolders[service]!.service = pushNotify(
+          kinds: {NotifyKind.permissionAsked},
+        );
+
+        final task = await service.spawn(
+          task: 'do the thing',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+        expect(task.status, 'running');
+
+        // The orb's agent asks a question: the task service's handleQuestion
+        // (the route the composition root wires onto the hub's form.created
+        // events) notifies the calling session.
+        await service.handleQuestionAsked(
+          session: task.session,
+          question: 'Which branch should this land on?',
+        );
+
+        // The push: the orb asking, the question as the body, and the
+        // deep-link pointing at the ORB's session (where the question panel
+        // is), never the caller.
+        expect(pushSender.sent, hasLength(1));
+        final push = pushSender.sent.single;
+        expect(push.title, 'Orb worker asking');
+        expect(push.body, 'Which branch should this land on?');
+        expect(push.link, 'opencodebridge://session/ses_task');
+
+        // The injection: the question summary addressed to the caller,
+        // telling it to answer in the orb's session.
+        expect(
+          backend.opencode.landed,
+          contains((
+            'ses_caller',
+            'Orb worker is asking: Which branch should this land on? '
+                '— answer in its session',
+          )),
+        );
+      },
+    );
+
+    test('a session with no running task notifies nobody (a manual session '
+        'owes no notification)', () async {
+      wirePush(service);
+
+      await service.handleQuestionAsked(
+        session: 'ses_manual',
+        question: 'Which branch should this land on?',
+      );
+
+      expect(pushSender.sent, isEmpty);
+      expect(backend.opencode.prompts, isEmpty);
+      expect(backend.opencode.landed, isEmpty);
+    });
+
+    test('a settled task owes no question notification (the completion '
+        'already delivered)', () async {
+      scriptCompletedTask();
+      wirePush(service);
+
+      final task = await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      await until(() => task.isDone);
+      pushSender.sent.clear();
+      backend.opencode.landed.clear();
+
+      await service.handleQuestionAsked(
+        session: task.session,
+        question: 'stale event after the settle',
+      );
+
+      expect(pushSender.sent, isEmpty);
+      expect(backend.opencode.landed, isEmpty);
+    });
+
+    test('a failing push and a failing injection are both best-effort: the '
+        'caller never breaks the question event', () async {
+      scriptDispatch();
+      orbs.createResult = _runningOrb();
+      // The caller is dead (a dead session rejects the prompt) …
+      backend.opencode.failingPrompts.add('ses_caller');
+      // … and the push sender refuses every delivery.
+      final refusing = _RefusingNotify();
+      notifyHolders[service]!.service = refusing;
+
+      final task = await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      expect(task.status, 'running');
+      // The dispatch's own prompt (onto the orb session) is not the test's
+      // subject: the fake records it — clear it.
+      backend.opencode.landed.clear();
+      backend.opencode.prompts.clear();
+
+      // The question event completes without throwing on either failure.
+      await service.handleQuestionAsked(
+        session: task.session,
+        question: 'Which branch should this land on?',
+      );
+
+      // The injection was attempted (and failed — the caller is dead): the
+      // notification is dropped, the task keeps running.
+      expect(backend.opencode.prompts.map((p) => p.$1), contains('ses_caller'));
+      expect(backend.opencode.landed, isEmpty);
+      expect(task.isDone, isFalse);
+    });
+  });
+
+  group('the question route (issue #587)', () {
+    test(
+      'a form.created on a running task\'s session notifies the caller — the '
+      'event → task-lookup → caller-notification path',
+      () async {
+        scriptDispatch();
+        orbs.createResult = _runningOrb();
+        notifyHolders[service]!.service = pushNotify(
+          kinds: {NotifyKind.permissionAsked},
+        );
+        await service.spawn(
+          task: 'do the thing',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+
+        // The hub fans the frame out to the route (the composition root
+        // wires it on the hub at start): the write is the whole path.
+        final route = OrbQuestionRoute(() => service);
+        await route.write(
+          _formCreatedFrame(
+            fields: [
+              {
+                'title': 'Branch',
+                'description': 'Which branch should this land on?',
+              },
+            ],
+          ),
+        );
+
+        // The push: the orb asking, the question as the body, and the
+        // deep-link on the ORB's session (where the question panel is),
+        // never the caller.
+        expect(pushSender.sent, hasLength(1));
+        final push = pushSender.sent.single;
+        expect(push.title, 'Orb worker asking');
+        expect(push.body, 'Which branch should this land on?');
+        expect(push.link, 'opencodebridge://session/ses_task');
+
+        // The injection into the calling session.
+        expect(
+          backend.opencode.landed,
+          contains((
+            'ses_caller',
+            'Orb worker is asking: Which branch should this land on? '
+                '— answer in its session',
+          )),
+        );
+      },
+    );
+
+    test(
+      'a form.created with no fields still notifies (the generic summary)',
+      () async {
+        scriptDispatch();
+        orbs.createResult = _runningOrb();
+        notifyHolders[service]!.service = pushNotify(
+          kinds: {NotifyKind.permissionAsked},
+        );
+        await service.spawn(
+          task: 'do the thing',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+
+        // The fixture-style frame: no `fields` and no `title` (the existing
+        // fixtures carry `{'form': {'sessionID': ...}}` only) — the
+        // notification still fires, the question summarised.
+        final route = OrbQuestionRoute(() => service);
+        await route.write(_formCreatedFrame(titled: false));
+
+        expect(pushSender.sent, hasLength(1));
+        expect(pushSender.sent.single.body, 'a question');
+        expect(
+          backend.opencode.landed.any((p) => p.$1 == 'ses_caller'),
+          isTrue,
+        );
+      },
+    );
+
+    test('a non-form event never reaches the task service', () async {
+      var looked = 0;
+      final route = OrbQuestionRoute(() {
+        looked++;
+        return service;
+      });
+
+      await route.write(
+        jsonEncode({
+          'id': 'evt_2',
+          'created': 301,
+          'type': 'message.part.updated',
+          'data': {'sessionID': 'ses_task'},
+        }),
+      );
+
+      expect(looked, 0);
+      expect(pushSender.sent, isEmpty);
+      expect(backend.opencode.prompts, isEmpty);
+    });
+
+    test('the task service is read lazily: null at event time is a no-op, the '
+        're-armed instance is picked up', () async {
+      // Not armed yet (the backend had not resolved at start — the
+      // completion watcher's re-arm builds the task service later): the
+      // event is dropped without touching anything.
+      OrbTaskService? armed;
+      final route = OrbQuestionRoute(() => armed);
+      await route.write(_formCreatedFrame());
+      expect(pushSender.sent, isEmpty);
+      expect(backend.opencode.prompts, isEmpty);
+
+      // The re-arm builds the task service: the next event reads it live
+      // (a direct reference would have missed it for the bridge's life).
+      scriptDispatch();
+      orbs.createResult = _runningOrb();
+      notifyHolders[service]!.service = pushNotify(
+        kinds: {NotifyKind.permissionAsked},
+      );
+      armed = service;
+      await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      await route.write(_formCreatedFrame());
+
+      expect(pushSender.sent, hasLength(1));
+      expect(backend.opencode.landed.any((p) => p.$1 == 'ses_caller'), isTrue);
+    });
+  });
+}
+
+/// One `form.created` event frame as the hub fans it out: the session id
+/// nested under `data.form` (the bridge-event decoder resolves it from
+/// there), the questions in the form's `fields` (each field's `description`
+/// is the question text, its `title` the short header).
+String _formCreatedFrame({
+  String session = 'ses_task',
+  List<Map<String, Object?>> fields = const [],
+  bool titled = true,
+}) {
+  return jsonEncode({
+    'id': 'evt_1',
+    'created': 300,
+    'type': 'form.created',
+    'data': {
+      'form': {
+        'id': 'form_1',
+        if (titled) 'title': 'Questions',
+        'sessionID': session,
+        'fields': fields,
+      },
+    },
+    'durable': {'aggregateID': session, 'seq': 7},
   });
 }
 
