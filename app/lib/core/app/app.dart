@@ -623,8 +623,19 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   /// The app's [MaterialApp] (issue #49): the theme follows the persisted
   /// choice; a changed choice rebuilds here and re-themes the whole app
   /// live (no restart).
-  Widget _materialApp(ThemeMode mode, Widget home) =>
-      appMaterialApp(mode, home);
+  ///
+  /// The scope hoisting (issue #590): the [UncontrolledProviderScope] wraps
+  /// the [MaterialApp], not the home route. A `showDialog`/`showModalBottomSheet`
+  /// mounts its route on MaterialApp's **root Navigator** — which sits above
+  /// the home route — so a scope inside the home left every Consumer dialog
+  /// (`TunnelSetupWizardDialog`, `NewOrbSheet`) mounted above the container:
+  /// its first `ref.read` threw `Bad state: No ProviderScope found` and the
+  /// wizard's buttons died silently. Hoisted here, every route — dialogs and
+  /// sheets included — renders under the container.
+  Widget _materialApp(ThemeMode mode, Widget home) => UncontrolledProviderScope(
+    container: _container,
+    child: appMaterialApp(mode, home),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -643,14 +654,11 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
               settings.themeMode,
               // The mode choice screen reads its inputs from the app-level
               // providers (the persisted settings, the mode entry's server
-              // error, issue #469) — the app's container scopes it.
-              UncontrolledProviderScope(
-                container: _container,
-                // The phase-1 server gate (issue #538) was removed by the
-                // phase-2 server-mode work (issue #544): server mode runs on
-                // Windows too, so no host gate stays on the screen.
-                child: ModeChoiceScreen(onSelected: _choose),
-              ),
+              // error, issue #469) — the hoisted scope (_materialApp, issue
+              // #590) covers it. The phase-1 server gate (issue #538) was
+              // removed by the phase-2 server-mode work (issue #544): server
+              // mode runs on Windows too, so no host gate stays on the screen.
+              ModeChoiceScreen(onSelected: _choose),
             )
           : _materialApp(
               settings.themeMode,
@@ -662,10 +670,7 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
       // The shell takes no params (issue #469): its dependencies are the
       // app-level providers, and the root's imperative callbacks ride the
       // kept-alive `appActionsProvider` (bound in `initState`).
-      UncontrolledProviderScope(
-        container: _container,
-        child: const HomeShell(),
-      ),
+      const HomeShell(),
     );
   }
 
