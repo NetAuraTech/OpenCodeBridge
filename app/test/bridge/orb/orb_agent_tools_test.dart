@@ -3,6 +3,7 @@
 // into the global opencode plugins dir (a stale untouched copy refreshed at
 // startup, a user-tuned copy left alone — issue #141).
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +12,104 @@ import 'package:opencodebridge/bridge/orb/orb_embedded.dart';
 import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 
 import 'stale_plugin_v1_fixture.dart';
+
+/// The fake bridge the plugin behavior tests run against (issue #588): a
+/// local HTTP server whose every answer is scripted here. The real
+/// bridge's spawn contract is exercised by the endpoint tests; what
+/// matters to the plugin is only what a response looks like on the wire —
+/// in particular a 2xx body that is not the task record, which parses to
+/// `null` and used to crash `describe()` on `row.orbName`.
+class _FakeBridge {
+  _FakeBridge() {
+    server = HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.then((s) {
+      s.listen((request) async {
+        final body = await utf8.decodeStream(request);
+        requests.add(body);
+        request.response.statusCode = status;
+        request.response.headers.contentType = ContentType.json;
+        if (this.body != null) {
+          final payload = this.body is String
+              ? this.body
+              : jsonEncode(this.body);
+          request.response.write(payload);
+        }
+        await request.response.close();
+      });
+    });
+  }
+
+  late final Future<HttpServer> server;
+
+  /// The scripted answer for the next request: `status` with a JSON `body`
+  /// (a Map is encoded, a String is sent raw), or `null` for a 2xx answer
+  /// with an empty body (the response.json() the plugin reads as null).
+  int status = 200;
+  Object? body;
+
+  /// The request bodies the plugin sent, in order.
+  final List<String> requests = [];
+
+  Future<void> dispose() async {
+    final s = await server;
+    await s.close(force: true);
+  }
+}
+
+/// Runs [source] (the embedded plugin source) through node as an ES module
+/// against the fake bridge, drives one tool call, and returns the `output`
+/// the tool answered with. The plugin imports only node builtins
+/// (fs/os/path) and fetches `bridgeUrl()` — forced to the fake bridge
+/// through OPENCODEBRIDGE_URL, the plugin's own env override.
+Future<String> _runPluginTool({
+  required String source,
+  required String tool,
+  required Map<String, Object?> args,
+  required _FakeBridge bridge,
+  required String scenario,
+}) async {
+  final dir = await Directory.systemTemp.createTemp('orb-plugin-harness');
+  try {
+    final pluginFile = File('${dir.path}/opencodebridge_orbs.mjs')
+      ..writeAsStringSync(source);
+    final driverFile = File('${dir.path}/driver.mjs')
+      ..writeAsStringSync('''
+import plugin from ${jsonEncode(Uri.file(pluginFile.path).toString())}
+
+const tools = {}
+const ctx = { tool: { transform: (cb) => cb({ add: (tool) => { tools[tool.name] = tool } }) } }
+await plugin.setup(ctx)
+const target = tools[${jsonEncode(tool)}]
+if (!target) {
+  throw new Error('the plugin did not register ${jsonEncode(tool)}')
+}
+const result = await target.execute(${jsonEncode(args)}, {
+  sessionID: 'ses_test',
+  directory: '/tmp',
+})
+process.stdout.write(String(result?.output ?? ''))
+''');
+    final result = await Process.run(
+      'node',
+      [driverFile.path],
+      environment: {
+        'PATH': Platform.environment['PATH'] ?? '',
+        'HOME': dir.path, // No copied config: the env override wins anyway.
+        'OPENCODEBRIDGE_URL': 'http://127.0.0.1:${(await bridge.server).port}',
+      },
+    ).timeout(const Duration(seconds: 60));
+    expect(
+      result.exitCode,
+      0,
+      reason:
+          '$scenario — the plugin run failed (node stderr: '
+          '${result.stderr})',
+    );
+    return result.stdout as String;
+  } finally {
+    await dir.delete(recursive: true);
+  }
+}
 
 void main() {
   late Directory temp;
@@ -349,5 +448,92 @@ void main() {
     final dir = OrbAgentTools.hostDir(adapter);
     expect(norm(dir.path), startsWith('C:/Users/tester'));
     expect(norm(dir.path), endsWith('/.config/opencode/plugins'));
+  });
+
+  // Issue #588: the spawn/wait answers render a failed bridge result instead
+  // of crashing on a null row. These are behavior tests: the embedded plugin
+  // source runs through node against a fake HTTP bridge, driving one tool
+  // call and checking the `output` it answers with. The tests need node on
+  // PATH (the CI test jobs run on ubuntu-latest which has it; the Windows job
+  // may not, so the skip guard probes for it).
+
+  test('orb_spawn returns an error, not a crash, when the bridge answers '
+      '2xx with no task record (issue #588)', () async {
+    final nodeAvailable = await Process.run('node', [
+      '--version',
+    ]).then((r) => r.exitCode == 0, onError: (_) => false);
+    if (!nodeAvailable) {
+      markTestSkipped('node not found on PATH');
+      return;
+    }
+
+    // A 2xx answer whose body is empty (or non-JSON) parses to null in the
+    // plugin's post() — the row is null — and describe() used to crash on
+    // "row.orbName". The fix returns a proper error naming the HTTP status
+    // and, when the body carried text, that text (the only diagnostic left).
+    final bridge = _FakeBridge();
+    addTearDown(bridge.dispose);
+    await bridge.server; // Wait for the server to be ready
+    bridge.status = 200;
+    bridge.body = '<html>proxy error</html>'; // Non-JSON body -> row stays null
+
+    final source = OrbAgentTools.files['opencodebridge_orbs.ts']!;
+    final output = await _runPluginTool(
+      source: source,
+      tool: 'orb_spawn',
+      args: {'task': 'test task'},
+      bridge: bridge,
+      scenario: 'null-row spawn',
+    );
+
+    // The answer is an error, never a crash.
+    expect(output, contains('Orb spawn failed'));
+    // The error names the HTTP status (the bridge answered 200 but carried
+    // no task record — the body was empty or non-JSON).
+    expect(output, contains('200'));
+    expect(output, contains('without a task record'));
+    // The error surfaces the raw body text (the only diagnostic left when
+    // the body is not the task record).
+    expect(output, contains('proxy error'));
+  });
+
+  test('orb_spawn returns the task description when the bridge answers with a '
+      'task record (issue #588)', () async {
+    final nodeAvailable = await Process.run('node', [
+      '--version',
+    ]).then((r) => r.exitCode == 0, onError: (_) => false);
+    if (!nodeAvailable) {
+      markTestSkipped('node not found on PATH');
+      return;
+    }
+
+    // The success case: the bridge answers 2xx with a task row, and the
+    // tool renders it through describe().
+    final bridge = _FakeBridge();
+    addTearDown(bridge.dispose);
+    await bridge.server; // Wait for the server to be ready
+    bridge.status = 200;
+    bridge.body = {
+      'orbName': 'test-orb',
+      'orb': 'orb-123',
+      'id': 'task_abc',
+      'status': 'running',
+      'branch': 't123-test',
+    };
+
+    final source = OrbAgentTools.files['opencodebridge_orbs.ts']!;
+    final output = await _runPluginTool(
+      source: source,
+      tool: 'orb_spawn',
+      args: {'task': 'test task'},
+      bridge: bridge,
+      scenario: 'success spawn',
+    );
+
+    // The answer is the task description (the describe() render).
+    expect(output, contains('Orb test-orb (orb-123)'));
+    expect(output, contains('task task_abc'));
+    expect(output, contains('Status: running'));
+    expect(output, contains('Branch: t123-test'));
   });
 }
