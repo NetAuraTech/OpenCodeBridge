@@ -74,7 +74,7 @@ Future<String> _runPluginTool({
       ..writeAsStringSync(source);
     final driverFile = File('${dir.path}/driver.mjs')
       ..writeAsStringSync('''
-import plugin from ${jsonEncode(pluginFile.path)}
+import plugin from ${jsonEncode(Uri.file(pluginFile.path).toString())}
 
 const tools = {}
 const ctx = { tool: { transform: (cb) => cb({ add: (tool) => { tools[tool.name] = tool } }) } }
