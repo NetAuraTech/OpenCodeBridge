@@ -12,12 +12,13 @@ import 'package:opencodebridge/bridge/sessions/sessions_repository.dart'
 import 'package:opencodebridge/bridge/sessions/composite_service.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
-import 'package:opencodebridge/bridge/core/host_paths.dart';
 import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
+
+import '../support/service_descriptor_skip.dart';
 
 /// Cancellation end to end (issue #165): the whole cancel path exercised
 /// against a scripted service and a scripted event stream, host and orb
@@ -218,7 +219,7 @@ void main() {
       // Skip on a host that publishes a shared opencode service descriptor:
       // the bridge default then builds a real sessions repository, so a bare
       // start is not backend-less (the 503 path is unreachable there).
-      if (_hostHasServiceDescriptor()) return;
+      if (hostHasServiceDescriptor()) return;
       final bare = await BridgeServer.start(port: 0);
       addTearDown(bare.stop);
       final bareClient = SessionsRepository(bare.baseUri);
@@ -406,22 +407,6 @@ class _FakeEventUpstream implements OpencodeEventService {
   Future<void> close() async {
     await controller.close();
   }
-}
-
-/// True on a host that publishes a shared opencode service descriptor, where
-/// the bridge's default builds a real sessions repository (so a bare start is
-/// not the backend-less 503 case). Mirrors the guard in
-/// `bridge_server_test.dart`.
-bool _hostHasServiceDescriptor() {
-  // The same resolution the bridge's default reads through (issue #596).
-  if (File(opencodeDescriptorPath()).existsSync()) {
-    markTestSkipped(
-      'the host publishes a shared opencode service descriptor, so the '
-      'bridge default builds a real sessions repository',
-    );
-    return true;
-  }
-  return false;
 }
 
 const _hostSession = OpencodeSession(

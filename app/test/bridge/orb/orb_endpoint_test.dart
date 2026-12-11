@@ -9,9 +9,10 @@ import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
-import 'package:opencodebridge/bridge/core/host_paths.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
+
+import '../../support/service_descriptor_skip.dart';
 
 Future<(int, String)> _get(Uri base, String path) async {
   final client = HttpClient();
@@ -67,21 +68,6 @@ Future<bool> _hostHasDockerCli() async {
     markTestSkipped(
       'the host has a docker CLI on PATH, so the bridge default builds a '
       'real orbs service',
-    );
-    return true;
-  }
-  return false;
-}
-
-/// On a host that publishes a shared opencode service descriptor the bridge
-/// default builds a real sessions repository, so the 503 path is not observable
-/// there: the test marks itself skipped and returns true.
-bool _hostHasServiceDescriptor() {
-  // The same resolution the bridge's default reads through (issue #596).
-  if (File(opencodeDescriptorPath()).existsSync()) {
-    markTestSkipped(
-      'the host publishes a shared opencode service descriptor, so the '
-      'bridge default builds a real sessions repository',
     );
     return true;
   }
@@ -797,7 +783,7 @@ void main() {
 
   group('opencode_unavailable (issue #93)', () {
     test('503 without a sessions repository', () async {
-      if (_hostHasServiceDescriptor()) return;
+      if (hostHasServiceDescriptor()) return;
       final bare = await BridgeServer.start(port: 0, orbs: _FakeOrbs());
       try {
         final (status, body) = await _postRaw(
@@ -1334,7 +1320,7 @@ void main() {
     });
 
     test('503 opencode_unavailable without a sessions repository', () async {
-      if (_hostHasServiceDescriptor()) return;
+      if (hostHasServiceDescriptor()) return;
       final bare = await BridgeServer.start(port: 0, orbs: orbs);
       try {
         final (status, body) = await _postRaw(

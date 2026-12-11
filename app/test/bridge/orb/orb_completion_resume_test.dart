@@ -59,11 +59,12 @@ import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/bridge/sessions/composite_service.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
-import 'package:opencodebridge/bridge/core/host_paths.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
+
+import '../../support/service_descriptor_skip.dart';
 
 Future<(int, String)> _postRaw(Uri base, String path, String body) async {
   final client = HttpClient();
@@ -195,22 +196,6 @@ class _FakeOrbs implements OrbService {
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('orbs: ${invocation.memberName}');
-}
-
-/// True on a host that publishes a shared opencode service descriptor, where
-/// the bridge default builds a real sessions repository (so a bare start is not
-/// the backend-less 503 case). Mirrors the guard in `cancellation_e2e_test`.
-bool _hostHasServiceDescriptor() {
-  // The same resolution the bridge's default reads through (issue #596).
-  if (File(opencodeDescriptorPath()).existsSync()) {
-    markTestSkipped(
-      'the host publishes a shared opencode service descriptor, so the '
-      'bridge default builds a real sessions repository (the no-watcher 503 '
-      'path is unreachable there)',
-    );
-    return true;
-  }
-  return false;
 }
 
 void main() {
@@ -425,7 +410,11 @@ void main() {
     test(
       'a bare bridge start with no host descriptor builds no task service',
       () async {
-        if (_hostHasServiceDescriptor()) return;
+        if (hostHasServiceDescriptor(
+          note: 'the no-watcher 503 path is unreachable there',
+        )) {
+          return;
+        }
         // No host opencode descriptor at startup: the sessions repository does
         // not resolve, so the task service is not built and the spawn/wait
         // surface has no watcher for the persisted running task.
