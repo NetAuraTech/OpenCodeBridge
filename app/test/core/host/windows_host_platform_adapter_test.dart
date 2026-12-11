@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_cli.dart';
+import 'package:opencodebridge/core/host/host_path_join.dart';
 import 'package:opencodebridge/core/host/host_platform_adapter.dart';
 import 'package:opencodebridge/core/host/windows_host_platform_adapter.dart';
 
@@ -160,12 +161,14 @@ void main() {
               .writeAsString('@echo off\necho fixture cmd\r\nexit /b 0\r\n');
           final adapter = WindowsHostPlatformAdapter(path: bin.path);
           final found = await adapter.findOnPath('opencode');
-          // `where` prints its own separator; compare the shape, not the
-          // spelling.
-          expect(
-            found?.replaceAll(r'\', '/'),
-            '${bin.path.replaceAll(r'\', '/')}/opencode.cmd',
-          );
+          // The identity of the hit, not its spelling: `where` prints its own
+          // separator and its own casing of the path (the CI runner's temp
+          // dir is the 8.3 form, `where` resolves the long form), and the
+          // injected PATH holds only this fixture — so the spawnable hit is
+          // proven by the file it names.
+          expect(found, isNotNull);
+          expect(hostPathBasename(found!), 'opencode.cmd');
+          expect(File(found).existsSync(), isTrue);
         } finally {
           bin.deleteSync(recursive: true);
         }
@@ -192,13 +195,15 @@ void main() {
             final resolved = await findHostOpencode(
               adapter: WindowsHostPlatformAdapter(path: bin.path),
             );
-            expect(
-              resolved?.replaceAll(r'\', '/'),
-              '${bin.path.replaceAll(r'\', '/')}/opencode.cmd',
-            );
+            // The identity of the hit, not its spelling (`where` resolves the
+            // long form of the fixture dir while the injected PATH/Temp name
+            // can carry the 8.3 form — the CI runner): the spawn below is the
+            // proof that the resolved candidate is npm's .cmd, not the shim.
+            expect(resolved, isNotNull);
+            expect(hostPathBasename(resolved!), 'opencode.cmd');
             // The candidate the booter spawns is the one dart:io can run.
             final result = await Process.run(
-              resolved!,
+              resolved,
               const <String>[],
               runInShell: false,
             );
