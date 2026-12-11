@@ -955,6 +955,47 @@ void main() {
       }
     });
 
+    test('the npm-shaped fixture PATH — the unspawnable shim first, the '
+        'exec-bit binary after — resolves the exec-bit candidate and runs '
+        'it (issue #592, the Linux leg)', () async {
+      // The Linux counterpart of the Windows adapter's fixture test (the
+      // same npm install shape, the same spawn proof). The Linux adapter's
+      // findOnPath reads the process PATH (no injection seam, unlike the
+      // Windows adapter's `path:`), so the fixture rides the family's
+      // direct-scan seam — the same exec-bit scan (`:`-split, mode & 0x49)
+      // the adapter implements (issue #539's skip family).
+      if (skipOnNonPosixHost()) return;
+      final shimDir = await Directory.systemTemp.createTemp('ocb592-shim');
+      final binDir = await Directory.systemTemp.createTemp('ocb592-bin');
+      try {
+        // The npm shape on a POSIX host: an extension-less shim first with
+        // no exec bit (unspawnable — the Linux face of the Windows shim
+        // CreateProcess refuses), then the real binary with the exec bit.
+        await File('${shimDir.path}/opencode')
+            .writeAsString('#!/bin/sh\nexit 0\n');
+        final binary = File('${binDir.path}/opencode');
+        await binary.writeAsString(
+          '#!/bin/sh\necho opencode vfixture\nexit 0\n',
+        );
+        await Process.run('chmod', ['755', binary.path]);
+        final resolved = await resolveHostOpencodeCli(
+          environment: {'PATH': '${shimDir.path}:${binDir.path}'},
+          appManaged: () async => throw StateError('must not be reached'),
+        );
+        // The scan skips the unspawnable shim and resolves the exec-bit
+        // binary — the candidate the case-4 boot spawns.
+        expect(resolved, binary.path);
+        // The resolved candidate is the one Process.run can run (the
+        // AC's spawn proof, the Linux leg of the Windows fixture test).
+        final result = await Process.run(resolved!, const <String>[]);
+        expect(result.exitCode, 0, reason: result.stderr.toString());
+        expect(result.stdout.toString(), contains('opencode vfixture'));
+      } finally {
+        shimDir.deleteSync(recursive: true);
+        binDir.deleteSync(recursive: true);
+      }
+    });
+
     test('else the app-managed pinned install', () async {
       final dir2 = await Directory.systemTemp.createTemp('cli-managed');
       try {
