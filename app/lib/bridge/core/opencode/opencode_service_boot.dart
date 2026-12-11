@@ -212,6 +212,13 @@ class OpencodeServiceBooter {
   /// answer.
   final Duration startTimeout;
 
+  /// The port of a service url (`http://127.0.0.1:<port>`), `null` when the
+  /// url is null or carries no explicit port — the one port extraction the
+  /// stop path shares: the case-4 child stop and the case-2 port stop read
+  /// the resolved url through it, with the same null handling (a null url is
+  /// no port, never port 0).
+  static int? portOfUrl(String? url) => Uri.tryParse(url ?? '')?.port;
+
   /// The grace between the SIGTERM and the SIGKILL on stop.
   final Duration killGrace;
 
@@ -380,12 +387,12 @@ class OpencodeServiceBooter {
       // port the service was started on rides along: when the PATH-resolved
       // CLI was a `.cmd`/`.bat` wrapper the service is the child's child, and
       // only the identity-gated port stop reaches it (issue #592).
-      await _stopChild(child, port: Uri.tryParse(resolved.url ?? '')?.port);
+      await _stopChild(child, port: portOfUrl(resolved.url));
       _child = null;
     } else if (resolved.url != null) {
       // Case 2: a previous instance's child, re-attached — resolve its pid
       // from the port and stop it.
-      final port = Uri.tryParse(resolved.url!)?.port;
+      final port = portOfUrl(resolved.url);
       if (port != null) await _stopByPort(port);
     }
     await _remove(_markerFile);
@@ -419,7 +426,7 @@ class OpencodeServiceBooter {
     int base = portBase;
     final descriptor = _read(_descriptorFile);
     if (descriptor != null) {
-      final port = Uri.tryParse(descriptor.$1)?.port;
+      final port = portOfUrl(descriptor.$1);
       if (port != null && port > 0 && port <= 65535) base = port;
     }
     for (var candidate = base; candidate < base + portRange; candidate++) {

@@ -20,18 +20,8 @@ import '../../core/host/host_path_join.dart';
 /// The user's home directory, for the bridge's per-user config/state paths.
 /// The historical `$HOME` read: kept for the call sites that pass no adapter.
 /// The adapter-routed resolution (issue #537) is what the host facts built
-/// through a [HostPlatformAdapter] use — see [opencodeStateDir].
+/// through a [HostPlatformAdapter] use — see [opencodeDescriptorPath].
 String homeDirectory() => Platform.environment['HOME'] ?? '/';
-
-/// The shared opencode service's state directory — `<home>/.local/state/opencode`
-/// — resolved through the host-platform adapter's home (issue #596): the
-/// **same** home the booter writes its descriptor to
-/// (`OpencodeServiceBooter.descriptorFile`), so the reader and the writer
-/// point at one file on every host. `null` selects the running host's adapter
-/// (the ambient seam, as [findHostOpencode] uses); on Linux that home is
-/// `$HOME`, so the resolution is the historical one there.
-String opencodeStateDir([HostPlatformAdapter? host]) =>
-    joinUnderHome(_adapterHome(host), '.local/state/opencode');
 
 /// The opencode service descriptor (`service.json`) under the state dir.
 String opencodeDescriptorPath([HostPlatformAdapter? host]) =>
