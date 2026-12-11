@@ -184,6 +184,27 @@ class _TunnelSetupWizardDialogState
     }
   }
 
+  /// The login-offer copy under the credentials field, driven by the
+  /// login state: the instruction shown while the login runs (the bridge
+  /// runs `cloudflared tunnel login`, which opens the browser and waits
+  /// for the consent flow, up to 5 minutes), the success confirmation, or
+  /// the default offer.
+  String get _loginHint {
+    if (_loggingIn) {
+      // In a headless environment no browser opens and the CLI prints the
+      // URL to the bridge's stdout, which this dialog cannot surface —
+      // the message at least sets that expectation.
+      return 'A browser window will open — log in to Cloudflare and choose '
+          'your domain, then come back here. (If no browser opens, check '
+          'the bridge logs for the login URL.)';
+    }
+    if (_loggedIn) {
+      return 'Logged in to Cloudflare: the tunnel will be created when you '
+          'save.';
+    }
+    return 'No credentials at hand? Log in and the app creates the tunnel.';
+  }
+
   /// The bridge's explanation of a failed setup, when its error body
   /// carries one (the 400 `details`).
   String _bridgeError(TunnelRepositoryError e) {
@@ -283,8 +304,12 @@ class _TunnelSetupWizardDialogState
                   controller: _credentials,
                   maxLines: 8,
                   decoration: const InputDecoration(
-                    labelText: 'Credentials (optional, the pasted JSON)',
-                    hintText: '{\n  "TunnelID": "…",\n  "APIKey": "…"\n}',
+                    labelText:
+                        'Credentials (optional — paste the JSON, '
+                        'or log in instead)',
+                    hintText:
+                        '{\n  "AccountTag": "…",\n  "TunnelSecret": "…",\n'
+                        '  "TunnelID": "…"\n}',
                   ),
                 ),
                 if (_credentials.text.trim().isEmpty) ...[
@@ -293,9 +318,7 @@ class _TunnelSetupWizardDialogState
                     children: [
                       Expanded(
                         child: Text(
-                          _loggedIn
-                              ? 'Logged in to Cloudflare: the tunnel will be created when you save.'
-                              : 'No credentials at hand? Log in and the app creates the tunnel.',
+                          _loginHint,
                           style: const TextStyle(fontSize: 12),
                         ),
                       ),
