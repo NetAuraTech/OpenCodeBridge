@@ -18,9 +18,12 @@ import '../../core/host/host_platform_adapter_selector.dart';
 import '../../core/host/host_path_join.dart';
 
 /// The user's home directory, for the bridge's per-user config/state paths.
-/// The historical `$HOME` read: kept for the call sites that pass no adapter.
-/// The adapter-routed resolution (issue #537) is what the host facts built
-/// through a [HostPlatformAdapter] use — see [opencodeDescriptorPath].
+/// The historical `$HOME` read: kept as the Linux adapter's home (the
+/// documented fallback shape), not as a path builder's source — every
+/// app-owned path resolves through the host-platform adapter (issue #605,
+/// the #596 pattern): the injected adapter's home when the component takes
+/// one, the ambient adapter otherwise — never an inline `Platform.environment["HOME"]`
+/// read in a domain. See [opencodeDescriptorPath].
 String homeDirectory() => Platform.environment['HOME'] ?? '/';
 
 /// The opencode service descriptor (`service.json`) under the state dir.

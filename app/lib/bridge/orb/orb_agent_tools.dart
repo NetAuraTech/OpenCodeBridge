@@ -5,7 +5,7 @@ import 'package:crypto/crypto.dart';
 
 import '../../core/host/host_path_join.dart';
 import '../../core/host/host_platform_adapter.dart';
-import '../core/host_paths.dart';
+import '../../core/host/host_platform_adapter_selector.dart';
 
 /// The spawn surface's global opencode agent tools (issue #99, spec §8.1):
 /// the TypeScript file behind `orb_spawn` and `orb_wait`, embedded in the
@@ -34,11 +34,12 @@ abstract class OrbAgentTools {
 
   /// The global plugins dir, `~/.config/opencode/plugins/` — inherited by
   /// every orb through the config copy. [host] is the host-platform adapter
-  /// (issue #537) the home resolves through; `null` keeps the historical
-  /// `$HOME`-based resolution.
+  /// (issue #537) the home resolves through; when absent, the ambient
+  /// adapter (issue #605, the #596 pattern) — never the raw `$HOME` env
+  /// read.
   static Directory hostDir([HostPlatformAdapter? host]) => Directory(
     joinUnderHome(
-      host?.homeDirectory ?? homeDirectory(),
+      (host ?? hostPlatformAdapter()).homeDirectory,
       '.config/opencode/$pluginDirName',
     ),
   );

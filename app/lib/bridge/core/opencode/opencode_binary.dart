@@ -2,7 +2,7 @@ import 'dart:io';
 
 import '../../../core/host/host_path_join.dart';
 import '../../../core/host/host_platform_adapter.dart';
-import '../host_paths.dart';
+import '../../../core/host/host_platform_adapter_selector.dart';
 
 /// The app-managed opencode binary (issue #153, the ADR-0002 app-owned
 /// binary pattern): a pinned version, downloaded into the app's own data
@@ -139,23 +139,24 @@ class OpencodeBinary {
   String get _binaryFileName => _windows ? '$_fileName.exe' : _fileName;
 
   /// The app's own data directory (per-user, owned by the app). [host] is
-  /// the host-platform adapter (issue #537) the home resolves through;
-  /// `null` keeps the historical `$HOME`-based resolution. On Windows the
-  /// data root is the profile's `AppData\Local` (`%LOCALAPPDATA%`), not the
-  /// XDG data home.
+  /// the host-platform adapter (issue #537) the home resolves through; when
+  /// absent, the ambient adapter (issue #605, the #596 pattern) — never the
+  /// raw `$HOME` env read. On Windows the data root is the profile's
+  /// `AppData\Local` (`%LOCALAPPDATA%`), not the XDG data home.
   static Directory _hostDir(HostPlatformAdapter? host, bool windows) {
-    final home = host?.homeDirectory ?? homeDirectory();
+    final home = (host ?? hostPlatformAdapter()).homeDirectory;
     if (windows) {
       // The injected adapter wins over the process environment (issue
       // #542): the fake-driven tests script the profile, and the
       // composition root injects the real adapter — reading the process
       // `LOCALAPPDATA` ahead of an injected home made the fake lose to
-      // the runner's own profile. Only the historical (no-adapter)
-      // resolution reads the environment, as before.
+      // the runner's own profile. The ambient (no-adapter) resolution keeps
+      // reading the process environment, as before.
       final base = host == null
-          ? (Platform.environment['LOCALAPPDATA'] ?? '$home\\AppData\\Local')
+          ? (Platform.environment['LOCALAPPDATA'] ??
+                joinUnderHome(home, 'AppData/Local'))
           : joinUnderHome(home, 'AppData/Local');
-      return Directory('$base\\opencodebridge\\opencode');
+      return Directory(joinUnderHome(base, 'opencodebridge/opencode'));
     }
     final dataHome =
         Platform.environment['XDG_DATA_HOME'] ??

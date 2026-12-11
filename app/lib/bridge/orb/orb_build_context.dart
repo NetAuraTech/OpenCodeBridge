@@ -6,7 +6,7 @@ import 'package:crypto/crypto.dart';
 
 import '../../core/host/host_path_join.dart';
 import '../../core/host/host_platform_adapter.dart';
-import '../core/host_paths.dart';
+import '../../core/host/host_platform_adapter_selector.dart';
 import 'orb_embedded.dart';
 
 /// The app-embedded orb build context (spec §5.2, issue #92), materialized
@@ -32,11 +32,15 @@ class OrbBuildContext {
   /// The app-owned build-context dir on the host, `~/.config/opencodebridge/
   /// orb/`: the `docker build` context, same "app-owned files" pattern as the
   /// tunnel's `cloudflared.yml` (ADR-0002). [host] is the host-platform
-  /// adapter (issue #537) the home resolves through; `null` keeps the
-  /// historical `$HOME`-based resolution.
+  /// adapter (issue #537) the home resolves through; when absent, the
+  /// ambient adapter (issue #605, the #596 pattern) — never the raw `$HOME`
+  /// env read. The join keeps the home's own separator (issue #545): a
+  /// Windows profile joins with `\`, a POSIX home with `/`.
   static Directory hostDir([HostPlatformAdapter? host]) => Directory(
-    '${host?.homeDirectory ?? homeDirectory()}'
-    '/.config/opencodebridge/orb',
+    joinUnderHome(
+      (host ?? hostPlatformAdapter()).homeDirectory,
+      '.config/opencodebridge/orb',
+    ),
   );
 
   /// The build-context dir on disk (the `docker build` context).

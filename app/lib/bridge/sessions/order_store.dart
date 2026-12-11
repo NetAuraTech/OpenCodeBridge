@@ -2,7 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../../../core/host/host_platform_adapter.dart';
-import '../core/host_paths.dart';
+import '../../../core/host/host_platform_adapter_selector.dart';
+import '../../../core/host/host_path_join.dart';
 
 /// The bridge's persisted `sessionID -> position` map (issue #237): the
 /// user-controlled display order of the home list, kept in the app-owned file
@@ -24,11 +25,15 @@ class SessionOrderStore {
   final File file;
 
   /// The host path: `~/.config/opencodebridge/session-order.json`. [host] is
-  /// the host-platform adapter (issue #537) the home resolves through;
-  /// `null` keeps the historical `$HOME`-based resolution.
+  /// the host-platform adapter (issue #537) the home resolves through; when
+  /// absent, the ambient adapter (issue #605, the #596 pattern) — never the
+  /// raw `$HOME` env read. The join keeps the home's own separator (issue
+  /// #545): a Windows profile joins with `\`, a POSIX home with `/`.
   static File host([HostPlatformAdapter? host]) => File(
-    '${(host?.homeDirectory ?? homeDirectory())}'
-    '/.config/opencodebridge/session-order.json',
+    joinUnderHome(
+      (host ?? hostPlatformAdapter()).homeDirectory,
+      '.config/opencodebridge/session-order.json',
+    ),
   );
 
   /// The current map, re-read fresh from the file on every call (a restarted
