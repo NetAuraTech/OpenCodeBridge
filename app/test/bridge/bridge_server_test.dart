@@ -355,7 +355,16 @@ void main() {
       // A real-looking supervisor whose child is faked: the binary is
       // seeded so `ensure()` needs no download, and the config is valid.
       final tunnelDir = await Directory('${dir.path}/cloudflared').create();
-      await File('${tunnelDir.path}/cloudflared').writeAsString('the binary');
+      // The seed carries the host's own binary name — the name
+      // `CloudflaredBinary.ensure()` looks for (`_binaryFileName` is per host
+      // OS, issue #542). Seeding the extension-less Linux name on a Windows
+      // host left `ensure()` with no binary: it took the download branch and
+      // the supervisor recorded a binary error instead of spawning. The same
+      // host-shaped seed the tunnel tests use.
+      final seededBinary = Platform.isWindows
+          ? 'cloudflared.exe'
+          : 'cloudflared';
+      await File('${tunnelDir.path}/$seededBinary').writeAsString('the binary');
       await File('${tunnelDir.path}/version')
           .writeAsString(CloudflaredBinary.pinnedVersion);
       final configFile = File('${dir.path}/cloudflared.yml');
@@ -5521,8 +5530,9 @@ Future<(int, String)> _postRaw(Uri base, String path, String body) async {
 /// default builds a real sessions repository, so the 503 path is not
 /// observable there: the test marks itself skipped and returns true.
 bool _hostHasServiceDescriptor() {
-  if (File('${homeDirectory()}/.local/state/opencode/service.json')
-      .existsSync()) {
+  // The same resolution the bridge's default reads through (issue #596):
+  // the host adapter's home, not the raw `$HOME` env read.
+  if (File(opencodeDescriptorPath()).existsSync()) {
     markTestSkipped(
       'the host publishes a shared opencode service descriptor, so the '
       'bridge default builds a real sessions repository',

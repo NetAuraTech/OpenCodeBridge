@@ -24,12 +24,17 @@ import 'host_platform_adapter.dart';
 class WindowsHostPlatformAdapter implements HostPlatformAdapter {
   /// The Windows adapter for the real host. [profile] overrides the user
   /// profile directory (tests inject a fake; production reads
-  /// `USERPROFILE`).
-  // The parameter is public (`profile`), the field private (`_profile`), so
-  // the initializing formal would rename the public parameter — the lint's
+  /// `USERPROFILE`). [path] overrides the PATH the lookup searches (issue
+  /// #592: the fixture-driven tests script the npm-shaped PATH the real
+  /// `where` then resolves).
+  // The parameters are public (`profile`, `path`), the fields private, so an
+  // initializing formal would rename the public parameters — the lint's
   // suggestion does not apply.
-  // ignore: prefer_initializing_formals
-  WindowsHostPlatformAdapter({String? profile}) : _profile = profile;
+  WindowsHostPlatformAdapter({String? profile, String? path})
+    // ignore: prefer_initializing_formals
+    : _profile = profile,
+      // ignore: prefer_initializing_formals
+      _path = path;
 
   final String? _profile;
 
@@ -67,10 +72,11 @@ class WindowsHostPlatformAdapter implements HostPlatformAdapter {
   bool isPidAlive(int pid) {
     // The Windows liveness check: `tasklist` filters on the pid and prints
     // an information line ("No tasks are running…") when no task matches.
-    // The CSV row's last cell is the pid — compared exactly, not as a
-    // substring (a `contains` would match pid 12 inside "2123"). The
-    // process-image probe (Get-Process / WMI) is the Windows CI job's
-    // refinement surface.
+    // The CSV data row is `"Image Name","PID","Session Name","Session#",
+    // "Mem Usage"` (issue #596's Windows leg: reading the row's LAST cell
+    // read the memory column — a live process reported dead on every real
+    // Windows host). The pid cell is compared exactly, not as a substring
+    // (a `contains` would match pid 12 inside "2123").
     try {
       final result = Process.runSync('tasklist', [
         '/FI',
@@ -89,23 +95,31 @@ class WindowsHostPlatformAdapter implements HostPlatformAdapter {
     }
   }
 
-  /// The pid cell of the first data row of the `tasklist` CSV output (the
-  /// last cell of the row: Image Name, PID, …), `null` when there is no
-  /// data row.
+  /// The pid cell of the first data row of the `tasklist` CSV output — the
+  /// row's **second** cell (Image Name, PID, Session Name, Session#, Mem
+  /// Usage), `null` when there is no data row. Pinned on its own so the
+  /// column position is a tested fact, not a guess about the row's tail.
   String? _firstDataRowPid(String csv) {
-    final rows = csv
-        .split('\n')
-        .map((line) => line.trim())
-        .where((line) => line.isNotEmpty);
-    for (final row in rows) {
-      final cells = row.split(',').map((c) => c.replaceAll('"', '').trim());
-      final first = cells.firstOrNull;
-      if (first == null || first.isEmpty) continue;
-      if (first == 'Image Name') continue; // The header row.
-      return cells.lastOrNull;
+    for (final cells in _firstDataRowCells(csv)) {
+      return cells.length >= 2 ? cells[1] : null;
     }
     return null;
   }
+
+  /// The cells of the first data row (the header row — the one whose first
+  /// cell is `Image Name` — is skipped), `null`-yielding when there is none.
+  Iterable<List<String>> _firstDataRowCells(String csv) => csv
+      .split('\n')
+      .map((line) => line.trim())
+      .where((line) => line.isNotEmpty)
+      .map(
+        (row) =>
+            row.split(',').map((c) => c.replaceAll('"', '').trim()).toList(),
+      )
+      .where((cells) {
+        final first = cells.firstOrNull;
+        return first != null && first.isNotEmpty && first != 'Image Name';
+      });
 
   @override
   bool processHasIdentity(int pid, HostProcessIdentity identity) {
@@ -182,19 +196,34 @@ class WindowsHostPlatformAdapter implements HostPlatformAdapter {
     }
   }
 
+  /// The PATH the lookup searches: [path] when the tests inject a fixture,
+  /// the process PATH otherwise (the seam mirrors
+  /// `resolveHostOpencodeCli`'s `environment:`, issue #592).
+  final String? _path;
+
   @override
   Future<String?> findOnPath(String executable) async {
     // The ticket's Windows PATH lookup: `where` (the sound module's inline
     // `where`/`which` branch folds into this seam).
     try {
-      final result = await Process.run('where', [executable]);
+      final result = await Process.run(
+        'where',
+        [executable],
+        // The injected fixture PATH rides the child's environment (the
+        // merge keeps the rest of the process environment — passing a map
+        // to Process.run replaces it).
+        environment: _path == null
+            ? null
+            : {...Platform.environment, 'PATH': _path},
+      );
       if (result.exitCode != 0) return null;
-      return result.stdout
-          .toString()
-          .split('\n')
-          .map((line) => line.trim())
-          .where((line) => line.isNotEmpty)
-          .firstOrNull;
+      return spawnablePathHit(
+        result.stdout
+            .toString()
+            .split('\n')
+            .map((line) => line.trim())
+            .where((line) => line.isNotEmpty),
+      );
     } catch (_) {
       return null;
     }
@@ -228,6 +257,34 @@ class WindowsHostPlatformAdapter implements HostPlatformAdapter {
     final process = await Process.start('cmd', browserOpenArgv(url));
     await process.exitCode;
   }
+}
+
+/// The extensions `CreateProcess` can actually run — the ones a PATH hit is
+/// worth returning (issue #592). `.ps1` is deliberately absent: npm ships one
+/// next to the `.cmd`, and a direct spawn of it fails the same way the
+/// extension-less shim does.
+const List<String> _spawnableExtensions = ['.exe', '.cmd', '.bat'];
+
+/// Picks the **spawnable** candidate from `where`'s multi-line output
+/// (issue #592). An npm-installed CLI puts the extension-less POSIX shim
+/// (`<npm>\opencode`) first, and `dart:io` cannot run it — CreateProcess
+/// refuses it with "%1 is not a valid Win32 application" — so taking `where`'s
+/// first line picked the broken candidate on every npm-installed CLI (the
+/// case-4 opencode boot died on it). The rule keeps `where`'s own order and
+/// only drops the unspawnable hits: the first line carrying an executable
+/// extension (`.exe`/`.cmd`/`.bat`) wins, and the bare first line stays the
+/// fallback when none does. Keeping the host's order is what preserves the
+/// lookups that already resolve a real binary first (`git` → `git.exe`,
+/// `docker` → `docker.exe`) while the npm-shaped PATH — shim, then `.cmd`,
+/// then a stale `.exe` — resolves npm's wrapper.
+/// A pure string decision over the recorded `where` output, so the shape is
+/// pinned on any host; the real spawn runs on the `windows-latest` leg.
+String? spawnablePathHit(Iterable<String> lines) {
+  for (final line in lines) {
+    final lower = line.toLowerCase();
+    if (_spawnableExtensions.any(lower.endsWith)) return line;
+  }
+  return lines.firstOrNull;
 }
 
 /// The `cmd /c start` argv that opens [url] in the default browser, with the

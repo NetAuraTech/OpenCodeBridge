@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../../core/host/host_platform_adapter.dart';
 import '../core/opencode/descriptor_url.dart';
 import '../core/host_paths.dart';
 import '../../core/net/sse.dart';
@@ -50,8 +51,11 @@ class OpencodeHttpEventService implements OpencodeEventService {
   /// Builds the service client from the shared-service descriptor the opencode
   /// service publishes at `~/.local/state/opencode/service.json` (`url` +
   /// `password`), so a co-resident tool can reach it without config of its own.
-  static Future<OpencodeHttpEventService> fromHost({String? statePath}) async {
-    final file = File(statePath ?? defaultStatePath());
+  static Future<OpencodeHttpEventService> fromHost({
+    String? statePath,
+    HostPlatformAdapter? host,
+  }) async {
+    final file = File(statePath ?? defaultStatePath(host));
     final raw = jsonDecode(await file.readAsString()) as Map<String, Object?>;
     // The descriptor's url is the CLI's LISTEN address (0.0.0.0 on recent
     // versions); connect through its loopback form (issue #591 — connecting
@@ -63,8 +67,11 @@ class OpencodeHttpEventService implements OpencodeEventService {
   }
 
   /// Where the shared opencode service publishes its `url` + `password`.
-  static String defaultStatePath() =>
-      '${homeDirectory()}/.local/state/opencode/service.json';
+  /// Resolved through the host-platform adapter's home (issue #596): the one
+  /// home the booter's `OpencodeServiceBooter.descriptorFile` writes to, so
+  /// the reader and the writer point at the same file on every host.
+  static String defaultStatePath([HostPlatformAdapter? host]) =>
+      opencodeDescriptorPath(host);
 
   Uri get _eventUri => _base.replace(path: '/api/event');
 

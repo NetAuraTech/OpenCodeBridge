@@ -7,6 +7,7 @@ import '../../../sessions/model/message.dart';
 import '../../../sessions/model/permission.dart';
 import '../../../sessions/model/question.dart';
 import '../../../sessions/model/session_detail.dart';
+import '../../../core/host/host_platform_adapter.dart';
 import 'descriptor_url.dart';
 import 'opencode_service.dart';
 import '../host_paths.dart';
@@ -41,8 +42,11 @@ class OpencodeHttpService implements OpencodeService {
   /// Builds the service client from the shared-service descriptor the opencode
   /// service publishes at `~/.local/state/opencode/service.json` (`url` +
   /// `password`), so a co-resident tool can reach it without config of its own.
-  static Future<OpencodeHttpService> fromHost({String? statePath}) async {
-    final file = File(statePath ?? defaultStatePath());
+  static Future<OpencodeHttpService> fromHost({
+    String? statePath,
+    HostPlatformAdapter? host,
+  }) async {
+    final file = File(statePath ?? defaultStatePath(host));
     final raw = jsonDecode(await file.readAsString()) as Map<String, Object?>;
     // The descriptor's url is the CLI's LISTEN address (0.0.0.0 on recent
     // versions); connect through its loopback form (issue #591 — connecting
@@ -54,8 +58,12 @@ class OpencodeHttpService implements OpencodeService {
   }
 
   /// Where the shared opencode service publishes its `url` + `password`.
-  static String defaultStatePath() =>
-      '${homeDirectory()}/.local/state/opencode/service.json';
+  /// Resolved through the host-platform adapter's home (issue #596): the one
+  /// home the booter's [OpencodeServiceBooter.descriptorFile] writes to, so
+  /// the reader and the writer point at the same file on every host (on
+  /// Windows the historical `$HOME` read resolved a file that never exists).
+  static String defaultStatePath([HostPlatformAdapter? host]) =>
+      opencodeDescriptorPath(host);
 
   /// A hard cap so a misbehaving cursor can never loop forever.
   static const int _maxPages = 1000;

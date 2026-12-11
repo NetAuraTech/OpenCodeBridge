@@ -7,11 +7,21 @@ import 'package:opencodebridge/bridge/core/opencode/opencode_binary.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_cli.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_http_service.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service_boot.dart';
-import 'package:opencodebridge/bridge/core/host_process.dart';
 import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 import 'package:opencodebridge/core/host/host_platform_adapter.dart';
+import 'package:opencodebridge/core/host/host_platform_adapter_selector.dart';
 
 import '../../../support/posix_skip.dart';
+
+/// The environment for the real-e2e child that isolates opencode's own state
+/// home in [home] (issue #596's Windows leg): the home variable is the host's
+/// own — `HOME` on a POSIX host; `USERPROFILE` on a Windows host, where
+/// opencode's state dir hangs off the profile (the same
+/// `.local/state/opencode` shape the booter resolves through the adapter).
+Map<String, String> isolatedHomeEnvironment(String home) => {
+  ...Platform.environment,
+  if (Platform.isWindows) 'USERPROFILE': home else 'HOME': home,
+};
 
 /// A fake opencode child (the `opencode serve` process): controllable
 /// stdout/stderr (the `server listening on …` / `server password …` lines),
@@ -783,14 +793,16 @@ void main() {
   });
 
   group('real end-to-end (the host opencode binary)', () {
-    // Boots the actual `opencode serve` in an isolated HOME and proves the
+    // Boots the actual `opencode serve` in an isolated home and proves the
     // full case-4 loop: spawn → descriptor + marker → the service answers →
     // the bridge's client reads the descriptor → stop tears it all down.
     // Skips when the host has no opencode CLI (CI may not ship one).
-    // The isolated-HOME environment injection and the chmod 755 PATH-scan
-    // setup are POSIX host facts (issue #539's skip family); the fake-driven
-    // groups above are the contract and never skip.
-    setUp(() => skipOnNonPosixHost());
+    // The isolation is the host's own home fact — `HOME` on a POSIX host,
+    // `USERPROFILE` on a Windows host (issue #596's Windows leg: the group
+    // used to be POSIX-only, so the case-4 loop had no real Windows proof;
+    // the spawnable-candidate resolution is what makes it run there now).
+    // The chmod 755 PATH-scan setup of the CLI-resolution group stays the
+    // POSIX-internal test it is.
 
     test('spawns the real service, writes a readable descriptor, and '
         'stops it cleanly', () async {
@@ -807,26 +819,43 @@ void main() {
       );
       final marker = File('${stateDir.path}/opencodebridge-child.json');
       final descriptor = File('${stateDir.path}/service.json');
+      // The host's own process seams (issue #596's Windows leg): the running
+      // host's adapter answers liveness, termination, the port-holder
+      // resolution and the identity check — the Linux host reads `/proc` and
+      // signals exactly as the historical [hostPidAlive]/[hostKillPid] did,
+      // the Windows host reads `tasklist`/`Get-NetTCPConnection` and
+      // force-terminates (no signals there).
+      final hostAdapter = hostPlatformAdapter();
       try {
         const portBase = 43777;
         final booter = OpencodeServiceBooter(
           cli: () async => binary,
           spawner: (List<String> argv) async {
-            // An isolated HOME: opencode's own state is thrown away, and the
+            // An isolated home: opencode's own state is thrown away, and the
             // no-`--service` form writes no descriptor (issue #83) — the
-            // booter is the one that writes it.
+            // booter is the one that writes it. The home variable is the
+            // host's own: `HOME` on a POSIX host, `USERPROFILE` on a Windows
+            // host (opencode's state dir hangs off it there, the same
+            // `.local/state/opencode` shape).
             final process = await Process.start(
               argv.first,
               argv.sublist(1),
-              environment: {...Platform.environment, 'HOME': isolatedHome.path},
+              environment: isolatedHomeEnvironment(isolatedHome.path),
             );
             return ioProcessAdapter(process);
           },
-          // The real host seams: free-port check, liveness, signals, and the
-          // authenticated `GET /api/session` probe.
+          // The real host seams: free-port check, liveness, termination, the
+          // port holder + identity, and the authenticated `GET /api/session`
+          // probe.
           isPortFree: hostPortFree,
-          pidAlive: hostPidAlive,
-          kill: hostKillPid,
+          pidAlive: hostAdapter.isPidAlive,
+          kill: (int pid, ProcessSignal signal) =>
+              signal == ProcessSignal.sigkill
+              ? hostAdapter.forceKillPid(pid)
+              : hostAdapter.terminatePid(pid),
+          portHolder: hostAdapter.resolvePortHolder,
+          processIsOpencode: (int pid) =>
+              hostAdapter.processHasIdentity(pid, HostProcessIdentity.opencode),
           serviceProbe: probeOpencodeService,
           startTimeout: const Duration(seconds: 60),
           killGrace: const Duration(seconds: 10),

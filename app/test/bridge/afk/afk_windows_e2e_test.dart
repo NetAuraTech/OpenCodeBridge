@@ -175,10 +175,20 @@ void main() {
   /// The profile-shaped home the fake adapter reports (the Windows user
   /// profile — `USERPROFILE` on the real host). The AFK state file's path
   /// resolves off it on any host OS.
-  const String profile = r'C:\Users\tester';
+  ///
+  /// The fixture is per host OS (issue #596's Windows leg): on a POSIX host
+  /// the literal `C:\Users\tester` is one creatable directory NAME (dart:io
+  /// splits paths on `/` only); on a real Windows host it is an absolute path
+  /// at the drive root, which only an elevated process may create — so there
+  /// the same `Users\tester` profile shape hangs off the temp dir. The
+  /// backslash join — the Windows home fact the store routes — holds on both.
+  late String profile;
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('ocb548-afk-windows');
+    profile = Platform.isWindows
+        ? '${root.path}\\Users\\tester'
+        : r'C:\Users\tester';
     adapter = FakeHostPlatformAdapter(home: profile);
     checkout = Directory('${root.path}/checkout')..createSync();
     service = _FakeOpencode(checkout.path);
@@ -202,15 +212,14 @@ void main() {
 
   tearDown(() async {
     if (root.existsSync()) root.deleteSync(recursive: true);
-    // The Windows-profile state file the arming tests write: on this
-    // (Linux) test host the backslash-joined path `C:\Users\tester\.config
-    // \opencodebridge\afk.json` is ONE literal file NAME under the cwd
-    // (dart:io splits paths on `/` only, so no directory segments exist —
-    // there is no literal `C:\Users\tester` directory). Delete the exact
-    // file the store wrote (its path carries the profile shape), and the
-    // profile directory when some other write did create one.
+    // The profile-shaped state file the arming tests write: on a POSIX host
+    // the backslash-joined path is ONE literal file NAME under the cwd
+    // (dart:io splits paths on `/` only, so no directory segments exist); on
+    // a Windows host the profile hangs off the temp dir and the whole tree
+    // goes with it. Delete the exact file the store wrote, and the profile
+    // directory when some other write did create one.
     if (store.file.existsSync()) store.file.deleteSync();
-    final literal = Directory(r'C:\Users\tester');
+    final literal = Directory(profile);
     if (literal.existsSync()) literal.deleteSync(recursive: true);
   });
 
@@ -218,10 +227,11 @@ void main() {
       'profile keeps the app-owned shape', () {
     expect(
       AfkStore.host(adapter).path,
-      r'C:\Users\tester\.config\opencodebridge\afk.json',
+      '$profile\\.config\\opencodebridge\\afk.json',
       reason:
           'the arming path\'s state file hangs off the host-platform '
-          'adapter\'s home (the Windows user profile), not off \$HOME',
+          'adapter\'s home (the Windows user profile), joined with the '
+          'backslash separator, not off \$HOME',
     );
     expect(store.file.path, AfkStore.host(adapter).path);
   });

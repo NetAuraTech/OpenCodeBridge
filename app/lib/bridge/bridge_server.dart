@@ -450,10 +450,15 @@ class BridgeServer {
     // composite over the host service and the running orbs).
     final backend =
         sessions ??
-        await BridgeServer._defaultSessions(orbUpstreams, sessionOrder);
+        await BridgeServer._defaultSessions(
+          orbUpstreams,
+          sessionOrder,
+          hostAdapter,
+        );
     orbBackend = backend;
     final fsService = fs ?? const LinuxFsService();
-    final eventHub = events ?? await BridgeServer._defaultEvents(orbUpstreams);
+    final eventHub =
+        events ?? await BridgeServer._defaultEvents(orbUpstreams, hostAdapter);
     orbEmit = eventHub?.emit;
     // The opencode service boot log (issue #153): the boot ran before the hub
     // existed, so its lines are buffered in the booter. Flush them onto the
@@ -991,7 +996,11 @@ class BridgeServer {
       // the same app-owned file the default builds, so the read/write home is
       // unchanged.
       unawaited(
-        BridgeServer._defaultSessions(upstreams, SessionOrderStore()).then(
+        BridgeServer._defaultSessions(
+          upstreams,
+          SessionOrderStore(),
+          _host,
+        ).then(
           (resolved) {
             if (_closed || _tasks != null) return;
             if (resolved == null) {
@@ -1047,10 +1056,13 @@ class BridgeServer {
   /// backend is complete at construction, the store never re-pointed after.
   static Future<SessionsRepository?> _defaultSessions(
     OrbUpstreamSource upstreams,
-    SessionOrderStore orderStore,
-  ) async {
+    SessionOrderStore orderStore, [
+    HostPlatformAdapter? hostAdapter,
+  ]) async {
     try {
-      final host = await OpencodeHttpService.fromHost();
+      // The descriptor read routes through the host adapter (issue #596): the
+      // same home the booter wrote the descriptor under.
+      final host = await OpencodeHttpService.fromHost(host: hostAdapter);
       return SessionsRepository(
         service: CompositeOpencodeService(host: host, upstreams: upstreams),
         orderStore: orderStore,
@@ -1067,9 +1079,12 @@ class BridgeServer {
   /// #278) — fanned out to the app SSE connections. Returns `null` when this
   /// machine has no shared opencode service (no descriptor), in which case
   /// endpoint 14 reports `opencode_unavailable`.
-  static Future<EventHub?> _defaultEvents(OrbUpstreamSource upstreams) async {
+  static Future<EventHub?> _defaultEvents(
+    OrbUpstreamSource upstreams, [
+    HostPlatformAdapter? hostAdapter,
+  ]) async {
     try {
-      final host = await OpencodeHttpEventService.fromHost();
+      final host = await OpencodeHttpEventService.fromHost(host: hostAdapter);
       return EventHub(
         service: CompositeOpencodeEventService(
           host: host,
@@ -1175,7 +1190,8 @@ class BridgeServer {
     final opencodeBinary = await findHostOpencode(adapter: host);
     OpencodeService? hostService;
     try {
-      hostService = await OpencodeHttpService.fromHost();
+      // The descriptor read routes through the host adapter (issue #596).
+      hostService = await OpencodeHttpService.fromHost(host: host);
     } catch (_) {
       // No shared-service descriptor on this host: the host sessions
       // service is unreachable (the stop and the move-to-orb refuse with
