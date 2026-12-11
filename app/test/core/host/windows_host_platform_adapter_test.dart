@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_cli.dart';
 import 'package:opencodebridge/core/host/host_platform_adapter.dart';
 import 'package:opencodebridge/core/host/windows_host_platform_adapter.dart';
 
@@ -45,6 +46,168 @@ void main() {
       await expectLater(
         () => adapter.extractArchiveMember('a.tar.gz', 'opencode', target),
         throwsUnsupportedError,
+      );
+    });
+
+    group('the tasklist liveness read (issue #596)', () {
+      test('a live spawned process reads alive, a dead one reads dead (the '
+          'pid is the row\'s second cell)', () async {
+        if (!Platform.isWindows) {
+          markTestSkipped(
+            'the liveness read drives the real `tasklist` output, which does '
+            'not exist on this host OS',
+          );
+          return;
+        }
+        final adapter = WindowsHostPlatformAdapter();
+        final child = await Process.start('cmd', [
+          '/c',
+          'ping -n 30 127.0.0.1 >nul',
+        ]);
+        try {
+          // The live read: the pid IS in the tasklist row — the row's pid
+          // cell, not its tail (the tail is the memory column, and reading
+          // it made every live process read dead).
+          expect(adapter.isPidAlive(child.pid), isTrue);
+        } finally {
+          child.kill();
+          await child.exitCode;
+        }
+        expect(
+          adapter.isPidAlive(child.pid),
+          isFalse,
+          reason: 'the exited pid is gone from tasklist',
+        );
+        // A pid that never existed.
+        expect(adapter.isPidAlive(0x7FFFFFFD), isFalse);
+      });
+    });
+
+    group('the PATH candidate pick (issue #592)', () {
+      test('the npm-shaped PATH — the extension-less shim first — resolves '
+          'the spawnable hit', () {
+        // The exact `where opencode` order an npm install leaves on the
+        // host: the POSIX shim, then npm's .cmd wrapper, then a .exe that
+        // an older install left behind.
+        const lines = [
+          r'C:\Users\dev\AppData\Roaming\npm\opencode',
+          r'C:\Users\dev\AppData\Roaming\npm\opencode.cmd',
+          r'C:\Users\dev\AppData\Roaming\npm\opencode.exe',
+        ];
+        expect(
+          spawnablePathHit(lines),
+          r'C:\Users\dev\AppData\Roaming\npm\opencode.cmd',
+          reason:
+              'the shim is not spawnable; the first spawnable hit is '
+              'the .cmd wrapper — the binary npm actually installed',
+        );
+      });
+
+      test('a real binary hit keeps where order (git / docker unchanged)', () {
+        // The lookups that already resolve a native binary first keep their
+        // answer — the pick drops only the unspawnable lines.
+        expect(
+          spawnablePathHit([r'C:\Program Files\Git\cmd\git.exe']),
+          r'C:\Program Files\Git\cmd\git.exe',
+        );
+        expect(
+          spawnablePathHit([
+            r'C:\Users\dev\AppData\Local\WinGet\Links\docker.exe',
+            r'C:\wsl-bin\docker.bat',
+          ]),
+          r'C:\Users\dev\AppData\Local\WinGet\Links\docker.exe',
+          reason: 'where order is kept: the .exe hit stands',
+        );
+      });
+
+      test('the bare first line stays the fallback when no line carries an '
+          'executable extension', () {
+        expect(
+          spawnablePathHit([r'\opt\tools\somebinary']),
+          r'\opt\tools\somebinary',
+        );
+        expect(spawnablePathHit(const <String>[]), isNull);
+      });
+
+      test('the .ps1 npm shim is not picked (a direct spawn of it fails the '
+          'same way)', () {
+        expect(
+          spawnablePathHit([
+            r'C:\Users\dev\AppData\Roaming\npm\opencode.ps1',
+            r'C:\Users\dev\AppData\Roaming\npm\opencode.cmd',
+          ]),
+          r'C:\Users\dev\AppData\Roaming\npm\opencode.cmd',
+        );
+      });
+
+      test('findOnPath over an npm-shaped fixture PATH resolves the .cmd '
+          '(the real where, the injected fixture)', () async {
+        if (!Platform.isWindows) {
+          markTestSkipped(
+            'the fixture drives the Windows adapter\'s real `where` lookup, '
+            'which does not exist on this host OS',
+          );
+          return;
+        }
+        final bin = await Directory.systemTemp.createTemp('ocb592-path');
+        try {
+          // The npm shape: the extension-less shim written first, the
+          // .cmd wrapper after (the fixture dir replaces the process PATH
+          // for the child `where`).
+          await File('${bin.path}/opencode')
+              .writeAsString('#!/bin/sh\nexit 0\n');
+          await File('${bin.path}/opencode.cmd')
+              .writeAsString('@echo off\necho fixture cmd\r\nexit /b 0\r\n');
+          final adapter = WindowsHostPlatformAdapter(path: bin.path);
+          final found = await adapter.findOnPath('opencode');
+          // `where` prints its own separator; compare the shape, not the
+          // spelling.
+          expect(
+            found?.replaceAll(r'\', '/'),
+            '${bin.path.replaceAll(r'\', '/')}/opencode.cmd',
+          );
+        } finally {
+          bin.deleteSync(recursive: true);
+        }
+      });
+
+      test(
+        'findHostOpencode over the adapter resolves the spawnable .cmd '
+        'and Process.run runs it (the case-4 spawn, the host proof)',
+        () async {
+          if (!Platform.isWindows) {
+            markTestSkipped(
+              'the spawn proof runs where dart:io can run a .cmd '
+              '(the windows-latest job)',
+            );
+            return;
+          }
+          final bin = await Directory.systemTemp.createTemp('ocb592-spawn');
+          try {
+            await File('${bin.path}/opencode')
+                .writeAsString('#!/bin/sh\nexit 0\n');
+            await File('${bin.path}/opencode.cmd').writeAsString(
+              '@echo off\necho opencode vfixture\r\nexit /b 0\r\n',
+            );
+            final resolved = await findHostOpencode(
+              adapter: WindowsHostPlatformAdapter(path: bin.path),
+            );
+            expect(
+              resolved?.replaceAll(r'\', '/'),
+              '${bin.path.replaceAll(r'\', '/')}/opencode.cmd',
+            );
+            // The candidate the booter spawns is the one dart:io can run.
+            final result = await Process.run(
+              resolved!,
+              const <String>[],
+              runInShell: false,
+            );
+            expect(result.exitCode, 0, reason: result.stderr.toString());
+            expect(result.stdout.toString(), contains('opencode vfixture'));
+          } finally {
+            bin.deleteSync(recursive: true);
+          }
+        },
       );
     });
 

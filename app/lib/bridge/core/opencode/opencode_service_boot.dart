@@ -170,17 +170,15 @@ class OpencodeServiceBooter {
   /// deleted on stop): `{url, password}`. [host] is the host-platform
   /// adapter (issue #537) the home resolves through; `null` keeps the
   /// historical `$HOME`-based resolution.
-  static File markerFile([HostPlatformAdapter? host]) => File(
-    '${(host?.homeDirectory ?? homeDirectory())}/.local/state/opencode/opencodebridge-child.json',
-  );
+  static File markerFile([HostPlatformAdapter? host]) =>
+      File(opencodeMarkerPath(host));
 
   /// The shared-service descriptor the bridge reads (`~/.local/state/opencode/`
   /// `service.json`): `{url, password}`. [host] is the host-platform adapter
   /// (issue #537) the home resolves through; `null` keeps the historical
   /// `$HOME`-based resolution.
-  static File descriptorFile([HostPlatformAdapter? host]) => File(
-    '${(host?.homeDirectory ?? homeDirectory())}/.local/state/opencode/service.json',
-  );
+  static File descriptorFile([HostPlatformAdapter? host]) =>
+      File(opencodeDescriptorPath(host));
 
   /// Resolves the opencode CLI (issue #153).
   final OpencodeCliResolver _cli;
@@ -341,7 +339,7 @@ class OpencodeServiceBooter {
     String? password;
     while (true) {
       if (DateTime.now().isAfter(deadline)) {
-        await _stopChild(child);
+        await _stopChild(child, port: port);
         return _failed('opencode did not answer within $startTimeout');
       }
       final (seenUrl, seenPassword) = _bootCredentials(_bootLog);
@@ -360,7 +358,7 @@ class OpencodeServiceBooter {
         return OpencodeBootResult(url: url, password: password, owned: true);
       }
       if (!_childAlive(child)) {
-        await _stopChild(child);
+        await _stopChild(child, port: port);
         return _failed(
           'opencode exited during boot'
           '${_tail(_bootLog)}',
@@ -378,13 +376,17 @@ class OpencodeServiceBooter {
     if (resolved == null || !resolved.owned) return;
     final child = _child;
     if (child != null) {
-      // Case 4: the child this instance spawned (it holds the process).
-      await _stopChild(child);
+      // Case 4: the child this instance spawned (it holds the process). The
+      // port the service was started on rides along: when the PATH-resolved
+      // CLI was a `.cmd`/`.bat` wrapper the service is the child's child, and
+      // only the identity-gated port stop reaches it (issue #592).
+      await _stopChild(child, port: Uri.tryParse(resolved.url ?? '')?.port);
       _child = null;
     } else if (resolved.url != null) {
       // Case 2: a previous instance's child, re-attached — resolve its pid
       // from the port and stop it.
-      await _stopByPort(resolved.url!);
+      final port = Uri.tryParse(resolved.url!)?.port;
+      if (port != null) await _stopByPort(port);
     }
     await _remove(_markerFile);
     // The descriptor is the app's only when it points at the owned service
@@ -488,7 +490,10 @@ class OpencodeServiceBooter {
   }
 
   /// Terminates a spawned child: SIGTERM, then SIGKILL after [killGrace].
-  Future<void> _stopChild(OpencodeChild child) async {
+  /// Stops the child this instance spawned. [port] is the port the service was
+  /// started on; when it is given the identity-gated port stop runs after the
+  /// child handle (see the wrapper note below).
+  Future<void> _stopChild(OpencodeChild child, {int? port}) async {
     try {
       child.kill();
     } catch (_) {
@@ -505,15 +510,20 @@ class OpencodeServiceBooter {
     } catch (_) {
       // The exit reported an error; nothing left to terminate.
     }
+    // The wrapper shape (issue #592): a PATH-resolved `.cmd`/`.bat` shim runs
+    // the real binary as a **child** of the shell, so killing the child handle
+    // kills the shim and leaves the service listening on the port. The
+    // identity-gated port stop (the case-2 path) reaches it. On a host where
+    // the child IS the service the port is free by now and this is a no-op.
+    if (port != null) await _stopByPort(port);
   }
 
-  /// Stops a re-attached (case-2) service by resolving its pid from the port
-  /// it answers on — and only when that pid is still the opencode service
-  /// (the port may have been re-assigned since the attach; a foreign holder
-  /// is never signalled) — SIGTERM, then SIGKILL after [killGrace].
-  Future<void> _stopByPort(String url) async {
-    final port = Uri.tryParse(url)?.port;
-    if (port == null) return;
+  /// Stops a service by resolving its pid from the port it answers on — and
+  /// only when that pid is still the opencode service (the port may have been
+  /// re-assigned; a foreign holder is never signalled) — SIGTERM, then SIGKILL
+  /// after [killGrace]. The case-2 stop of a re-attached service, and the
+  /// case-4 stop's follow-up when the spawned CLI was a wrapper.
+  Future<void> _stopByPort(int port) async {
     PortHolder? holder;
     try {
       holder = await _portHolder(port);

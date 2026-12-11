@@ -201,8 +201,8 @@ class _FakeOrbs implements OrbService {
 /// the bridge default builds a real sessions repository (so a bare start is not
 /// the backend-less 503 case). Mirrors the guard in `cancellation_e2e_test`.
 bool _hostHasServiceDescriptor() {
-  if (File('${homeDirectory()}/.local/state/opencode/service.json')
-      .existsSync()) {
+  // The same resolution the bridge's default reads through (issue #596).
+  if (File(opencodeDescriptorPath()).existsSync()) {
     markTestSkipped(
       'the host publishes a shared opencode service descriptor, so the '
       'bridge default builds a real sessions repository (the no-watcher 503 '

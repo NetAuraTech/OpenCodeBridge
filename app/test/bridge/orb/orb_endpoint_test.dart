@@ -77,8 +77,8 @@ Future<bool> _hostHasDockerCli() async {
 /// default builds a real sessions repository, so the 503 path is not observable
 /// there: the test marks itself skipped and returns true.
 bool _hostHasServiceDescriptor() {
-  if (File('${homeDirectory()}/.local/state/opencode/service.json')
-      .existsSync()) {
+  // The same resolution the bridge's default reads through (issue #596).
+  if (File(opencodeDescriptorPath()).existsSync()) {
     markTestSkipped(
       'the host publishes a shared opencode service descriptor, so the '
       'bridge default builds a real sessions repository',

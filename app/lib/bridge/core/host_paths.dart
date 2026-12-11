@@ -13,9 +13,45 @@ library;
 
 import 'dart:io';
 
+import '../../core/host/host_platform_adapter.dart';
+import '../../core/host/host_platform_adapter_selector.dart';
+import '../../core/host/host_path_join.dart';
+
 /// The user's home directory, for the bridge's per-user config/state paths.
-/// Server mode is Linux-host only (ADR-0002), so `HOME` is the reliable source.
+/// The historical `$HOME` read: kept for the call sites that pass no adapter.
+/// The adapter-routed resolution (issue #537) is what the host facts built
+/// through a [HostPlatformAdapter] use — see [opencodeStateDir].
 String homeDirectory() => Platform.environment['HOME'] ?? '/';
+
+/// The shared opencode service's state directory — `<home>/.local/state/opencode`
+/// — resolved through the host-platform adapter's home (issue #596): the
+/// **same** home the booter writes its descriptor to
+/// (`OpencodeServiceBooter.descriptorFile`), so the reader and the writer
+/// point at one file on every host. `null` selects the running host's adapter
+/// (the ambient seam, as [findHostOpencode] uses); on Linux that home is
+/// `$HOME`, so the resolution is the historical one there.
+String opencodeStateDir([HostPlatformAdapter? host]) =>
+    joinUnderHome(_adapterHome(host), '.local/state/opencode');
+
+/// The opencode service descriptor (`service.json`) under the state dir.
+String opencodeDescriptorPath([HostPlatformAdapter? host]) =>
+    joinUnderHome(_adapterHome(host), '.local/state/opencode/service.json');
+
+/// The app's ownership marker (`opencodebridge-child.json`) under the state
+/// dir.
+String opencodeMarkerPath([HostPlatformAdapter? host]) => joinUnderHome(
+  _adapterHome(host),
+  '.local/state/opencode/opencodebridge-child.json',
+);
+
+/// The adapter's home, with a root home (`/`, the drive-root `\`) trimmed so
+/// the join keeps one separator (the historical `'${home}/…'` shape).
+String _adapterHome(HostPlatformAdapter? host) {
+  final home = (host ?? hostPlatformAdapter()).homeDirectory;
+  return home == '/' || home == r'\'
+      ? home.substring(0, home.length - 1)
+      : home;
+}
 
 final RegExp _windowsDrive = RegExp(r'^[A-Za-z]:[\\/]');
 
