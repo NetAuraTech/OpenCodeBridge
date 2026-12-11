@@ -143,9 +143,9 @@ Future<int> runBridgeChild(List<String> argv) async {
 typedef SignalWatch = Stream<ProcessSignal> Function(ProcessSignal signal);
 
 /// Arms the stop-signal watches (issue #589, root cause in #576): one
-/// subscription per signal in [signals] (SIGTERM and SIGINT by default), each
-/// delivering to [onSignal], returned so the caller cancels them after the
-/// stop.
+/// subscription per stop signal (SIGTERM and SIGINT — the ADR-0002 pair),
+/// each delivering to [onSignal], returned so the caller cancels them after
+/// the stop.
 ///
 /// A signal that cannot be watched on this host (Windows has no SIGTERM)
 /// degrades to "not available" instead of taking the process down. The
@@ -165,15 +165,11 @@ typedef SignalWatch = Stream<ProcessSignal> Function(ProcessSignal signal);
 /// failure: the child is up and serving, and the launcher stops it.
 List<StreamSubscription<ProcessSignal>> armStopSignals(
   void Function(ProcessSignal signal) onSignal, {
-  List<ProcessSignal> signals = const [
-    ProcessSignal.sigterm,
-    ProcessSignal.sigint,
-  ],
   SignalWatch? watch,
 }) {
   final resolve = watch ?? (ProcessSignal signal) => signal.watch();
   final subscriptions = <StreamSubscription<ProcessSignal>>[];
-  for (final signal in signals) {
+  for (final signal in const [ProcessSignal.sigterm, ProcessSignal.sigint]) {
     try {
       subscriptions.add(
         resolve(signal).listen(
