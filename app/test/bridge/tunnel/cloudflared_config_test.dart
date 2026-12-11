@@ -133,12 +133,20 @@ ingress:
     });
 
     test('the default constructor resolves through the running host', () {
-      // No adapter injected: the historical $HOME-based resolution — the
+      // No adapter injected: the ambient adapter's home (issue #605), the
       // behavior-preservation floor (issue #537's invariant, unchanged).
+      // The expected suffix is host-shaped: `joinUnderHome` joins with the
+      // home's own separator, so a Windows host's profile joins with `\`
+      // and a POSIX home with `/` — the same relative shape, per leg.
       final config = CloudflaredConfigFile();
       expect(
         config.file.path,
-        endsWith('.config/opencodebridge/cloudflared.yml'),
+        endsWith(
+          Platform.isWindows
+              ? r'\.config\opencodebridge\cloudflared.yml'
+              : '/.config/opencodebridge/cloudflared.yml',
+        ),
+        reason: 'the path hangs off the running host\'s adapter home',
       );
     });
   });
