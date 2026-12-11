@@ -4,7 +4,7 @@ import 'package:yaml/yaml.dart';
 
 import '../../../core/host/host_path_join.dart';
 import '../../../core/host/host_platform_adapter.dart';
-import '../core/host_paths.dart';
+import '../../../core/host/host_platform_adapter_selector.dart';
 
 export '../../../core/host/host_path_join.dart' show joinUnderHome;
 
@@ -20,13 +20,14 @@ class CloudflaredConfigFile {
   final File file;
 
   /// The host path: `~/.config/opencodebridge/cloudflared.yml`. [host] is
-  /// the host-platform adapter (issue #537) the home resolves through;
-  /// `null` keeps the historical `$HOME`-based resolution. The join keeps
-  /// the home's own separator (issue #545): a Windows profile joins with
-  /// `\`, a POSIX home with `/` — the same relative shape on both hosts.
+  /// the host-platform adapter (issue #537) the home resolves through; when
+  /// absent, the ambient adapter (issue #605, the #596 pattern) — never the
+  /// raw `$HOME` env read. The join keeps the home's own separator (issue
+  /// #545): a Windows profile joins with `\`, a POSIX home with `/` — the
+  /// same relative shape on both hosts.
   static File host([HostPlatformAdapter? host]) => File(
     joinUnderHome(
-      host?.homeDirectory ?? homeDirectory(),
+      (host ?? hostPlatformAdapter()).homeDirectory,
       '.config/opencodebridge/cloudflared.yml',
     ),
   );

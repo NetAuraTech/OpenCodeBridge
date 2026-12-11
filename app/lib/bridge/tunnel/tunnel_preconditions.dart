@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../../core/host/host_platform_adapter.dart';
-import '../core/host_paths.dart';
+import '../../core/host/host_platform_adapter_selector.dart';
 import 'cloudflared_binary.dart';
 import 'cloudflared_config.dart';
 import '../../tunnel/model/tunnel_report.dart';
@@ -112,7 +112,7 @@ class TunnelPreconditionChecker {
     this._dnsResolves = _hostDnsResolves,
     this._accessProbe = accessProbe,
     HostPlatformAdapter? host,
-  }) : _home = host?.homeDirectory;
+  }) : _host = host ?? hostPlatformAdapter();
 
   /// The app-managed binary (verified by ensuring the pinned version).
   final CloudflaredBinary binary;
@@ -129,9 +129,10 @@ class TunnelPreconditionChecker {
 
   /// The adapter's home (issue #545, spec #536): the `~` expansion of the
   /// credentials path resolves through it, so the Windows profile (not
-  /// `$HOME`) is the home the credentials are probed under. `null` keeps
-  /// the historical `$HOME`-based resolution.
-  final String? _home;
+  /// `$HOME`) is the home the credentials are probed under. When the
+  /// component is built without an adapter, the ambient adapter (issue
+  /// #605, the #596 pattern) — never the raw `$HOME` env read.
+  final HostPlatformAdapter _host;
 
   /// Run every check; the result lists the steps that are not met.
   Future<PreconditionResult> check() async {
@@ -250,12 +251,11 @@ class TunnelPreconditionChecker {
   /// Expands a leading `~` to the home directory: cloudflared itself
   /// expands `~` in `credentials-file`, so the checker probes the same
   /// path (issue #34). The home resolves through the injected adapter's
-  /// home (issue #545 — the Windows user profile on a Windows host);
-  /// `null` keeps the historical `$HOME`-based resolution. The join keeps
-  /// the home's own separator (issue #546): a Windows profile joins with
-  /// `\`, a POSIX home with `/`.
-  String _expandHome(String path) =>
-      expandHomeUnder(path, _home ?? homeDirectory());
+  /// home (issue #545 — the Windows user profile on a Windows host), or the
+  /// ambient adapter (issue #605) when none is injected. The join keeps the
+  /// home's own separator (issue #546): a Windows profile joins with `\`, a
+  /// POSIX home with `/`.
+  String _expandHome(String path) => expandHomeUnder(path, _host.homeDirectory);
 }
 
 /// The default [DnsResolver]: the hostname resolves to at least one

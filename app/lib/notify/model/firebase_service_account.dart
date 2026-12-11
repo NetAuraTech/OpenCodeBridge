@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
-import '../../bridge/core/host_paths.dart';
+import '../../core/host/host_path_join.dart';
+import '../../core/host/host_platform_adapter.dart';
+import '../../core/host/host_platform_adapter_selector.dart';
 
 /// The bridge's Firebase service account (issue #24, the setup step): the
 /// JSON file the Firebase Console download, app-owned at
@@ -9,6 +11,12 @@ import '../../bridge/core/host_paths.dart';
 /// with an explicit path or the `GOOGLE_APPLICATION_CREDENTIALS`
 /// environment variable (Google's standard, shared with the Admin SDK's
 /// own discovery).
+///
+/// The default path resolves through the host-platform adapter's home
+/// (issue #605, the #596 pattern — an injected adapter when the call site
+/// has one, the ambient adapter otherwise), never the raw `$HOME` env read:
+/// on a Windows host the app-owned file lives under `USERPROFILE`, where the
+/// writer (Settings save) and the reader (boot) both look.
 class FirebaseServiceAccount {
   const FirebaseServiceAccount({
     required this.rawJson,
@@ -35,19 +43,24 @@ class FirebaseServiceAccount {
   /// The environment variable naming an alternative credential file.
   static const String envVar = 'GOOGLE_APPLICATION_CREDENTIALS';
 
-  /// The app-owned default path.
-  static String defaultPath() =>
-      '${homeDirectory()}/.config/opencodebridge/firebase/service-account.json';
+  /// The app-owned default path, resolved through [host]'s home (issue
+  /// #605); `null` keeps the ambient adapter (the #596 pattern).
+  static String defaultPath([HostPlatformAdapter? host]) => joinUnderHome(
+    (host ?? hostPlatformAdapter()).homeDirectory,
+    '.config/opencodebridge/firebase/service-account.json',
+  );
 
   /// The credential file path: [explicitPath] (tests, a future setup
   /// wizard), else the `GOOGLE_APPLICATION_CREDENTIALS` environment
-  /// variable, else the app-owned default.
+  /// variable, else the app-owned default (through [host]'s home, the
+  /// ambient adapter when none is injected).
   static String resolvePath({
     String? explicitPath,
     Map<String, String>? environment,
+    HostPlatformAdapter? host,
   }) {
     final env = environment ?? Platform.environment;
-    return explicitPath ?? env[envVar] ?? defaultPath();
+    return explicitPath ?? env[envVar] ?? defaultPath(host);
   }
 
   /// Loads the service account at [path], or `null` when the file is
@@ -65,18 +78,22 @@ class FirebaseServiceAccount {
   }
 
   /// Installs [raw] as the service-account file at [path] (the
-  /// [defaultPath] by default), validated first: the file is written
-  /// owner-only, and the parsed account is returned. Throws
-  /// [ArgumentError] when [raw] is not a service account JSON (the app's
-  /// Settings save surfaces it); a write failure throws like any
+  /// [defaultPath] by default, through [host]'s home), validated first:
+  /// the file is written owner-only, and the parsed account is returned.
+  /// Throws [ArgumentError] when [raw] is not a service account JSON (the
+  /// app's Settings save surfaces it); a write failure throws like any
   /// [File.writeAsStringSync].
-  static FirebaseServiceAccount install(String raw, {String? path}) {
+  static FirebaseServiceAccount install(
+    String raw, {
+    String? path,
+    HostPlatformAdapter? host,
+  }) {
     final text = raw.trim();
     final account = fromJsonString(text);
     if (account == null) {
       throw ArgumentError.value(text, 'raw', 'not a service account JSON');
     }
-    final file = File(path ?? defaultPath());
+    final file = File(path ?? defaultPath(host));
     file.parent.createSync(recursive: true);
     file.writeAsStringSync('$text\n');
     // Owner-only (Dart's `File` exposes no permissions API; the
