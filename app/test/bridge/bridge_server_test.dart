@@ -22,7 +22,6 @@ import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service_boot.dart';
-import 'package:opencodebridge/bridge/core/host_paths.dart';
 import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_binary.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_config.dart';
@@ -33,6 +32,8 @@ import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/notify/notify_kind.dart';
+
+import '../support/service_descriptor_skip.dart';
 
 void main() {
   group('BridgeServer', () {
@@ -348,7 +349,7 @@ void main() {
 
     test('a failed boot degrades: health unreachable, sessions 503, '
         'the tunnel still starts', () async {
-      if (_hostHasServiceDescriptor()) return;
+      if (hostHasServiceDescriptor()) return;
       final boot = _BootFake(dir);
       boot.cli = null; // No opencode at all: the boot fails.
       // The tunnel still starts (it is independent of the opencode boot).
@@ -448,7 +449,7 @@ void main() {
     test(
       'a successful boot reports opencode ok and the stop kills the child',
       () async {
-        if (_hostHasServiceDescriptor()) return;
+        if (hostHasServiceDescriptor()) return;
         final boot = _BootFake(dir);
         boot.cli = '/bin/opencode';
         boot.serviceAnswers = true;
@@ -1735,7 +1736,7 @@ void main() {
     });
 
     test('POST .../cancel is 503 without a sessions repository', () async {
-      if (_hostHasServiceDescriptor()) return;
+      if (hostHasServiceDescriptor()) return;
       final bare = await BridgeServer.start(port: 0);
       try {
         final (status, body) = await _postRaw(
@@ -2843,7 +2844,7 @@ void main() {
     });
 
     test('GET /api/projects is 503 without a sessions repository', () async {
-      if (_hostHasServiceDescriptor()) return;
+      if (hostHasServiceDescriptor()) return;
       final bare = await BridgeServer.start(port: 0);
       try {
         final (status, body) = await _get(bare.baseUri, 'api/projects');
@@ -5521,25 +5522,6 @@ Future<(int, String)> _postRaw(Uri base, String path, String body) async {
   } finally {
     client.close(force: true);
   }
-}
-
-/// On a host that publishes a shared opencode service descriptor the bridge
-/// default builds a real sessions repository, so the 503 path is not
-/// observable there.
-/// On a host that publishes a shared opencode service descriptor the bridge
-/// default builds a real sessions repository, so the 503 path is not
-/// observable there: the test marks itself skipped and returns true.
-bool _hostHasServiceDescriptor() {
-  // The same resolution the bridge's default reads through (issue #596):
-  // the host adapter's home, not the raw `$HOME` env read.
-  if (File(opencodeDescriptorPath()).existsSync()) {
-    markTestSkipped(
-      'the host publishes a shared opencode service descriptor, so the '
-      'bridge default builds a real sessions repository',
-    );
-    return true;
-  }
-  return false;
 }
 
 /// A scripted upstream event service: one broadcast controller.
