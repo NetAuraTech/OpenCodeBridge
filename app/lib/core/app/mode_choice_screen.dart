@@ -16,8 +16,8 @@ import '../../settings/settings_providers.dart';
 /// mode's preselection) come from the app-level kept-alive
 /// [appSettingsProvider], and the previous server-start failure from the
 /// mode entry on [appModeProvider] — the root's `chosen == null` branch
-/// wraps the screen in the app's [UncontrolledProviderScope], so both are
-/// already there when it is up.
+/// wraps the screen in the hoisted [UncontrolledProviderScope]
+/// (`_materialApp`, issue #590), so both are already there when it is up.
 class ModeChoiceScreen extends ConsumerStatefulWidget {
   const ModeChoiceScreen({super.key, required this.onSelected});
 

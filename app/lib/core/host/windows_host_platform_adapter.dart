@@ -73,7 +73,7 @@ class WindowsHostPlatformAdapter implements HostPlatformAdapter {
     // The Windows liveness check: `tasklist` filters on the pid and prints
     // an information line ("No tasks are running…") when no task matches.
     // The CSV data row is `"Image Name","PID","Session Name","Session#",
-    // "Mem Usage"` (issue #596's Windows leg: reading the row's LAST cell
+    // "Mem Usage"` (issue #599's Windows leg: reading the row's LAST cell
     // read the memory column — a live process reported dead on every real
     // Windows host). The pid cell is compared exactly, not as a substring
     // (a `contains` would match pid 12 inside "2123").
