@@ -212,7 +212,8 @@ class _FakeLauncher implements BridgeLauncher {
 }
 
 /// A stand-in bridge: a real loopback [HttpServer] recording every request
-/// (`METHOD /path`) and answering `200 []` (the app_test `_StandInBridge`
+/// (`METHOD /path`), answering `GET /api/tunnel` with a real (down-status)
+/// tunnel report and everything else `200 []` (the app_test `_StandInBridge`
 /// pattern — every repository and endpoint gets a well-formed answer).
 class _StandInBridge {
   _StandInBridge(this._server, this.uri);
@@ -234,10 +235,24 @@ Future<_StandInBridge> _bindStandIn(WidgetTester tester) async {
     server.listen((req) async {
       bound.recorded.add('${req.method} ${req.uri.path}');
       await req.drain<void>();
+      // GET /api/tunnel answers a real down-status report (the shape the
+      // bridge's endpoint writes: status/running/connections/port/hostname/
+      // missing/details — the app-side TunnelRepository parses it). The test
+      // must not ride TunnelReport.fromJson's defaults (a malformed payload
+      // falls through to `down`): the wizard's setup section renders on a
+      // REAL down report (issue #590's regression test).
+      final isTunnelReport =
+          req.method == 'GET' && req.uri.path == '/api/tunnel';
       req.response
         ..statusCode = HttpStatus.ok
         ..headers.contentType = ContentType.json
-        ..write('[]');
+        ..write(
+          isTunnelReport
+              ? '{"status":"down","running":false,"connections":0,'
+                    '"port":null,"hostname":null,"missing":[],'
+                    '"details":[]}'
+              : '[]',
+        );
       await req.response.close();
     });
     return bound;

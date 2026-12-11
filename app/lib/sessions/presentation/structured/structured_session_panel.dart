@@ -240,6 +240,11 @@ class _StructuredSessionPanelState
       osLabel: widget.osLabel,
       onNewSession: widget.onNewSession,
       onClose: widget.onClose,
+      // The PickDialog site (the `pick` port's showDialog): the dialog route
+      // mounts under the hoisted ProviderScope (issue #590), but its `hint`
+      // closure is ref-free (the command layer passes pure data accessors),
+      // so the hoist is a no-op for the dialog itself — the build-time `ref`
+      // reads in the panel above are the ones the hoist fixes.
       pick:
           <T extends Object>(
             String title,
