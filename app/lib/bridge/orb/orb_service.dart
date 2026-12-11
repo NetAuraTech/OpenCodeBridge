@@ -11,6 +11,7 @@ import '../../sessions/model/session.dart';
 import '../docker/docker_repository_contract.dart';
 import '../events/bridge_event.dart';
 import '../events/event_publisher.dart';
+import '../core/opencode/descriptor_url.dart';
 import '../core/opencode/opencode_cli.dart';
 import '../core/opencode/opencode_http_service.dart';
 import '../core/opencode/opencode_service.dart';
@@ -3608,6 +3609,12 @@ class OrbService implements OrbMoveContract {
   /// (`~/.local/state/opencode/service.json`, the same source the sessions
   /// backend uses); no descriptor — no credentials (the orb boots as before
   /// the sync existed). The [hostCredentials] seam overrides it.
+  ///
+  /// The descriptor's url is a **listen** address (issue #591): the connect
+  /// must aim at its loopback form (`0.0.0.0` → `127.0.0.1`, `[::]` →
+  /// `[::1]`) on every OS — connecting *to* the wildcard is invalid on
+  /// Windows (WSAENOTCONN, errno 10057) and the failure would be swallowed
+  /// by the sync's degrading catch, no-op'ing the credential sync.
   Future<List<OrbCredential>> _hostCredentialsFromDescriptor() async {
     final file = File(
       hostMountPath(home, '.local/state/opencode/service.json'),
@@ -3620,7 +3627,9 @@ class OrbService implements OrbMoveContract {
     if (url is! String || password is! String) return const [];
     final client = HttpClient();
     try {
-      final request = await client.getUrl(Uri.parse('$url/api/credential'));
+      final request = await client.getUrl(
+        Uri.parse('${connectableDescriptorUrl(url)}/api/credential'),
+      );
       request.headers.set(
         'Authorization',
         'Basic ${base64.encode(utf8.encode('opencode:$password'))}',

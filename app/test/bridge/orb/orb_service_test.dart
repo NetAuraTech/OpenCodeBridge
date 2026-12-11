@@ -2215,6 +2215,76 @@ void main() {
           },
         ]);
       });
+      test(
+        'the default reader connects the descriptor url through the loopback '
+        'form (issue #591)',
+        () async {
+          hostConfig(withPlugins: false);
+          // The descriptor's url the opencode CLI (v2.5.1) records: the
+          // LISTEN address. Connecting to 0.0.0.0 is invalid on Windows
+          // (errno 10057), so the read must aim at 127.0.0.1 — the loopback
+          // form of the wildcard. The fake server records the request's
+          // Host: the raw form would carry `0.0.0.0:<port>`, the normalized
+          // form `127.0.0.1:<port>`.
+          final hostService = await HttpServer.bind('127.0.0.1', 0);
+          String? hostHeader;
+          hostService.listen((request) {
+            hostHeader ??= request.headers.value('host');
+            if (request.uri.path == '/api/credential') {
+              request.response
+                ..headers.contentType = ContentType.json
+                ..write(
+                  jsonEncode({
+                    'data': [
+                      {
+                        'id': 'cred-1',
+                        'integrationID': 'amd',
+                        'label': 'AMD',
+                        'active': true,
+                        'value': {'type': 'key', 'key': 'rc-secret'},
+                      },
+                    ],
+                  }),
+                );
+            } else {
+              request.response.statusCode = 200;
+            }
+            unawaited(request.response.close());
+          });
+          Directory(joinUnderHome(home.path, '.local/state/opencode'))
+              .createSync(recursive: true);
+          File(joinUnderHome(home.path, '.local/state/opencode/service.json'))
+              .writeAsStringSync(
+                jsonEncode({
+                  'url': 'http://0.0.0.0:${hostService.port}',
+                  'password': 'host-pw',
+                }),
+              );
+          final (http: http, posts: posts) = await orbServer();
+          bootAgainst(http.port);
+          // No hostCredentials seam: the descriptor-backed default reads.
+          await service().create(
+            project: 'proj-1',
+            name: 'dev',
+            checkout: checkout.path,
+          );
+          await http.close(force: true);
+          // The read succeeded (a raw 0.0.0.0 connect would fail on
+          // Windows, and the Host header proves the authority the request
+          // actually carried here), against the loopback form. Read before
+          // closing: a closed server no longer answers `port`.
+          expect(hostHeader, '127.0.0.1:${hostService.port}');
+          expect(posts, [
+            {
+              'integrationID': 'amd',
+              'value': {'type': 'key', 'key': 'rc-secret'},
+              'activate': true,
+              'label': 'AMD',
+            },
+          ]);
+          await hostService.close(force: true);
+        },
+      );
     });
 
     group('the push-failure surfacing (issue #120)', () {
