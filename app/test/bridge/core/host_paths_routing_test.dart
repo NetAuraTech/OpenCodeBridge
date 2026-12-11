@@ -42,8 +42,14 @@ void main() {
     });
 
     test('the cloudflared install dir hangs off the Linux home', () {
+      // The POSIX shape is pinned explicitly (`windows: false`): the data
+      // root's shape (`.local/share` vs `AppData\Local`) is driven by the
+      // flag, which otherwise defaults to the RUNNING OS — on the
+      // windows-latest CI leg the default would take the Windows shape
+      // regardless of the injected Linux home. The injected adapter wins
+      // over the process environment, so this pins the shape per case.
       final adapter = FakeHostPlatformAdapter(home: linuxHome);
-      final binary = CloudflaredBinary(host: adapter);
+      final binary = CloudflaredBinary(host: adapter, windows: false);
 
       expect(
         norm(binary.dir.path),
@@ -215,8 +221,12 @@ void main() {
     });
 
     test('the Linux install dir hangs off the home', () {
+      // The POSIX shape is pinned explicitly (`windows: false`), the same
+      // as the cloudflared case above: the data root's shape follows the
+      // flag, not the running OS, so the test holds on the windows-latest
+      // leg too.
       final adapter = FakeHostPlatformAdapter(home: linuxHome);
-      final binary = OpencodeBinary(host: adapter);
+      final binary = OpencodeBinary(host: adapter, windows: false);
 
       expect(
         norm(binary.dir.path),
