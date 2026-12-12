@@ -725,10 +725,27 @@ class OpencodeHttpService implements OpencodeService {
   // The structured view's `/` command menu (issue #46): the service-backed
   // commands, each a thin mapping over one shared-service endpoint.
 
-  /// The project's custom commands (the service's `GET /api/command`).
+  /// The open session's project's custom commands (the service's
+  /// `GET /api/command`). The registries resolve against the service's
+  /// DEFAULT location — the directory it was started in — not the open
+  /// session's working directory, so the read carries the session's
+  /// `location.directory` as the deepObject query param (the same mechanism
+  /// [findFiles] uses); the service returns that project's commands with no
+  /// reload, without changing its global default. An empty directory falls
+  /// back to the unscoped GET (the service's default location).
   @override
-  Future<List<OpencodeCommand>> listCommands() async {
-    final body = await _get(_base.replace(path: '/api/command'));
+  Future<List<OpencodeCommand>> listCommands(String id) async {
+    final session = await _sessionData(id);
+    final directory = _nestedString(session, 'location', 'directory');
+    final params = <String, String>{};
+    if (directory.isNotEmpty) {
+      // The `location` query param is a deepObject; its `directory` field is
+      // the bracketed key the service decodes to the deepObject form.
+      params['location[directory]'] = directory;
+    }
+    final body = await _get(
+      _base.replace(path: '/api/command', queryParameters: params),
+    );
     return _listItems(body, OpencodeCommand.fromJson);
   }
 
@@ -785,10 +802,23 @@ class OpencodeHttpService implements OpencodeService {
     );
   }
 
-  /// The skill registry (the service's `GET /api/skill`).
+  /// The open session's project's skills (the service's `GET /api/skill`).
+  /// Scoped by the session's `location.directory` exactly as [listCommands]
+  /// (the deepObject query param), so the `@` menu lists the open project's
+  /// skills instead of the service's default location's.
   @override
-  Future<List<SkillOption>> listSkills() async {
-    final body = await _get(_base.replace(path: '/api/skill'));
+  Future<List<SkillOption>> listSkills(String id) async {
+    final session = await _sessionData(id);
+    final directory = _nestedString(session, 'location', 'directory');
+    final params = <String, String>{};
+    if (directory.isNotEmpty) {
+      // The `location` query param is a deepObject; its `directory` field is
+      // the bracketed key the service decodes to the deepObject form.
+      params['location[directory]'] = directory;
+    }
+    final body = await _get(
+      _base.replace(path: '/api/skill', queryParameters: params),
+    );
     return _listItems(body, SkillOption.fromJson);
   }
 

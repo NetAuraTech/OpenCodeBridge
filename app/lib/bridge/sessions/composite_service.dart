@@ -333,8 +333,12 @@ class CompositeOpencodeService implements OpencodeService {
     permissions: permissions,
   );
 
+  /// The open session's project's custom commands (issue #610): routed by
+  /// the session id like every other per-session op — an orb session's `/`
+  /// menu must list its own orb project's commands, not the host's.
   @override
-  Future<List<OpencodeCommand>> listCommands() => host.listCommands();
+  Future<List<OpencodeCommand>> listCommands(String id) async =>
+      (await _route(id)).listCommands(id);
 
   @override
   Future<List<ModelOption>> listModels() => host.listModels();
@@ -342,8 +346,12 @@ class CompositeOpencodeService implements OpencodeService {
   @override
   Future<List<AgentOption>> listAgents() => host.listAgents();
 
+  /// The open session's project's skills (issue #610): routed by the session
+  /// id like every other per-session op — an orb session's `@` menu must
+  /// list its own orb project's skills, not the host's.
   @override
-  Future<List<SkillOption>> listSkills() => host.listSkills();
+  Future<List<SkillOption>> listSkills(String id) async =>
+      (await _route(id)).listSkills(id);
 
   @override
   Future<String> usage() => host.usage();

@@ -169,7 +169,7 @@ class FakeComposerService implements OpencodeService {
   @override
   Future<void> dismissQuestion(String id, String formID) async {}
   @override
-  Future<List<OpencodeCommand>> listCommands() async => const [];
+  Future<List<OpencodeCommand>> listCommands(String id) async => const [];
   @override
   Future<void> runCommand(String id, String name, String text) async {}
   @override
@@ -183,7 +183,7 @@ class FakeComposerService implements OpencodeService {
   @override
   Future<void> setAgent(String id, String agentId) async {}
   @override
-  Future<List<SkillOption>> listSkills() async => const [];
+  Future<List<SkillOption>> listSkills(String id) async => const [];
   @override
   Future<void> activateSkill(String id, String skillId) async {}
   @override

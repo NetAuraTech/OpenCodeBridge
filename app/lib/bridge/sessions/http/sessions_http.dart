@@ -879,7 +879,7 @@ Future<void> _handleCommand(
   try {
     switch ((method, parts)) {
       case ('GET', ['commands']):
-        final commands = await sessions.service.listCommands();
+        final commands = await sessions.service.listCommands(id);
         await _jsonOk(
           response,
           jsonEncode([for (final c in commands) c.toJson()]),
@@ -930,7 +930,7 @@ Future<void> _handleCommand(
         await _noContent(response);
         return;
       case ('GET', ['skills']):
-        final skills = await sessions.service.listSkills();
+        final skills = await sessions.service.listSkills(id);
         await _jsonOk(
           response,
           jsonEncode([for (final s in skills) s.toJson()]),

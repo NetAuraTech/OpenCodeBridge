@@ -5263,7 +5263,7 @@ class _FakeService implements OpencodeService {
   final List<(String, bool)> archived = [];
 
   @override
-  Future<List<OpencodeCommand>> listCommands() async => commands;
+  Future<List<OpencodeCommand>> listCommands(String id) async => commands;
 
   @override
   Future<void> runCommand(String id, String name, String text) async {
@@ -5294,7 +5294,7 @@ class _FakeService implements OpencodeService {
   }
 
   @override
-  Future<List<SkillOption>> listSkills() async => skills;
+  Future<List<SkillOption>> listSkills(String id) async => skills;
 
   @override
   Future<void> activateSkill(String id, String skillId) async {

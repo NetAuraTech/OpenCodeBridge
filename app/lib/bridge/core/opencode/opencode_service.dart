@@ -304,8 +304,11 @@ abstract class OpencodeService {
   // any attached TUI. The "info" commands (export, diff, stats, usage, …)
   /// return the service's decoded JSON as a string for the view to display.
 
-  /// The project's custom commands (the service's `GET /api/command`).
-  Future<List<OpencodeCommand>> listCommands();
+  /// The open session's project's custom commands (the service's
+  /// `GET /api/command` scoped to the session's working directory): the
+  /// `/` menu's custom commands are the open project's, not the service's
+  /// global default location.
+  Future<List<OpencodeCommand>> listCommands(String id);
 
   /// Run one of the project's custom commands (the service's
   /// `POST /api/session/{id}/command`): [name] is the command name (no
@@ -329,8 +332,10 @@ abstract class OpencodeService {
   /// Set the session's agent (the service's `POST /api/session/{id}/agent`).
   Future<void> setAgent(String id, String agentId);
 
-  /// The skill registry (the service's `GET /api/skill`).
-  Future<List<SkillOption>> listSkills();
+  /// The open session's project's skills (the service's `GET /api/skill`
+  /// scoped to the session's working directory): the `@` menu's skills are
+  /// the open project's, not the service's global default location.
+  Future<List<SkillOption>> listSkills(String id);
 
   /// Activate a skill in the session (the service's
   /// `POST /api/experimental/session/{id}/skill`).
