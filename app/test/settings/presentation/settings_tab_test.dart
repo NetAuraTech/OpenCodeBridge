@@ -302,12 +302,17 @@ void main() {
       await pumpSettings(tester, mode: AppMode.client);
 
       // About sits below the fold (the push setup grew the tab): scroll to it.
+      // The label is the stamped release version (kAppVersion — the build's
+      // --dart-define, the const default here); the About line names it
+      // explicitly so a drift from the pubspec (enforced by
+      // check_app_version.dart in CI and app_info_test.dart in the suite)
+      // shows up here as a wrong label, not a self-referential match.
       await tester.dragUntilVisible(
-        find.textContaining(kAppVersion),
+        find.text('OpenCodeBridge v$kAppVersion'),
         find.byType(ListView),
         const Offset(0, -200),
       );
-      expect(find.textContaining(kAppVersion), findsOneWidget);
+      expect(find.text('OpenCodeBridge v$kAppVersion'), findsOneWidget);
     });
   });
 

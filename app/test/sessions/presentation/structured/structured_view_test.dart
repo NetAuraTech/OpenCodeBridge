@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_http_service.dart';
+import 'package:opencodebridge/core/app/app_info.dart';
 import 'package:opencodebridge/core/app/app_providers.dart';
 import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/sessions/sessions_repository.dart';
@@ -5801,6 +5802,12 @@ void main() {
 
         // The OS label comes from the injected port, not `Platform`.
         expect(find.textContaining('OS: fake-os'), findsOneWidget);
+        // The version line is the stamped app version (issue #285's "App:"
+        // line, appDebugVersionLine's home).
+        expect(
+          find.textContaining('App: OpenCode Bridge $kAppVersion'),
+          findsOneWidget,
+        );
         // The service section is still rendered from the client's payload.
         expect(find.textContaining('Service:'), findsOneWidget);
       },
