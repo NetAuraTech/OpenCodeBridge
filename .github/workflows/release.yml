@@ -120,9 +120,14 @@ jobs:
         working-directory: app
         run: flutter pub get --enforce-lockfile
 
+      # The app build is stamped with the release version
+      # (--dart-define=opencodebridge.app.version=...): the Settings About
+      # section (and the /debug "App:" line) show kAppVersion, which falls
+      # back to the pubspec-synced const on unstamped builds (a dev run) and
+      # carries the release version — including its -pre.N suffix — here.
       - name: Build Linux release
         working-directory: app
-        run: flutter build linux --release
+        run: flutter build linux --release --dart-define=opencodebridge.app.version="$VERSION"
 
       # The bridge child ships inside the bundle (issue #514, ADR-0013's
       # packaging constraint): the standalone entry is compiled into an
@@ -177,9 +182,11 @@ jobs:
         working-directory: app
         run: flutter pub get --enforce-lockfile
 
+      # Stamped like the Linux build (the Settings version label, the release
+      # version over kDefaultAppVersion's pubspec-synced fallback).
       - name: Build Windows release
         working-directory: app
-        run: flutter build windows --release
+        run: flutter build windows --release --dart-define=opencodebridge.app.version="$VERSION"
 
       # The bridge child ships next to the app executable (the same
       # packaging constraint as the Linux bundle, issue #514 / ADR-0013):
@@ -296,8 +303,12 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         working-directory: app
-        run: flutter build apk --release
+        run: flutter build apk --release --dart-define=opencodebridge.app.version="$VERSION"
 
+      # Stamped like the other builds (the Settings version label). The
+      # version NAME is the tag (X.Y.Z-pre.N, valid for the Android
+      # versionName); the version CODE stays the pubspec build number
+      # (0.12.0+1 -> 1) — the Play monotonic counter is not the release tag.
       - name: Build AAB
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/app/android/app/keystore/release.keystore
@@ -305,7 +316,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         working-directory: app
-        run: flutter build appbundle --release
+        run: flutter build appbundle --release --dart-define=opencodebridge.app.version="$VERSION"
 
       - name: Stage artifacts
         run: |

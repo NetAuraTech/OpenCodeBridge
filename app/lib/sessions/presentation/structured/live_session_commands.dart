@@ -533,8 +533,7 @@ extension LiveSessionCommands on LiveSession {
         if (!_alive) return;
         _dialog(
           'Debug',
-          'App: OpenCode Bridge $kAppVersion\n'
-              'OS: ${(_osLabel ?? osLabel)()}\n\n'
+          '${appDebugVersionLine((_osLabel ?? osLabel)())}\n\n'
               'Service:\n$service',
         );
         return;

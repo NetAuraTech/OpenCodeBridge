@@ -209,7 +209,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
         const _SectionLabel('About'),
         Padding(
           padding: const EdgeInsets.all(16),
-          child: Text('OpenCodeBridge $kAppVersion'),
+          child: Text('OpenCodeBridge v$kAppVersion'),
         ),
       ],
     );

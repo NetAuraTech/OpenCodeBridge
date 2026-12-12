@@ -103,6 +103,17 @@ jobs:
         working-directory: app
         run: flutter analyze
 
+      # The Settings version label (and the /debug "App:" line) reads
+      # kDefaultAppVersion in lib/core/app/app_info.dart on unstamped builds;
+      # a release build stamps the release tag over it
+      # (--dart-define=opencodebridge.app.version=...). Fail a version bump
+      # that skipped the const instead of letting a stale version drift into
+      # Settings (the test suite carries the same rule:
+      # test/core/app/app_info_test.dart).
+      - name: Check the app version sync
+        working-directory: app
+        run: dart tool/check_app_version.dart
+
       - name: Run dart format check
         working-directory: app
         run: dart format --set-exit-if-changed --output=none lib test
