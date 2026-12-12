@@ -369,6 +369,11 @@ void main() {
   // The `@` menu's file search (issue #58): the recorded `/api/fs/find`
   // query params, in request order.
   final fsFindQueries = <Map<String, String>>[];
+  // The `/` menu's command registry and the `@` menu's skill registry
+  // (issue #610): the recorded `/api/command` / `/api/skill` query params,
+  // in request order — the project scoping rides the deepObject param.
+  final commandQueries = <Map<String, String>>[];
+  final skillQueries = <Map<String, String>>[];
 
   late HttpServer server;
   late Uri base;
@@ -525,6 +530,7 @@ void main() {
         deletedPaths.add(path);
         resp.statusCode = HttpStatus.noContent;
       } else if (path == '/api/command') {
+        commandQueries.add(Map<String, String>.of(req.uri.queryParameters));
         resp.write(jsonEncode({'data': projectCommands}));
       } else if (path == '/api/session/ses_1/command' && req.method == 'POST') {
         final body = await utf8.decodeStream(req);
@@ -541,6 +547,7 @@ void main() {
         setAgentBodies.add(jsonDecode(body) as Map<String, Object?>);
         resp.statusCode = HttpStatus.noContent;
       } else if (path == '/api/skill') {
+        skillQueries.add(Map<String, String>.of(req.uri.queryParameters));
         resp.write(jsonEncode({'data': skillRegistry}));
       } else if (path == '/api/experimental/session/ses_1/skill' &&
           req.method == 'POST') {
@@ -1662,11 +1669,42 @@ void main() {
     });
 
     test('listCommands parses the project commands (data envelope)', () async {
-      expect(await service.listCommands(), [
+      expect(await service.listCommands('ses_1'), [
         const OpencodeCommand(name: 'deploy', description: 'ship it'),
         const OpencodeCommand(name: 'review', description: ''),
       ]);
     });
+
+    test('listCommands scopes the read to the session working directory '
+        '(issue #610)', () async {
+      // The recorder spans tests (the file's `final` convention): take
+      // only the queries this test's call adds.
+      final before = commandQueries.length;
+      await service.listCommands('ses_1');
+      // The registry read carries the session's `location.directory` as
+      // the deepObject `location[directory]` param (the `findFiles`
+      // mechanism), so the service answers the open project's commands
+      // instead of its default location's.
+      expect(commandQueries.sublist(before), [
+        {'location[directory]': '/one'},
+      ]);
+    });
+
+    test(
+      'listCommands of an unknown session is a 404, like every per-session op',
+      () async {
+        await expectLater(
+          service.listCommands('ses_missing'),
+          throwsA(
+            isA<OpencodeServiceError>().having(
+              (e) => e.statusCode,
+              'statusCode',
+              404,
+            ),
+          ),
+        );
+      },
+    );
 
     test('runCommand posts the name, text, and delivery steer', () async {
       await service.runCommand('ses_1', 'deploy', 'prod');
@@ -1783,8 +1821,19 @@ void main() {
     });
 
     test('listSkills parses the skill registry', () async {
-      expect(await service.listSkills(), [
+      expect(await service.listSkills('ses_1'), [
         const SkillOption(id: 'orbs', name: 'Orbs', description: 'manage orbs'),
+      ]);
+    });
+
+    test('listSkills scopes the read to the session working directory '
+        '(issue #610)', () async {
+      final before = skillQueries.length;
+      await service.listSkills('ses_2');
+      // Same deepObject mechanism as `listCommands` (issue #610): the
+      // `@` menu lists the open project's skills.
+      expect(skillQueries.sublist(before), [
+        {'location[directory]': '/two'},
       ]);
     });
 

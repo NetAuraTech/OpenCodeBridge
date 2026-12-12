@@ -214,7 +214,7 @@ class FakeService implements OpencodeService {
   Future<void> dismissQuestion(String id, String formID) async {}
 
   @override
-  Future<List<OpencodeCommand>> listCommands() async {
+  Future<List<OpencodeCommand>> listCommands(String id) async {
     commandsCalls++;
     return const [];
   }
@@ -244,7 +244,7 @@ class FakeService implements OpencodeService {
   Future<void> setAgent(String id, String agentId) async {}
 
   @override
-  Future<List<SkillOption>> listSkills() async {
+  Future<List<SkillOption>> listSkills(String id) async {
     skillsCalls++;
     return const [];
   }
@@ -1022,7 +1022,7 @@ void main() {
 
   group('CompositeOpencodeService host-only surface', () {
     test(
-      'projects, creation, registries, and global commands go to the host',
+      'projects, creation, and the global registries go to the host',
       () async {
         final host = FakeService(sessions: [hostSession]);
         final orb1 = FakeService(sessions: [orbSession]);
@@ -1053,8 +1053,6 @@ void main() {
         );
         await composite.listModels();
         await composite.listAgents();
-        await composite.listSkills();
-        await composite.listCommands();
         await composite.usage();
 
         expect(host.projectsCalls, 1);
@@ -1065,14 +1063,40 @@ void main() {
         expect(orb1.createPermissions, isNull);
         expect(host.modelsCalls, 1);
         expect(host.agentsCalls, 1);
-        expect(host.skillsCalls, 1);
-        expect(host.commandsCalls, 1);
         expect(host.usageCalls, 1);
         expect(orb1.projectsCalls, 0);
         expect(orb1.createCalls, 0);
         expect(orb1.modelsCalls, 0);
       },
     );
+  });
+
+  group('CompositeOpencodeService registry routing (issue #610)', () {
+    test('the command and skill registries route by session id: an orb '
+        'session reads its orb project, a host session the host', () async {
+      final host = FakeService(sessions: [hostSession]);
+      final orb1 = FakeService(sessions: [orbSession]);
+      final composite = makeComposite(
+        host: host,
+        orbs: () async => [runningOrb('orb1')],
+        passwords: (_) async => 'pw1',
+        upstreams: {'http://127.0.0.1:41234|pw1': orb1},
+      );
+      await composite.listSessions(); // learn the table
+
+      // The registries are per-session reads (the menu lists the OPEN
+      // session's project), so they route like every other per-session
+      // op — not unconditionally to the host.
+      await composite.listCommands('ses_orb');
+      await composite.listSkills('ses_orb');
+      await composite.listCommands('ses_host');
+      await composite.listSkills('ses_host');
+
+      expect(orb1.commandsCalls, 1);
+      expect(orb1.skillsCalls, 1);
+      expect(host.commandsCalls, 1);
+      expect(host.skillsCalls, 1);
+    });
   });
 
   group('CompositeOpencodeService cancel (issue #160)', () {
