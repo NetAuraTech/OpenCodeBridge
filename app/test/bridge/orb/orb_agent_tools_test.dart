@@ -154,9 +154,37 @@ void main() {
     expect(source, contains('/api/orb/stop'));
     expect(source, contains('/api/orb/delete'));
     expect(source, contains('/api/orb/export'));
+    // The issue #613 contract: the pending-question answer (Part 2 of #587),
+    // spawn-tree-scoped, calling only the bridge HTTP API (§8.1).
+    expect(source, contains('name: "orb_answer_question"'));
+    expect(source, contains('/api/orb/answer-question'));
+    expect(source, contains('orb_session: args.orb_session'));
+    expect(source, contains('form_id: args.form_id'));
     expect(source, isNot(contains('docker')));
     expect(OrbAgentTools.files.keys, ['opencodebridge_orbs.ts']);
   });
+
+  // Issue #141: the refresh contract. This change replaces the #597-era
+  // plugin (no orb_answer_question) with the one that adds the tool, so the
+  // SHA-256 of the replaced version's bytes (as written, over its UTF-8) must
+  // be recorded in previousDigests — otherwise a startup never refreshes the
+  // copy every existing install holds, and the new tool is frozen out of
+  // every install exactly like #145's frozen entrypoint. The digest is the
+  // one computed from the file at this change's base (origin/main).
+  test(
+    'the plugin records the digest of the version it replaces (issue #141)',
+    () {
+      expect(
+        OrbAgentTools.previousDigests['opencodebridge_orbs.ts']?.contains(
+          '4ed6830d0f42765de2e41d602fc89e817eb19329e3d75846d29080809c3b47b5',
+        ),
+        isTrue,
+        reason:
+            'the #597-era plugin (replaced by the #613 change) must stay a '
+            'recognized stale copy so a startup refreshes it in place',
+      );
+    },
+  );
 
   test(
     'the spawn names the branch (issue #353, the one branch contract)',
@@ -276,9 +304,9 @@ void main() {
 
   // Issue #141: opencode v2's tool registry defaults every registered tool
   // into Code Mode unless the registration opts out, so the plain names the
-  // model sees were guaranteed to fail their first direct call. The five orb
+  // model sees were guaranteed to fail their first direct call. The six orb
   // tools must each carry the opt-out.
-  test('the five orb tools register as direct tools, outside Code Mode '
+  test('the six orb tools register as direct tools, outside Code Mode '
       '(issue #141)', () async {
     await OrbAgentTools.materialize(into: temp);
     final source = File('${temp.path}/opencodebridge_orbs.ts')
@@ -288,10 +316,10 @@ void main() {
     // Code-Mode-only.
     expect(
       RegExp(r'options:\s*\{\s*codemode:\s*false\s*\}').allMatches(source),
-      hasLength(5),
+      hasLength(6),
       reason:
           'one opt-out per orb_spawn / orb_wait / orb_stop / '
-          'orb_delete / orb_export registration',
+          'orb_delete / orb_export / orb_answer_question registration',
     );
     // Each opt-out belongs to a tool registration: every `editor.add` of
     // an orb tool carries one (each add block holds both strings).
@@ -301,6 +329,7 @@ void main() {
       'orb_stop',
       'orb_delete',
       'orb_export',
+      'orb_answer_question',
     ]) {
       final block = RegExp(
         'editor\\.add\\(\\{\\s*name: "$name"[\\s\\S]*?\\n      \\}\\)',

@@ -81,6 +81,18 @@ const String orbStopPath = '/api/orb/stop';
 const String orbDeletePath = '/api/orb/delete';
 const String orbExportPath = '/api/orb/export';
 
+/// The spawn surface's pending-question answer (issue #613, Part 2 of
+/// #587 — the notification, Part 1, shipped in #597): `POST` with the body
+/// `{"orb_session": "ses_…", "form_id": "frm_…", "answers": [[…]],
+/// "session"?: "…"}` — answers a pending question form on an orb session
+/// through the composite routing (the orb's own service, not the host's),
+/// behind the global `orb_answer_question` tool. Spawn-tree-scoped like the
+/// agent-facing controls (issue #100, spec §8.4): a call carrying a
+/// `session` (the tool always sends its own) may only answer a question on
+/// an orb of that session's spawn tree; a call without one is the human's,
+/// unrestricted.
+const String orbAnswerQuestionPath = '/api/orb/answer-question';
+
 /// The orb domain's route table (v1.0.0, ticket #462): the shared-base-image
 /// rebuild, the orb create and list, the spawn surface (dispatch, wait,
 /// recent tasks, the fleet-health read, the model-availability probe), the
@@ -167,6 +179,18 @@ RouteTable orbRouteTable(
     'POST',
     orbExportPath,
     (request) => _handleOrbControl(request, tasks(), orbs, 'export'),
+  ),
+  // The spawn surface's pending-question answer (issue #613, Part 2 of
+  // #587): answers a pending question form on an orb session through the
+  // composite routing, spawn-tree-scoped like the agent-facing controls
+  // (issue #100, spec §8.4). Routed to the orb domain because the orb is
+  // resolved from the session's orb stamp and the call is scoped to the
+  // caller's spawn tree (the task service owns that); the answer itself
+  // goes through the sessions composite service's answerQuestion.
+  RouteEntry.fixed(
+    'POST',
+    orbAnswerQuestionPath,
+    (request) => _handleOrbAnswerQuestion(request, sessions, tasks()),
   ),
   RouteEntry.fixed('GET', orbsPath, (request) => _handleOrbList(request, orbs)),
   // The protected deletion (`DELETE /api/orbs/{id}`, issue #98).
@@ -768,7 +792,136 @@ Future<void> _handleOrbControl(
   await response.close();
 }
 
-/// The orb list (issue #93, spec §2.2): composed from the `ocb.*` labels
+/// The spawn surface's pending-question answer (issue #613, Part 2 of
+/// #587 — the notification, Part 1, shipped in #597): `POST /api/orb/
+/// answer-question` with the body `{"orb_session": "ses_…", "form_id":
+/// "frm_…", "answers": [[…], …], "session"?: "…"}`. The agent-facing
+/// counterpart to the human's sessions answer endpoint
+/// (`POST /api/sessions/{id}/questions/{form}/answer`), the one behind the
+/// global `orb_answer_question` tool (Part 1's notification tells the
+/// agent which session and form to answer; this is how it does).
+///
+/// - **orb resolution**: the `orb_session`'s home-list row carries the orb
+///   id when the session lives on a running orb (the composite stamps it),
+///   so the route resolves the orb from the session itself — the "session →
+///   orb" resolution the spawn-tree scoping needs. A session that is not on
+///   an orb (a host session, an unknown id, or a session whose orb has
+///   stopped) has no orb to scope to: a 404 `not_found`, mirroring the
+///   "unknown session" answer of the human endpoint.
+/// - **spawn-tree scoping** (issue #100, spec §8.4, the design note's
+///   default): a call carrying a `session` (the tool always sends its own
+///   id) may only answer a question on an orb of that session's spawn tree —
+///   the same `canControl` the stop/delete/export controls use (the orb the
+///   caller spawned, transitively); a call without one is the human's,
+///   unrestricted. Out of tree → 403 `permission_denied`.
+/// - **form validation**: the form must exist **and** be pending on the
+///   session's service before answering (a missing or already-answered form
+///   is a 404 `not_found`, the same shape the human endpoint answers); the
+///   answers are then routed through
+///   `sessions.service.answerQuestion(orbSessionId, formId, answers)` —
+///   the composite resolves the session's owner (the orb's service, not the
+///   host's), which re-validates the form on the orb's own service and
+///   submits it there.
+///
+/// A 204 on success; the error shape mirrors the human endpoint (400
+/// `invalid_body` for a malformed body, 404 `not_found` for a missing
+/// session/form, 502 `opencode_unreachable` for a service failure).
+Future<void> _handleOrbAnswerQuestion(
+  HttpRequest request,
+  SessionsRepositoryContract? sessions,
+  OrbTaskService? tasks,
+) async {
+  final response = request.response;
+  if (sessions == null || tasks == null) {
+    _unavailable(response);
+    await response.close();
+    return;
+  }
+  final body = await _jsonBody(request);
+  final orbSession = _stringField(body, 'orb_session');
+  final formId = _stringField(body, 'form_id');
+  final answers = _answersField(body);
+  if (orbSession == null ||
+      orbSession.isEmpty ||
+      formId == null ||
+      formId.isEmpty ||
+      answers == null) {
+    await _invalidBody(response);
+    return;
+  }
+  final callerSession = _stringField(body, 'session');
+  try {
+    // The orb the session lives on (the row's orb stamp, set by the
+    // composite for a running orb's session). A session with no orb stamp —
+    // a host session, an unknown id, or a session whose orb has stopped —
+    // is not an orb session: there is nothing here to answer for it.
+    String? orbId;
+    for (final row in await sessions.list()) {
+      if (row.id == orbSession) {
+        orbId = row.orb;
+        break;
+      }
+    }
+    if (orbId == null) {
+      await _notFound(response);
+      return;
+    }
+    // The spawn-tree scope (issue #100, spec §8.4): a caller session may
+    // only answer a question on an orb of its own spawn tree.
+    if (callerSession != null &&
+        callerSession.isNotEmpty &&
+        !await tasks.canControl(callerSession: callerSession, orbId: orbId)) {
+      throw OrbPermissionError(orbId);
+    }
+    // The form must exist and be pending on the session's service before
+    // answering (a missing or already-answered form is a 404 — the human
+    // endpoint's shape). The read is routed through the composite, so it
+    // reaches the orb's own service.
+    final forms = await sessions.service.pendingQuestions(orbSession);
+    if (!forms.any((f) => f.id == formId)) {
+      await _notFound(response);
+      return;
+    }
+    await sessions.service.answerQuestion(orbSession, formId, answers);
+    response.statusCode = HttpStatus.noContent;
+  } on OrbPermissionError catch (e) {
+    response.statusCode = HttpStatus.forbidden;
+    response.write(jsonEncode({'error': 'permission_denied', 'orb': e.orb}));
+  } on OpencodeServiceError catch (e) {
+    _serviceError(response, e);
+  }
+  await response.close();
+}
+
+/// The `answers` field of an answer-question body as `List<List<String>>`
+/// (one entry per question, in the form's field order), or `null` when the
+/// field is absent or malformed. Accepts each entry as a list of option
+/// labels or a bare string (a free-text answer), mirroring the sessions
+/// endpoint's [`_answersBody` leniency](../sessions/http/sessions_http.dart).
+List<List<String>>? _answersField(Map<String, Object?>? body) {
+  final value = body?['answers'];
+  final list = value is List ? value : null;
+  if (list == null) return null;
+  final answers = <List<String>>[];
+  for (final entry in list) {
+    if (entry is String) {
+      answers.add([entry]);
+      continue;
+    }
+    if (entry is List) {
+      final labels = <String>[];
+      for (final item in entry) {
+        if (item is! String) return null;
+        labels.add(item);
+      }
+      answers.add(labels);
+      continue;
+    }
+    return null;
+  }
+  return answers;
+}
+
 /// (no registry file) — the labeled containers (running with their
 /// ephemeral URL, or stopped/broken) plus the labeled volumes without a
 /// container (orphans). `?pr=1` asks for the PR state of each row's branch
