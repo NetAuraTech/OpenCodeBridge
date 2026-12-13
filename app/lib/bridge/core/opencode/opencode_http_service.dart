@@ -10,6 +10,86 @@ import '../../../sessions/model/session_detail.dart';
 import '../../../core/host/host_platform_adapter.dart';
 import 'opencode_descriptor_bootstrap.dart';
 import 'opencode_service.dart';
+import 'opencode_wire_codec.dart';
+
+/// One request the client hands to its [OpencodeHttpTransport] seam
+/// (issue #622): the HTTP [method] and [uri], the JSON-encoded [body] for a
+/// write (`null` for a read), the service's Basic [auth] header value, and
+/// an optional [timeout] after which the request is aborted (the wait-idle
+/// long-poll bounds the service's hold client-side).
+typedef OpencodeTransportRequest = ({
+  String method,
+  Uri uri,
+  String? body,
+  String auth,
+  Duration? timeout,
+});
+
+/// One reply the client's [OpencodeHttpTransport] seam answers: the HTTP
+/// [statusCode] and the raw response [body], plus [timedOut] — `true` when
+/// the request's [OpencodeTransportRequest.timeout] aborted it before any
+/// reply arrived (only possible when a timeout was given).
+typedef OpencodeTransportReply = ({int statusCode, String body, bool timedOut});
+
+/// The client's **internal transport seam** (issue #622, spec #617 F4): the
+/// one place a request leaves the client, as an injectable per-request
+/// function. It is private to the client's implementation per the design
+/// vocabulary — NOT part of the [OpencodeService] interface — so no consumer
+/// of the service sees it; its tests inject a fake to exercise endpoint
+/// behavior (auth, pagination, the interrupt-route probe, the wait-idle
+/// long-poll) without binding a real socket. The default adapter is
+/// [_perCallHttpTransport], the existing per-call client (the per-call
+/// connect is preserved on this hop — ADR-0012 scoped the kept-open decision
+/// to the client half).
+typedef OpencodeHttpTransport = Future<OpencodeTransportReply> Function(
+  OpencodeTransportRequest request,
+);
+
+/// The default transport adapter: the existing per-call [HttpClient] — one
+/// client per request, closed after the reply (the per-call connect this
+/// hop preserves). A timeout aborts the request and answers
+/// `timedOut: true`; a transport failure is rethrown for the client's
+/// helpers to map to the status-0 [OpencodeServiceError] taxonomy.
+Future<OpencodeTransportReply> _perCallHttpTransport(
+  OpencodeTransportRequest request,
+) async {
+  final client = HttpClient();
+  try {
+    final req = await client.openUrl(request.method, request.uri);
+    req.headers.set(HttpHeaders.authorizationHeader, request.auth);
+    final body = request.body;
+    if (body != null) {
+      req.headers.contentType = ContentType.json;
+      req.write(body);
+    }
+    var timedOut = false;
+    final timer = request.timeout == null
+        ? null
+        : Timer(request.timeout!, () {
+            timedOut = true;
+            req.abort();
+          });
+    try {
+      final response = await req.close();
+      final responseBody = await response.transform(const Utf8Decoder()).join();
+      return (
+        statusCode: response.statusCode,
+        body: responseBody,
+        timedOut: false,
+      );
+    } catch (_) {
+      // The abort's error reads as "timed out"; anything else propagates.
+      if (timedOut) {
+        return (statusCode: 0, body: '', timedOut: true);
+      }
+      rethrow;
+    } finally {
+      timer?.cancel();
+    }
+  } finally {
+    client.close(force: true);
+  }
+}
 
 /// The real [OpencodeService]: HTTP over the shared opencode service, using
 /// the service's Basic auth. The bridge holds these credentials and never
@@ -22,11 +102,20 @@ import 'opencode_service.dart';
 /// - `GET /api/session/active` -> the TUI-attached / agent-working set;
 /// - `POST /api/session` -> create a session in a project;
 /// - `DELETE /api/session/{id}` -> deletion.
+///
+/// The wire decode of the message / tool / question shapes is the pure
+/// [opencode_wire_codec] module (issue #622); every request leaves through
+/// the one internal [OpencodeHttpTransport] seam, defaulting to the
+/// per-call client.
 class OpencodeHttpService implements OpencodeService {
-  OpencodeHttpService({required Uri baseUrl, required String password})
-    : _base = baseUrl,
-      _auth =
-          'Basic ${base64Encode(utf8.encode("$kOpencodeBasicUser:$password"))}' {
+  OpencodeHttpService({
+    required Uri baseUrl,
+    required String password,
+    OpencodeHttpTransport? transport,
+  }) : _base = baseUrl,
+       _auth =
+           'Basic ${base64Encode(utf8.encode("$kOpencodeBasicUser:$password"))}',
+       _transport = transport ?? _perCallHttpTransport {
     if (!_base.isScheme('http')) {
       throw ArgumentError('baseUrl must be http, got $_base');
     }
@@ -34,6 +123,7 @@ class OpencodeHttpService implements OpencodeService {
 
   final Uri _base;
   final String _auth;
+  final OpencodeHttpTransport _transport;
 
   /// Builds the service client from the shared-service descriptor the opencode
   /// service publishes at `~/.local/state/opencode/service.json` (`url` +
@@ -196,18 +286,18 @@ class OpencodeHttpService implements OpencodeService {
 
   @override
   Future<void> deleteSession(String id) async {
-    final client = HttpClient();
     try {
-      final request = await client.deleteUrl(
-        _base.replace(path: '/api/session/${Uri.encodeComponent(id)}'),
-      );
-      request.headers.set(HttpHeaders.authorizationHeader, _auth);
-      final response = await request.close();
-      await response.drain<void>();
-      if (response.statusCode != HttpStatus.noContent &&
-          response.statusCode != HttpStatus.ok) {
+      final reply = await _transport((
+        method: 'DELETE',
+        uri: _base.replace(path: '/api/session/${Uri.encodeComponent(id)}'),
+        body: null,
+        auth: _auth,
+        timeout: null,
+      ));
+      if (reply.statusCode != HttpStatus.noContent &&
+          reply.statusCode != HttpStatus.ok) {
         throw OpencodeServiceError(
-          response.statusCode,
+          reply.statusCode,
           'delete of $id was not accepted',
         );
       }
@@ -215,8 +305,6 @@ class OpencodeHttpService implements OpencodeService {
       rethrow;
     } catch (error) {
       throw OpencodeServiceError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -368,11 +456,11 @@ class OpencodeHttpService implements OpencodeService {
       cursor = result.nextCursor;
       if (cursor == null) break;
     }
-    items.sort((a, b) => _messageOrder(a, b));
+    items.sort(messageOrder);
     final messages = <SessionMessage>[];
     for (final item in items) {
       if (item is Map<String, Object?>) {
-        final message = _messageFrom(item);
+        final message = sessionMessageFromItem(item);
         if (message != null) messages.add(message);
       }
     }
@@ -387,11 +475,11 @@ class OpencodeHttpService implements OpencodeService {
   }) async {
     final result = await _messagePage(id, limit: limit, cursor: cursor);
     final items = result.items;
-    items.sort((a, b) => _messageOrder(a, b));
+    items.sort(messageOrder);
     final messages = <SessionMessage>[];
     for (final item in items) {
       if (item is Map<String, Object?>) {
-        final message = _messageFrom(item);
+        final message = sessionMessageFromItem(item);
         if (message != null) messages.add(message);
       }
     }
@@ -421,29 +509,6 @@ class OpencodeHttpService implements OpencodeService {
     final data = map['data'];
     final list = data is List ? data : const <Object?>[];
     return (items: list, nextCursor: _nextCursor(decoded));
-  }
-
-  /// Chronological order for the history items: the service's
-  /// `time.created`, the id (a time-stamped id) breaking ties.
-  static int _messageOrder(Object? a, Object? b) {
-    final ta = _messageCreated(a);
-    final tb = _messageCreated(b);
-    if (ta != null && tb != null && ta != tb) return ta.compareTo(tb);
-    final sa = a is Map<String, Object?> && a['id'] is String
-        ? a['id'] as String
-        : '';
-    final sb = b is Map<String, Object?> && b['id'] is String
-        ? b['id'] as String
-        : '';
-    return sa.compareTo(sb);
-  }
-
-  static int? _messageCreated(Object? item) {
-    final map = item is Map<String, Object?> ? item : null;
-    final time = map?['time'];
-    return time is Map<String, Object?>
-        ? (time['created'] as num?)?.toInt()
-        : null;
   }
 
   /// Endpoint 7 (spec §5): send a prompt. `delivery: steer` is the verified
@@ -480,44 +545,29 @@ class OpencodeHttpService implements OpencodeService {
     String id, {
     Duration timeout = const Duration(seconds: 25),
   }) async {
-    final client = HttpClient();
     try {
-      final request = await client.postUrl(
-        _base.replace(
+      final reply = await _transport((
+        method: 'POST',
+        uri: _base.replace(
           path: '/api/experimental/session/${Uri.encodeComponent(id)}/wait',
         ),
-      );
-      request.headers.set(HttpHeaders.authorizationHeader, _auth);
-      var timedOut = false;
-      final timer = Timer(timeout, () {
-        timedOut = true;
-        request.abort();
-      });
-      try {
-        final response = await request.close();
-        timer.cancel();
-        if (response.statusCode == HttpStatus.noContent) return true; // 204
-        if (response.statusCode == HttpStatus.serviceUnavailable) {
-          return false; // 503: still running.
-        }
-        await response.drain<void>();
-        throw OpencodeServiceError(
-          response.statusCode,
-          'unexpected idle-wait status',
-        );
-      } catch (error) {
-        // The abort's error (a timeout) reads as "still running"; a 404
-        // (a session the service no longer has) or any other failure
-        // propagates to the caller's error path.
-        if (timedOut) return false;
-        rethrow;
+        body: null,
+        auth: _auth,
+        timeout: timeout,
+      ));
+      if (reply.timedOut) return false; // The hold expired: still running.
+      if (reply.statusCode == HttpStatus.noContent) return true; // 204
+      if (reply.statusCode == HttpStatus.serviceUnavailable) {
+        return false; // 503: still running.
       }
+      throw OpencodeServiceError(
+        reply.statusCode,
+        'unexpected idle-wait status',
+      );
     } on OpencodeServiceError {
       rethrow;
     } catch (error) {
       throw OpencodeServiceError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -575,7 +625,7 @@ class OpencodeHttpService implements OpencodeService {
   @override
   Future<List<QuestionForm>> pendingQuestions(String id) async {
     final forms = await _questionFormsRaw(id);
-    return [for (final form in forms) _questionFormFrom(form)];
+    return [for (final form in forms) questionFormFrom(form)];
   }
 
   /// Submit the answers to a pending question form [formID]. [answers] has one
@@ -611,7 +661,7 @@ class OpencodeHttpService implements OpencodeService {
             '/api/session/${Uri.encodeComponent(id)}'
             '/form/${Uri.encodeComponent(formID)}/reply',
       ),
-      jsonEncode({'answer': _answerRecord(fields, answers)}),
+      jsonEncode({'answer': questionAnswerRecord(fields, answers)}),
     );
   }
 
@@ -630,7 +680,7 @@ class OpencodeHttpService implements OpencodeService {
 
   /// The raw pending question-form maps (the service's `GET /form`, its
   /// `data` envelope, kept to `metadata.kind == "question"`), in service
-  /// order.
+  /// order. The kind filter is the codec's [isQuestionForm].
   Future<List<Map<String, Object?>>> _questionFormsRaw(String id) async {
     final body = await _get(
       _base.replace(path: '/api/session/${Uri.encodeComponent(id)}/form'),
@@ -639,77 +689,9 @@ class OpencodeHttpService implements OpencodeService {
     final forms = <Map<String, Object?>>[];
     for (final item in list) {
       if (item is! Map<String, Object?>) continue;
-      final metadata = item['metadata'];
-      if (metadata is Map<String, Object?> && metadata['kind'] == 'question') {
-        forms.add(item);
-      }
+      if (isQuestionForm(item)) forms.add(item);
     }
     return forms;
-  }
-
-  /// One question form (the service's form map) to its [QuestionForm]
-  /// contract: the questions are the form's `fields`, in field order.
-  static QuestionForm _questionFormFrom(Map<String, Object?> form) {
-    final rawFields = form['fields'];
-    final fields = <Map<String, Object?>>[
-      if (rawFields is List)
-        for (final f in rawFields)
-          if (f is Map<String, Object?>) f,
-    ];
-    return QuestionForm(
-      id: form['id'] as String? ?? '',
-      title: form['title'] is String && (form['title'] as String).isNotEmpty
-          ? form['title'] as String
-          : 'Questions',
-      questions: [for (final f in fields) _questionFrom(f)],
-    );
-  }
-
-  /// One form field (the service's field map) to its [Question] contract, with
-  /// the internal `q${i}` key hidden.
-  static Question _questionFrom(Map<String, Object?> field) {
-    final rawOptions = field['options'];
-    final options = <QuestionOption>[
-      if (rawOptions is List)
-        for (final o in rawOptions)
-          if (o is Map<String, Object?>)
-            QuestionOption(
-              label: o['label'] is String ? o['label'] as String : '',
-              description: o['description'] is String
-                  ? o['description'] as String
-                  : null,
-            ),
-    ];
-    return Question(
-      header: field['title'] as String? ?? '',
-      question: field['description'] as String? ?? '',
-      multiple: field['type'] == 'multiselect',
-      custom: field['custom'] == true,
-      options: options,
-    );
-  }
-
-  /// The service's `answer` record for a form: [answers] (one entry per
-  /// question, in the form's field order) mapped back onto the form's `q0`/
-  /// `q1` field keys. A multiselect field takes its entry's list; a string
-  /// field takes the first selected label, or `''` when the question left no
-  /// option selected. A missing entry is treated as an empty selection.
-  static Map<String, Object?> _answerRecord(
-    List<Map<String, Object?>> fields,
-    List<List<String>> answers,
-  ) {
-    final record = <String, Object?>{};
-    for (var i = 0; i < fields.length; i++) {
-      final field = fields[i];
-      final key = field['key'] is String ? field['key'] as String : 'q$i';
-      final selected = i < answers.length ? answers[i] : const <String>[];
-      if (field['type'] == 'multiselect') {
-        record[key] = [for (final label in selected) label];
-      } else {
-        record[key] = selected.isNotEmpty ? selected.first : '';
-      }
-    }
-    return record;
   }
 
   // The structured view's `/` command menu (issue #46): the service-backed
@@ -1143,48 +1125,68 @@ class OpencodeHttpService implements OpencodeService {
     return _payloadString(_base.replace(path: '/api/plugin'));
   }
 
-  /// A bare `DELETE` that accepts any 2xx (the command menu's `redo`):
-  /// non-2xx -> [OpencodeServiceError]; a transport failure -> status 0.
-  Future<void> _deleteVoid(Uri uri) async {
-    final client = HttpClient();
-    try {
-      final request = await client.deleteUrl(uri);
-      request.headers.set(HttpHeaders.authorizationHeader, _auth);
-      final response = await request.close();
-      await response.drain<void>();
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw OpencodeServiceError(response.statusCode, 'not accepted');
-      }
-    } on OpencodeServiceError {
-      rethrow;
-    } catch (error) {
-      throw OpencodeServiceError(0, '$error');
-    } finally {
-      client.close(force: true);
-    }
-  }
+  /// A GET to [uri] with the service auth, returning the raw body. Non-200 ->
+  /// [OpencodeServiceError] carrying the status; a transport failure -> status 0.
+  Future<String> _get(Uri uri) => _send((
+    method: 'GET',
+    uri: uri,
+    body: null,
+    auth: _auth,
+    timeout: null,
+  ), ok: (status) => status == HttpStatus.ok);
+
+  /// A POST to [uri] with the service auth and a JSON [body], returning the raw
+  /// response body. Non-2xx -> [OpencodeServiceError]; a transport failure ->
+  /// status 0.
+  Future<String> _post(Uri uri, String body) => _send((
+    method: 'POST',
+    uri: uri,
+    body: body,
+    auth: _auth,
+    timeout: null,
+  ), ok: _is2xx);
 
   /// A `PATCH` to [uri] with the service auth and a JSON [body], returning the
   /// raw response body (the command menu's `rename`).
-  Future<String> _patch(Uri uri, String body) async {
-    final client = HttpClient();
+  Future<String> _patch(Uri uri, String body) => _send((
+    method: 'PATCH',
+    uri: uri,
+    body: body,
+    auth: _auth,
+    timeout: null,
+  ), ok: _is2xx);
+
+  /// A bare `DELETE` that accepts any 2xx (the command menu's `redo`):
+  /// non-2xx -> [OpencodeServiceError]; a transport failure -> status 0.
+  Future<void> _deleteVoid(Uri uri) async {
+    await _send((
+      method: 'DELETE',
+      uri: uri,
+      body: null,
+      auth: _auth,
+      timeout: null,
+    ), ok: _is2xx);
+  }
+
+  static bool _is2xx(int status) => status >= 200 && status < 300;
+
+  /// One request through the transport seam: a reply [ok] does not accept ->
+  /// [OpencodeServiceError] carrying the status and the raw body; a
+  /// transport failure -> status 0 (the existing taxonomy).
+  Future<String> _send(
+    OpencodeTransportRequest request, {
+    required bool Function(int statusCode) ok,
+  }) async {
     try {
-      final request = await client.openUrl('PATCH', uri);
-      request.headers.set(HttpHeaders.authorizationHeader, _auth);
-      request.headers.contentType = ContentType.json;
-      request.write(body);
-      final response = await request.close();
-      final responseBody = await response.transform(const Utf8Decoder()).join();
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw OpencodeServiceError(response.statusCode, responseBody);
+      final reply = await _transport(request);
+      if (!ok(reply.statusCode)) {
+        throw OpencodeServiceError(reply.statusCode, reply.body);
       }
-      return responseBody;
+      return reply.body;
     } on OpencodeServiceError {
       rethrow;
     } catch (error) {
       throw OpencodeServiceError(0, '$error');
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -1223,193 +1225,12 @@ class OpencodeHttpService implements OpencodeService {
     return decoded is List ? decoded : const <Object?>[];
   }
 
-  /// One context message. Returns `null` for the non-conversational kinds the
-  /// structured view does not render.
-  static SessionMessage? _messageFrom(Map<String, Object?> item) {
-    final type = item['type'] as String?;
-    final id = item['id'] is String ? item['id'] as String : null;
-    if (type == 'user') {
-      final text = item['text'] is String ? item['text'] as String : null;
-      return SessionMessage(
-        id: id,
-        role: 'user',
-        text: text,
-        created: _messageCreated(item),
-      );
-    }
-    if (type == 'idle') {
-      // The marker closing a turn (issue #121): the turn-stats window walks
-      // back to it. It carries no content, but it carries the turn verdict
-      // (`outcome`) and, for a failed turn, the failure (issue #155) — the
-      // probe found the terminal error on the idle row (no assistant row) for
-      // the non-retryable failure.
-      return SessionMessage(
-        id: id,
-        role: 'idle',
-        outcome: item['outcome'] is String ? item['outcome'] as String : null,
-        error: item['error'] is Map<String, Object?>
-            ? StructuredError.fromJson(item['error'])
-            : null,
-      );
-    }
-    if (type == 'compaction') {
-      // The item's `summary` is the text the compaction wrote; a running
-      // compaction carries none yet. Its `tokens` describe the summary
-      // model call, not the session's context, so no contextTokens here.
-      final summary = item['summary'] is String
-          ? item['summary'] as String
-          : null;
-      return SessionMessage(
-        id: id,
-        role: 'compaction',
-        text: summary,
-        created: _messageCreated(item),
-      );
-    }
-    if (type != 'assistant') return null;
-    final content = item['content'];
-    final texts = <String>[];
-    final reasonings = <String>[];
-    final tools = <ToolCall>[];
-    if (content is List) {
-      for (final part in content) {
-        if (part is! Map<String, Object?>) continue;
-        final partType = part['type'] as String?;
-        final t = part['text'] is String ? part['text'] as String : '';
-        if (partType == 'text') {
-          if (t.isNotEmpty) texts.add(t);
-        } else if (partType == 'reasoning') {
-          if (t.isNotEmpty) reasonings.add(t);
-        } else if (partType == 'tool') {
-          tools.add(_toolCallFrom(part));
-        }
-      }
-    }
-    return SessionMessage(
-      id: id,
-      role: 'assistant',
-      text: texts.isEmpty ? null : texts.join('\n'),
-      reasoning: reasonings.isEmpty ? null : reasonings.join('\n'),
-      contextTokens: TokenUsage.contextTokensFrom(item['tokens']),
-      tools: tools,
-      created: _messageCreated(item),
-      streamed: _messageTime(item, 'streamed'),
-      completed: _messageTime(item, 'completed'),
-      outputTokens: _tokenField(item['tokens'], 'output'),
-      reasoningTokens: _tokenField(item['tokens'], 'reasoning'),
-      // The service's retry / terminal-failure facts, carried field-for-field
-      // (issue #155): the in-flight provider retry and the terminal error
-      // (never both set on one message).
-      retry: item['retry'] is Map<String, Object?>
-          ? MessageRetry.fromJson(item['retry'])
-          : null,
-      error: item['error'] is Map<String, Object?>
-          ? StructuredError.fromJson(item['error'])
-          : null,
-    );
-  }
-
-  /// One of an item's `time` timestamps (`created`, `streamed`,
-  /// `completed`), or `null` when the service carries none.
-  static int? _messageTime(Map<String, Object?> item, String field) {
-    final time = item['time'];
-    return time is Map<String, Object?> ? (time[field] as num?)?.toInt() : null;
-  }
-
-  /// One field of the service's `TokenUsage.Info`, or `null` when the item
-  /// carries no tokens (the field's absence and a zero token count are
-  /// distinct: a step without tokens cannot feed the turn's throughput).
-  static int? _tokenField(Object? json, String field) {
-    final map = json is Map<String, Object?> ? json : null;
-    return (map?[field] as num?)?.toInt();
-  }
-
-  /// One assistant tool part (the service's `Session.Message.Assistant.Tool`)
-  /// flattens to a contract [ToolCall]; the error text is the structured
-  /// error's `message`. The tool-state patch/answers are decoded by the
-  /// model's one tool-state decoder ([ToolCall.fromToolState], issue #285), so
-  /// the history path and the live events path share the same decode.
-  static ToolCall _toolCallFrom(Map<String, Object?> part) {
-    final state = part['state'] is Map<String, Object?>
-        ? part['state'] as Map<String, Object?>
-        : const <String, Object?>{};
-    final status = state['status'] as String? ?? '';
-    String? error;
-    if (status == 'error') {
-      final e = state['error'];
-      if (e is Map<String, Object?> && e['message'] is String) {
-        error = e['message'] as String;
-      }
-    }
-    final name = part['name'] as String? ?? '';
-    return ToolCall(
-      id: part['id'] is String ? part['id'] as String : null,
-      name: name,
-      status: status,
-      input: state['input'],
-      error: error,
-      // The service's unified diff (or, for a `write` which the service
-      // returns only as the file's content, the synthesized "new file" diff).
-      patch:
-          ToolCall.patchFrom(state) ??
-          (name == 'write' ? ToolCall.writePatch(state['input']) : null),
-      answers: ToolCall.answersFromState(state),
-    );
-  }
-
   static List<String> _stringList(Object? json) {
     final list = json is List ? json : const <Object?>[];
     return [
       for (final item in list)
         if (item is String) item,
     ];
-  }
-
-  /// A GET to [uri] with the service auth, returning the raw body. Non-200 ->
-  /// [OpencodeServiceError] carrying the status; a transport failure -> status 0.
-  Future<String> _get(Uri uri) async {
-    final client = HttpClient();
-    try {
-      final request = await client.getUrl(uri);
-      request.headers.set(HttpHeaders.authorizationHeader, _auth);
-      final response = await request.close();
-      final body = await response.transform(const Utf8Decoder()).join();
-      if (response.statusCode != HttpStatus.ok) {
-        throw OpencodeServiceError(response.statusCode, body);
-      }
-      return body;
-    } on OpencodeServiceError {
-      rethrow;
-    } catch (error) {
-      throw OpencodeServiceError(0, '$error');
-    } finally {
-      client.close(force: true);
-    }
-  }
-
-  /// A POST to [uri] with the service auth and a JSON [body], returning the raw
-  /// response body. Non-2xx -> [OpencodeServiceError]; a transport failure ->
-  /// status 0.
-  Future<String> _post(Uri uri, String body) async {
-    final client = HttpClient();
-    try {
-      final request = await client.postUrl(uri);
-      request.headers.set(HttpHeaders.authorizationHeader, _auth);
-      request.headers.contentType = ContentType.json;
-      request.write(body);
-      final response = await request.close();
-      final responseBody = await response.transform(const Utf8Decoder()).join();
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw OpencodeServiceError(response.statusCode, responseBody);
-      }
-      return responseBody;
-    } on OpencodeServiceError {
-      rethrow;
-    } catch (error) {
-      throw OpencodeServiceError(0, '$error');
-    } finally {
-      client.close(force: true);
-    }
   }
 
   static List<OpencodeSession> _sessionsFrom(Object? decoded) {
