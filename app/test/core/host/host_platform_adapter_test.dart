@@ -11,15 +11,17 @@ import 'package:opencodebridge/core/host/host_platform_adapter.dart';
 void main() {
   group('the host-platform adapter contract (issue #537)', () {
     test('the interface compiles as the ticket\'s fact list', () {
-      // Ticket #537's fact list, one member each: home directory, process
-      // termination (lifecycle semantics — terminate/force, not raw
-      // signals), pid liveness, process-identity classification, port-holder
-      // resolution, executable resolution and making-executable, archive
-      // handling, browser opening, PATH lookup. A missing member fails to
-      // compile; this probe pins the list in the suite as the acceptance
-      // criterion.
+      // Ticket #537's fact list, one member each: home directory, data
+      // directory, CPU architecture (issue #621), process termination
+      // (lifecycle semantics — terminate/force, not raw signals), pid
+      // liveness, process-identity classification, port-holder resolution,
+      // executable resolution and making-executable, archive handling,
+      // browser opening, PATH lookup. A missing member fails to compile;
+      // this probe pins the list in the suite as the acceptance criterion.
       const HostPlatformAdapter adapter = _ContractProbe();
       expect(adapter.homeDirectory, '/home/tester');
+      expect(adapter.dataDirectory, '/home/tester/.local/share');
+      expect(adapter.architecture, HostArchitecture.amd64);
       expect(
         adapter.processHasIdentity(42, HostProcessIdentity.cloudflared),
         isFalse,
@@ -40,6 +42,12 @@ class _ContractProbe implements HostPlatformAdapter {
 
   @override
   String get homeDirectory => '/home/tester';
+
+  @override
+  String get dataDirectory => '/home/tester/.local/share';
+
+  @override
+  HostArchitecture get architecture => HostArchitecture.amd64;
 
   @override
   Future<bool> terminatePid(int pid) async => true;

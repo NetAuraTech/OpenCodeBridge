@@ -1,10 +1,10 @@
 /// The host-platform adapter contract (issue #537, spec #536, ADR-0002's
 /// per-OS adapter decision made concrete): the single seam through which the
 /// app and the bridge read every host-side fact they need — home directory,
-/// process termination (lifecycle semantics, not raw signals), pid liveness,
-/// process-identity classification, port-holder resolution, executable
-/// resolution and making-executable, archive handling, browser opening, and
-/// PATH lookup.
+/// data directory, CPU architecture, process termination (lifecycle
+/// semantics, not raw signals), pid liveness, process-identity
+/// classification, port-holder resolution, executable resolution and
+/// making-executable, archive handling, browser opening, and PATH lookup.
 ///
 /// The contract lives in the client half's shared `lib/core/` layer because
 /// the sound module (client half) consumes the same PATH lookup; the bridge
@@ -49,21 +49,54 @@ enum HostProcessIdentity {
   other,
 }
 
+/// The CPU architecture a release asset names it. The two asset vocabularies
+/// differ only in the x86_64 name (cloudflared's `amd64`, opencode's `x64`),
+/// so the host facts report the [amd64] spelling and each resolver maps it to
+/// its own asset vocabulary — one fact, two spellings, no duplication.
+enum HostArchitecture {
+  /// The common x86_64 desktop/server architecture.
+  amd64,
+
+  /// The 64-bit ARM architecture.
+  arm64,
+
+  /// The 32-bit ARM hard-float architecture (the Linux adapters resolve it;
+  /// Windows ships no ARM-32 release asset).
+  armhf,
+}
+
 /// The host-platform adapter (issue #537): every host-side fact the app and
 /// the bridge read, behind one contract. Implementations are the per-OS
 /// adapters ([LinuxHostPlatformAdapter], [WindowsHostPlatformAdapter]);
 /// domains depend on this interface, never on inline `Platform` checks.
 ///
 /// The member list mirrors the ticket's fact list one-for-one: home
-/// directory, process termination, pid liveness, process-identity
-/// classification, port-holder resolution, executable resolution and
-/// making-executable, archive handling, browser opening, and PATH lookup.
+/// directory, data directory, CPU architecture, process termination, pid
+/// liveness, process-identity classification, port-holder resolution,
+/// executable resolution and making-executable, archive handling, browser
+/// opening, and PATH lookup.
 abstract interface class HostPlatformAdapter {
   /// The user's home directory — the root of every app-owned config/state
   /// path (tunnel config, credentials dir, session order, AFK state, tasks
   /// file, orb state root, orb build context) and of the config-copy sources
   /// the orb service mounts.
   String get homeDirectory;
+
+  /// The app-owned **data** directory's root (issue #621): where the
+  /// app-managed binaries install. The XDG data home (`$XDG_DATA_HOME`,
+  /// falling back to `$HOME/.local/share`) on Linux; the profile's
+  /// `AppData\Local` (`%LOCALAPPDATA%`, falling back to the profile join) on
+  /// Windows. The raw environment reads live in the per-OS adapters — the
+  /// sanctioned home for host facts — so the resolvers depend on this fact,
+  /// never on an inline `Platform.environment` read (issue #605's bug class,
+  /// completed here).
+  String get dataDirectory;
+
+  /// The host CPU architecture (issue #621), as the release assets name it:
+  /// the Linux adapter resolves `uname -m`, the Windows adapter reads
+  /// `%PROCESSOR_ARCHITECTURE%`. The resolver maps the [HostArchitecture] to
+  /// its own asset vocabulary (`amd64` for cloudflared, `x64` for opencode).
+  HostArchitecture get architecture;
 
   /// Sends the graceful termination to the pid (the first step of the
   /// terminate-then-force lifecycle). Returns whether the signal was

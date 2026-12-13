@@ -26,21 +26,57 @@ class WindowsHostPlatformAdapter implements HostPlatformAdapter {
   /// profile directory (tests inject a fake; production reads
   /// `USERPROFILE`). [path] overrides the PATH the lookup searches (issue
   /// #592: the fixture-driven tests script the npm-shaped PATH the real
-  /// `where` then resolves).
-  // The parameters are public (`profile`, `path`), the fields private, so an
-  // initializing formal would rename the public parameters — the lint's
-  // suggestion does not apply.
-  WindowsHostPlatformAdapter({String? profile, String? path})
+  /// `where` then resolves). [environment] overrides the process environment
+  /// (issue #621: the tests script `LOCALAPPDATA` /
+  /// `PROCESSOR_ARCHITECTURE` without one).
+  // The parameters are public (`profile`, `path`, `environment`), the fields
+  // private, so an initializing formal would rename the public parameters —
+  // the lint's suggestion does not apply.
+  WindowsHostPlatformAdapter({
+    String? profile,
+    String? path,
+    Map<String, String>? environment,
+  })
     // ignore: prefer_initializing_formals
     : _profile = profile,
-      // ignore: prefer_initializing_formals
-      _path = path;
+       // ignore: prefer_initializing_formals
+       _path = path,
+       // ignore: prefer_initializing_formals
+       _environment = environment;
 
   final String? _profile;
 
   @override
   String get homeDirectory =>
-      _profile ?? Platform.environment['USERPROFILE'] ?? _profileFallback();
+      _profile ?? _env['USERPROFILE'] ?? _profileFallback();
+
+  /// The process environment the facts read (the injected map in the tests,
+  /// the real one otherwise).
+  Map<String, String> get _env => _environment ?? Platform.environment;
+
+  final Map<String, String>? _environment;
+
+  @override
+  String get dataDirectory {
+    // The LOCALAPPDATA fact with its existing fallback (issue #621): the
+    // `%LOCALAPPDATA%` env var, else the profile's `AppData\Local` join.
+    final localAppData = _env['LOCALAPPDATA'];
+    if (localAppData != null) return localAppData;
+    return '$homeDirectory\\AppData\\Local';
+  }
+
+  @override
+  HostArchitecture get architecture {
+    // The existing per-OS resolution (issue #542's `PROCESSOR_ARCHITECTURE`
+    // read — Windows has no `uname`): the common default wins over anything
+    // unknown.
+    switch ((_env['PROCESSOR_ARCHITECTURE'] ?? '').toUpperCase()) {
+      case 'ARM64':
+        return HostArchitecture.arm64;
+      default: // AMD64 / X64 and anything unknown: the common default.
+        return HostArchitecture.amd64;
+    }
+  }
 
   /// The profile fallback when `USERPROFILE` is unset: the drive-root
   /// convention today's Linux adapter uses for a missing `HOME`.

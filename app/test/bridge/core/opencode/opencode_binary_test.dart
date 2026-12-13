@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_binary.dart';
 import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 import 'package:opencodebridge/core/host/host_path_join.dart';
+import 'package:opencodebridge/core/host/host_platform_adapter.dart';
 
 /// The app-managed opencode binary's Windows artifact tests (issue #542,
 /// spec #536): the pinned Windows release asset, the app data directory, the
@@ -92,6 +93,57 @@ void main() {
       );
     });
 
+    group('the adapter-routed host facts (issue #621)', () {
+      // The data dir and the arch resolve through the adapter's members —
+      // the raw XDG/LOCALAPPDATA and PROCESSOR_ARCHITECTURE reads moved
+      // into the per-OS adapters. The Windows shape is testable on a Linux
+      // host with no ambient environment: the scripted fact, not the
+      // process environment, is what the resolver reads.
+
+      test('the data dir resolves under the scripted LOCALAPPDATA shape', () {
+        final host = FakeHostPlatformAdapter(
+          home: r'C:\Users\tester',
+          dataDirectory: r'D:\appdata\Local',
+        );
+
+        final binary = OpencodeBinary(host: host, windows: true);
+
+        expect(
+          binary.dir.path,
+          r'D:\appdata\Local\opencodebridge\opencode',
+          reason: 'the app suffix hangs off the adapter data dir',
+        );
+      });
+
+      test('the Linux data dir resolves under the scripted XDG shape', () {
+        final host = FakeHostPlatformAdapter(
+          home: '/home/tester',
+          dataDirectory: '/srv/xdg-data',
+        );
+
+        final binary = OpencodeBinary(host: host, windows: false);
+
+        expect(
+          binary.dir.path,
+          '/srv/xdg-data/opencodebridge/opencode',
+          reason: 'the app suffix hangs off the adapter data dir',
+        );
+      });
+
+      test('the arch maps the host fact to the opencode asset vocabulary', () {
+        // The x86_64 spelling differs per release asset: opencode's is `x64`
+        // (cloudflared's is `amd64`) — the mapping lives with the resolver,
+        // the fact lives in the adapter.
+        expect(OpencodeBinary.assetArch(HostArchitecture.amd64), 'x64');
+        expect(OpencodeBinary.assetArch(HostArchitecture.arm64), 'arm64');
+        expect(
+          OpencodeBinary.assetArch(HostArchitecture.armhf),
+          'x64',
+          reason: 'opencode ships no armhf asset: the common default',
+        );
+      });
+    });
+
     test('a failed download leaves no binary behind', () async {
       final binary = await binaryWith(failDownload: true);
 
@@ -113,10 +165,6 @@ void main() {
   });
 
   group('OpencodeBinary Windows defaults (issue #542)', () {
-    test('the Windows arch resolves from PROCESSOR_ARCHITECTURE', () async {
-      expect(await OpencodeBinary.resolveWindowsArch(), 'x64');
-    });
-
     test(
       'the Windows extract pulls the archive member with the host tool',
       () async {

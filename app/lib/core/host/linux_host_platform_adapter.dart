@@ -17,11 +17,55 @@ import 'host_platform_adapter.dart';
 /// existing host facts (ticket #463's `core/host_process.dart` +
 /// `core/host_paths.dart` seams) behind the contract, behavior-preserving.
 class LinuxHostPlatformAdapter implements HostPlatformAdapter {
-  /// The Linux adapter for the real host.
-  LinuxHostPlatformAdapter();
+  /// The Linux adapter for the real host. [environment] overrides the
+  /// process environment (the tests script the XDG data home without one):
+  /// the same injection shape as the Windows adapter's [profile]/[path].
+  LinuxHostPlatformAdapter({Map<String, String>? environment})
+    // ignore: prefer_initializing_formals
+    : _environment = environment;
+
+  final Map<String, String>? _environment;
+
+  /// The process environment the facts read (the injected map in the tests,
+  /// the real one otherwise).
+  Map<String, String> get _env => _environment ?? Platform.environment;
 
   @override
-  String get homeDirectory => Platform.environment['HOME'] ?? '/';
+  String get homeDirectory => _env['HOME'] ?? '/';
+
+  @override
+  String get dataDirectory {
+    // The XDG data home with its existing fallback: `$XDG_DATA_HOME`, else
+    // `$HOME/.local/share` (the historical join, separator included).
+    final xdg = _env['XDG_DATA_HOME'];
+    if (xdg != null) return xdg;
+    return '$homeDirectory/.local/share';
+  }
+
+  @override
+  HostArchitecture get architecture {
+    // The existing per-OS resolution (issue #542's `uname -m` shell-out):
+    // the machine name maps to the release-asset vocabulary; anything
+    // unknown (or an unrunnable `uname`) takes the common default.
+    try {
+      final result = Process.runSync('uname', ['-m']);
+      if (result.exitCode == 0) {
+        switch (result.stdout.toString().trim()) {
+          case 'aarch64':
+          case 'arm64':
+            return HostArchitecture.arm64;
+          case 'armv7l':
+            return HostArchitecture.armhf;
+          case 'x86_64':
+          default:
+            return HostArchitecture.amd64;
+        }
+      }
+    } catch (_) {
+      // Fall through to the common default.
+    }
+    return HostArchitecture.amd64;
+  }
 
   @override
   Future<bool> terminatePid(int pid) => _signalPid(pid, ProcessSignal.sigterm);

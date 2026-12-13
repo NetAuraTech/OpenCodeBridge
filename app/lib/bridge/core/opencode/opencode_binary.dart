@@ -33,9 +33,8 @@ class OpencodeBinary {
     HostPlatformAdapter? host,
     bool? windows,
   }) : _windows = windows ?? Platform.isWindows,
-       dir =
-           dir ?? OpencodeBinary._hostDir(host, windows ?? Platform.isWindows),
-       _resolveArch = resolveArch ?? OpencodeBinary._hostArch,
+       dir = dir ?? OpencodeBinary._hostDir(host),
+       _resolveArch = resolveArch ?? (() => _hostArch(host)),
        _downloader = downloader ?? OpencodeBinary._download,
        _makeExecutable =
            makeExecutable ?? (host?.makeExecutable ?? OpencodeBinary._chmod) {
@@ -138,67 +137,34 @@ class OpencodeBinary {
   /// `opencode` elsewhere.
   String get _binaryFileName => _windows ? '$_fileName.exe' : _fileName;
 
-  /// The app's own data directory (per-user, owned by the app). [host] is
-  /// the host-platform adapter (issue #537) the home resolves through; when
-  /// absent, the ambient adapter (issue #605, the #596 pattern) — never the
-  /// raw `$HOME` env read. On Windows the data root is the profile's
-  /// `AppData\Local` (`%LOCALAPPDATA%`), not the XDG data home.
-  static Directory _hostDir(HostPlatformAdapter? host, bool windows) {
-    final home = (host ?? hostPlatformAdapter()).homeDirectory;
-    if (windows) {
-      // The injected adapter wins over the process environment (issue
-      // #542): the fake-driven tests script the profile, and the
-      // composition root injects the real adapter — reading the process
-      // `LOCALAPPDATA` ahead of an injected home made the fake lose to
-      // the runner's own profile. The ambient (no-adapter) resolution keeps
-      // reading the process environment, as before.
-      final base = host == null
-          ? (Platform.environment['LOCALAPPDATA'] ??
-                joinUnderHome(home, 'AppData/Local'))
-          : joinUnderHome(home, 'AppData/Local');
-      return Directory(joinUnderHome(base, 'opencodebridge/opencode'));
-    }
-    final dataHome =
-        Platform.environment['XDG_DATA_HOME'] ??
-        joinUnderHome(home, '.local/share');
-    return Directory(joinUnderHome(dataHome, 'opencodebridge/opencode'));
+  /// The app's own data directory (per-user, owned by the app): the
+  /// adapter's data-dir fact (issue #621 — the XDG data home on Linux, the
+  /// `LOCALAPPDATA` profile fact on Windows, the raw reads living in the
+  /// per-OS adapters) with the app's own suffix. When no adapter is
+  /// injected, the ambient adapter (issue #605, the #596 pattern) — never a
+  /// raw `Platform.environment` read in the resolver.
+  static Directory _hostDir(HostPlatformAdapter? host) {
+    final dataDirectory = (host ?? hostPlatformAdapter()).dataDirectory;
+    return Directory(joinUnderHome(dataDirectory, 'opencodebridge/opencode'));
   }
 
-  /// The host CPU architecture, as the release asset names it (`x64` /
-  /// `arm64`). Linux shells out to `uname -m`; Windows reads
-  /// `PROCESSOR_ARCHITECTURE` (issue #542 — Windows has no `uname`).
-  static Future<String> _hostArch() async {
-    if (Platform.isWindows) return resolveWindowsArch();
-    try {
-      final result = await Process.run('uname', ['-m']);
-      if (result.exitCode == 0) {
-        switch (result.stdout.toString().trim()) {
-          case 'x86_64':
-            return 'x64';
-          case 'aarch64':
-          case 'arm64':
-            return 'arm64';
-        }
-      }
-    } catch (_) {
-      // Fall through to the common default.
-    }
-    return 'x64';
-  }
+  /// The host CPU architecture as the release asset names it (issue #621):
+  /// the adapter's arch fact (the Linux `uname -m` shell-out, the Windows
+  /// `PROCESSOR_ARCHITECTURE` read — the raw reads live in the per-OS
+  /// adapters), mapped to this resolver's asset vocabulary.
+  static Future<String> _hostArch(HostPlatformAdapter? host) async =>
+      assetArch((host ?? hostPlatformAdapter()).architecture);
 
-  /// The Windows CPU architecture, as the opencode Windows release asset
-  /// names it (`x64` / `arm64`): `PROCESSOR_ARCHITECTURE` from the host
-  /// environment (issue #542's seam — the Linux [_hostArch] shells out to
-  /// `uname`, Windows has none). Public for the tests.
-  static Future<String> resolveWindowsArch() async {
-    switch ((Platform.environment['PROCESSOR_ARCHITECTURE'] ?? '')
-        .toUpperCase()) {
-      case 'ARM64':
-        return 'arm64';
-      default: // AMD64 / X64 and anything unknown: the common default.
-        return 'x64';
-    }
-  }
+  /// The [HostArchitecture] as the opencode release asset names it:
+  /// `x64` / `arm64` (issue #542's asset names — the x86_64 spelling is the
+  /// one place the two binary resolvers' vocabularies differ, so the
+  /// mapping lives here, the fact lives in the adapter). opencode ships no
+  /// armhf asset: that fact takes the common default. Public for the tests.
+  static String assetArch(HostArchitecture arch) => switch (arch) {
+    HostArchitecture.amd64 => 'x64',
+    HostArchitecture.arm64 => 'arm64',
+    HostArchitecture.armhf => 'x64',
+  };
 
   /// The default executable-bit setter: `chmod 755` (the app-managed binary
   /// lives on Linux; Dart's `File` exposes no permissions API). On Windows

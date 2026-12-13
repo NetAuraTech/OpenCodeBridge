@@ -24,6 +24,57 @@ void main() {
       expect(adapter.homeDirectory, r'C:\Users\dev');
     });
 
+    group('the environment facts (issue #621)', () {
+      // The two new members are pure reads over the injected environment —
+      // the LOCALAPPDATA and PROCESSOR_ARCHITECTURE branches the fake-driven
+      // tests script — so these run on every host, no skip (the ambient
+      // branch is the windows-latest leg's surface, pinned by the default-
+      // path resolver tests).
+
+      test('the data directory is the scripted LOCALAPPDATA', () {
+        final adapter = WindowsHostPlatformAdapter(
+          environment: {'LOCALAPPDATA': r'D:\AppData\Local'},
+        );
+
+        expect(adapter.dataDirectory, r'D:\AppData\Local');
+      });
+
+      test('the data directory falls back to the profile AppData\\Local', () {
+        // The historical fallback: the injected profile's join when
+        // LOCALAPPDATA is unset.
+        final adapter = WindowsHostPlatformAdapter(
+          profile: r'C:\Users\dev',
+          environment: const {},
+        );
+
+        expect(
+          adapter.dataDirectory,
+          r'C:\Users\dev\AppData\Local',
+          reason: 'the profile join, the home own separator',
+        );
+      });
+
+      test('the architecture is the scripted PROCESSOR_ARCHITECTURE', () {
+        final arm = WindowsHostPlatformAdapter(
+          environment: {'PROCESSOR_ARCHITECTURE': 'ARM64'},
+        );
+        final amd = WindowsHostPlatformAdapter(
+          environment: {'PROCESSOR_ARCHITECTURE': 'AMD64'},
+        );
+        final unknown = WindowsHostPlatformAdapter(
+          environment: {'PROCESSOR_ARCHITECTURE': 'LOONGONG64'},
+        );
+
+        expect(arm.architecture, HostArchitecture.arm64);
+        expect(amd.architecture, HostArchitecture.amd64);
+        expect(
+          unknown.architecture,
+          HostArchitecture.amd64,
+          reason: 'anything unknown takes the common default',
+        );
+      });
+    });
+
     test(
       'making-executable is a no-op (Windows has no executable bit)',
       () async {
