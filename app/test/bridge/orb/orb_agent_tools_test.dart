@@ -6,6 +6,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/orb/orb_agent_tools.dart';
 import 'package:opencodebridge/bridge/orb/orb_embedded.dart';
@@ -164,6 +165,12 @@ void main() {
     expect(OrbAgentTools.files.keys, ['opencodebridge_orbs.ts']);
   });
 
+  // The SHA-256 helper, the same convention _digestOf applies to the
+  // embedded sources (package:crypto over the UTF-8 bytes of the full
+  // string).
+  String digestOf(String content) =>
+      sha256.convert(utf8.encode(content)).toString();
+
   // Issue #141: the refresh contract. This change replaces the #597-era
   // plugin (no orb_answer_question) with the one that adds the tool, so the
   // SHA-256 of the replaced version's bytes (as written, over its UTF-8) must
@@ -171,9 +178,43 @@ void main() {
   // copy every existing install holds, and the new tool is frozen out of
   // every install exactly like #145's frozen entrypoint. The digest is the
   // one computed from the file at this change's base (origin/main).
+  //
+  // The recorded digest is asserted as a member of the set — and the
+  // *convention* that computed it is pinned independently, so a wrong digest
+  // (e.g. one computed over the source span with its leading newline, or the
+  // new version instead of the replaced one) cannot pass silently:
   test(
     'the plugin records the digest of the version it replaces (issue #141)',
     () {
+      // The convention itself, in full, against this same helper: a known
+      // string's known SHA-256 (the convention literal pair). It pins
+      // "full value, UTF-8, no leading newline" — a helper that hashed the
+      // source span (with the multiline literal's leading newline) or a
+      // trimmed variant would fail this.
+      const conventionSample = 'import fs from "fs"';
+      expect(
+        digestOf(conventionSample),
+        '9991fc591614285053a9f653d77175bf9104a4745f7d276859f674105cd423b9',
+        reason:
+            'the digest convention is SHA-256 over the UTF-8 bytes of the '
+            'full value, no leading newline',
+      );
+      // The premise the recorded digest is computed on: a multiline string
+      // literal's first code unit is `x`, not a newline. Dart discards the
+      // single newline immediately after the opening ''' delimiter of a
+      // multiline string — the #141 digest is over the parsed runtime value
+      // (what OrbAgentTools.files holds and materialize writes), not the
+      // source span. If this language rule ever changed, the digest
+      // convention changes with it.
+      const runtimeConventionCheck = '''
+x''';
+      expect(
+        runtimeConventionCheck.startsWith('x'),
+        isTrue,
+        reason:
+            'the runtime value of a multiline literal starts at its first '
+            'code unit, not a discarded leading newline',
+      );
       expect(
         OrbAgentTools.previousDigests['opencodebridge_orbs.ts']?.contains(
           '4ed6830d0f42765de2e41d602fc89e817eb19329e3d75846d29080809c3b47b5',
@@ -183,8 +224,59 @@ void main() {
             'the #597-era plugin (replaced by the #613 change) must stay a '
             'recognized stale copy so a startup refreshes it in place',
       );
+      // The other direction of the #351 guard: the recorded set holds the
+      // digest of the replaced version, not the current one — recording the
+      // new version would leave every install holding the old copy
+      // un-refreshable (a copy matching no digest is a user copy).
+      expect(
+        OrbAgentTools.previousDigests['opencodebridge_orbs.ts']?.contains(
+          digestOf(OrbAgentTools.files['opencodebridge_orbs.ts']!),
+        ),
+        isNot(isTrue),
+        reason:
+            'the digest of the current embedded version must not be '
+            'recorded (only the replaced versions are)',
+      );
     },
   );
+
+  // The head of the embedded plugin's runtime value, at this change's base
+  // (06b458d) — the first ~400 characters of what OrbAgentTools.files holds
+  // and materialize writes: it starts with `import fs from "fs"` and carries
+  // no leading newline. A source-convention fixture (starting with a
+  // newline) would fail the assertion below, so this pins the runtime
+  // convention concretely on the bytes that actually ship.
+  const pluginRuntimeHead = '''
+import fs from "fs"
+import os from "os"
+import path from "path"
+
+// Resolve the bridge's URL (spec §6.2/§8.5): the env override, then the
+// `bridgeUrl` the bridge writes into the opencode config at every copy
+// (present inside every orb, where localhost is not the host), then the
+// host loopback default with the bridge's pinned port.
+function bridgeUrl() {
+  const override = process.env.OPENCODEBRIDGE_URL''';
+
+  test('the embedded plugin is the runtime-convention value (issue #141)', () {
+    final current = OrbAgentTools.files['opencodebridge_orbs.ts']!;
+    expect(
+      current.startsWith(pluginRuntimeHead),
+      isTrue,
+      reason:
+          'the embedded value starts with the runtime-convention head '
+          '(`import fs from "fs"`, no leading newline) — a source-span '
+          'value (leading newline) would fail here',
+    );
+    // The head is a line-prefix of the runtime value, pinned at 06b458d.
+    expect(
+      digestOf(pluginRuntimeHead),
+      '1187425f2431327c25065dee72f061cd34474158ccfd7df981037418dd696b86',
+      reason:
+          'the fixture is a byte-exact head of the runtime value (a '
+          'truncated source span would hash differently)',
+    );
+  });
 
   test(
     'the spawn names the branch (issue #353, the one branch contract)',
