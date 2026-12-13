@@ -853,13 +853,16 @@ $body\'\'\'';
     // The check's core rule, from the test side: each entry that names a
     // git reference must equal the runtime digest of the plugin literal at
     // that reference. The unverifiable entry (#352 branch point — bytes no
-    // commit in the clone reproduces) is exempt by the marker prefix and
-    // asserted to carry it, so a future silent drift cannot hide behind it.
+    // commit in the clone reproduces) is exempt in the CHECK (it skips that
+    // digest by name, tool/check_plugin_digests.dart kUnverifiableDigest)
+    // and is a BARE digest in the runtime map here: a marked entry could
+    // never match a real install's on-disk digest, which is the #352
+    // freeze class the ticket guards (issue #625 review fix F4).
     final digests = OrbAgentTools.previousDigests['opencodebridge_orbs.ts']!;
-    var certifiable = 0;
+    var certifiedCount = 0;
     for (final entry in digests) {
-      if (entry.startsWith(kUnverifiableDigestPrefix)) continue;
-      certifiable++;
+      if (entry == kUnverifiableDigest) continue;
+      certifiedCount++;
       // The named refs are resolved by the check (tool/check_plugin_digests.dart)
       // through git; here we pin the invariant the check enforces: the
       // current embedded value's digest is NOT in the set, and every
@@ -872,9 +875,23 @@ $body\'\'\'';
       );
     }
     expect(
-      certifiable,
+      certifiedCount,
       greaterThanOrEqualTo(10),
       reason: 'the set keeps its historical entries',
+    );
+    // The unverifiable digest stays in the set as a bare digest — a real
+    // install holding the #352 branch point's bytes refreshes on it — and
+    // the runtime map carries no `unverifiable:` marker at all (the marker
+    // prefix is dead at runtime; the knowledge lives in the check).
+    expect(
+      digests.contains(kUnverifiableDigest),
+      isTrue,
+      reason: 'the #352 branch point digest stays recognized (bare)',
+    );
+    expect(
+      digests.any((d) => d.contains(':')),
+      isFalse,
+      reason: 'no marked entry survives in the runtime map (F4)',
     );
     expect(
       digests.contains(

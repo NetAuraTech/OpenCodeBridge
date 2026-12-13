@@ -13,27 +13,22 @@ void main() {
   group('the windows-live skip guard (issue #628)', () {
     test('the skip reason names the live prerequisites it checks', () {
       // The named-skip convention: the reason is self-explanatory and
-      // pinned against the AGENTS.md Verification section by
-      // verification_signature_test.dart — the wording below is the pin.
+      // pinned here as the FULL string (issue #625 review fix S1 — a
+      // fragment pin let the wording drift from the AGENTS.md and
+      // scripts/windows-live-test.sh copies; the AGENTS.md copy is pinned
+      // verbatim by verification_signature_test.dart, and the script's
+      // SKIP_REASON must match this string). The reason describes what
+      // the script actually does: it checks for an EXISTING dev build —
+      // it never builds (issue #625 review fix F5).
       expect(
         kWindowsLiveSkipReason,
-        contains('windows-live leg'),
-        reason: 'the reason must name the leg it skips',
-      );
-      expect(
-        kWindowsLiveSkipReason,
-        contains('no resident opencode service'),
-        reason: 'the reason must name the resident-service prerequisite',
-      );
-      expect(
-        kWindowsLiveSkipReason,
-        contains('no dev-built app'),
-        reason: 'the reason must name the dev-built-app prerequisite',
-      );
-      expect(
-        kWindowsLiveSkipReason,
-        contains('scripts/windows-live-test.sh'),
-        reason: 'the reason must point at the host command that prepares it',
+        'the live prerequisites of the windows-live leg are absent '
+        '(no resident opencode service descriptor, or no dev-built app — '
+        'build it with "flutter build windows --release" in app/ first), '
+        'so the production-composition leg cannot run here',
+        reason:
+            'the full skip reason is the pin — keep the AGENTS.md and '
+            'scripts/windows-live-test.sh copies identical',
       );
     });
 
@@ -43,7 +38,7 @@ void main() {
       expect(
         windowsLivePrerequisitesSatisfied(
           descriptorExists: () => true,
-          devBuildExists: () => true,
+          devBuiltAppExists: () => true,
         ),
         isTrue,
         reason: 'a resident service and a dev-built app run the leg',
@@ -51,7 +46,7 @@ void main() {
       expect(
         windowsLivePrerequisitesSatisfied(
           descriptorExists: () => false,
-          devBuildExists: () => true,
+          devBuiltAppExists: () => true,
         ),
         isFalse,
         reason: 'no resident service skips the leg',
@@ -59,7 +54,7 @@ void main() {
       expect(
         windowsLivePrerequisitesSatisfied(
           descriptorExists: () => true,
-          devBuildExists: () => false,
+          devBuiltAppExists: () => false,
         ),
         isFalse,
         reason: 'no dev-built app skips the leg',
@@ -67,7 +62,7 @@ void main() {
       expect(
         windowsLivePrerequisitesSatisfied(
           descriptorExists: () => false,
-          devBuildExists: () => false,
+          devBuiltAppExists: () => false,
         ),
         isFalse,
         reason: 'neither prerequisite runs the leg',

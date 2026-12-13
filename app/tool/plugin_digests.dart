@@ -23,13 +23,17 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
-/// The marker the `previousDigests` map uses for an entry whose bytes no git
-/// reference in the clone can certify (issue #624): the #352 branch point's
-/// digest was computed from a t352-branch state the squash merge (fd8d324)
-/// absorbed, so no commit reproduces it. The check skips such an entry **by
-/// this exact prefix** — printed, never silently — and verifies every other
-/// entry against its named reference.
-const String kUnverifiableDigestPrefix = 'unverifiable:';
+/// The one #352-branch-point digest whose bytes no git reference in the
+/// clone can certify (issue #624 / #625 review fix F4): computed from a
+/// t352-branch state the squash merge (fd8d324) absorbed — no commit in the
+/// clone reproduces them, so the check skips the entry BY THIS CONST
+/// (printed, never silently). The runtime `previousDigests` map carries the
+/// digest BARE (a marked entry could never match a real install's on-disk
+/// digest — the #352 freeze class the ticket guards); this const is where
+/// the unverifiable knowledge lives, shared by the check
+/// (tool/check_plugin_digests.dart) and its suite test.
+const String kUnverifiableDigest =
+    '61460da818441d5f866993f4fc7708967e5478d38c315ec54237e668ac524e70';
 
 /// The SHA-256 hex digest of [content] as written — the same convention
 /// `OrbAgentTools._digestOf` applies to the embedded sources (package:crypto
