@@ -10,17 +10,21 @@
 #
 # The dev-build precondition is checked first (the tag's named skip
 # reason, `app/test/support/windows_live_skip.dart`): the dev-built app
-# (`flutter build windows` — `app/build/windows/x64/runner/Release`) must
-# be present, or the script fails loudly with that reason instead of
-# letting the leg self-skip into a silent pass. The resident opencode
-# service check lives in the tag itself (the group self-skips with the
-# named reason when the descriptor is absent).
+# (`flutter build windows --release` — `app/build/windows/x64/runner/Release`)
+# must ALREADY be present — the script never builds — or the script fails
+# loudly with that reason instead of letting the leg self-skip into a silent
+# pass. The resident opencode service check lives in the tag itself (the
+# group self-skips with the named reason when the descriptor is absent).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_DIR="$REPO_ROOT/app"
 DEV_BUILD_DIR="$APP_DIR/build/windows/x64/runner/Release"
-SKIP_REASON='the live prerequisites of the windows-live leg are absent (no resident opencode service descriptor, or no dev-built app — scripts/windows-live-test.sh builds the app and checks the prerequisites), so the production-composition leg cannot run here'
+# Must stay byte-identical to kWindowsLiveSkipReason in
+# app/test/support/windows_live_skip.dart (pinned there and in
+# app/test/steering/verification_signature_test.dart — issue #625 review
+# fix S1/F5).
+SKIP_REASON='the live prerequisites of the windows-live leg are absent (no resident opencode service descriptor, or no dev-built app — build it with "flutter build windows --release" in app/ first), so the production-composition leg cannot run here'
 
 # The dev-build precondition: the release runner build (the same output the
 # release workflow packages — `flutter build windows --release`). A bare

@@ -38,18 +38,12 @@ import '../support/windows_live_skip.dart';
 
 const _readyTimeout = Duration(seconds: 90);
 
-/// The dev-built app's runner output (the release workflow's layout):
-/// `app/build/windows/x64/runner/Release`. [appDir] is the `app/` package
-/// dir (the tests' cwd).
-Directory devBuildDir([String? appDir]) => Directory(
-  '${(appDir ?? Directory.current.path)}${Platform.pathSeparator}'
-  'build${Platform.pathSeparator}windows${Platform.pathSeparator}'
-  'x64${Platform.pathSeparator}runner${Platform.pathSeparator}Release',
-);
-
 /// The dev-built bridge child inside the release output (the executable
 /// suffix on Windows — the contract's `kBridgeChildBinaryName` with the
-/// platform suffix the launcher's resolution appends).
+/// platform suffix the launcher's resolution appends). The output path
+/// itself is [devBuildDir] (the shared helper in
+/// `test/support/windows_live_skip.dart`, issue #625 review fix S2 — the
+/// guard's `devBuildExists` leg reads the same path through it).
 String devBridgeChildPath([String? appDir]) =>
     '${devBuildDir(appDir).path}${Platform.pathSeparator}'
     '$kBridgeChildBinaryName${Platform.isWindows ? '.exe' : ''}';
