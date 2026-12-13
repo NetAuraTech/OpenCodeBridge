@@ -19,6 +19,7 @@ import '../sessions/session_row.dart';
 import '../../sessions/model/command.dart';
 import 'orb_image_builder.dart';
 import 'orb_record_composition.dart';
+import 'orb_task_contract.dart';
 import '../../orbs/model/orb_state_machine.dart';
 import '../events/orb_upstream_source.dart';
 
@@ -27,6 +28,11 @@ import '../events/orb_upstream_source.dart';
 // the contract, not this implementation). Re-export so the orb domain's own
 // surface (and its tests) keep resolving them through this file.
 export 'orb_move_contract.dart';
+
+// The task-service seam (spec #617 F1, issue #619): the task module depends
+// on the contract, not on this implementation. Same re-export rationale as
+// the move seam above.
+export 'orb_task_contract.dart';
 
 /// The result of one short git CLI invocation.
 class GitCliResult {
@@ -306,7 +312,13 @@ class OpencodeEndpoint {
 /// flags, `.env*` + config/auth injection, `docker start`, the boot wait
 /// with the descriptor read back and verified); [list] composes the orb
 /// list from the `ocb.*` labels (no registry file).
-class OrbService implements OrbMoveContract {
+///
+/// It implements two of the orb domain's contracts: the move-to-orb seam
+/// ([OrbMoveContract], ticket #463) and the task-service seam
+/// ([OrbTaskContract], spec #617 F1, issue #619) — the task module depends
+/// on the narrow contracts, never on this concrete; the composition root
+/// stays the only concrete-injection site.
+class OrbService implements OrbMoveContract, OrbTaskContract {
   OrbService({
     required this.imageBuilder,
     required this.run,
@@ -446,6 +458,7 @@ class OrbService implements OrbMoveContract {
   /// pushes (the entrypoint reads it as `ORB_BRANCH`) and the single branch
   /// the completion report carries. `null` (the default) keeps the internal
   /// `orb/<id>` fallback — the value that never appears as a named artifact.
+  @override
   Future<OrbRecord> create({
     required String project,
     required String name,
@@ -602,6 +615,7 @@ class OrbService implements OrbMoveContract {
   /// the project (the caller's message lists what does).
   /// [OrbRefusalError.seedNotPushed] when the branch is absent from the
   /// remote.
+  @override
   Future<String?> seedBranch({
     required String project,
     required String seed,
@@ -645,6 +659,7 @@ class OrbService implements OrbMoveContract {
   /// answer); throws when the remote cannot be probed at all (no GitHub
   /// origin, or the CLI fails — a genuine "cannot verify", which the caller
   /// degrades to `push_unverified`, never `succeeded`).
+  @override
   Future<String?> remoteBranchTip(String checkout, String branch) async {
     await _remoteUrl(checkout);
     final probe = await git([
@@ -680,6 +695,7 @@ class OrbService implements OrbMoveContract {
   /// its branch, resolved through the host `gh` CLI (off by default — the
   /// composite services' hot path pays nothing, and the Orbs tab refreshes
   /// on foreground-return, not on a poll).
+  @override
   Future<List<OrbRecord>> list({bool includePr = false}) async {
     final ps = await run([
       'ps',
@@ -1649,6 +1665,7 @@ class OrbService implements OrbMoveContract {
   /// construction: after a clean stop the orb holds no sessions, and after
   /// a crash its own are re-attached by the composite services. A
   /// re-issue while running is a safe no-op.
+  @override
   Future<OrbRecord> wake(String id) async {
     final record = await _record(id);
     if (record == null) throw OrbNotFoundError(id);
@@ -1881,6 +1898,7 @@ class OrbService implements OrbMoveContract {
   /// row is the home-list row as the orb service reports it — its `orb` is
   /// the orb id. A stopped orb refuses with
   /// [OrbRefusalError.notRunning] (wake it first).
+  @override
   Future<Session> createSessionOnOrb(String id) async {
     final record = await _record(id);
     if (record == null) throw OrbNotFoundError(id);
@@ -2801,6 +2819,7 @@ class OrbService implements OrbMoveContract {
   /// line of its container log (spec §7.1: the password is re-derived at
   /// every start — the last line wins on a respawn). `null` when the
   /// container log cannot be read (the orb is gone or docker is down).
+  @override
   Future<String?> lastPassword(String id) async {
     try {
       return lastServerPassword(await _fullLog('orb-$id'));
@@ -3725,6 +3744,7 @@ class OrbService implements OrbMoveContract {
   /// One `docker inspect` (the status format doubles as the presence probe:
   /// `inspect` exits 1 for a missing container, as [_record] relies on) —
   /// the one implementation of the raw status read.
+  @override
   Future<String?> containerState(String id) async {
     final result = await run([
       'inspect',
@@ -3745,6 +3765,7 @@ class OrbService implements OrbMoveContract {
   /// a never-stopped orb. The task service's dead-before-completion settle
   /// reads this (issue #496) so a clean stop — whose work was moved to the
   /// host, not lost — is never reported as a death.
+  @override
   bool stoppedMarker(String id) => markers.stopped(id);
 
   Future<String> _fullLog(String container) async {

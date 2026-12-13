@@ -28,6 +28,7 @@ import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/notify/notify_kind.dart';
 
+import '../../support/orb_task_contract_fake.dart';
 import 'orb_upstream_contract.dart';
 
 const _project = OpencodeProject(
@@ -225,160 +226,10 @@ final _callerBRow = Session(
   active: false,
 );
 
-/// The scripted [OrbService]: the orb list, the wake, the create, and the
-/// per-orb session create record their calls and return scripted results.
-class _FakeOrbs implements OrbService {
-  List<OrbRecord> listResult = const [];
-  bool? lastListIncludePr;
-
-  OrbRecord? wakeResult;
-  String? wokenId;
-
-  OrbRecord? createResult;
-  String? createProject;
-  String? createName;
-  String? createCheckout;
-  String? createBase;
-
-  /// The named branch the spawn passed to the create (issue #353): the
-  /// one branch contract's explicit input, threaded to [OrbService.create].
-  String? createBranch;
-
-  /// The scripted `seedBranch` result; [seedBranchError] throws instead.
-  String? seedBranchResult;
-  Object? seedBranchError;
-  (String, String, String)? seedBranchCall;
-
-  Session? createSessionResult;
-  String? createSessionOrbId;
-  int createSessionCalls = 0;
-
-  /// The orb's current `server password` (spec §7.1): non-empty by default so a
-  /// running, url-carrying orb passes the live-upstream gate (the missing-settle
-  /// tests need a `reachable` orb — issue #276). A test can drop it to `null`
-  /// to make the orb `unroutable`. [passwordTable] (set by the #277 contract
-  /// scenarios) answers per-orb instead — an absent id has no password line yet.
-  String? passwordResult = 'orb-secret';
-  Map<String, String?>? passwordTable;
-
-  /// When set, [list] throws it instead of returning [listResult] (docker down
-  /// / a torn label pass): the live-upstream source degrades to
-  /// `UpstreamVerdict.unknown` for every orb (issue #276's non-conclusive 404).
-  Object? listError;
-
-  /// The settle's remote probe (issue #352): the tip it answers for the task's
-  /// branch. Defaulted to a verified sha so a `succeeded` turn stays
-  /// `succeeded`; a test that wants the unverified case sets it to `null`.
-  String? remoteBranchTipResult = _remoteTip;
-
-  @override
-  Future<List<OrbRecord>> list({bool includePr = false}) async {
-    lastListIncludePr = includePr;
-    final error = listError;
-    if (error != null) throw error;
-    return listResult;
-  }
-
-  @override
-  Future<String?> lastPassword(String id) async =>
-      passwordTable == null ? passwordResult : passwordTable![id];
-
-  @override
-  Future<OrbRecord> wake(String id) async {
-    wokenId = id;
-    return wakeResult!;
-  }
-
-  @override
-  Future<OrbRecord> create({
-    required String project,
-    required String name,
-    required String checkout,
-    String? base,
-    String? branch,
-  }) async {
-    createProject = project;
-    createName = name;
-    createCheckout = checkout;
-    createBase = base;
-    createBranch = branch;
-    return createResult!;
-  }
-
-  @override
-  Future<Session> createSessionOnOrb(String id) async {
-    createSessionCalls++;
-    createSessionOrbId = id;
-    // Every dispatch is a fresh session on the orb's service: the scripted
-    // text/fields with a distinct id (issue #147's two-task tests).
-    final result = createSessionResult!;
-    return Session(
-      id: createSessionCalls == 1
-          ? result.id
-          : '${result.id}_$createSessionCalls',
-      title: result.title,
-      project: result.project,
-      created: result.created,
-      location: result.location,
-      active: result.active,
-      orb: result.orb,
-    );
-  }
-
-  @override
-  Future<String?> seedBranch({
-    required String project,
-    required String seed,
-    required String checkout,
-  }) async {
-    seedBranchCall = (project, seed, checkout);
-    final error = seedBranchError;
-    if (error != null) throw error;
-    return seedBranchResult;
-  }
-
-  /// The settle's push verification (issue #352): the remote probe answers
-  /// [remoteBranchTipResult] for the task's branch — `null` (the branch not on
-  /// the remote) makes a `succeeded` turn settle `push_unverified`.
-  @override
-  Future<String?> remoteBranchTip(String checkout, String branch) async =>
-      remoteBranchTipResult;
-
-  /// The task service's dead-before-completion gate (issue #496): the raw
-  /// container status of the task's orb. Defaulted to `running` (the container
-  /// is up) so the gate passes and every pre-existing test settles through the
-  /// session path it always did; a death test points it at `exited`/`dead`.
-  /// [containerStateError] throws instead (docker down — a degraded read the
-  /// gate must treat as "cannot conclude", never "dead").
-  String? containerStateResult = 'running';
-  Object? containerStateError;
-  Map<String, String?>? containerStateTable;
-
-  /// The clean-stop marker the death gate reads (issue #496): `true` for a
-  /// deliberate stop (work moved to the host, not a death). Defaulted `false`
-  /// (no marker — a crash, or a never-stopped orb).
-  bool stoppedMarkerResult = false;
-  Map<String, bool>? stoppedMarkerTable;
-
-  @override
-  Future<String?> containerState(String id) async {
-    final error = containerStateError;
-    if (error != null) throw error;
-    final table = containerStateTable;
-    if (table != null) return table[id];
-    return containerStateResult;
-  }
-
-  @override
-  bool stoppedMarker(String id) {
-    final table = stoppedMarkerTable;
-    if (table != null) return table[id] ?? false;
-    return stoppedMarkerResult;
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
+/// The scripted orb seam: the shared [OrbTaskContractFake] (spec #617 F1,
+/// issue #619) — this file's fake fed only `OrbTaskService`, so the
+/// contract's nine members are the whole surface it needs.
+typedef _FakeOrbs = OrbTaskContractFake;
 
 /// The scripted [FcmSender]: records every push (the issue #212 fallback's
 /// out-of-band deliveries) instead of sending one.

@@ -24,7 +24,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_task_service.dart';
 import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
@@ -34,6 +33,8 @@ import 'package:opencodebridge/orbs/model/orb.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
+
+import '../../support/orb_task_contract_fake.dart';
 
 const _project = OpencodeProject(
   id: 'prj_1',
@@ -121,59 +122,12 @@ class _FakeBackend extends SessionsRepository {
   Future<List<Session>> list() async => [_callerRow];
 }
 
-/// The scripted [OrbService]: the orb list (drives the settle's PR read) and
-/// the remote probe — the new seam the settle verifies the push through. No
-/// container actually runs.
-class _FakeOrbs implements OrbService {
-  List<OrbRecord> listResult = const [];
-
-  /// The sha [remoteBranchTip] answers (the remote's tip of the task's
-  /// branch), or `null` — the branch is not on the remote.
-  String? branchTip;
-
-  /// The orb-side push-failed marker (`OrbRecord.pushFailing`, fed by the
-  /// entrypoint's post-commit hook): the mismatch signal for a branch the
-  /// remote carries but the hook's push reported failed for.
-  bool pushFailing = false;
-
-  /// Every `ls-remote` probe the settle made: (checkout, branch).
-  final List<(String, String)> lsRemoteCalls = [];
-
-  @override
-  Future<List<OrbRecord>> list({bool includePr = false}) async {
-    // The push-failed marker rides on the record (spec §2.7's badge), the
-    // way the real composition adds it.
-    return [
-      for (final row in listResult)
-        if (pushFailing && !row.pushFailing)
-          OrbRecord(
-            id: row.id,
-            name: row.name,
-            project: row.project,
-            branch: row.branch,
-            state: row.state,
-            created: row.created,
-            url: row.url,
-            pr: row.pr,
-            base: row.base,
-            pushFailing: true,
-            ghAuthFailed: row.ghAuthFailed,
-            bootReason: row.bootReason,
-          )
-        else
-          row,
-    ];
-  }
-
-  @override
-  Future<String?> remoteBranchTip(String checkout, String branch) async {
-    lsRemoteCalls.add((checkout, branch));
-    return branchTip;
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
+/// The scripted orb seam: the shared [OrbTaskContractFake] (spec #617 F1,
+/// issue #619) — this file's fake fed only `OrbTaskService`. Its `branchTip`
+/// (the scripted `remoteBranchTip` answer), `pushFailing` (the marker the
+/// fake's `list` restamps onto every row) and `lsRemoteCalls` (every
+/// `ls-remote` probe the settle made) are the shared fake's own fields.
+typedef _FakeOrbs = OrbTaskContractFake;
 
 /// An in-memory [SessionOrderStore] (the store is required at construction;
 /// this one never touches a file so a test's store does not leak onto the

@@ -52,7 +52,6 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
-import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_task_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_upstreams.dart';
 import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
@@ -64,6 +63,7 @@ import 'package:opencodebridge/orbs/model/orb.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 
+import '../../support/orb_task_contract_fake.dart';
 import '../../support/service_descriptor_skip.dart';
 
 Future<(int, String)> _postRaw(Uri base, String path, String body) async {
@@ -157,46 +157,12 @@ class _FakeService extends OpencodeService {
       throw UnimplementedError('$name: ${invocation.memberName}');
 }
 
-/// The scripted [OrbService]: the orb list (drives the composite's upstream
-/// set), the per-orb session create, and the derived password. No container
-/// actually runs (repro #2 never wakes; repro #1's bare start has its own
-/// real orb service but its `recover` is a no-op here only on repro #2).
-class _FakeOrbs implements OrbService {
-  List<OrbRecord> listResult = const [];
-  Session? createSessionResult;
-  int createSessionCalls = 0;
-
-  @override
-  Future<List<OrbRecord>> list({bool includePr = false}) async => listResult;
-
-  @override
-  Future<Session> createSessionOnOrb(String id) async {
-    createSessionCalls++;
-    return createSessionResult!;
-  }
-
-  /// The settle's push verification (issue #352): the remote probe answers a
-  /// verified sha, so the resumed task's `succeeded` turn stays `succeeded`.
-  @override
-  Future<String?> remoteBranchTip(String checkout, String branch) async =>
-      'b1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0';
-
-  @override
-  Future<String?> lastPassword(String id) async => 'orb-secret';
-
-  @override
-  Future<void> recover() async {}
-
-  @override
-  void startLifecyclePass({Duration? interval}) {}
-
-  @override
-  void stopLifecyclePass() {}
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) =>
-      throw UnimplementedError('orbs: ${invocation.memberName}');
-}
+/// The scripted orb seam: the shared [OrbTaskContractFake] (spec #617 F1,
+/// issue #619) — this file's fake fed only `OrbTaskService` (the bare
+/// `BridgeServer.start` of repro #1 builds no task service; the contract's
+/// nine members are the whole surface it needs — no lifecycle pass and no
+/// `recover` ever runs against it).
+typedef _FakeOrbs = OrbTaskContractFake;
 
 void main() {
   late Directory temp;
