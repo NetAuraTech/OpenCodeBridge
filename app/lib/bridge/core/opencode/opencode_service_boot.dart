@@ -7,6 +7,7 @@ import '../../../core/host/host_platform_adapter_selector.dart';
 import 'descriptor_url.dart';
 import 'opencode_binary.dart';
 import 'opencode_cli.dart';
+import 'opencode_descriptor_bootstrap.dart';
 import '../host_paths.dart';
 import '../host_process.dart';
 
@@ -188,9 +189,11 @@ class OpencodeServiceBooter {
   /// The shared-service descriptor the bridge reads (`~/.local/state/opencode/`
   /// `service.json`): `{url, password}`. [host] is the host-platform adapter
   /// (issue #537) the home resolves through; `null` keeps the historical
-  /// `$HOME`-based resolution.
+  /// `$HOME`-based resolution. The path is the descriptor bootstrap's one
+  /// default (issue #620) — the booter's write target and the clients' read
+  /// source are the same file by construction.
   static File descriptorFile([HostPlatformAdapter? host]) =>
-      File(opencodeDescriptorPath(host));
+      File(defaultDescriptorStatePath(host));
 
   /// Resolves the opencode CLI (issue #153).
   final OpencodeCliResolver _cli;
@@ -581,10 +584,9 @@ class OpencodeServiceBooter {
   (String url, String password)? _read(File file) {
     try {
       final raw = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
-      final url = raw['url'];
-      final password = raw['password'];
-      if (url is String && url.isNotEmpty && password is String) {
-        return (connectableDescriptorUrl(url), password);
+      final credentials = parseOpencodeDescriptorRecord(raw);
+      if (credentials != null) {
+        return (credentials.url, credentials.password);
       }
     } catch (_) {
       // Missing or malformed file: treat as absent.
