@@ -224,6 +224,22 @@ x''';
             'the #597-era plugin (replaced by the #613 change) must stay a '
             'recognized stale copy so a startup refreshes it in place',
       );
+      // Issue #615: the #588-era entry be9158c0 was computed over the
+      // source span (the leading newline included) of the pre-#588 plugin —
+      // the runtime value the pre-#588 bridges actually materialized has a
+      // different digest, so those installs were frozen forever. Its
+      // runtime-convention digest must be recognized too (it is re-derived
+      // from git 32b0e7f~1 in the head-fixture test below).
+      expect(
+        OrbAgentTools.previousDigests['opencodebridge_orbs.ts']?.contains(
+          'a6f9578f432c58ebd5862b87e9784fae265f842de069bcd9ff9cae972ba63182',
+        ),
+        isTrue,
+        reason:
+            'the runtime value of the pre-#588 plugin (32b0e7f~1) — the '
+            'bytes pre-#588 bridges materialized — must stay a recognized '
+            'stale copy so a startup refreshes it in place (issue #615)',
+      );
       // The other direction of the #351 guard: the recorded set holds the
       // digest of the replaced version, not the current one — recording the
       // new version would leave every install holding the old copy
@@ -276,6 +292,60 @@ function bridgeUrl() {
           'the fixture is a byte-exact head of the runtime value (a '
           'truncated source span would hash differently)',
     );
+  });
+
+  // Issue #615: the head of the runtime value of the pre-#588 plugin — the
+  // embedded `_spawnPlugin` at `32b0e7f~1` (the last commit before the #588
+  // change), as parsed by Dart: the first ~400 characters, starting
+  // `import fs from "fs"` with no leading newline, cut at a clean line
+  // boundary. It is a line-prefix of the head above (the #588 change
+  // touched only the tail), so the same bytes the runtime-convention digest
+  // a6f9578f… (the full value's, pinned in the #141 convention test above)
+  // is computed over — re-derivable from `git show 32b0e7f~1`, not asserted
+  // out of thin air.
+  const pre588RuntimeHead = '''
+import fs from "fs"
+import os from "os"
+import path from "path"
+
+// Resolve the bridge's URL (spec §6.2/§8.5): the env override, then the
+// `bridgeUrl` the bridge writes into the opencode config at every copy
+// (present inside every orb, where localhost is not the host), then the
+// host loopback default with the bridge's pinned port.
+function bridgeUrl() {''';
+
+  test('the pre-#588 plugin (32b0e7f~1) is pinned by its runtime-convention '
+      'head, and its runtime digest is recognized (issue #615)', () {
+    // Byte-exactness of the fixture: a source-convention variant of this
+    // same value (leading newline included) would hash differently, and a
+    // re-indentation of the literal would too.
+    expect(
+      digestOf(pre588RuntimeHead),
+      'c8050c7348a7da4c04263358045790f597df2e4d75fa2203805d48ce696b2f29',
+      reason:
+          'the fixture is the byte-exact head of the pre-#588 runtime '
+          'value (pinned at 32b0e7f~1, no leading newline)',
+    );
+    // The pre-#588 head is still a prefix of the CURRENT runtime value:
+    // the #588 change (and everything since) touched only the tail of the
+    // plugin, so the bytes the a6f9578f… digest is computed over are
+    // recognizable in the value that ships today. A change to this prefix
+    // means this fixture (or the value) drifted.
+    expect(
+      OrbAgentTools.files['opencodebridge_orbs.ts']!.startsWith(
+        pre588RuntimeHead,
+      ),
+      isTrue,
+      reason:
+          'the pre-#588 head is still a prefix of the current runtime '
+          'value (only the tail changed since 32b0e7f~1)',
+    );
+    // The membership of the version's full runtime digest a6f9578f… in
+    // previousDigests is asserted in the #141 convention test above
+    // (re-derived from `git show 32b0e7f~1`, no leading newline); the
+    // guard that the CURRENT embedded value's digest is NOT in the set
+    // is the same test's last assertion — this change only adds a digest
+    // for an old version, so both still hold.
   });
 
   test(
