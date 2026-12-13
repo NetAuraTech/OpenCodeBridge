@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_binary.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_cli.dart';
+import 'package:opencodebridge/bridge/core/opencode/opencode_descriptor_bootstrap.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_http_service.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service_boot.dart';
 import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
@@ -770,24 +771,27 @@ void main() {
 
   group('descriptor compatibility', () {
     test(
-      'the descriptor the booter writes is readable by the bridge',
+      'the descriptor the booter writes reads back through the bootstrap',
       () async {
         // The whole point of the app writing `service.json` (a directly-invoked
-        // `opencode serve` writes none — issue #83): the bridge's
-        // [OpencodeHttpService.fromHost] must read exactly what the booter
-        // writes.
+        // `opencode serve` writes none — issue #83): the descriptor bootstrap
+        // (issue #620 — the one module the clients' `fromHost` read through)
+        // must read exactly what the booter writes. The client-lockstep
+        // equivalence test this replaced is now the module's own test.
         final host = FakeHost(dir);
         host.cli = '/bin/opencode';
         host.emitReadyOnSpawn = true;
         final booter = host.booter();
         await booter.start();
 
-        final service = await OpencodeHttpService.fromHost(
+        final credentials = await readHostOpencodeDescriptor(
           statePath: host.descriptorPath,
         );
-        // The descriptor's url/password round-trip into a usable client (the
-        // base URL is where the service was reported listening).
-        expect(service, isA<OpencodeHttpService>());
+        // The descriptor's url/password round-trip into connectable
+        // credentials (the url is where the service was reported listening,
+        // in its loopback connect form).
+        expect(credentials.url, isNotEmpty);
+        expect(credentials.password, isNotEmpty);
       },
     );
   });
