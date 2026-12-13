@@ -18,12 +18,21 @@
 //   dart tool/check_plugin_digests.dart
 // Exit 0 when every certifiable entry matches, 1 with a named reason
 // otherwise. A named git reference absent from the local clone fails loudly
-// too (the check recovers the clone once — unshallow + the pull refs — and
-// retries; a reference still absent after that is a named failure, never a
-// silent pass). Entries prefixed `unverifiable:` are skipped BY NAME (printed)
-// — the #352 branch point's bytes exist in no commit of the clone (the squash
-// merge fd8d324 absorbed the t352 branch state), so no reference can certify
-// them; deleting the entry instead could freeze a real install.
+// with a named reason, never a silent pass (and never a fetch-on-the-quiet:
+// the check reads the local clone as it stands, recovery is the operator's
+// call, named here).
+//
+// The named git references are NOT duplicated here: the check parses each
+// entry's reference out of the comment immediately preceding it in the map
+// source (the comments are the single source — a renamed comment ref moves
+// the check with it; an entry whose comment names no reference fails loudly).
+// The #352-branch-point entry is the one named exception: its digest is
+// kUnverifiableDigest below, skipped BY NAME (printed) because the bytes it
+// describes were computed from a t352-branch state the squash merge (fd8d324)
+// absorbed — no commit in the clone reproduces them, so no reference can
+// certify them. The entry stays BARE in the runtime map (a marked entry would
+// never match a real on-disk digest — the #352 install class the ticket
+// guards); the "unverifiable" knowledge lives here, in the check.
 //
 // The existing invariant "the current embedded value's digest is not in the
 // set" lives in the suite test (test/bridge/orb/orb_agent_tools_test.dart,
@@ -35,6 +44,9 @@ import 'dart:io';
 import 'package:opencodebridge/bridge/orb/orb_agent_tools.dart';
 
 import 'plugin_digests.dart';
+
+// `kUnverifiableDigest` (the one entry the check skips by name) lives in
+// plugin_digests.dart — the module shared with the suite test.
 
 void main() {
   void fail(String message) {
@@ -53,36 +65,17 @@ void main() {
   // repo root): `git show <ref>:<path>` resolves against the repo root.
   const toolsGitPath = 'app/lib/bridge/orb/orb_agent_tools.dart';
 
-  // The named git references, in the order the map's comments name them.
-  // Each entry's comment carries the reference of the version it describes
-  // (e.g. `32b0e7f~1 (#615)`); the check re-derives that reference's plugin
-  // literal through the shared transform and compares.
-  const namedRefs = <String, String>{
-    'bf90b21445ed3fb7620f4ab0415fb34eb3647652acf9716a601a0496c7a6d3bd':
-        '5c1e71a',
-    'c15fe3b8cf7f13c6a732db5eb9fac81598f3b2162b9fb8e403b1e4a076bca4f8':
-        'b5816f9',
-    '11e7ed02129156d42fe69cd3c4dd4d03bbd81d4ec64e2f73a0c73a51431319dc':
-        '32ba4bd',
-    '2ae304dec4069537e38e58c9e878514d0cd5596e2699af2e19dd38a7835977e9':
-        '8fb5c3f',
-    'badb87680f080459dfeffc3839128c3334883859ac059ff12a7c7d0aade2ec26':
-        '1d0629e',
-    '6f6f7f6c1b62fc3d083eb1e5fe840f5646393a2cd9f6590d16d402dbed1af2e0':
-        'acbc8d7',
-    '58872b1d3aaeda688746c42dc583b9bb1ad6c2ba07969358c727ec93f9878281':
-        '5bdd8c5',
-    'bcfda267b5fc28455e7942aaef34ec764fb19d6575571b31175d19e80c54b218':
-        '8a29af6',
-    '8ff9503b181fd649f05ca88a246f774499b24631af0948d877d014ffd22d2235':
-        'c795196',
-    '8d5dc90a80a2892592bd70fa8ed1559fc0c34321fc407977c29851f8661557d2':
-        '72b22e1~1',
-    'a6f9578f432c58ebd5862b87e9784fae265f842de069bcd9ff9cae972ba63182':
-        '32b0e7f~1',
-    '4ed6830d0f42765de2e41d602fc89e817eb19329e3d75846d29080809c3b47b5':
-        '8d38ef4~1',
-  };
+  final source = toolsFile.readAsStringSync();
+
+  // The digest -> git-reference map, PARSED FROM THE MAP'S OWN COMMENTS
+  // (issue #625 review fix F6): the comment immediately preceding each entry
+  // names the reference of the version it describes (e.g. `5c1e71a (#116)`,
+  // `32b0e7f~1 (#615)`); the check re-derives that reference's plugin literal
+  // through the shared transform and compares. The comments are the single
+  // source — a hardcoded ref table here would drift silently when a comment
+  // ref is renamed. The scan is confined to the `previousDigests` block, so
+  // unrelated prose in the file cannot produce a false ref.
+  final refs = _refsFromComments(source, fail);
 
   final digests =
       OrbAgentTools.previousDigests['opencodebridge_orbs.ts'] ?? const {};
@@ -93,14 +86,13 @@ void main() {
     );
   }
 
-  // The unverifiable entries are skipped BY NAME (printed), never silently:
-  // the #352 branch point's digest was computed from a t352-branch state the
+  // The unverifiable entry is skipped BY NAME (printed), never silently: the
+  // #352 branch point's digest was computed from a t352-branch state the
   // squash merge (fd8d324) absorbed, so no commit in the clone reproduces the
-  // bytes. Keeping the entry (marked) is deliberate: deleting it could freeze
-  // a real install that holds those bytes.
-  final unverifiable = digests
-      .where((d) => d.startsWith(kUnverifiableDigestPrefix))
-      .toList();
+  // bytes and no reference can certify them. Keeping the entry (bare in the
+  // runtime map, named here) is deliberate: deleting it could freeze a real
+  // install that holds those bytes.
+  final unverifiable = digests.where((d) => d == kUnverifiableDigest).toList();
   for (final d in unverifiable) {
     stdout.writeln(
       'SKIP (unverifiable): $d — no git reference in the clone certifies '
@@ -108,51 +100,48 @@ void main() {
       'fd8d324); kept so a real install holding them still refreshes.',
     );
   }
+  if (unverifiable.isEmpty && source.contains(kUnverifiableDigest)) {
+    fail(
+      'the map source names $kUnverifiableDigest but the runtime set does '
+      'not hold it — the bare-digest convention (issue #625 review fix F4) '
+      'was broken: a marked or altered entry can never match a real '
+      'install\'s on-disk digest.',
+    );
+  }
 
-  // Every certifiable entry must be named by a reference in the map above.
-  // A new entry added without a named ref fails here (the guardrail's point:
+  // Every certifiable entry must name a git reference in its preceding
+  // comment. A new entry added without one fails here (the guardrail's point:
   // the convention is enforced, not documented).
   for (final d in digests) {
-    if (d.startsWith(kUnverifiableDigestPrefix)) continue;
-    if (!namedRefs.containsKey(d)) {
+    if (d == kUnverifiableDigest) continue;
+    if (!refs.containsKey(d)) {
       fail(
-        'previousDigests entry $d names no git reference — add its ref to '
-        'the check\'s namedRefs map (the comment above the entry names it).',
+        'previousDigests entry $d names no git reference in the comment '
+        'immediately preceding it — the check parses each entry\'s ref out '
+        'of that comment (the single source); name the reference there (the '
+        'form the other entries follow, e.g. `<sha> (#<issue>)`).',
       );
     }
   }
 
-  // Recover the clone once when a named ref is absent: the feature branches
-  // (#354, #351) were deleted after their squash merges, so a shallow or
-  // branch-only clone lacks them; the pull refs carry them. A ref still
-  // absent after the recovery is a named failure, never a silent pass.
-  var recovered = false;
   Future<String?> runtimeDigestAt(String ref) async {
-    final source = await _gitShow(toolsGitPath, ref);
-    if (source == null) {
-      if (!recovered) {
-        recovered = true;
-        await _recoverClone();
-        final retry = await _gitShow(toolsGitPath, ref);
-        if (retry != null) return _digestOrFail(retry, ref);
-      }
-      return null;
-    }
-    return _digestOrFail(source, ref);
+    final result = await Process.run('git', ['show', '$ref:$toolsGitPath']);
+    if (result.exitCode != 0) return null;
+    return _digestOrFail(result.stdout as String, ref);
   }
 
   Future<void> check() async {
     var checked = 0;
     for (final entry in digests) {
-      if (entry.startsWith(kUnverifiableDigestPrefix)) continue;
-      final ref = namedRefs[entry]!;
+      if (entry == kUnverifiableDigest) continue;
+      final ref = refs[entry]!;
       final actual = await runtimeDigestAt(ref);
       if (actual == null) {
         fail(
           'the git reference "$ref" named by previousDigests entry $entry is '
-          'absent from the local clone (even after the pull-refs recovery) — '
-          'the entry cannot be certified; fetch the reference or remove the '
-          'entry.',
+          'absent from the local clone — the entry cannot be certified; '
+          'fetch the reference (or its pull-ref head) or remove the entry. '
+          'Never a silent pass.',
         );
       }
       if (actual != entry) {
@@ -177,6 +166,59 @@ void main() {
   check();
 }
 
+/// Parses each `previousDigests` entry's named git reference out of the
+/// comment immediately preceding it in the map source — the comments are the
+/// single source of the refs (issue #625 review fix F6). Only the
+/// `previousDigests = {` block is scanned (up to its closing `};`). The
+/// reference is the convention's own form: `<sha>[(~N)] (#<issue>)` — a
+/// bare sha-like token (`[0-9a-f]{7,40}`, optional `~N` suffix — `32b0e7f~1`,
+/// `8d38ef4~1` forms) immediately followed by `(#` (the entry's issue
+/// number). The `(#` anchor keeps the parse exact where a loose "first
+/// sha-like token" would not: the #624 cleanup note above the a6f9578f
+/// entry names the REMOVED #598 outlier (be9158c0…) and the entry's own
+/// digest in prose — neither is followed by `(#`, so only the
+/// `32b0e7f~1 (#615)` head is that entry's ref. A digest entry whose
+/// preceding comment names no reference is absent from the map here and
+/// fails loudly in [main] with a named reason — [fail] itself is never
+/// called from the parse.
+Map<String, String> _refsFromComments(
+  String source,
+  void Function(String) fail,
+) {
+  final lines = source.split('\n');
+  final start = lines.indexWhere((l) => l.contains('previousDigests = {'));
+  if (start == -1) {
+    fail(
+      'the previousDigests map was not found in the map source — the '
+      'ref-per-comment convention cannot be parsed (has the shape changed?).',
+    );
+  }
+  final refs = <String, String>{};
+  final digestPattern = RegExp(r"'([0-9a-f]{64})'");
+  final refPattern = RegExp(r'\b([0-9a-f]{7,40}(?:~\d+)?)\s*\(#');
+  // Walk the block: a `//` line joins the entry's comment block, any other
+  // line resets it — so each digest line is matched against ITS OWN
+  // preceding comment only (the pending ref never leaks from an earlier
+  // entry's comment).
+  String? pendingRef;
+  final comment = StringBuffer();
+  for (var i = start; i < lines.length; i++) {
+    final line = lines[i].trim();
+    if (line == '};') break; // The map's closing brace.
+    if (line.startsWith('//')) {
+      comment.writeln(line);
+      final match = refPattern.firstMatch(comment.toString());
+      if (match != null) pendingRef = match.group(1);
+      continue;
+    }
+    final digest = digestPattern.firstMatch(line)?.group(1);
+    if (digest != null && pendingRef != null) refs[digest] = pendingRef;
+    pendingRef = null;
+    comment.clear();
+  }
+  return refs;
+}
+
 /// The digest of the plugin's runtime value inside [source], failing loudly
 /// when the source carries no `_spawnPlugin` literal (a wrong path or an
 /// older file shape — never a silent pass over an empty digest).
@@ -190,25 +232,4 @@ String _digestOrFail(String source, String ref) {
     exit(1);
   }
   return digestOf(value);
-}
-
-/// `git show <ref>:<path>` — the file's content at [ref], or null when the
-/// reference is absent from the clone (or git is unavailable).
-Future<String?> _gitShow(String path, String ref) async {
-  final result = await Process.run('git', ['show', '$ref:$path']);
-  if (result.exitCode != 0) return null;
-  return result.stdout as String;
-}
-
-/// One recovery attempt for a shallow or branch-only clone: unshallow (fetch
-/// the full history) and fetch the pull refs (the deleted feature branches'
-/// commits live under `refs/pull/<n>/head`). Best-effort — a failure here
-/// just means the named-ref check below fails loudly.
-Future<void> _recoverClone() async {
-  await Process.run('git', ['fetch', '--unshallow', 'origin']);
-  await Process.run('git', [
-    'fetch',
-    'origin',
-    '+refs/pull/*/head:refs/remotes/origin/pr/*',
-  ]);
 }
