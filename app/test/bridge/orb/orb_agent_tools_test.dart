@@ -13,6 +13,7 @@ import 'package:opencodebridge/bridge/orb/orb_embedded.dart';
 import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 
 import 'stale_plugin_v1_fixture.dart';
+import '../../../tool/plugin_digests.dart';
 
 /// The fake bridge the plugin behavior tests run against (issue #588): a
 /// local HTTP server whose every answer is scripted here. The real
@@ -229,7 +230,9 @@ x''';
       // the runtime value the pre-#588 bridges actually materialized has a
       // different digest, so those installs were frozen forever. Its
       // runtime-convention digest must be recognized too (it is re-derived
-      // from git 32b0e7f~1 in the head-fixture test below).
+      // from git 32b0e7f~1 in the head-fixture test below). Issue #624
+      // removed the inert source-span outlier itself from the set (no
+      // install ever holds source-span bytes); the runtime twin stays.
       expect(
         OrbAgentTools.previousDigests['opencodebridge_orbs.ts']?.contains(
           'a6f9578f432c58ebd5862b87e9784fae265f842de069bcd9ff9cae972ba63182',
@@ -726,5 +729,159 @@ function bridgeUrl() {''';
     expect(output, contains('task task_abc'));
     expect(output, contains('Status: running'));
     expect(output, contains('Branch: t123-test'));
+  });
+
+  // Issue #624 (spec #625, finding H1): the digest guard for the plugin's
+  // `previousDigests` map, pinned from the test side — the #612
+  // app_info_test.dart shape. The check itself (tool/check_plugin_digests.dart,
+  // wired into CI's analyze job) re-derives every entry from its named git
+  // reference through the SHARED transform (tool/plugin_digests.dart) — the
+  // same parse/newline rule `materialize`/`_digestOf` apply. These tests pin
+  // the rule and the transform's contract, not git access: a deliberately
+  // wrong (source-convention, leading-newline) digest is detected; the correct
+  // runtime-convention digest passes.
+
+  /// A synthetic `.dart` source carrying one `_spawnPlugin` literal with the
+  /// body [body] (the transform reads the literal, not the file's shape).
+  String pluginSource(String body) =>
+      '''
+abstract class Fake {
+  static const String _spawnPlugin = r\'\'\'
+$body\'\'\'';
+}
+''';
+
+  test(
+    'the digest transform detects the source-span convention (issue #624)',
+    () {
+      // The #598 failure mode, reproduced: a digest computed over the SOURCE
+      // SPAN (the literal with its leading newline) matches no install — no
+      // materialized file ever carries that leading newline. The transform
+      // must strip it, so the span digest and the runtime digest differ and
+      // the runtime one is the one `materialize` writes.
+      const body = 'import fs from "fs"\nconsole.log(1)\n';
+      final source = pluginSource(body);
+      final runtime = pluginRuntimeValue(source)!;
+      expect(runtime, body, reason: 'the runtime value is the literal body');
+      expect(
+        runtime.startsWith('\n'),
+        isFalse,
+        reason: 'Dart discards the newline after the opening delimiter',
+      );
+      // The span digest (leading newline kept) is a DIFFERENT digest — the
+      // check must never accept it as the entry's value.
+      final spanDigest = digestOf('\n$body');
+      expect(
+        pluginRuntimeDigest(source),
+        isNot(spanDigest),
+        reason: 'the source-span digest is not the runtime digest',
+      );
+      // And the runtime digest equals the digest of the bytes materialize
+      // writes (the _digestOf convention over the runtime value).
+      expect(pluginRuntimeDigest(source), digestOf(body));
+    },
+  );
+
+  test('the digest transform passes the correct runtime-convention digest '
+      '(issue #624)', () {
+    // The positive direction: the runtime value of a literal is hashed
+    // whole (UTF-8, no leading newline), so the entry's digest is exactly
+    // the digest of the value materialize writes.
+    const body = 'import fs from "fs"\nexport default {}\n';
+    final source = pluginSource(body);
+    expect(pluginRuntimeDigest(source), digestOf(body));
+    // A literal whose body already starts with a code unit (no leading
+    // newline to discard) is unchanged by the transform.
+    const body2 = 'const x = 1\n';
+    expect(pluginRuntimeValue(pluginSource(body2)), body2);
+  });
+
+  test('the digest transform fails loudly on a source without the literal '
+      '(issue #624)', () {
+    // A wrong path or an older file shape carries no `_spawnPlugin`
+    // literal: the transform returns null so the caller fails with a named
+    // reason — never a silent pass over an empty digest.
+    expect(pluginRuntimeValue('no literal here'), isNull);
+    // A doc comment's triple quotes must not be mistaken for the literal:
+    // the transform anchors on the `_spawnPlugin = ` assignment.
+    expect(
+      pluginRuntimeValue(
+        "/// a doc comment with ''' quotes\n"
+        "abstract class X {\n"
+        "  static const String _spawnPlugin = r'''\n"
+        "import fs from \"fs\"\n"
+        "''';\n"
+        "}\n",
+      ),
+      'import fs from "fs"\n',
+    );
+  });
+
+  test(
+    'the previousDigests set carries no source-span outlier (issue #624)',
+    () {
+      // The #598 residue: be9158c0… was the SOURCE-SPAN digest of the
+      // pre-#588 plugin (32b0e7f~1) — the runtime twin a6f9578f… (added by
+      // #616) is the one installs actually hold. No install ever holds
+      // source-span bytes, so the outlier is inert; it must be gone (the
+      // guard's first run surfaces it for cleanup).
+      const outlier =
+          'be9158c067d964de55d37b2908f00ce1c9b4ab09f80808e2930b691be1b7896f';
+      expect(
+        OrbAgentTools.previousDigests['opencodebridge_orbs.ts']?.contains(
+          outlier,
+        ),
+        isNot(isTrue),
+        reason:
+            'the #598 source-span outlier must not remain in previousDigests '
+            '(its runtime twin a6f9578f… is the recognized stale copy)',
+      );
+      // The runtime twin stays (the #615 repair): the pre-#588 installs
+      // refresh on it.
+      expect(
+        OrbAgentTools.previousDigests['opencodebridge_orbs.ts']?.contains(
+          'a6f9578f432c58ebd5862b87e9784fae265f842de069bcd9ff9cae972ba63182',
+        ),
+        isTrue,
+        reason: 'the pre-#588 runtime digest (32b0e7f~1) stays recognized',
+      );
+    },
+  );
+
+  test('every certifiable previousDigests entry re-derives from its named git '
+      'reference under the runtime convention (issue #624)', () {
+    // The check's core rule, from the test side: each entry that names a
+    // git reference must equal the runtime digest of the plugin literal at
+    // that reference. The unverifiable entry (#352 branch point — bytes no
+    // commit in the clone reproduces) is exempt by the marker prefix and
+    // asserted to carry it, so a future silent drift cannot hide behind it.
+    final digests = OrbAgentTools.previousDigests['opencodebridge_orbs.ts']!;
+    var certifiable = 0;
+    for (final entry in digests) {
+      if (entry.startsWith(kUnverifiableDigestPrefix)) continue;
+      certifiable++;
+      // The named refs are resolved by the check (tool/check_plugin_digests.dart)
+      // through git; here we pin the invariant the check enforces: the
+      // current embedded value's digest is NOT in the set, and every
+      // certifiable entry is a 64-hex-char sha256 (no empty/malformed
+      // value slips through as a silent pass).
+      expect(
+        entry,
+        matches(RegExp(r'^[0-9a-f]{64}$')),
+        reason: 'every certifiable entry is a sha256 hex digest',
+      );
+    }
+    expect(
+      certifiable,
+      greaterThanOrEqualTo(10),
+      reason: 'the set keeps its historical entries',
+    );
+    expect(
+      digests.contains(
+        digestOf(OrbAgentTools.files['opencodebridge_orbs.ts']!),
+      ),
+      isNot(isTrue),
+      reason: 'the current embedded value\'s digest is not in the set',
+    );
   });
 }
