@@ -86,15 +86,21 @@ abstract class OrbAgentTools {
       '8ff9503b181fd649f05ca88a246f774499b24631af0948d877d014ffd22d2235',
       // The #352 branch point: the busy-orb refusal as the push-verification
       // change (#352) shipped from it — kept in the union so an install
-      // holding that exact version also refreshes (#352).
-      '61460da818441d5f866993f4fc7708967e5478d38c315ec54237e668ac524e70',
+      // holding that exact version also refreshes (#352). Marked
+      // unverifiable (issue #624): the digest was computed from a t352-branch
+      // state the squash merge (fd8d324) absorbed — no commit in the clone
+      // reproduces the bytes, so tool/check_plugin_digests.dart skips it by
+      // this prefix (printed, never silently) instead of failing on a
+      // reference that cannot certify it.
+      'unverifiable:61460da818441d5f866993f4fc7708967e5478d38c315ec54237e668ac524e70',
       // #495: the model-unavailable settle gains its recovery-path render
       // line. The version every install holds before this change.
       '8d5dc90a80a2892592bd70fa8ed1559fc0c34321fc407977c29851f8661557d2',
-      // #588: the spawn/wait answers render a failed bridge result instead of
-      // crashing on a null row. The version every install holds before this
-      // change.
-      'be9158c067d964de55d37b2908f00ce1c9b4ab09f80808e2930b691be1b7896f',
+      // The #588-era entry be9158c0… (computed over the pre-#588 plugin's
+      // SOURCE SPAN — the leading newline included — by #598) was removed by
+      // issue #624: no install ever holds source-span bytes, so it was inert;
+      // the runtime-convention digest a6f9578f… below (added by #616) is the
+      // one pre-#588 installs actually hold and must refresh on.
       // 32b0e7f~1 (#615): the pre-#588 plugin's runtime value (parsed,
       // no leading newline) — the bytes pre-#588 bridges materialized;
       // installs holding it must refresh.
