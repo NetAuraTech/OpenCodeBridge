@@ -40,6 +40,7 @@ Skips are named by the reason that triggers them (what to look for, never a numb
 
 Dispatched orbs run a git clone of this repo at `/workspace`. The toolchain (pinned versions) is carried by the sandbox image definition and reported by the `orb_spawn` / `orb_wait` tool answers — single source; it is not restated here.
 The sandbox runs as **root**: the tests affected there are the named self-skips of the clean-base signature (including the focus-inheritance self-skip on the diverged sandbox engine), not failures — see the `## Verification` section above for the exact list and the canonical signature.
+The sandbox SDK's dependency resolution can diverge from the committed lockfile (e.g. `test_api`): installs on the orb go through the repo's single verification command (`flutter pub get --enforce-lockfile`) only — a bare `pub get` rewrites `pubspec.lock` with the sandbox resolution (#604's review-fix commits did exactly this; restored by `59cbde1` on main). A lockfile diff on a PR is therefore sandbox drift to regenerate on the host, not a real dependency change; the CI lockfile job is the provenance arbiter.
 Before merging any orb work, verify its branch actually reached the remote — see `docs/agents/orb-verify-remote-merge.md` (the orb's self-report is a claim, not a fact: `git ls-remote origin <branch>` after it reports done, before the merger is invoked).
 
 ## Redispatch policy
