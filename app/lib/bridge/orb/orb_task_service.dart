@@ -181,6 +181,12 @@ class OrbTaskFleetRow {
 ///   service *asks* the source for the per-orb verdict, and the orb domain's
 ///   own [LiveOrbUpstreams] (`orb_upstreams.dart`) `implements` it — the
 ///   composition root wires the one shared instance.
+/// - **orb lifecycle** → the [OrbTaskContract] seam (spec #617 F1, issue
+///   #619): the orb dependency is the narrow contract's eight verbs plus
+///   `lastPassword` (the default live-upstreams construction reads), never
+///   the [OrbService] concrete; the composition root injects the concrete
+///   (`OrbService implements OrbTaskContract`) — its only
+///   concrete-injection site.
 /// - **docker** → function-typed seams only: the `DockerRunner` /
 ///   `DockerSpawner` typedefs the image builder and the orb service take by
 ///   injection (declared in the docker domain, consumed as function types —
@@ -223,15 +229,28 @@ class OrbTaskService {
        // verdict (issue #276). The bridge passes its shared module instance
        // (wired once by the composition root, issue #278); a library consumer
        // that does not inject one builds it from the orb service here — the
-       // same list + password seams the composites read.
-       upstreams = upstreams ?? LiveOrbUpstreams(orbService: orbs) {
+       // closure seams are the same two facts the composites read (the orb
+       // list and the password read), torn off the [OrbTaskContract] the
+       // field is typed on: the same two the `orbService` branch of
+       // [LiveOrbUpstreams] resolves on the concrete.
+       upstreams =
+           upstreams ??
+           LiveOrbUpstreams(
+             orbList: orbs.list,
+             orbPassword: orbs.lastPassword,
+           ) {
     _load();
     unawaited(_resume());
   }
 
   /// The orb lifecycle service (wake-or-create, the PR read through the
-  /// orb list).
-  final OrbService orbs;
+  /// orb list) — the domain's narrow [OrbTaskContract] seam (spec #617 F1,
+  /// issue #619), not the [OrbService] concrete: the task module depends on
+  /// the eight verbs it calls plus the `lastPassword` its default
+  /// live-upstreams construction reads. The composition root injects the
+  /// concrete (`OrbService implements OrbTaskContract`) — the only
+  /// concrete-injection site.
+  final OrbTaskContract orbs;
 
   /// The live-upstream facts (issue #274, owned by [orb_upstreams]): the
   /// per-orb reachability verdict this service consults for a missing-read's
@@ -468,7 +487,7 @@ class OrbTaskService {
   /// the result and injects the completion message.
   ///
   /// [branch] (issue #353, the one branch contract) is the named branch the
-  /// task's work lands on: threaded to [OrbService.create] when this call
+  /// task's work lands on: threaded to [OrbTaskContract.create] when this call
   /// creates the orb (an existing orb keeps its own branch — a wake never
   /// re-names it). `null` keeps the internal `orb/<id>` default.
   ///
@@ -1083,7 +1102,7 @@ class OrbTaskService {
   }
 
   /// The seeded clone (spec §3.3): the seed's branch tip, read from the
-  /// remote through [OrbService.seedBranch] — the seed parent may be
+  /// remote through [OrbTaskContract.seedBranch] — the seed parent may be
   /// stopped, and its uncommitted working tree is never part of the seed.
   /// The clone's base label carries the seed's branch: the orb's PR stacks
   /// on the parent's branch, not the default.
@@ -1540,7 +1559,7 @@ class OrbTaskService {
 
   /// The current container state of [task]'s orb for the fleet read (issue
   /// #496), as a fleet state word. It reads the **raw** container status
-  /// (`OrbService.containerState`) — not the composed orb state — and
+  /// (`OrbTaskContract.containerState`) — not the composed orb state — and
   /// consults the clean-stop marker to separate a crash (`dead`) from a
   /// deliberate stop (`stopped`). `unknown` when the state cannot be read
   /// (docker down) or the orb has no container (an orphan — absent from the
@@ -1611,7 +1630,7 @@ class OrbTaskService {
   /// The raw container status of [target]'s orb for the death gate, or `null`
   /// when it cannot be read (docker down, a torn read, or an orphan): a
   /// degraded read is "cannot conclude", never "dead". Reading through
-  /// [OrbService.containerState] (the one raw-status read, issue #496) so the
+  /// [OrbTaskContract.containerState] (the one raw-status read, issue #496) so the
   /// gate is testable without a docker daemon and is keyed on the **raw**
   /// status, not the composed orb state.
   Future<String?> _containerStateForDeath(OrbTask target) async {
@@ -1849,7 +1868,7 @@ class OrbTaskService {
 
   /// The settle's push gate (issue #352, acceptance #1–#3): the harness reads
   /// the pushed state **itself** — `git ls-remote <origin> refs/heads/<branch>`
-  /// from the project checkout through the public [OrbService.remoteBranchTip]
+  /// from the project checkout through the public [OrbTaskContract.remoteBranchTip]
   /// seam — and decides whether a `succeeded` turn may stay that way.
   ///
   /// The agent carries no sha to the harness (its turn outcome is a word,

@@ -20,6 +20,8 @@ import 'package:opencodebridge/orbs/model/orb.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 
+import '../../support/orb_task_contract_fake.dart';
+
 Future<(int, String)> _postRaw(Uri base, String path, String body) async {
   final client = HttpClient();
   try {
@@ -126,22 +128,44 @@ class _FakeBackend extends SessionsRepository {
   Future<List<Session>> list() async => [_callerRow, ?otherCaller];
 }
 
+/// The dual-role fake (spec #617 F1, issue #619): this file feeds BOTH the
+/// `OrbTaskService` (the contract verbs — delegated to the shared
+/// [OrbTaskContractFake] held in [contract]) AND `BridgeServer.start(orbs:)`,
+/// which stays typed on the [OrbService] concrete because the orb HTTP
+/// surface calls verbs outside the contract. The scriptable fields the old
+/// local fake carried are the shared fake's own, re-exposed here as plain
+/// pass-through accessors so every test line keeps reading and setting the
+/// exact name it used; the surface's own verbs (stop, delete, export,
+/// recover, the lifecycle pass) are explicit no-op/recording stubs with
+/// their recording fields (stoppedId, stopError, deletedId, deleteForce,
+/// exportResult, exportedId) staying in this class.
 class _FakeOrbs implements OrbService {
-  List<OrbRecord> listResult = [_runningOrb()];
+  _FakeOrbs() : contract = OrbTaskContractFake() {
+    // The old local fake's defaults: one running orb in the list (the
+    // spawn's wake-or-use path needs an orb present unless a test scripts
+    // the list empty), a `null` password (this file's fake defaulted it to
+    // null — the model-availability tests script it explicitly; the shared
+    // fake's non-empty default would make the live-upstream gate pass where
+    // these tests never armed it), and the scripted task session the
+    // dispatches answer (`ses_task` — the row the spawn's answer carries).
+    contract.listResult = [_runningOrb()];
+    contract.passwordResult = null;
+    contract.createSessionResult = Session(
+      id: 'ses_task',
+      title: 'task',
+      project: const SessionProject(id: 'prj_orb', name: 'orb'),
+      created: 200,
+      location: '/workspace',
+      active: true,
+      orb: 'a1b2c3',
+    );
+  }
 
-  OrbRecord? wakeResult;
-  String? wokenId;
+  /// The task module's view: the shared contract fake (its fields are the
+  /// scriptable seams — `listResult`, `createResult`, `wokenId`, …).
+  final OrbTaskContractFake contract;
 
-  OrbRecord? createResult;
-  String? createName;
-  String? createBase;
-
-  /// The named branch the spawn body carried to the create (issue #353).
-  String? createBranch;
-
-  String? seedBranchResult;
-  Object? seedBranchError;
-  String? seedRequested;
+  // --- the surface's recording fields (spawn/stop/delete/export) ---------
 
   String? stoppedId;
   Object? stopError;
@@ -150,24 +174,57 @@ class _FakeOrbs implements OrbService {
   String exportResult = '/home/dev/shop/orb-worker-a1b2c3.tar.gz';
   String? exportedId;
 
-  Session? createSessionResult = Session(
-    id: 'ses_task',
-    title: 'task',
-    project: const SessionProject(id: 'prj_orb', name: 'orb'),
-    created: 200,
-    location: '/workspace',
-    active: true,
-    orb: 'a1b2c3',
-  );
+  // --- the scriptable fields, re-exposed on the shared fake --------------
+
+  /// The scripted list, defaulted to one running orb — this file's old fake
+  /// default (the spawn's wake-or-use path needs an orb present); the
+  /// shared fake's own default (empty) is overridden here at construction.
+  List<OrbRecord> get listResult => contract.listResult;
+  set listResult(List<OrbRecord> value) => contract.listResult = value;
+
+  OrbRecord? get wakeResult => contract.wakeResult;
+  set wakeResult(OrbRecord? value) => contract.wakeResult = value;
+
+  String? get wokenId => contract.wokenId;
+  set wokenId(String? value) => contract.wokenId = value;
+
+  OrbRecord? get createResult => contract.createResult;
+  set createResult(OrbRecord? value) => contract.createResult = value;
+
+  String? get createName => contract.createName;
+
+  String? get createBase => contract.createBase;
+
+  String? get createBranch => contract.createBranch;
+
+  String? get seedBranchResult => contract.seedBranchResult;
+  set seedBranchResult(String? value) => contract.seedBranchResult = value;
+
+  Object? get seedBranchError => contract.seedBranchError;
+  set seedBranchError(Object? value) => contract.seedBranchError = value;
+
+  String? get seedRequested => contract.seedRequested;
+
+  String? get createSessionOrbId => contract.createSessionOrbId;
+
+  String? get passwordResult => contract.passwordResult;
+  set passwordResult(String? value) => contract.passwordResult = value;
+
+  String? get containerStateResult => contract.containerStateResult;
+  set containerStateResult(String? value) =>
+      contract.containerStateResult = value;
+
+  bool get stoppedMarkerResult => contract.stoppedMarkerResult;
+  set stoppedMarkerResult(bool value) => contract.stoppedMarkerResult = value;
+
+  // --- the contract verbs: delegate to the shared fake -------------------
 
   @override
-  Future<List<OrbRecord>> list({bool includePr = false}) async => listResult;
+  Future<List<OrbRecord>> list({bool includePr = false}) =>
+      contract.list(includePr: includePr);
 
   @override
-  Future<OrbRecord> wake(String id) async {
-    wokenId = id;
-    return wakeResult!;
-  }
+  Future<OrbRecord> wake(String id) => contract.wake(id);
 
   @override
   Future<OrbRecord> create({
@@ -176,30 +233,39 @@ class _FakeOrbs implements OrbService {
     required String checkout,
     String? base,
     String? branch,
-  }) async {
-    createName = name;
-    createBase = base;
-    createBranch = branch;
-    return createResult!;
-  }
+  }) => contract.create(
+    project: project,
+    name: name,
+    checkout: checkout,
+    base: base,
+    branch: branch,
+  );
 
   @override
   Future<String?> seedBranch({
     required String project,
     required String seed,
     required String checkout,
-  }) async {
-    seedRequested = seed;
-    final error = seedBranchError;
-    if (error != null) throw error;
-    return seedBranchResult;
-  }
+  }) => contract.seedBranch(project: project, seed: seed, checkout: checkout);
 
-  /// The settle's push verification (issue #352): the remote probe answers a
-  /// verified sha, so a `succeeded` turn stays `succeeded`.
   @override
-  Future<String?> remoteBranchTip(String checkout, String branch) async =>
-      _remoteTip;
+  Future<String?> remoteBranchTip(String checkout, String branch) =>
+      contract.remoteBranchTip(checkout, branch);
+
+  @override
+  Future<Session> createSessionOnOrb(String id) =>
+      contract.createSessionOnOrb(id);
+
+  @override
+  Future<String?> containerState(String id) => contract.containerState(id);
+
+  @override
+  bool stoppedMarker(String id) => contract.stoppedMarker(id);
+
+  @override
+  Future<String?> lastPassword(String id) => contract.lastPassword(id);
+
+  // --- the surface's own verbs (outside the task contract) ---------------
 
   @override
   Future<void> stop(String id) async {
@@ -220,41 +286,6 @@ class _FakeOrbs implements OrbService {
     return exportResult;
   }
 
-  @override
-  Future<Session> createSessionOnOrb(String id) async {
-    createSessionOrbId = id;
-    return createSessionResult!;
-  }
-
-  /// The orb id the last per-orb session create ran for (`null`: none) — the
-  /// shell refusal creates none (issue #149).
-  String? createSessionOrbId;
-
-  /// The orb's current `server password` (spec §7.1): the model-availability
-  /// probe's tests script it to a non-empty value so a running, url-carrying
-  /// orb passes the live-upstream gate. `null` (the default) is what the
-  /// bridge's startup descriptor derivation reads in these tests — no orb
-  /// actually runs, so it never gates anything.
-  String? passwordResult;
-
-  /// The composite event service's descriptor derivation reaches this at
-  /// startup (bridge defaults); no orb actually runs in these tests.
-  @override
-  Future<String?> lastPassword(String id) async => passwordResult;
-
-  /// The fleet-health read's container-state seam (issue #496): the raw
-  /// container status of the task's orb. Defaulted `running` (the container is
-  /// up) so the death gate passes and a plain dispatch lists as `running`; a
-  /// death test points it at `exited`.
-  String? containerStateResult = 'running';
-  bool stoppedMarkerResult = false;
-
-  @override
-  Future<String?> containerState(String id) async => containerStateResult;
-
-  @override
-  bool stoppedMarker(String id) => stoppedMarkerResult;
-
   /// The startup recovery (issue #102) and the lifecycle pass (#115) run at
   /// bridge startup/stop; no orb actually runs in these tests.
   @override
@@ -266,8 +297,58 @@ class _FakeOrbs implements OrbService {
   @override
   void stopLifecyclePass() {}
 
+  // The surface verbs the endpoint tests never reach (deleteGuard,
+  // deleteOrphan, update, moveSessionToOrb, startWithFreshState, moveSession,
+  // runLifecyclePass, verifyGhAuth, lifecyclePassRunning): inert stubs, so
+  // a stray call fails loudly instead of silently.
   @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+  Future<OrbDeletionGuard> deleteGuard(String id) async =>
+      throw UnimplementedError('orbs.deleteGuard');
+
+  @override
+  Future<void> deleteOrphan(String id) async =>
+      throw UnimplementedError('orbs.deleteOrphan');
+
+  @override
+  Future<OrbRecord> update(String id) async =>
+      throw UnimplementedError('orbs.update');
+
+  @override
+  Future<void> moveSessionToOrb({
+    required String session,
+    required String orbName,
+  }) async => throw UnimplementedError('orbs.moveSessionToOrb');
+
+  @override
+  Future<OrbRecord> startWithFreshState(String id) async =>
+      throw UnimplementedError('orbs.startWithFreshState');
+
+  @override
+  Future<void> moveSession({
+    required String session,
+    required OpencodeEndpoint source,
+    required OpencodeEndpoint target,
+    required String directory,
+  }) async => throw UnimplementedError('orbs.moveSession');
+
+  @override
+  Future<void> runLifecyclePass({DateTime? now}) async =>
+      throw UnimplementedError('orbs.runLifecyclePass');
+
+  @override
+  Future<({bool ok, String? cause})> verifyGhAuth(
+    String id,
+    String container,
+  ) async => throw UnimplementedError('orbs.verifyGhAuth');
+
+  @override
+  bool get lifecyclePassRunning => false;
+
+  // The construction-injected fields the endpoint tests never read (the
+  // real service's constructor seams): inert stubs for the analyzer.
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('orbs: ${invocation.memberName}');
 }
 
 SessionDetail _detail(String id, {String? outcome}) => SessionDetail(

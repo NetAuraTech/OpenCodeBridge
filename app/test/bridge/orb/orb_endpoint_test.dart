@@ -12,6 +12,7 @@ import 'package:opencodebridge/bridge/sessions/order_store.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 
+import '../../support/orb_task_contract_fake.dart';
 import '../../support/service_descriptor_skip.dart';
 
 Future<(int, String)> _get(Uri base, String path) async {
@@ -91,9 +92,24 @@ class _FakeService extends OpencodeService {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-/// The [OrbService] seam: `create`/`list` record their arguments and return
-/// a scripted result, or throw a scripted error. The rest is never called.
+/// The dual-role fake (spec #617 F1, issue #619): this file feeds
+/// `BridgeServer.start(orbs:)`, which stays typed on the [OrbService]
+/// concrete because the orb HTTP surface calls verbs outside the task
+/// contract. The contract verbs (list, create, createSessionOnOrb — the
+/// ones the task module would read) are delegated to the shared
+/// [OrbTaskContractFake] held in [contract]; the surface's own verbs (the
+/// wake/delete/update/export/stop taxonomy scripting, deleteOrphan,
+/// moveSessionToOrb, startWithFreshState, recover, the lifecycle pass) keep
+/// their own recording stubs and fields here, verbatim from the old local
+/// fake — the tests' assertions are unchanged.
 class _FakeOrbs implements OrbService {
+  _FakeOrbs() : contract = OrbTaskContractFake();
+
+  /// The task module's view: the shared contract fake. This file feeds no
+  /// task service (the endpoint tests drive the HTTP surface only), so the
+  /// delegate exists for the contract verbs' delegation, nothing more.
+  final OrbTaskContractFake contract;
+
   String? createProject;
   String? createName;
   String? createCheckout;
@@ -264,8 +280,58 @@ class _FakeOrbs implements OrbService {
     return freshStateRecord!;
   }
 
+  // The contract verbs the endpoint tests never reach (they drive the
+  // surface's own scripted verbs above): delegate to the shared fake.
   @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+  Future<String?> seedBranch({
+    required String project,
+    required String seed,
+    required String checkout,
+  }) => contract.seedBranch(project: project, seed: seed, checkout: checkout);
+
+  @override
+  Future<String?> remoteBranchTip(String checkout, String branch) =>
+      contract.remoteBranchTip(checkout, branch);
+
+  @override
+  Future<String?> containerState(String id) => contract.containerState(id);
+
+  @override
+  bool stoppedMarker(String id) => contract.stoppedMarker(id);
+
+  @override
+  Future<String?> lastPassword(String id) => contract.lastPassword(id);
+
+  // The surface verbs the endpoint tests never reach (deleteGuard,
+  // moveSession, runLifecyclePass, verifyGhAuth): inert stubs, so a stray
+  // call fails loudly instead of silently.
+  @override
+  Future<OrbDeletionGuard> deleteGuard(String id) async =>
+      throw UnimplementedError('orbs.deleteGuard');
+
+  @override
+  Future<void> moveSession({
+    required String session,
+    required OpencodeEndpoint source,
+    required OpencodeEndpoint target,
+    required String directory,
+  }) async => throw UnimplementedError('orbs.moveSession');
+
+  @override
+  Future<void> runLifecyclePass({DateTime? now}) async =>
+      throw UnimplementedError('orbs.runLifecyclePass');
+
+  @override
+  Future<({bool ok, String? cause})> verifyGhAuth(
+    String id,
+    String container,
+  ) async => throw UnimplementedError('orbs.verifyGhAuth');
+
+  // The construction-injected fields the endpoint tests never read (the
+  // real service's constructor seams): inert stubs for the analyzer.
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('orbs: ${invocation.memberName}');
 }
 
 void main() {
