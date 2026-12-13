@@ -114,6 +114,25 @@ jobs:
         working-directory: app
         run: dart tool/check_app_version.dart
 
+      # The digest guard re-derives each previousDigests entry from the git
+      # reference its comment names; two refs (#354's 8a29af6, #351's
+      # c795196) are squash-merge-absorbed commits that exist on the remote
+      # only under refs/pull/*/head — a plain checkout clone lacks them
+      # (issue #625). Fetch the pull refs explicitly, by name.
+      - name: Fetch the pull refs the digest guard needs
+        run: git fetch origin '+refs/pull/*/head:refs/remotes/pull/*/head'
+
+      # The plugin refresh contract (issue #141) digests each prior plugin
+      # version's materialized RUNTIME value; a hand-computed entry over the
+      # source span (#598's be9158c0…) matches no install and freezes every
+      # stale copy as a "user copy" (issue #624, spec #625 finding H1). Fail
+      # a previousDigests entry that does not re-derive from its named git
+      # reference through the shared transform (the test suite pins the same
+      # rule: test/bridge/orb/orb_agent_tools_test.dart).
+      - name: Check the plugin digest guard
+        working-directory: app
+        run: dart tool/check_plugin_digests.dart
+
       - name: Run dart format check
         working-directory: app
         run: dart format --set-exit-if-changed --output=none lib test

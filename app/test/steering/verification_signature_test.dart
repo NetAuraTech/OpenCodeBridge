@@ -167,6 +167,28 @@ void main() {
       );
     });
 
+    test('names the windows-live tagged-leg skip with its reason verbatim '
+        '(#628)', () {
+      // The reason lives in three copies (the const in
+      // test/support/windows_live_skip.dart, this section's bullet, and
+      // scripts/windows-live-test.sh's SKIP_REASON); the const is pinned
+      // whole in windows_live_skip_test.dart and this pin keeps the
+      // AGENTS.md copy verbatim so the wording cannot drift between them
+      // (issue #625 review fix S1/F5).
+      expect(
+        section,
+        contains(
+          'the live prerequisites of the windows-live leg are absent '
+          '(no resident opencode service descriptor, or no dev-built app — '
+          'build it with "flutter build windows --release" in app/ first), '
+          'so the production-composition leg cannot run here',
+        ),
+        reason:
+            'the windows-live skip reason must appear verbatim in this '
+            'section (the const in test/support/windows_live_skip.dart)',
+      );
+    });
+
     test('carries no stale "fail there" prose in the Verification section', () {
       expect(
         section,
