@@ -19,6 +19,7 @@ import '../../core/opencode/opencode_service.dart';
 import '../../docker/docker_repository_contract.dart';
 import '../../sessions/sessions_repository_contract.dart';
 import '../orb_image_builder.dart';
+import '../orb_project_resolver.dart';
 import '../orb_service.dart';
 import '../orb_task_service.dart';
 
@@ -331,15 +332,14 @@ Future<void> _handleOrbCreate(
     await _invalidBody(response);
     return;
   }
+  // The project id → the project row (the orb domain's resolver module,
+  // spec #617 F5, issue #623 — the one copy of the project-list rule the
+  // root's construction and the task module read). The raw read propagates
+  // the service error so this surface keeps its mapping: a 404 service error
+  // is a 404, any other a 502.
   OpencodeProject? project;
   try {
-    final projects = await sessions.service.projects();
-    for (final candidate in projects) {
-      if (candidate.id == projectId) {
-        project = candidate;
-        break;
-      }
-    }
+    project = await projectRow(sessions, projectId);
   } on OpencodeServiceError catch (e) {
     _serviceError(response, e);
     await response.close();

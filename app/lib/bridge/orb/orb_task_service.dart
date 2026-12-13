@@ -17,6 +17,7 @@ import '../sessions/sessions_repository_contract.dart';
 import '../core/opencode/opencode_service.dart';
 import 'orb_embedded.dart';
 import 'orb_model_availability.dart';
+import 'orb_project_resolver.dart';
 import 'orb_service.dart';
 import '../../orbs/model/orb_state_machine.dart';
 import '../events/orb_upstream_source.dart';
@@ -1142,13 +1143,16 @@ class OrbTaskService {
   }
 
   /// The project's canonical checkout (the create's clone source and the
-  /// seed's remote probe).
+  /// seed's remote probe): the orb domain's resolver module (spec #617 F5,
+  /// issue #623 — the one copy of the project-list rule the root's
+  /// construction and the orb HTTP create read), with this module's own
+  /// error mapping: an unreachable service leaves the checkout unknown and
+  /// answers the spawn's project refusal.
   Future<String> _checkoutOf(String projectId) async {
     String? checkout;
     try {
-      for (final project in await sessions.service.projects()) {
-        if (project.id == projectId) checkout = project.canonical;
-      }
+      final project = await projectRow(sessions, projectId);
+      checkout = project?.canonical;
     } on OpencodeServiceError {
       // The service is unreachable: the checkout stays unknown.
     }
