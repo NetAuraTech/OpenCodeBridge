@@ -146,7 +146,15 @@ class _FakeOpencode extends OpencodeService {
   Object? listModelsError;
 
   @override
-  Future<List<OpencodeProject>> projects() async => [_project];
+  Future<List<OpencodeProject>> projects() async {
+    projectsCalls++;
+    return [_project];
+  }
+
+  /// Every `projects()` read the service received (spec #617 F5, issue
+  /// #623: the resolver module is the project-list rule's one home — a test
+  /// counts the reads to prove a consumer goes through it).
+  int projectsCalls = 0;
 
   @override
   Future<Set<String>> activeSessionIds() async => activeIds;
@@ -507,6 +515,35 @@ void main() {
       expect(task.status, 'running');
       expect(service.task(task.id), same(task));
     });
+
+    test(
+      'the create reads the checkout through the resolver module (F5)',
+      () async {
+        // Spec #617 F5, issue #623: the project→checkout rule has one home —
+        // the orb domain's resolver module — and the task module reads it
+        // through it: the project list is read exactly once (the module's
+        // read), and the checkout it hands the create is the listed project's
+        // canonical directory.
+        orbs.listResult = const [];
+        orbs.createResult = _runningOrb(name: 'fix-login');
+        scriptDispatch();
+        final projects = backend.opencode;
+        final before = projects.projectsCalls;
+
+        await service.spawn(
+          task: 'Fix login',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+
+        expect(
+          projects.projectsCalls - before,
+          1,
+          reason: 'the create resolved the checkout through the module read',
+        );
+        expect(orbs.createCheckout, '/home/dev/shop');
+      },
+    );
 
     test('a multi-word task derives a short kebab name', () async {
       orbs.listResult = const [];
