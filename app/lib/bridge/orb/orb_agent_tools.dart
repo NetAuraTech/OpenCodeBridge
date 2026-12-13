@@ -95,6 +95,10 @@ abstract class OrbAgentTools {
       // crashing on a null row. The version every install holds before this
       // change.
       'be9158c067d964de55d37b2908f00ce1c9b4ab09f80808e2930b691be1b7896f',
+      // 32b0e7f~1 (#615): the pre-#588 plugin's runtime value (parsed,
+      // no leading newline) — the bytes pre-#588 bridges materialized;
+      // installs holding it must refresh.
+      'a6f9578f432c58ebd5862b87e9784fae265f842de069bcd9ff9cae972ba63182',
       // #613: the orb_answer_question tool (Part 2 of #587). The version
       // every install holds before this change.
       '4ed6830d0f42765de2e41d602fc89e817eb19329e3d75846d29080809c3b47b5',
