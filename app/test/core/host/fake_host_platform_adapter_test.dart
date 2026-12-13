@@ -15,6 +15,23 @@ void main() {
       expect(adapter.homeDirectory, r'C:\Users\dev');
     });
 
+    test('scripts the data directory and the architecture (issue #621)', () {
+      // The two new facts are scripted like every other one: a scripted
+      // data dir wins, the default keeps the XDG fallback shape under the
+      // scripted home; the architecture scripts per host shape.
+      final scripted = FakeHostPlatformAdapter(
+        home: r'C:\Users\dev',
+        dataDirectory: r'D:\appdata',
+        architecture: HostArchitecture.arm64,
+      );
+      expect(scripted.dataDirectory, r'D:\appdata');
+      expect(scripted.architecture, HostArchitecture.arm64);
+
+      final defaulted = FakeHostPlatformAdapter(home: '/home/dev');
+      expect(defaulted.dataDirectory, '/home/dev/.local/share');
+      expect(defaulted.architecture, HostArchitecture.amd64);
+    });
+
     test('records the terminate-then-force lifecycle call order', () async {
       final adapter = FakeHostPlatformAdapter();
       adapter.killVerdict = false; // The graceful attempt is ignored.

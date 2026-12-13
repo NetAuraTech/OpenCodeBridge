@@ -29,6 +29,42 @@ void main() {
         expect(adapter.homeDirectory, Platform.environment['HOME'] ?? '/');
       });
 
+      group('the environment facts (issue #621)', () {
+        test(r'the data directory is $XDG_DATA_HOME when set', () {
+          // The injected environment scripts the XDG fact without one — the
+          // historical read, now the adapter's.
+          final scripted = LinuxHostPlatformAdapter(
+            environment: {'XDG_DATA_HOME': '/srv/data', 'HOME': '/home/x'},
+          );
+
+          expect(scripted.dataDirectory, '/srv/data');
+        });
+
+        test(r'the data directory falls back to $HOME/.local/share', () {
+          final scripted = LinuxHostPlatformAdapter(
+            environment: {'HOME': '/home/x'},
+          );
+
+          expect(scripted.dataDirectory, '/home/x/.local/share');
+        });
+
+        test('the architecture resolves the running host machine name', () {
+          // The real `uname -m` shell-out (the existing per-OS resolution):
+          // the answer is the running host's machine mapped to the asset
+          // vocabulary — the common default on every CI leg.
+          final machine = Process.runSync('uname', [
+            '-m',
+          ]).stdout.toString().trim();
+          final expected = switch (machine) {
+            'aarch64' || 'arm64' => HostArchitecture.arm64,
+            'armv7l' => HostArchitecture.armhf,
+            _ => HostArchitecture.amd64,
+          };
+
+          expect(adapter.architecture, expected);
+        });
+      });
+
       test('isPidAlive is true for the test process, false for a dead pid', () {
         expect(adapter.isPidAlive(selfPid), isTrue);
         expect(adapter.isPidAlive(-1), isFalse);

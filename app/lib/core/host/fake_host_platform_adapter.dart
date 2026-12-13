@@ -8,6 +8,7 @@ library;
 
 import 'dart:io';
 
+import 'host_path_join.dart';
 import 'host_platform_adapter.dart';
 
 /// One recorded lifecycle call: the pid and the step
@@ -38,6 +39,17 @@ class FakeHostPlatformAdapter implements HostPlatformAdapter {
   /// The home directory the fake reports (Windows-shaped: a profile path).
   String home;
 
+  /// The data directory the fake reports (issue #621). `null` keeps the
+  /// home's own fallback shape — a Windows profile joins `AppData\Local`, a
+  /// POSIX home `.local/share`, the same separator decision
+  /// [joinUnderHome] makes; a scripted value always wins, so the resolver
+  /// tests drive the fact without any ambient environment.
+  String? scriptDataDirectory;
+
+  /// The CPU architecture the fake reports (issue #621): scripted like every
+  /// other fact, defaulting to the common architecture.
+  HostArchitecture scriptArchitecture = HostArchitecture.amd64;
+
   /// The pid liveness answers, by pid.
   final Map<int, bool> alive = {};
 
@@ -66,10 +78,25 @@ class FakeHostPlatformAdapter implements HostPlatformAdapter {
   /// verdict); `null` answers `true` (the pid took the signal).
   bool? killVerdict;
 
-  FakeHostPlatformAdapter({this.home = r'C:\Users\tester'});
+  FakeHostPlatformAdapter({
+    this.home = r'C:\Users\tester',
+    String? dataDirectory,
+    HostArchitecture architecture = HostArchitecture.amd64,
+  }) : scriptDataDirectory = dataDirectory,
+       scriptArchitecture = architecture;
 
   @override
   String get homeDirectory => home;
+
+  @override
+  String get dataDirectory =>
+      scriptDataDirectory ??
+      (home.contains(r'\')
+          ? joinUnderHome(home, 'AppData/Local')
+          : joinUnderHome(home, '.local/share'));
+
+  @override
+  HostArchitecture get architecture => scriptArchitecture;
 
   @override
   Future<bool> terminatePid(int pid) async {
