@@ -95,6 +95,9 @@ abstract class OrbAgentTools {
       // crashing on a null row. The version every install holds before this
       // change.
       'be9158c067d964de55d37b2908f00ce1c9b4ab09f80808e2930b691be1b7896f',
+      // #613: the orb_answer_question tool (Part 2 of #587). The version
+      // every install holds before this change.
+      '4ed6830d0f42765de2e41d602fc89e817eb19329e3d75846d29080809c3b47b5',
     },
   };
 
@@ -146,9 +149,12 @@ abstract class OrbAgentTools {
   /// (project never an argument — the tool passes its session id and the
   /// bridge resolves the project from the session row), `orb_wait` blocks
   /// until a dispatched task completes and returns the structured result,
-  /// and `orb_stop`/`orb_delete`/`orb_export` are the spawn-tree-scoped orb
+  /// `orb_stop`/`orb_delete`/`orb_export` are the spawn-tree-scoped orb
   /// controls (issue #100 — the bridge scopes every call to the caller's
-  /// tree; the human is unrestricted).
+  /// tree; the human is unrestricted), and `orb_answer_question` answers a
+  /// pending question form on an orb session through the composite routing
+  /// (issue #613, Part 2 of #587 — the notification, Part 1, shipped in
+  /// #597).
   static const String _spawnPlugin = r'''
 import fs from "fs"
 import os from "os"
@@ -592,6 +598,87 @@ export default {
         options: { codemode: false },
         async execute(args, context) {
           return control("export", "exported", "/api/orb/export", args, context)
+        },
+      })
+      // The pending-question answer (issue #613, Part 2 of #587 — the
+      // notification, Part 1, shipped in #597): answer the question form an
+      // orb's agent is waiting on, through the composite routing (the orb's
+      // own service, not the host's). Spawn-tree-scoped like the spawn-tree
+      // controls (issue #100, spec §8.4): the bridge scopes the call to the
+      // caller's spawn tree; the human's answer is the sessions endpoint.
+      // The form id is the one the notification names (the question panel's
+      // form); the answers are one entry per question, in field order (the
+      // selected option labels, or the typed text for a free-text question) —
+      // the same shape the sessions answer endpoint accepts.
+      editor.add({
+        name: "orb_answer_question",
+        description:
+          "Answer a pending question form on an orb session of this session's spawn tree, " +
+          "unblocking the orb's agent: the tool an agent uses after the 'orb is asking' " +
+          "notification to decide the answer (or to relay a human's). " +
+          "orb_session is the orb's session id where the question is pending (the one the " +
+          "notification names), form_id is the question form id, and answers has one entry per " +
+          "question in the form's field order — each entry the list of selected option labels, or " +
+          "the typed text for a free-text question. An orb outside this session's spawn tree is " +
+          "refused; a form that is not pending answers as not found.",
+        input: {
+          type: "object",
+          properties: {
+            orb_session: {
+              type: "string",
+              description: 'The orb\'s session id where the question is pending ("ses_…")',
+            },
+            form_id: {
+              type: "string",
+              description: 'The question form id ("frm_…")',
+            },
+            answers: {
+              type: "array",
+              description:
+                "One entry per question, in the form's field order: each entry is the list of " +
+                "selected option labels, or the typed text for a free-text question.",
+              items: {
+                oneOf: [
+                  { type: "string" },
+                  { type: "array", items: { type: "string" } },
+                ],
+              },
+            },
+          },
+          required: ["orb_session", "form_id", "answers"],
+        },
+        output,
+        // Issue #141: opencode v2's registry defaults every registered tool
+        // into Code Mode; without this opt-out the plain name the model sees
+        // is a decoy whose first direct call always fails ("No tool named").
+        options: { codemode: false },
+        async execute(args, context) {
+          let result
+          try {
+            result = await post("/api/orb/answer-question", {
+              orb_session: args.orb_session,
+              form_id: args.form_id,
+              answers: args.answers,
+              session: context?.sessionID,
+            })
+          } catch (e) {
+            return { output: "Orb answer-question failed: the OpenCodeBridge is unreachable at " + bridgeUrl() + " (" + e + ")." }
+          }
+          if (!result.ok) {
+            const row = result.row
+            const code = row && row.error ? row.error : "http_" + result.status
+            if (code === "permission_denied") {
+              return { output: "Refused: that orb session is outside this session's spawn tree (an agent answers only the questions of the orbs it spawned)." }
+            }
+            if (code === "not_found") {
+              return { output: 'No pending question form "' + args.form_id + '" on session "' + args.orb_session + '". The form may have been answered or dismissed — re-check the orb session\'s pending questions.' }
+            }
+            if (code === "invalid_body") {
+              return { output: "Orb answer-question refused: the answers body is not one entry per question (each entry a list of option labels, or the typed text for a free-text question)." }
+            }
+            return { output: "Orb answer-question failed: " + code + (result.row && result.row.details ? " — " + result.row.details : "") }
+          }
+          return { output: "Question answered: the orb's agent on " + args.orb_session + " is unblocked with " + args.answers.length + " answer" + (args.answers.length === 1 ? "" : "s") + "." }
         },
       })
     })
