@@ -60,6 +60,22 @@ Future<List<OpencodeProject>> projectListOf(
   }
 }
 
+/// The one copy of the project-list scan (spec #617 finding F5, issue #623):
+/// the first row of [projects] carrying [projectId], or `null` when no row
+/// does — exactly one raw scan (the doc's "the rule has one home"). The two
+/// read policies are thin wrappers over this single scan, keeping their error
+/// postures distinct: [projectById] feeds it the degrading [projectListOf]
+/// (an unreadable list degrades to an empty scan → `null`), [projectRow] feeds
+/// it the raw list (a failed read propagates before the scan is reached — the
+/// 404/502 distinction and the task module's `OrbSpawnProjectError` mapping
+/// depend on that raw-vs-degrading split).
+OpencodeProject? _row(List<OpencodeProject> projects, String projectId) {
+  for (final candidate in projects) {
+    if (candidate.id == projectId) return candidate;
+  }
+  return null;
+}
+
 /// The project row the service lists for [projectId], or `null` when no
 /// project carries that id (or the project list is unreadable — [projectListOf]
 /// already degraded the read).
@@ -67,10 +83,7 @@ Future<OpencodeProject?> projectById(
   SessionsRepositoryContract? Function() backend,
   String projectId,
 ) async {
-  for (final candidate in await projectListOf(backend)) {
-    if (candidate.id == projectId) return candidate;
-  }
-  return null;
+  return _row(await projectListOf(backend), projectId);
 }
 
 /// The project row the service lists for [projectId] — the **raw** read: the
@@ -85,10 +98,7 @@ Future<OpencodeProject?> projectRow(
   String projectId,
 ) async {
   if (backend == null) return null;
-  for (final candidate in await backend.service.projects()) {
-    if (candidate.id == projectId) return candidate;
-  }
-  return null;
+  return _row(await backend.service.projects(), projectId);
 }
 
 /// The project→checkout rule (the orb domain's one copy): the project's

@@ -15,9 +15,59 @@ int get selfPid => int.parse(Link('/proc/self').targetSync().split('/').last);
 void main() {
   final adapter = LinuxHostPlatformAdapter();
 
-  // The whole file exercises the Linux adapter against the real host —
-  // /proc, chmod, tar, `sh` (issue #539's skip family). The contract and
-  // the fake-driven adapter tests never skip. The group-level skip
+  // The environment facts (issue #621): the XDG data-home reads are pure
+  // environment reads over the injected map — host-agnostic, so they run on
+  // every host, no skip (mirroring the Windows-side group's no-skip
+  // posture). The CPU-architecture fact differs from its Windows
+  // counterpart: the Linux adapter resolves it through a `uname -m`
+  // shell-out (no ambient architecture variable to inject), so that one test
+  // is guarded by its own named reason — the `uname` binary does not exist on
+  // a non-POSIX host, and it is not one of the family's internals the shared
+  // [kPosixHostSkipReason] names.
+  group('the environment facts (issue #621)', () {
+    test(r'the data directory is $XDG_DATA_HOME when set', () {
+      // The injected environment scripts the XDG fact without one — the
+      // historical read, now the adapter's.
+      final scripted = LinuxHostPlatformAdapter(
+        environment: {'XDG_DATA_HOME': '/srv/data', 'HOME': '/home/x'},
+      );
+
+      expect(scripted.dataDirectory, '/srv/data');
+    });
+
+    test(r'the data directory falls back to $HOME/.local/share', () {
+      final scripted = LinuxHostPlatformAdapter(
+        environment: {'HOME': '/home/x'},
+      );
+
+      expect(scripted.dataDirectory, '/home/x/.local/share');
+    });
+
+    test('the architecture resolves the running host machine name', () {
+      if (!isPosixHost) {
+        markTestSkipped(
+          'the architecture read drives the Linux adapter\'s real '
+          '`uname -m` resolution, which does not exist on this host OS',
+        );
+        return;
+      }
+      // The real `uname -m` shell-out (the existing per-OS resolution):
+      // the answer is the running host's machine mapped to the asset
+      // vocabulary — the common default on every CI leg.
+      final machine = Process.runSync('uname', ['-m']).stdout.toString().trim();
+      final expected = switch (machine) {
+        'aarch64' || 'arm64' => HostArchitecture.arm64,
+        'armv7l' => HostArchitecture.armhf,
+        _ => HostArchitecture.amd64,
+      };
+
+      expect(adapter.architecture, expected);
+    });
+  });
+
+  // The whole file's remainder exercises the Linux adapter against the real
+  // host — /proc, chmod, tar, `sh` (issue #539's skip family). The contract
+  // and the fake-driven adapter tests never skip. The group-level skip
   // ([posixSkipGroup]) is a real skip on a non-POSIX host — the body
   // never runs (a per-test `markTestSkipped` in a setUp only marks the
   // result; the body still executes and crashes on `/proc`).
@@ -27,42 +77,6 @@ void main() {
       test(r'homeDirectory reads $HOME like today'
           's host_paths seam', () {
         expect(adapter.homeDirectory, Platform.environment['HOME'] ?? '/');
-      });
-
-      group('the environment facts (issue #621)', () {
-        test(r'the data directory is $XDG_DATA_HOME when set', () {
-          // The injected environment scripts the XDG fact without one — the
-          // historical read, now the adapter's.
-          final scripted = LinuxHostPlatformAdapter(
-            environment: {'XDG_DATA_HOME': '/srv/data', 'HOME': '/home/x'},
-          );
-
-          expect(scripted.dataDirectory, '/srv/data');
-        });
-
-        test(r'the data directory falls back to $HOME/.local/share', () {
-          final scripted = LinuxHostPlatformAdapter(
-            environment: {'HOME': '/home/x'},
-          );
-
-          expect(scripted.dataDirectory, '/home/x/.local/share');
-        });
-
-        test('the architecture resolves the running host machine name', () {
-          // The real `uname -m` shell-out (the existing per-OS resolution):
-          // the answer is the running host's machine mapped to the asset
-          // vocabulary — the common default on every CI leg.
-          final machine = Process.runSync('uname', [
-            '-m',
-          ]).stdout.toString().trim();
-          final expected = switch (machine) {
-            'aarch64' || 'arm64' => HostArchitecture.arm64,
-            'armv7l' => HostArchitecture.armhf,
-            _ => HostArchitecture.amd64,
-          };
-
-          expect(adapter.architecture, expected);
-        });
       });
 
       test('isPidAlive is true for the test process, false for a dead pid', () {
