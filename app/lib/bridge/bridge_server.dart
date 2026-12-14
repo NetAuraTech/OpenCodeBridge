@@ -24,6 +24,7 @@ import '../notify/model/firebase_service_account.dart';
 import 'notify/notify_reload.dart';
 import 'notify/notify_service.dart';
 import 'notify/push_dispatcher.dart';
+import 'notify/push_title_resolution.dart';
 import 'events/opencode_http_event_service.dart';
 import 'events/step_speed_feed.dart';
 import 'events/turn_tracker.dart';
@@ -50,6 +51,7 @@ import 'tunnel/tunnel_supervisor.dart';
 import 'orb/orb_build_context.dart';
 import 'orb/orb_agent_tools.dart';
 import 'orb/orb_image_builder.dart';
+import 'orb/orb_project_resolver.dart';
 import 'orb/orb_question_route.dart';
 import 'orb/orb_service.dart';
 import 'orb/http/orb_http.dart';
@@ -852,28 +854,14 @@ class BridgeServer {
     // model-registry context limit). One targeted request, no per-session
     // waiting lookups: resolving one id to a title must not re-execute the
     // home-list composition (the slice's most expensive read, issue #288).
-    // A missing session (a 404) or an unreachable service degrades the label
-    // to the id — the body fallback — so a push never crashes or empties out.
-    Future<String> label(String id) async {
-      if (backend == null) return id;
-      try {
-        final session = await backend.service.probe(id);
-        return session.title.isEmpty ? id : session.title;
-      } catch (_) {
-        // The session is gone or the service is unreachable: the id is the
-        // body fallback.
-      }
-      return id;
-    }
-
-    // The hub fans the push events out like any other downstream; with no
-    // hub there is no event stream and no push to send. The dispatcher maps
-    // the AFK run's two "look now" events (spec #376, T5) to the `afkRun`
-    // push kind; the failure push deep-links to **the failed repo's** AFK
-    // session (spec #407, T3), resolved live through [afkSession].
+    // The resolution itself is the notify domain's push-title module
+    // (spec #617 F5, issue #623) — the root hands the dispatcher the
+    // resolver closure, not a closure carrying domain logic. A missing
+    // session (a 404) or an unreachable service degrades the label to the
+    // id — the body fallback — so a push never crashes or empties out.
     final dispatcher = PushDispatcher(
       service,
-      sessionLabel: label,
+      sessionLabel: pushTitleResolver(() => backend),
       afkSession: afkSession,
     );
     hub?.add(dispatcher);
@@ -1210,59 +1198,19 @@ class BridgeServer {
           ? null
           : hostOpencodeRunner(opencodeBinary),
       hostSessions: hostService,
+      // The project→checkout and the remote-url→repo derivations (spec
+      // #617 F5, issue #623): the orb domain's resolver module — the one
+      // copy of the project-list rule (the HTTP create and the task module
+      // read the same one). [projectBackend] resolves the backend lazily
+      // (it does not exist yet when this runs), so the resolvers read it
+      // per call.
       checkoutFor: projectBackend == null
           ? null
-          : (projectId) async {
-              final backend = projectBackend();
-              if (backend == null) return null;
-              try {
-                final projects = await backend.service.projects();
-                for (final candidate in projects) {
-                  if (candidate.id == projectId) {
-                    return candidate.canonical;
-                  }
-                }
-              } catch (_) {
-                // The opencode service is down, or the project list cannot
-                // be read: no checkout (the stop and the move's create
-                // refuse with 503).
-              }
-              return null;
-            },
+          : checkoutResolver(() => projectBackend()),
       gh: ghBinary == null ? null : hostGhRunner(ghBinary),
       repoFor: ghBinary == null || projectBackend == null
           ? null
-          : (projectId) async {
-              final backend = projectBackend();
-              if (backend == null) return null;
-              OpencodeProject? project;
-              try {
-                final projects = await backend.service.projects();
-                for (final candidate in projects) {
-                  if (candidate.id == projectId) {
-                    project = candidate;
-                    break;
-                  }
-                }
-              } catch (_) {
-                // The opencode service is down, or the project list cannot
-                // be read: no PR state (it degrades to a missing badge).
-                return null;
-              }
-              if (project == null) return null;
-              try {
-                final result = await git([
-                  'remote',
-                  'get-url',
-                  'origin',
-                ], workingDirectory: project.canonical);
-                if (result.exitCode != 0) return null;
-                return OrbService.githubRepo(result.stdout.trim());
-              } catch (_) {
-                // The checkout is gone from the host: no PR state.
-                return null;
-              }
-            },
+          : repoResolver(() => projectBackend(), git),
     );
   }
 

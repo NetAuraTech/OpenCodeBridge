@@ -23,6 +23,8 @@ import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 
+import '../../support/orb_task_contract_fake.dart';
+
 Future<(int, String)> _postRaw(Uri base, String path, String body) async {
   final client = HttpClient();
   try {
@@ -42,8 +44,6 @@ const _project = OpencodeProject(
   name: 'shop',
   canonical: '/home/dev/shop',
 );
-
-const _remoteTip = 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0';
 
 const _callerRow = Session(
   id: 'ses_caller',
@@ -188,22 +188,45 @@ class _FakeOpencode extends OpencodeService {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-/// The fake orbs service: one running orb (the task service's list / wake /
-/// create / per-orb session create). A [createResult] lets the spawn-tree
-/// test create the orb (the spawn-tree edge, spec §8.4).
+/// The dual-role fake (spec #617 F1, issue #619): this file feeds BOTH the
+/// `OrbTaskService` (the contract verbs — delegated to the shared
+/// [OrbTaskContractFake] held in [contract], whose `wake` looks the orb up
+/// in the scripted `listResult` exactly as this file's fake did) AND
+/// `BridgeServer.start(orbs:)`, which stays typed on the [OrbService]
+/// concrete because the orb HTTP surface calls verbs outside the contract.
+/// The scriptable fields the old local fake carried are the shared fake's
+/// own, re-exposed as pass-through accessors; the surface's own verbs
+/// (stop, delete, export, recover, the lifecycle pass) are explicit no-op
+/// stubs here. A [createResult] lets the spawn-tree test create the orb
+/// (the spawn-tree edge, spec §8.4) — the shared fake's `create` reads it.
 class _FakeOrbs implements OrbService {
-  List<OrbRecord> listResult = [_runningOrb()];
-  OrbRecord? createResult;
-  Session? createSessionResult;
+  _FakeOrbs() : contract = OrbTaskContractFake();
+
+  /// The task module's view: the shared contract fake (its fields are the
+  /// scriptable seams — `listResult`, `createResult`, `createSessionResult`,
+  /// …).
+  final OrbTaskContractFake contract;
+
+  // --- the scriptable fields, re-exposed on the shared fake --------------
+
+  List<OrbRecord> get listResult => contract.listResult;
+  set listResult(List<OrbRecord> value) => contract.listResult = value;
+
+  OrbRecord? get createResult => contract.createResult;
+  set createResult(OrbRecord? value) => contract.createResult = value;
+
+  Session? get createSessionResult => contract.createSessionResult;
+  set createSessionResult(Session? value) =>
+      contract.createSessionResult = value;
+
+  // --- the contract verbs: delegate to the shared fake -------------------
 
   @override
-  Future<List<OrbRecord>> list({bool includePr = false}) async => listResult;
+  Future<List<OrbRecord>> list({bool includePr = false}) =>
+      contract.list(includePr: includePr);
 
   @override
-  Future<OrbRecord> wake(String id) async => listResult.firstWhere(
-    (o) => o.id == id,
-    orElse: () => _runningOrb(id: id),
-  );
+  Future<OrbRecord> wake(String id) => contract.wake(id);
 
   @override
   Future<OrbRecord> create({
@@ -212,18 +235,39 @@ class _FakeOrbs implements OrbService {
     required String checkout,
     String? base,
     String? branch,
-  }) async => createResult!;
+  }) => contract.create(
+    project: project,
+    name: name,
+    checkout: checkout,
+    base: base,
+    branch: branch,
+  );
 
   @override
   Future<String?> seedBranch({
     required String project,
     required String seed,
     required String checkout,
-  }) async => null;
+  }) => contract.seedBranch(project: project, seed: seed, checkout: checkout);
 
   @override
-  Future<String?> remoteBranchTip(String checkout, String branch) async =>
-      _remoteTip;
+  Future<String?> remoteBranchTip(String checkout, String branch) =>
+      contract.remoteBranchTip(checkout, branch);
+
+  @override
+  Future<Session> createSessionOnOrb(String id) =>
+      contract.createSessionOnOrb(id);
+
+  @override
+  Future<String?> containerState(String id) => contract.containerState(id);
+
+  @override
+  bool stoppedMarker(String id) => contract.stoppedMarker(id);
+
+  @override
+  Future<String?> lastPassword(String id) => contract.lastPassword(id);
+
+  // --- the surface's own verbs (outside the task contract) ---------------
 
   @override
   Future<void> stop(String id) async {}
@@ -235,18 +279,6 @@ class _FakeOrbs implements OrbService {
   Future<String> export(String id) async => '/home/dev/shop/orb.tar.gz';
 
   @override
-  Future<Session> createSessionOnOrb(String id) async => createSessionResult!;
-
-  @override
-  Future<String?> lastPassword(String id) async => null;
-
-  @override
-  Future<String?> containerState(String id) async => 'running';
-
-  @override
-  bool stoppedMarker(String id) => false;
-
-  @override
   Future<void> recover() async {}
 
   @override
@@ -255,8 +287,58 @@ class _FakeOrbs implements OrbService {
   @override
   void stopLifecyclePass() {}
 
+  // The surface verbs the endpoint tests never reach (deleteGuard,
+  // deleteOrphan, update, moveSessionToOrb, startWithFreshState, moveSession,
+  // runLifecyclePass, verifyGhAuth, lifecyclePassRunning): inert stubs, so
+  // a stray call fails loudly instead of silently.
   @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+  Future<OrbDeletionGuard> deleteGuard(String id) async =>
+      throw UnimplementedError('orbs.deleteGuard');
+
+  @override
+  Future<void> deleteOrphan(String id) async =>
+      throw UnimplementedError('orbs.deleteOrphan');
+
+  @override
+  Future<OrbRecord> update(String id) async =>
+      throw UnimplementedError('orbs.update');
+
+  @override
+  Future<void> moveSessionToOrb({
+    required String session,
+    required String orbName,
+  }) async => throw UnimplementedError('orbs.moveSessionToOrb');
+
+  @override
+  Future<OrbRecord> startWithFreshState(String id) async =>
+      throw UnimplementedError('orbs.startWithFreshState');
+
+  @override
+  Future<void> moveSession({
+    required String session,
+    required OpencodeEndpoint source,
+    required OpencodeEndpoint target,
+    required String directory,
+  }) async => throw UnimplementedError('orbs.moveSession');
+
+  @override
+  Future<void> runLifecyclePass({DateTime? now}) async =>
+      throw UnimplementedError('orbs.runLifecyclePass');
+
+  @override
+  Future<({bool ok, String? cause})> verifyGhAuth(
+    String id,
+    String container,
+  ) async => throw UnimplementedError('orbs.verifyGhAuth');
+
+  @override
+  bool get lifecyclePassRunning => false;
+
+  // The construction-injected fields the endpoint tests never read (the
+  // real service's constructor seams): inert stubs for the analyzer.
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('orbs: ${invocation.memberName}');
 }
 
 class _InMemoryOrderStore implements SessionOrderStore {

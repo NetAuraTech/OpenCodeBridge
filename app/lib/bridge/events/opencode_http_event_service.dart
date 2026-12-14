@@ -3,8 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../../core/host/host_platform_adapter.dart';
-import '../core/opencode/descriptor_url.dart';
-import '../core/host_paths.dart';
+import '../core/opencode/opencode_descriptor_bootstrap.dart';
 import '../../core/net/sse.dart';
 import 'opencode_event_service.dart';
 
@@ -23,7 +22,8 @@ class OpencodeHttpEventService implements OpencodeEventService {
     required String password,
     this.reconnectDelay = const Duration(milliseconds: 500),
   }) : _base = baseUrl,
-       _auth = 'Basic ${base64Encode(utf8.encode("$_user:$password"))}' {
+       _auth =
+           'Basic ${base64Encode(utf8.encode("$kOpencodeBasicUser:$password"))}' {
     if (!baseUrl.isScheme('http')) {
       throw ArgumentError('baseUrl must be http, got $baseUrl');
     }
@@ -31,10 +31,6 @@ class OpencodeHttpEventService implements OpencodeEventService {
       onListen: () => _onFirstListen(),
     );
   }
-
-  /// The Basic-auth username the shared service expects (the password comes
-  /// from the service descriptor).
-  static const String _user = 'opencode';
 
   final Uri _base;
   final String _auth;
@@ -51,27 +47,22 @@ class OpencodeHttpEventService implements OpencodeEventService {
   /// Builds the service client from the shared-service descriptor the opencode
   /// service publishes at `~/.local/state/opencode/service.json` (`url` +
   /// `password`), so a co-resident tool can reach it without config of its own.
+  /// The descriptor read/parse is the one descriptor bootstrap (issue #620) —
+  /// including the wildcard→loopback connect rule (issue #591). A missing or
+  /// malformed descriptor throws [OpencodeServiceError]; callers degrade on it.
   static Future<OpencodeHttpEventService> fromHost({
     String? statePath,
     HostPlatformAdapter? host,
   }) async {
-    final file = File(statePath ?? defaultStatePath(host));
-    final raw = jsonDecode(await file.readAsString()) as Map<String, Object?>;
-    // The descriptor's url is the CLI's LISTEN address (0.0.0.0 on recent
-    // versions); connect through its loopback form (issue #591 — connecting
-    // to 0.0.0.0 is invalid on Windows).
+    final credentials = await readHostOpencodeDescriptor(
+      statePath: statePath,
+      host: host,
+    );
     return OpencodeHttpEventService(
-      baseUrl: Uri.parse(connectableDescriptorUrl(raw['url'] as String)),
-      password: raw['password'] as String,
+      baseUrl: Uri.parse(credentials.url),
+      password: credentials.password,
     );
   }
-
-  /// Where the shared opencode service publishes its `url` + `password`.
-  /// Resolved through the host-platform adapter's home (issue #596): the one
-  /// home the booter's `OpencodeServiceBooter.descriptorFile` writes to, so
-  /// the reader and the writer point at the same file on every host.
-  static String defaultStatePath([HostPlatformAdapter? host]) =>
-      opencodeDescriptorPath(host);
 
   Uri get _eventUri => _base.replace(path: '/api/event');
 

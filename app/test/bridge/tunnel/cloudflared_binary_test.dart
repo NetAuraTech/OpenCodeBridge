@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_binary.dart';
 import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 import 'package:opencodebridge/core/host/host_path_join.dart';
+import 'package:opencodebridge/core/host/host_platform_adapter.dart';
 
 void main() {
   late Directory dir;
@@ -143,6 +144,57 @@ void main() {
       expect(
         binary.dir.path,
         r'C:\Users\tester\AppData\Local\opencodebridge\cloudflared',
+      );
+    });
+
+    group('the adapter-routed host facts (issue #621)', () {
+      // The data dir and the arch resolve through the adapter's members —
+      // the raw XDG/LOCALAPPDATA and PROCESSOR_ARCHITECTURE reads moved
+      // into the per-OS adapters. The Windows shape is testable on a Linux
+      // host with no ambient environment: the scripted fact, not the
+      // process environment, is what the resolver reads.
+
+      test('the data dir resolves under the scripted LOCALAPPDATA shape', () {
+        final host = FakeHostPlatformAdapter(
+          home: r'C:\Users\tester',
+          dataDirectory: r'D:\appdata\Local',
+        );
+
+        final binary = CloudflaredBinary(host: host, windows: true);
+
+        expect(
+          binary.dir.path,
+          r'D:\appdata\Local\opencodebridge\cloudflared',
+          reason: 'the app suffix hangs off the adapter data dir',
+        );
+      });
+
+      test('the Linux data dir resolves under the scripted XDG shape', () {
+        final host = FakeHostPlatformAdapter(
+          home: '/home/tester',
+          dataDirectory: '/srv/xdg-data',
+        );
+
+        final binary = CloudflaredBinary(host: host, windows: false);
+
+        expect(
+          binary.dir.path,
+          '/srv/xdg-data/opencodebridge/cloudflared',
+          reason: 'the app suffix hangs off the adapter data dir',
+        );
+      });
+
+      test(
+        'the arch maps the host fact to the cloudflared asset vocabulary',
+        () {
+          // The x86_64 spelling differs per release asset: cloudflared's is
+          // `amd64` (opencode's is `x64`) — the mapping lives with the
+          // resolver, the fact lives in the adapter. cloudflared does ship an
+          // armhf asset, so that fact maps through.
+          expect(CloudflaredBinary.assetArch(HostArchitecture.amd64), 'amd64');
+          expect(CloudflaredBinary.assetArch(HostArchitecture.arm64), 'arm64');
+          expect(CloudflaredBinary.assetArch(HostArchitecture.armhf), 'armhf');
+        },
       );
     });
 

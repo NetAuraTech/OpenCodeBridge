@@ -3,9 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../../../core/host/host_platform_adapter.dart';
+import '../../../core/host/host_platform_adapter_selector.dart';
 import 'descriptor_url.dart';
 import 'opencode_binary.dart';
 import 'opencode_cli.dart';
+import 'opencode_descriptor_bootstrap.dart';
 import '../host_paths.dart';
 import '../host_process.dart';
 
@@ -144,14 +146,25 @@ class OpencodeServiceBooter {
        _kill = kill ?? _adapterKill(host) ?? hostKillPid,
        _pidAlive = pidAlive ?? host?.isPidAlive ?? hostPidAlive,
        _portHolder = portHolder ?? host?.resolvePortHolder ?? portHolderProbe,
-       _processIsOpencode =
-           processIsOpencode ??
-           (host == null
-               ? isOpencodeProcess
-               : (pid) => host.processHasIdentity(
-                   pid,
-                   HostProcessIdentity.opencode,
-                 ));
+       // The identity classification resolves through the adapter's
+       // `processHasIdentity` (issue #621): the injected adapter, or the
+       // per-OS selected ambient one when none is injected — the same
+       // instance the selector picks, so the Linux production behavior is
+       // the historical one (the ambient adapter reads `/proc` exactly as
+       // the deleted off-seam classifier did), and the off-seam standalone
+       // classifier (`isOpencodeProcess`) is gone: one classifier.
+       _processIsOpencode = processIsOpencode ?? _identityCheck(host);
+
+  /// The identity classifier the adapter provides (issue #621): the
+  /// adapter's `processHasIdentity` — the injected [host], or the per-OS
+  /// selected ambient one when none is injected (the historical standalone
+  /// classifier is deleted; the ambient Linux adapter reads `/proc` exactly
+  /// as it did).
+  static OpencodeProcessIdentity _identityCheck(HostPlatformAdapter? host) =>
+      (pid) => (host ?? hostPlatformAdapter()).processHasIdentity(
+        pid,
+        HostProcessIdentity.opencode,
+      );
 
   /// The adapter's terminate-then-force mapping (issue #537): the graceful
   /// step is the adapter's `terminatePid`, the escalation its
@@ -176,9 +189,11 @@ class OpencodeServiceBooter {
   /// The shared-service descriptor the bridge reads (`~/.local/state/opencode/`
   /// `service.json`): `{url, password}`. [host] is the host-platform adapter
   /// (issue #537) the home resolves through; `null` keeps the historical
-  /// `$HOME`-based resolution.
+  /// `$HOME`-based resolution. The path is the descriptor bootstrap's one
+  /// default (issue #620) — the booter's write target and the clients' read
+  /// source are the same file by construction.
   static File descriptorFile([HostPlatformAdapter? host]) =>
-      File(opencodeDescriptorPath(host));
+      File(defaultDescriptorStatePath(host));
 
   /// Resolves the opencode CLI (issue #153).
   final OpencodeCliResolver _cli;
@@ -569,10 +584,9 @@ class OpencodeServiceBooter {
   (String url, String password)? _read(File file) {
     try {
       final raw = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
-      final url = raw['url'];
-      final password = raw['password'];
-      if (url is String && url.isNotEmpty && password is String) {
-        return (connectableDescriptorUrl(url), password);
+      final credentials = parseOpencodeDescriptorRecord(raw);
+      if (credentials != null) {
+        return (credentials.url, credentials.password);
       }
     } catch (_) {
       // Missing or malformed file: treat as absent.
@@ -645,21 +659,6 @@ Future<OpencodeChild> hostSpawnOpencode(List<String> argv) async {
 /// including a test that boots the real CLI in an isolated environment — can
 /// wrap a child it spawned itself).
 OpencodeChild ioProcessAdapter(Process process) => _IoProcess(process);
-
-/// Whether [pid] is an opencode process (the case-2 stop's identity check):
-/// argv[0] named `opencode` (a host install or the app-managed binary).
-bool isOpencodeProcess(int pid) {
-  if (!Platform.isLinux) return false;
-  try {
-    final cmdline = File('$procPath$pid/cmdline').readAsStringSync();
-    final first = cmdline.split('\x00').first;
-    if (first.isEmpty) return false;
-    final base = first.split('/').last;
-    return base == 'opencode' || base.startsWith('opencode-');
-  } catch (_) {
-    return false;
-  }
-}
 
 /// Whether [port] can be bound on loopback (nothing holds it).
 Future<bool> hostPortFree(int port) async {
