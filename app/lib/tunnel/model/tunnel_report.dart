@@ -39,6 +39,42 @@ extension TunnelStatusJson on TunnelStatus {
   };
 }
 
+/// The `tailscale serve` state the tunnel report carries (ADR-0014, ticket
+/// #655): where the serve configuration stands for the bridge's loopback
+/// port. The serve config is tailnet state that outlives the app — the
+/// report re-probes it (`tailscale serve status`), it never remembers an
+/// app-owned copy.
+enum TunnelServeState {
+  /// No serve config: remote access is not fronted yet.
+  inactive,
+
+  /// Serve is configured for the bridge's loopback port: the report carries
+  /// the tailnet HTTPS URL (`https://<magicDnsName>` — the probe verified
+  /// the serve edge serves TLS with a Let's Encrypt cert for the MagicDNS
+  /// name).
+  active,
+
+  /// The serve config was denied on this host (the Linux operator gating):
+  /// the report carries the one-time-fix guidance — the exact command the
+  /// user runs (`sudo tailscale set --operator=$USER`) — instead of a raw
+  /// error.
+  denied,
+}
+
+extension TunnelServeStateJson on TunnelServeState {
+  String toWire() => switch (this) {
+    TunnelServeState.inactive => 'inactive',
+    TunnelServeState.active => 'active',
+    TunnelServeState.denied => 'denied',
+  };
+
+  static TunnelServeState fromWire(Object? value) => switch (value) {
+    'active' => TunnelServeState.active,
+    'denied' => TunnelServeState.denied,
+    _ => TunnelServeState.inactive,
+  };
+}
+
 /// The guided-setup step ids, in the order the guided setup shows them
 /// (one-time manual setup, issue #22).
 ///
@@ -78,11 +114,21 @@ class TunnelSetupStep {
 }
 
 /// The payload of the bridge's tunnel endpoints (`GET /api/tunnel`, and the
-/// `POST /api/tunnel/check` / `POST /api/tunnel/start` responses): the
+/// `POST /api/tunnel/check` / `POST /api/tunnel/start` / `POST
+/// /api/tunnel/serve` / `POST /api/tunnel/serve/reset` responses): the
 /// tailnet lifecycle state, and — when connected — the node's MagicDNS name
-/// and tailnet IP (the raw material for the serve URL, ADR-0014 / #654).
+/// and tailnet IP (the raw material for the serve URL, ADR-0014 / #654),
+/// plus the `tailscale serve` state (inactive / active + the tailnet HTTPS
+/// URL / denied + the operator-elevation guidance, ADR-0014 / #655).
 class TunnelReport {
-  const TunnelReport({required this.status, this.magicDnsName, this.tailnetIp});
+  const TunnelReport({
+    required this.status,
+    this.magicDnsName,
+    this.tailnetIp,
+    this.serve = TunnelServeState.inactive,
+    this.serveUrl,
+    this.serveGuidance,
+  });
 
   /// The tailnet lifecycle state.
   final TunnelStatus status;
@@ -95,10 +141,27 @@ class TunnelReport {
   /// [status] is [TunnelStatus.connected].
   final String? tailnetIp;
 
+  /// The `tailscale serve` state (ADR-0014, #655): [TunnelServeState.active]
+  /// carries [serveUrl] (`https://<magicDnsName>`), [TunnelServeState.denied]
+  /// carries [serveGuidance] (the one-time operator-elevation fix).
+  final TunnelServeState serve;
+
+  /// The tailnet HTTPS URL of the serve edge (`https://<magicDnsName>`),
+  /// `null` unless [serve] is [TunnelServeState.active].
+  final String? serveUrl;
+
+  /// The one-time-fix guidance for the Linux operator-elevation denial
+  /// (the exact command: `sudo tailscale set --operator=$USER`), `null`
+  /// unless [serve] is [TunnelServeState.denied].
+  final String? serveGuidance;
+
   Map<String, Object?> toJson() => {
     'status': status.toWire(),
     'magic_dns_name': magicDnsName,
     'tailnet_ip': tailnetIp,
+    'serve': serve.toWire(),
+    'serve_url': serveUrl,
+    'serve_guidance': serveGuidance,
   };
 
   factory TunnelReport.fromJson(Object? json) {
@@ -111,6 +174,11 @@ class TunnelReport {
       tailnetIp: map['tailnet_ip'] is String
           ? map['tailnet_ip'] as String
           : null,
+      serve: TunnelServeStateJson.fromWire(map['serve']),
+      serveUrl: map['serve_url'] is String ? map['serve_url'] as String : null,
+      serveGuidance: map['serve_guidance'] is String
+          ? map['serve_guidance'] as String
+          : null,
     );
   }
 
@@ -119,13 +187,24 @@ class TunnelReport {
       other is TunnelReport &&
       other.status == status &&
       other.magicDnsName == magicDnsName &&
-      other.tailnetIp == tailnetIp;
+      other.tailnetIp == tailnetIp &&
+      other.serve == serve &&
+      other.serveUrl == serveUrl &&
+      other.serveGuidance == serveGuidance;
 
   @override
-  int get hashCode => Object.hash(status, magicDnsName, tailnetIp);
+  int get hashCode => Object.hash(
+    status,
+    magicDnsName,
+    tailnetIp,
+    serve,
+    serveUrl,
+    serveGuidance,
+  );
 
   @override
   String toString() =>
       'TunnelReport(${status.toWire()}, magicDnsName: $magicDnsName, '
-      'tailnetIp: $tailnetIp)';
+      'tailnetIp: $tailnetIp, serve: ${serve.toWire()}, '
+      'serveUrl: $serveUrl, serveGuidance: $serveGuidance)';
 }

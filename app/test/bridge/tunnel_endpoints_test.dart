@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_binary.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_config.dart';
+import 'package:opencodebridge/bridge/tunnel/root_elevation.dart';
+import 'package:opencodebridge/bridge/tunnel/tailscale_serve.dart';
 import 'package:opencodebridge/bridge/tunnel/tailscale_status.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_cli.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_preconditions.dart';
@@ -81,6 +83,142 @@ class FakeCliProcess implements CliProcess {
   bool kill() {
     if (!_exited.isCompleted) _exited.complete(code);
     return true;
+  }
+}
+
+/// The fake tailscale CLI: the argv-driven replay of the tailscale + pkexec
+/// children the serve controller and the detector drive, with a stateful
+/// "tailnet" side — the serve config the configure/reset actions flip is
+/// what the `serve status` probe answers (the config is tailnet state that
+/// outlives the app; the fake mirrors that). The values are fictional — the
+/// real ones live in the probe doc, never in tests.
+class FakeTailscaleCli {
+  /// The `tailscale status --json` payload the detection child replays (a
+  /// connected node by default; the tests script the other states).
+  String statusOut = '';
+  int statusCode = 0;
+  String statusErr = '';
+
+  /// Whether the tailscale CLI spawn itself fails (the binary is absent:
+  /// the not-installed path).
+  bool spawnFails = false;
+
+  /// The fake's tailnet state: whether a serve config exists (the configure
+  /// action flips it true, the reset flips it false; the `serve status`
+  /// probe answers it).
+  bool serveConfigured = false;
+
+  /// The scripted outcome of the next serve configure/reset action (exit
+  /// code + output); on a success exit the fake's tailnet state flips
+  /// accordingly.
+  int actionCode = 0;
+  String actionOut = '';
+  String actionErr = '';
+
+  /// The scripted outcome of the pkexec elevation run (the on-demand root
+  /// elevation the denied configure offers).
+  int pkexecCode = 0;
+  String pkexecOut = '';
+  String pkexecErr = '';
+
+  /// Whether the pkexec spawn itself fails (no pkexec on this host: the
+  /// unavailable path).
+  bool pkexecSpawnFails = false;
+
+  /// The recorded spawns, in order.
+  final List<List<String>> argvs = [];
+
+  /// The spawner seam: records the argv and replays the scripted child (the
+  /// spawn failures throw, as a missing binary would).
+  Future<CliProcess> spawn(List<String> argv) async {
+    argvs.add(argv);
+    if (spawnFails) {
+      throw const ProcessException('tailscale', <String>[], 'not found', 2);
+    }
+    if (argv.first == 'pkexec') {
+      if (pkexecSpawnFails) {
+        throw const ProcessException('pkexec', <String>[], 'not found', 2);
+      }
+      // pkexec runs the elevated command itself: its output is the command's
+      // own (the serve-configured shape on a granted consent), and a success
+      // flips the fake's tailnet side.
+      if (pkexecCode == 0) {
+        serveConfigured = true;
+        return FakeCliProcess(0, out: _kServeConfiguredOutput, err: pkexecErr);
+      }
+      return FakeCliProcess(pkexecCode, out: pkexecOut, err: pkexecErr);
+    }
+    if (argv.length >= 2 && argv[0] == 'tailscale' && argv[1] == 'status') {
+      return FakeCliProcess(statusCode, out: statusOut, err: statusErr);
+    }
+    if (argv.length >= 3 && argv[0] == 'tailscale' && argv[1] == 'serve') {
+      if (argv[2] == 'status') {
+        return FakeCliProcess(
+          0,
+          out: serveConfigured ? _kServeConfiguredOutput : 'No serve config',
+        );
+      }
+      if (actionCode == 0) serveConfigured = argv[2] != 'reset';
+      return FakeCliProcess(actionCode, out: actionOut, err: actionErr);
+    }
+    return FakeCliProcess(1, err: 'unexpected argv: ${argv.join(' ')}');
+  }
+
+  /// The probe's measured "serve configured" shape (fictional host).
+  static const String _kServeConfiguredOutput =
+      'Available within your tailnet:\n'
+      '    https://test-host.tailnet-test.ts.net/  '
+      '|-- proxy http://127.0.0.1:48201';
+
+  /// The probe's measured operator-denial shape (fictional host).
+  static const String kDeniedOutput =
+      'Access denied: serve config denied\n'
+      'Use `sudo tailscale serve …` or `sudo tailscale set --operator=\$USER` once';
+}
+
+/// A scripted [RootElevator] fake: records the requests, answers with the
+/// scripted outcome (and the run the "elevated command" produced).
+class FakeRootElevator implements RootElevator {
+  FakeRootElevator({this.outcome = RootElevationOutcome.granted, this.run});
+
+  final RootElevationOutcome outcome;
+  final CliRun? run;
+
+  final List<RootElevationRequest> requests = [];
+
+  @override
+  Future<RootElevationResult> request(RootElevationRequest request) async {
+    requests.add(request);
+    return RootElevationResult(outcome: outcome, run: run);
+  }
+}
+
+/// An [RootElevator] that replays the pkexec fulfillment through a spawner:
+/// the consent is the platform dialog (scripted through the spawner's exit
+/// codes), and the granted outcome carries the elevated command's own run —
+/// exactly what [PkexecRootElevator] does, so the controller parses the run
+/// the fake's tailnet side produced.
+class SpawningRootElevator implements RootElevator {
+  SpawningRootElevator(this._spawn);
+
+  final Future<CliProcess> Function(List<String> argv) _spawn;
+
+  @override
+  Future<RootElevationResult> request(RootElevationRequest request) async {
+    final run = await _spawn(['pkexec', ...request.argv]);
+    final stdout = await run.stdout
+        .transform(const SystemEncoding().decoder)
+        .join();
+    final stderr = await run.stderr
+        .transform(const SystemEncoding().decoder)
+        .join();
+    final code = await run.exitCode;
+    return RootElevationResult(
+      outcome: code == 126 || code == 127
+          ? RootElevationOutcome.denied
+          : RootElevationOutcome.granted,
+      run: CliRun(exitCode: code, stdout: stdout, stderr: stderr),
+    );
   }
 }
 
@@ -187,22 +325,15 @@ void main() {
     late Uri base;
     late TunnelSupervisor tunnel;
     late TailscaleStatusDetector tailscale;
+    late TailscaleServeController tailscaleServe;
+    late FakeTailscaleCli fakeTailscale;
     late FakeTunnelProcess initialChild;
     late List<List<String>> cliArgvs;
 
-    /// The exit code / stderr the fake CLI child reports (tests set these).
+    /// The exit code / stderr the fake cloudflared CLI child reports (tests
+    /// set these).
     int cliCode = 0;
     String cliErr = '';
-
-    /// The `tailscale status --json` payload the fake detector child replays
-    /// (tests set this; the default is a connected node).
-    String tailscaleOut = '';
-    int tailscaleCode = 0;
-    String tailscaleErr = '';
-
-    /// Whether the tailscale CLI spawn itself fails (the binary is absent:
-    /// the not-installed path).
-    bool tailscaleSpawnFails = false;
 
     /// A `tailscale status --json` payload for a connected node (the `Self`
     /// block carries the MagicDNS name and the tailnet IP). The values are
@@ -225,33 +356,24 @@ void main() {
       host = FakeHost(dir);
       await host.setup();
       tunnel = host.supervisor();
+      // The fake tailscale CLI: the argv-driven replay of the detection and
+      // the serve children, with the stateful tailnet side (the serve config
+      // the actions flip is what the probe answers).
+      fakeTailscale = FakeTailscaleCli()..statusOut = connectedStatusJson();
       tailscale = TailscaleStatusDetector(
-        spawner: (List<String> argv) async {
-          if (tailscaleSpawnFails) {
-            throw const ProcessException(
-              'tailscale',
-              <String>[],
-              'not found',
-              2,
-            );
-          }
-          return FakeCliProcess(
-            tailscaleCode,
-            out: tailscaleOut,
-            err: tailscaleErr,
-          );
-        },
+        spawner: fakeTailscale.spawn,
         timeout: const Duration(milliseconds: 100),
       );
-      tailscaleOut = connectedStatusJson();
-      tailscaleCode = 0;
-      tailscaleErr = '';
-      tailscaleSpawnFails = false;
+      tailscaleServe = TailscaleServeController(
+        spawner: fakeTailscale.spawn,
+        timeout: const Duration(milliseconds: 100),
+      );
       cliArgvs = [];
       server = await BridgeServer.start(
         port: 0,
         tunnel: tunnel,
         tailscale: tailscale,
+        tailscaleServe: tailscaleServe,
         tunnelSetup: (supervisor) => TunnelSetup(
           supervisor: supervisor,
           bridgePort: 48201,
@@ -295,43 +417,52 @@ void main() {
       final (status, reported) = await request(base, 'GET', '/api/tunnel');
       expect(status, HttpStatus.ok);
       // The connected node: the report carries the lifecycle state plus the
-      // serve-URL raw material (the MagicDNS name and the tailnet IP). The
-      // old cloudflared fields (running, connections, port, hostname,
-      // missing, details) are gone from the shape (#654).
+      // serve-URL raw material (the MagicDNS name and the tailnet IP), and
+      // the serve state (no serve config yet: inactive). The old cloudflared
+      // fields (running, connections, port, hostname, missing, details) are
+      // gone from the shape (#654); the serve fields extend it (#655).
       expect(reported, {
         'status': 'connected',
         'magic_dns_name': 'test-host.tailnet-test.ts.net.',
         'tailnet_ip': '100.100.100.100',
+        'serve': 'inactive',
+        'serve_url': null,
+        'serve_guidance': null,
       });
     });
 
     group('the four lifecycle states (#654)', () {
       test('not installed: the CLI is not on the PATH', () async {
-        tailscaleSpawnFails = true;
+        fakeTailscale.spawnFails = true;
         final (status, reported) = await request(base, 'GET', '/api/tunnel');
         expect(status, HttpStatus.ok);
         expect(reported, {
           'status': 'not_installed',
           'magic_dns_name': null,
           'tailnet_ip': null,
+          'serve': 'inactive',
+          'serve_url': null,
+          'serve_guidance': null,
         });
+        // Restore the fake's defaults for the tests that follow.
+        fakeTailscale.spawnFails = false;
       });
 
       test('installed but the daemon does not run', () async {
-        tailscaleCode = 1;
-        tailscaleErr = 'Tailscale is stopped.';
+        fakeTailscale.statusCode = 1;
+        fakeTailscale.statusErr = 'Tailscale is stopped.';
         final (status, reported) = await request(base, 'GET', '/api/tunnel');
         expect(status, HttpStatus.ok);
         expect(reported['status'], 'installed_not_running');
         expect(reported['magic_dns_name'], isNull);
         expect(reported['tailnet_ip'], isNull);
         // Restore the fake's defaults for the tests that follow.
-        tailscaleCode = 0;
-        tailscaleErr = '';
+        fakeTailscale.statusCode = 0;
+        fakeTailscale.statusErr = '';
       });
 
       test('the daemon runs but the node is not connected', () async {
-        tailscaleOut = jsonEncode({
+        fakeTailscale.statusOut = jsonEncode({
           'BackendState': 'NeedsLogin',
           'Self': <String, Object>{},
         });
@@ -340,8 +471,11 @@ void main() {
         expect(reported['status'], 'running_not_connected');
         expect(reported['magic_dns_name'], isNull);
         expect(reported['tailnet_ip'], isNull);
+        // The serve state stays inactive on a disconnected node (the tailnet
+        // path is the only thing serve fronts — #655).
+        expect(reported['serve'], 'inactive');
         // Restore the connected-node default.
-        tailscaleOut = connectedStatusJson();
+        fakeTailscale.statusOut = connectedStatusJson();
       });
 
       test('connected: the MagicDNS name and the tailnet IP', () async {
@@ -395,11 +529,12 @@ void main() {
       );
       expect(status, HttpStatus.ok);
       // The answer is the fresh Tailscale lifecycle report (the connected
-      // node the fake detector replays); the cloudflared fields are gone
-      // from the shape (#654).
+      // node the fake detector replays, serve inactive — no serve config);
+      // the cloudflared fields are gone from the shape (#654).
       expect(reported['status'], 'connected');
       expect(reported['magic_dns_name'], 'test-host.tailnet-test.ts.net.');
       expect(reported['tailnet_ip'], '100.100.100.100');
+      expect(reported['serve'], 'inactive');
 
       // The pasted credentials are written verbatim.
       expect(
@@ -499,6 +634,216 @@ void main() {
       expect(reported['details'], contains('the Cloudflare login failed'));
     });
 
+    group('the tailscale serve endpoints (#655)', () {
+      test('POST /api/tunnel/serve configures the serve edge and the report '
+          'moves to active + the tailnet HTTPS URL', () async {
+        // The probe's measured configure success shape (fictional host).
+        fakeTailscale.actionOut =
+            'Available within your tailnet:\n'
+            '    https://test-host.tailnet-test.ts.net/  '
+            '|-- proxy http://127.0.0.1:48201';
+        final (status, reported) = await request(
+          base,
+          'POST',
+          '/api/tunnel/serve',
+        );
+        expect(status, HttpStatus.ok);
+        // The answer is the fresh report: the serve state moved to active
+        // with the tailnet HTTPS URL (the MagicDNS name over https, the
+        // trailing dot trimmed — the probe verified the serve edge serves
+        // TLS with a Let's Encrypt cert for the name).
+        expect(reported['status'], 'connected');
+        expect(reported['serve'], 'active');
+        expect(reported['serve_url'], 'https://test-host.tailnet-test.ts.net');
+        expect(reported['serve_guidance'], isNull);
+        // The bridge drove the probe's exact command shape through the
+        // seam (the flags select the edge, the positional argument is the
+        // loopback target).
+        expect(
+          fakeTailscale.argvs,
+          containsAll(<List<String>>[
+            ['tailscale', 'serve', '--https=443', '--yes', '48201'],
+          ]),
+        );
+        // The config is tailnet state: a later GET reports it active too
+        // (the serve-status probe answers the fake's tailnet side).
+        final (_, later) = await request(base, 'GET', '/api/tunnel');
+        expect(later['serve'], 'active');
+        expect(later['serve_url'], 'https://test-host.tailnet-test.ts.net');
+      });
+
+      test('POST /api/tunnel/serve on the operator denial surfaces the '
+          'one-time-fix guidance, not a raw error', () async {
+        fakeTailscale.actionCode = 1;
+        fakeTailscale.actionErr = FakeTailscaleCli.kDeniedOutput;
+        final (status, reported) = await request(
+          base,
+          'POST',
+          '/api/tunnel/serve',
+        );
+        expect(status, HttpStatus.ok);
+        // The state says exactly what to run (the guidance carries the
+        // exact command), and the report holds it until the next applied
+        // configure or reset.
+        expect(reported['serve'], 'denied');
+        expect(
+          reported['serve_guidance'],
+          contains(r'sudo tailscale set --operator=$USER'),
+        );
+        expect(reported['serve_url'], isNull);
+
+        final (_, later) = await request(base, 'GET', '/api/tunnel');
+        expect(later['serve'], 'denied');
+        expect(
+          later['serve_guidance'],
+          contains(r'sudo tailscale set --operator=$USER'),
+        );
+      });
+
+      test(
+        'POST /api/tunnel/serve on the denial offers the on-demand '
+        'elevation first; a granted elevation configures the serve',
+        () async {
+          // The serve controller under test carries a granted elevation
+          // seam. The fake replays the pkexec fulfillment's contract: the
+          // consent is the platform dialog, and the granted outcome carries
+          // the elevated command's own run (the serve-configured shape) —
+          // the controller parses that run, exactly as it would the real
+          // pkexec output.
+          final served = TailscaleServeController(
+            spawner: fakeTailscale.spawn,
+            elevator: SpawningRootElevator(fakeTailscale.spawn),
+            timeout: const Duration(milliseconds: 100),
+          );
+          final elevated = await BridgeServer.start(
+            port: 0,
+            tunnel: tunnel,
+            tailscale: tailscale,
+            tailscaleServe: served,
+          );
+          addTearDown(elevated.stop);
+          final elevatedBase = elevated.baseUri;
+
+          fakeTailscale.actionCode = 1;
+          fakeTailscale.actionErr = FakeTailscaleCli.kDeniedOutput;
+          final (status, reported) = await request(
+            elevatedBase,
+            'POST',
+            '/api/tunnel/serve',
+          );
+          expect(status, HttpStatus.ok);
+          expect(reported['serve'], 'active');
+          expect(
+            reported['serve_url'],
+            'https://test-host.tailnet-test.ts.net',
+          );
+          // The elevation request named the action and carried the plain
+          // command (the fulfillment prepends its own wrapper).
+          expect(
+            fakeTailscale.argvs,
+            containsAll(<List<String>>[
+              ['pkexec', 'tailscale', 'serve', '--https=443', '--yes', '48201'],
+            ]),
+          );
+        },
+      );
+
+      test('POST /api/tunnel/serve on the denial with a withheld elevation '
+          'consent falls back to the guidance', () async {
+        final elevator = FakeRootElevator(outcome: RootElevationOutcome.denied);
+        final served = TailscaleServeController(
+          spawner: fakeTailscale.spawn,
+          elevator: elevator,
+          timeout: const Duration(milliseconds: 100),
+        );
+        final withheld = await BridgeServer.start(
+          port: 0,
+          tunnel: tunnel,
+          tailscale: tailscale,
+          tailscaleServe: served,
+        );
+        addTearDown(withheld.stop);
+
+        fakeTailscale.actionCode = 1;
+        fakeTailscale.actionErr = FakeTailscaleCli.kDeniedOutput;
+        final (status, reported) = await request(
+          withheld.baseUri,
+          'POST',
+          '/api/tunnel/serve',
+        );
+        expect(status, HttpStatus.ok);
+        expect(reported['serve'], 'denied');
+        expect(
+          reported['serve_guidance'],
+          contains(r'sudo tailscale set --operator=$USER'),
+        );
+        expect(elevator.requests, hasLength(1));
+        expect(elevator.requests.single.reason, contains('tailscale serve'));
+        expect(elevator.requests.single.argv, [
+          'tailscale',
+          'serve',
+          '--https=443',
+          '--yes',
+          '48201',
+        ]);
+      });
+
+      test('POST /api/tunnel/serve answers 500 when the configure fails on its '
+          'own merits', () async {
+        fakeTailscale.actionCode = 1;
+        fakeTailscale.actionErr = 'Error: invalid argument format';
+        final (status, reported) = await request(
+          base,
+          'POST',
+          '/api/tunnel/serve',
+        );
+        expect(status, HttpStatus.internalServerError);
+        expect(reported['error'], 'serve_configure_failed');
+        expect(reported['details'], contains('invalid argument format'));
+      });
+
+      test('POST /api/tunnel/serve/reset clears the config and the report '
+          'returns to no serve', () async {
+        // Configure first (the fake's tailnet side flips to configured)…
+        fakeTailscale.actionOut =
+            'Available within your tailnet:\n'
+            '    https://test-host.tailnet-test.ts.net/  '
+            '|-- proxy http://127.0.0.1:48201';
+        await request(base, 'POST', '/api/tunnel/serve');
+        // …then reset: the CLI's reset form, and the report returns to
+        // "no serve".
+        final (status, reported) = await request(
+          base,
+          'POST',
+          '/api/tunnel/serve/reset',
+        );
+        expect(status, HttpStatus.ok);
+        expect(reported['serve'], 'inactive');
+        expect(reported['serve_url'], isNull);
+        expect(reported['serve_guidance'], isNull);
+        expect(
+          fakeTailscale.argvs,
+          containsAll(<List<String>>[
+            ['tailscale', 'serve', 'reset'],
+          ]),
+        );
+      });
+
+      test('POST /api/tunnel/serve/reset answers 500 when the reset fails on '
+          'its own merits', () async {
+        fakeTailscale.actionCode = 1;
+        fakeTailscale.actionErr = 'Error: boom';
+        final (status, reported) = await request(
+          base,
+          'POST',
+          '/api/tunnel/serve/reset',
+        );
+        expect(status, HttpStatus.internalServerError);
+        expect(reported['error'], 'serve_reset_failed');
+        expect(reported['details'], contains('boom'));
+      });
+    });
+
     test('stop() terminates the tunnel child', () async {
       await server.stop();
       expect(initialChild.killed, isTrue);
@@ -526,16 +871,21 @@ void main() {
         'status': 'not_configured',
         'magic_dns_name': null,
         'tailnet_ip': null,
+        'serve': 'inactive',
+        'serve_url': null,
+        'serve_guidance': null,
       });
     });
 
-    test('the login, check, start, and setup actions answer 404 '
+    test('the login, check, start, setup, and serve actions answer 404 '
         'tunnel_not_configured', () async {
       for (final path in [
         '/api/tunnel/login',
         '/api/tunnel/check',
         '/api/tunnel/start',
         '/api/tunnel/setup',
+        '/api/tunnel/serve',
+        '/api/tunnel/serve/reset',
       ]) {
         final (status, reported) = await request(base, 'POST', path);
         expect(status, HttpStatus.notFound);
