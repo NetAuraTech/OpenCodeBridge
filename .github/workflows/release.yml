@@ -308,7 +308,7 @@ jobs:
       # Stamped like the other builds (the Settings version label). The
       # version NAME is the tag (X.Y.Z-pre.N, valid for the Android
       # versionName); the version CODE stays the pubspec build number
-      # (0.12.0+1 -> 1) — the Play monotonic counter is not the release tag.
+      # (1.0.0+1 -> 1) — the Play monotonic counter is not the release tag.
       - name: Build AAB
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/app/android/app/keystore/release.keystore
