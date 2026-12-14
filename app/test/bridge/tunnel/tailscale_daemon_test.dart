@@ -45,10 +45,7 @@ class FakeDaemonCliProcess implements CliProcess {
 /// scripted outcome (and the run the "elevated command" produced) — the
 /// `FakeRootElevator` pattern of the serve/elevation tests.
 class FakeDaemonElevator implements RootElevator {
-  FakeDaemonElevator({
-    this.outcome = RootElevationOutcome.granted,
-    this.run,
-  });
+  FakeDaemonElevator({this.outcome = RootElevationOutcome.granted, this.run});
 
   final RootElevationOutcome outcome;
   final CliRun? run;
@@ -129,9 +126,7 @@ void main() {
 
     test('a failure with the elevation consent withheld surfaces the CLI '
         'output (no silent escalation)', () async {
-      final elevator = FakeDaemonElevator(
-        outcome: RootElevationOutcome.denied,
-      );
+      final elevator = FakeDaemonElevator(outcome: RootElevationOutcome.denied);
 
       await expectLater(
         controllerWith(
@@ -168,12 +163,7 @@ void main() {
       final controller = TailscaleDaemonController(
         spawner: (List<String> argv) async {
           argvs.add(argv);
-          throw const ProcessException(
-            'tailscale',
-            <String>[],
-            'not found',
-            2,
-          );
+          throw const ProcessException('tailscale', <String>[], 'not found', 2);
         },
         timeout: const Duration(milliseconds: 100),
       );
@@ -186,13 +176,16 @@ void main() {
   });
 
   group('stop', () {
-    test('drives `tailscale down` through the spawner seam on success', () async {
-      await controllerWith(FakeDaemonCliProcess()).stop();
+    test(
+      'drives `tailscale down` through the spawner seam on success',
+      () async {
+        await controllerWith(FakeDaemonCliProcess()).stop();
 
-      expect(argvs, [
-        ['tailscale', 'down'],
-      ]);
-    });
+        expect(argvs, [
+          ['tailscale', 'down'],
+        ]);
+      },
+    );
 
     test('a plain-run failure offers the on-demand elevation with the stop '
         'reason', () async {
@@ -208,23 +201,32 @@ void main() {
       expect(argvs, [
         ['tailscale', 'down'],
       ]);
-      expect(elevator.requests.single.reason, contains('stop the tailscale daemon'));
+      expect(
+        elevator.requests.single.reason,
+        contains('stop the tailscale daemon'),
+      );
       expect(elevator.requests.single.argv, ['tailscale', 'down']);
     });
 
-    test('the stop failure with no elevation seam surfaces the CLI output', () async {
-      await expectLater(
-        controllerWith(
-          FakeDaemonCliProcess(code: 1, err: 'Error: cannot connect to tailscaled'),
-        ).stop(),
-        throwsA(
-          isA<TailscaleDaemonError>().having(
-            (e) => e.message,
-            'message',
-            contains('cannot connect to tailscaled'),
+    test(
+      'the stop failure with no elevation seam surfaces the CLI output',
+      () async {
+        await expectLater(
+          controllerWith(
+            FakeDaemonCliProcess(
+              code: 1,
+              err: 'Error: cannot connect to tailscaled',
+            ),
+          ).stop(),
+          throwsA(
+            isA<TailscaleDaemonError>().having(
+              (e) => e.message,
+              'message',
+              contains('cannot connect to tailscaled'),
+            ),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
   });
 }

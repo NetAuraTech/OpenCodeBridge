@@ -292,7 +292,10 @@ Future<void> _tunnelDaemon(
   } on TailscaleDaemonError catch (e) {
     response.statusCode = HttpStatus.internalServerError;
     response.write(
-      jsonEncode({'error': 'daemon_${start ? 'start' : 'stop'}_failed', 'details': e.message}),
+      jsonEncode({
+        'error': 'daemon_${start ? 'start' : 'stop'}_failed',
+        'details': e.message,
+      }),
     );
     await response.close();
     return;

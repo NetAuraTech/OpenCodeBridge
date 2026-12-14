@@ -70,19 +70,15 @@ class TailscaleDaemonController {
   /// login when the node is not signed in. The on-demand elevation is offered
   /// when the plain run fails (the daemon is a root system service on Linux),
   /// behind the explicit consent the #655 seam mediates.
-  Future<void> start() => _run(
-    ['tailscale', 'up'],
-    reason: 'start the tailscale daemon',
-  );
+  Future<void> start() =>
+      _run(['tailscale', 'up'], reason: 'start the tailscale daemon');
 
   /// Stops the tailscale daemon (`tailscale down`): the tailnet goes down
   /// with the daemon — the bridge and the app keep running, local mode is
   /// unaffected (the stop semantics ADR-0014 records). The elevation offer
   /// is the start's: stopping may need root, and the consent is explicit.
-  Future<void> stop() => _run(
-    ['tailscale', 'down'],
-    reason: 'stop the tailscale daemon',
-  );
+  Future<void> stop() =>
+      _run(['tailscale', 'down'], reason: 'stop the tailscale daemon');
 
   /// Runs the daemon-control action [argv] (the plain run), offering the
   /// on-demand elevation when the plain run fails (the daemon control needs
@@ -94,7 +90,9 @@ class TailscaleDaemonController {
       run = await _exec(argv);
     } catch (error) {
       throw TailscaleDaemonError(
-        error is CloudflaredCliError ? error.message : 'the tailscale command failed',
+        error is CloudflaredCliError
+            ? error.message
+            : 'the tailscale command failed',
       );
     }
     if (run.success) return;
