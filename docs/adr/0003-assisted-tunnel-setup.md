@@ -1,6 +1,6 @@
 # ADR-0003: Assisted tunnel setup — the bridge writes the app-owned files
 
-- **Status**: accepted (2026-10-31, ticket #34)
+- **Status**: **superseded by ADR-0014** (2026-12-14, ticket #653, spec #652) — was: accepted (2026-10-31, ticket #34). The remote-access pivot to `tailscale serve` retires the cloudflared path this ADR serves: the assisted wizard, the app-owned files, the two Cloudflare dashboard steps, and the app-driven `cloudflared tunnel login`/`create` are all gone with it. The Tailscale path's setup is the lifecycle-piloting model of ADR-0014 (install prompt, guided SSO login, serve configuration with on-demand elevation, start/stop) — no wizard, no app-owned files, no dashboard.
 
 ## Context
 
