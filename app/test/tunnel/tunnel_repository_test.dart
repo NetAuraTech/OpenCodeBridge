@@ -93,6 +93,23 @@ void main() {
     });
 
     test(
+      'configureServe() POSTs the serve configuration (ADR-0014, #655)',
+      () async {
+        final report = await client.configureServe();
+
+        expect(paths, ['POST /api/tunnel/serve']);
+        expect(report.tailnetIp, '100.100.100.100');
+      },
+    );
+
+    test('resetServe() POSTs the serve reset (ADR-0014, #655)', () async {
+      final report = await client.resetServe();
+
+      expect(paths, ['POST /api/tunnel/serve/reset']);
+      expect(report.tailnetIp, '100.100.100.100');
+    });
+
+    test(
       'a non-200 answer is a TunnelRepositoryError with the bridge status',
       () async {
         notFound = {'error': 'tunnel_not_configured'};

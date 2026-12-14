@@ -12,7 +12,7 @@ import '../../core/app/app_providers.dart' hide AppMode;
 import '../../notify/firebase_project.dart';
 import '../../notify/model/firebase_service_account.dart';
 import '../../tunnel/model/tunnel_report.dart';
-import '../../tunnel/presentation/tunnel_setup_wizard.dart';
+import '../../tunnel/presentation/tailscale_setup.dart';
 import '../../tunnel/tunnel_providers.dart';
 import '../../tunnel/tunnel_repository.dart';
 import '../settings_providers.dart';
@@ -374,18 +374,25 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
     }
   }
 
-  /// Opens the assisted-setup wizard (issue #34, server mode only); on
-  /// success takes the bridge's fresh report. The wizard reads the same
-  /// [tunnelProvider] this section does.
+  /// Opens the Tailscale setup flow (ADR-0014, #657 — the desktop
+  /// install/login/configure flow): the same re-triggerable code path the
+  /// first-launch prompt runs, straight into the run (no prompt — the user
+  /// already asked from Settings; #656's "re-run" control is the permanent
+  /// home of this button). On completion takes the flow's fresh report.
   Future<void> _openSetup() async {
     if (ref.read(tunnelProvider) == null) return;
-    final report = await TunnelSetupWizardDialog.show(
+    final outcome = await TailscaleSetupDialog.show(
       context,
-      // The wizard's hostname prefill (the cloudflared ingress hostname);
-      // the Tailscale report carries the MagicDNS name, a different fact —
-      // no prefill from it (the wizard dies in #657/#659).
-      initialHostname: null,
+      flow: TailscaleSetupFlow(
+        seams: const TailscaleSetupSeams(),
+        repository: ref.read(tunnelProvider)!,
+      ),
+      prompt: false,
     );
+    final report =
+        outcome != null && outcome.result == TailscaleSetupResult.completed
+        ? outcome.report
+        : null;
     if (report != null) {
       setState(() => _report = report);
     }

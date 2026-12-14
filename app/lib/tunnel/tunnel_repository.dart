@@ -64,8 +64,41 @@ class TunnelRepository {
   /// browser on Cloudflare's consent page and stores the session in the
   /// user's own `~/.cloudflared/`. [TunnelRepositoryError] when the login
   /// fails or times out.
+  ///
+  /// Cloudflared-era vocabulary — the Tailscale-serve pivot (ADR-0014)
+  /// retired the Cloudflare login; this method and the endpoint die with
+  /// the cleanup ticket #659. The Tailscale browser login (#657) is the
+  /// flow's own seam, not this endpoint.
   Future<void> login() async {
     await TunnelRepository._post(_base, 'api/tunnel/login', auth: _auth);
+  }
+
+  /// Configures the `tailscale serve` edge for the bridge's loopback port
+  /// (ADR-0014, ticket #655): the bridge runs
+  /// `tailscale serve --https=443 --yes <port>` through its serve controller
+  /// (the on-demand elevation offer runs first on the Linux operator
+  /// denial) and answers with the fresh report carrying the serve state.
+  /// [TunnelRepositoryError] when the bridge's serve endpoint fails.
+  Future<TunnelReport> configureServe() async {
+    final body = await TunnelRepository._post(
+      _base,
+      'api/tunnel/serve',
+      auth: _auth,
+    );
+    return TunnelReport.fromJson(jsonDecode(body));
+  }
+
+  /// Resets the `tailscale serve` config (ADR-0014, ticket #655): the
+  /// config is tailnet state the user can clear; the report answers the
+  /// serve state back to "no serve". [TunnelRepositoryError] on a failed
+  /// reset.
+  Future<TunnelReport> resetServe() async {
+    final body = await TunnelRepository._post(
+      _base,
+      'api/tunnel/serve/reset',
+      auth: _auth,
+    );
+    return TunnelReport.fromJson(jsonDecode(body));
   }
 
   /// The assisted setup (issue #34, ADR-0003): the bridge, the sole file
