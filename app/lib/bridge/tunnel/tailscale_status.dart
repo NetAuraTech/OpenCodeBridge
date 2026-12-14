@@ -40,11 +40,21 @@ class TailscaleState {
   /// [status] is [TunnelStatus.connected].
   final String? tailnetIp;
 
-  /// The report shape the bridge's tunnel endpoints answer.
-  TunnelReport toReport() => TunnelReport(
+  /// The report shape the bridge's tunnel endpoints answer. The serve
+  /// fields (ADR-0014, #655) are applied by the caller that holds the serve
+  /// state (the tunnel HTTP layer's report composition); the defaults are
+  /// the not-fronted state.
+  TunnelReport toReport({
+    TunnelServeState serve = TunnelServeState.inactive,
+    String? serveUrl,
+    String? serveGuidance,
+  }) => TunnelReport(
     status: status,
     magicDnsName: magicDnsName,
     tailnetIp: tailnetIp,
+    serve: serve,
+    serveUrl: serveUrl,
+    serveGuidance: serveGuidance,
   );
 }
 

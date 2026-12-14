@@ -10,9 +10,12 @@
 /// endpoints answer is the Tailscale lifecycle shape: the four states
 /// (not installed / installed-not-running / running-not-connected /
 /// connected, plus the MagicDNS name and tailnet IP when connected) detected
-/// through the injectable process seam. The cloudflared-shaped report
-/// (tunnel name, edge connections, missing steps) is gone from the shape;
-/// the cloudflared *code* survives until the cleanup ticket #659.
+/// through the injectable process seam. Since ticket #655 the report also
+/// carries the `tailscale serve` state (inactive / active + the tailnet
+/// HTTPS URL / denied + the operator-elevation guidance), configured and
+/// reset through the serve controller on the same seam. The cloudflared-shaped
+/// report (tunnel name, edge connections, missing steps) is gone from the
+/// shape; the cloudflared *code* survives until the cleanup ticket #659.
 library;
 
 import 'dart:convert';
@@ -21,6 +24,7 @@ import 'dart:io';
 import '../../../tunnel/model/tunnel_report.dart';
 import '../../../tunnel/model/tunnel_setup.dart';
 import '../../core/http/router.dart';
+import '../tailscale_serve.dart';
 import '../tailscale_status.dart';
 import '../tunnel_cli.dart';
 import '../tunnel_setup.dart';
@@ -50,45 +54,98 @@ const String tunnelSetupPath = '/api/tunnel/setup';
 /// `~/.cloudflared/`.
 const String tunnelLoginPath = '/api/tunnel/login';
 
+/// The `tailscale serve` configuration (ADR-0014, ticket #655): the bridge
+/// configures the serve edge for the bridge's loopback port
+/// (`tailscale serve --https=443 --yes <port>`), answers with the fresh
+/// report carrying the serve state, and on the Linux operator denial surfaces
+/// the one-time-fix guidance (with the on-demand elevation offer first)
+/// instead of a raw error.
+const String tunnelServePath = '/api/tunnel/serve';
+
+/// The `tailscale serve` reset (ADR-0014, ticket #655): clears the serve
+/// config (`tailscale serve reset` — the config is tailnet state, the user
+/// can clear it), answers with the fresh report — the serve state returns to
+/// "no serve".
+const String tunnelServeResetPath = '/api/tunnel/serve/reset';
+
 /// The tunnel domain's route table (v1.0.0, ticket #456): the status read,
-/// the recheck, the manual (re)start, the assisted setup, and the login, in
-/// dispatch order. Built over the domain's live components — the
-/// [TailscaleStatusDetector] (the tailnet state detection, ADR-0014 / #654;
-/// `null` when this bridge has no tunnel support) and the cloudflared
-/// supervisor + assisted-setup service the setup/login routes still drive —
-/// so a wiring change is visible to a running bridge without re-building the
-/// table.
+/// the recheck, the manual (re)start, the assisted setup, the login, and the
+/// serve configure/reset, in dispatch order. Built over the domain's live
+/// components — the [TailscaleStatusDetector] (the tailnet state detection,
+/// ADR-0014 / #654), the [TailscaleServeController] (the serve configuration,
+/// ADR-0014 / #655; `null` when this bridge has no tunnel support), and the
+/// cloudflared supervisor + assisted-setup service the setup/login routes
+/// still drive — so a wiring change is visible to a running bridge without
+/// re-building the table.
 RouteTable tunnelRouteTable(
   TailscaleStatusDetector? tailscale,
+  TailscaleServeController? serve,
   TunnelSupervisor? tunnel,
   TunnelSetup Function(TunnelSupervisor) tunnelSetup,
 ) => RouteTable([
   RouteEntry.fixed(
     'GET',
     tunnelPath,
-    (request) => _tunnelStatus(request, tailscale),
+    (request) => _tunnelStatus(request, tailscale, serve),
   ),
   RouteEntry.fixed(
     'POST',
     tunnelCheckPath,
-    (request) => _tunnelAction(request, tunnel, (s) => s.check(), tailscale),
+    (request) =>
+        _tunnelAction(request, tunnel, (s) => s.check(), tailscale, serve),
   ),
   RouteEntry.fixed(
     'POST',
     tunnelStartPath,
-    (request) => _tunnelAction(request, tunnel, (s) => s.restart(), tailscale),
+    (request) =>
+        _tunnelAction(request, tunnel, (s) => s.restart(), tailscale, serve),
   ),
   RouteEntry.fixed(
     'POST',
     tunnelSetupPath,
-    (request) => _tunnelSetup(request, tunnel, tunnelSetup, tailscale),
+    (request) => _tunnelSetup(request, tunnel, tunnelSetup, tailscale, serve),
   ),
   RouteEntry.fixed(
     'POST',
     tunnelLoginPath,
     (request) => _tunnelLogin(request, tunnel, tunnelSetup),
   ),
+  RouteEntry.fixed(
+    'POST',
+    tunnelServePath,
+    (request) => _tunnelServe(request, serve, tailscale),
+  ),
+  RouteEntry.fixed(
+    'POST',
+    tunnelServeResetPath,
+    (request) => _tunnelServeReset(request, serve, tailscale),
+  ),
 ]);
+
+/// The current tunnel report: the Tailscale lifecycle state (the detection,
+/// ADR-0014 / #654) plus the serve state (the serve probe, ADR-0014 / #655).
+/// The serve state is only meaningful when the node is connected (the tailnet
+/// path is the only thing serve fronts); a bridge without a detector answers
+/// `not_configured`, and a disconnected node answers the lifecycle state
+/// with the serve state inactive.
+Future<TunnelReport> _currentReport(
+  TailscaleStatusDetector? tailscale,
+  TailscaleServeController? serve,
+) async {
+  if (tailscale == null) {
+    return const TunnelReport(status: TunnelStatus.notConfigured);
+  }
+  final state = await tailscale.detect();
+  if (serve == null || state.status != TunnelStatus.connected) {
+    return state.toReport();
+  }
+  final view = await serve.view(magicDnsName: state.magicDnsName);
+  return state.toReport(
+    serve: view.state,
+    serveUrl: view.serveUrl,
+    serveGuidance: view.guidance,
+  );
+}
 
 /// The tunnel status (issue #22; the Tailscale lifecycle state, ADR-0014 /
 /// #654): the detected tailnet state. A bridge without a Tailscale
@@ -96,14 +153,12 @@ RouteTable tunnelRouteTable(
 Future<void> _tunnelStatus(
   HttpRequest request,
   TailscaleStatusDetector? tailscale,
+  TailscaleServeController? serve,
 ) async {
   final response = request.response;
   response.headers.contentType = ContentType.json;
   response.statusCode = HttpStatus.ok;
-  final report = tailscale == null
-      ? const TunnelReport(status: TunnelStatus.notConfigured)
-      : (await tailscale.detect()).toReport();
-  response.write(jsonEncode(report.toJson()));
+  response.write(jsonEncode((await _currentReport(tailscale, serve)).toJson()));
   await response.close();
 }
 
@@ -115,6 +170,7 @@ Future<void> _tunnelAction(
   TunnelSupervisor? tunnel,
   Future<void> Function(TunnelSupervisor) action,
   TailscaleStatusDetector? tailscale,
+  TailscaleServeController? serve,
 ) async {
   final response = request.response;
   response.headers.contentType = ContentType.json;
@@ -126,10 +182,7 @@ Future<void> _tunnelAction(
   }
   await action(tunnel);
   response.statusCode = HttpStatus.ok;
-  final report = tailscale == null
-      ? const TunnelReport(status: TunnelStatus.notConfigured)
-      : (await tailscale.detect()).toReport();
-  response.write(jsonEncode(report.toJson()));
+  response.write(jsonEncode((await _currentReport(tailscale, serve)).toJson()));
   await response.close();
 }
 
@@ -145,6 +198,7 @@ Future<void> _tunnelSetup(
   TunnelSupervisor? tunnel,
   TunnelSetup Function(TunnelSupervisor) tunnelSetup,
   TailscaleStatusDetector? tailscale,
+  TailscaleServeController? serve,
 ) async {
   final response = request.response;
   response.headers.contentType = ContentType.json;
@@ -178,10 +232,7 @@ Future<void> _tunnelSetup(
     return;
   }
   response.statusCode = HttpStatus.ok;
-  final report = tailscale == null
-      ? const TunnelReport(status: TunnelStatus.notConfigured)
-      : (await tailscale.detect()).toReport();
-  response.write(jsonEncode(report.toJson()));
+  response.write(jsonEncode((await _currentReport(tailscale, serve)).toJson()));
   await response.close();
 }
 
@@ -221,4 +272,72 @@ Future<void> _tunnelLogin(
     );
     await response.close();
   }
+}
+
+/// The `tailscale serve` configuration (ADR-0014, ticket #655): the bridge
+/// configures the serve edge for the bridge's loopback port, then answers
+/// with the fresh report carrying the serve state — active + the tailnet
+/// HTTPS URL on success, denied + the one-time-fix guidance on the Linux
+/// operator denial (the on-demand elevation offer runs first, inside the
+/// controller). A failure that is not the denial answers 500 with the
+/// explanation; a bridge without a serve controller answers 404.
+Future<void> _tunnelServe(
+  HttpRequest request,
+  TailscaleServeController? serve,
+  TailscaleStatusDetector? tailscale,
+) async {
+  final response = request.response;
+  response.headers.contentType = ContentType.json;
+  if (serve == null || tailscale == null) {
+    response.statusCode = HttpStatus.notFound;
+    response.write(jsonEncode({'error': 'tunnel_not_configured'}));
+    await response.close();
+    return;
+  }
+  try {
+    await serve.configure();
+  } on TailscaleServeError catch (e) {
+    response.statusCode = HttpStatus.internalServerError;
+    response.write(
+      jsonEncode({'error': 'serve_configure_failed', 'details': e.message}),
+    );
+    await response.close();
+    return;
+  }
+  response.statusCode = HttpStatus.ok;
+  response.write(jsonEncode((await _currentReport(tailscale, serve)).toJson()));
+  await response.close();
+}
+
+/// The `tailscale serve` reset (ADR-0014, ticket #655): clears the serve
+/// config, then answers with the fresh report — the serve state returns to
+/// "no serve". The denial handling is the configure's (the elevation offer
+/// first, the guidance when it is not granted). A failure that is not the
+/// denial answers 500; a bridge without a serve controller answers 404.
+Future<void> _tunnelServeReset(
+  HttpRequest request,
+  TailscaleServeController? serve,
+  TailscaleStatusDetector? tailscale,
+) async {
+  final response = request.response;
+  response.headers.contentType = ContentType.json;
+  if (serve == null || tailscale == null) {
+    response.statusCode = HttpStatus.notFound;
+    response.write(jsonEncode({'error': 'tunnel_not_configured'}));
+    await response.close();
+    return;
+  }
+  try {
+    await serve.reset();
+  } on TailscaleServeError catch (e) {
+    response.statusCode = HttpStatus.internalServerError;
+    response.write(
+      jsonEncode({'error': 'serve_reset_failed', 'details': e.message}),
+    );
+    await response.close();
+    return;
+  }
+  response.statusCode = HttpStatus.ok;
+  response.write(jsonEncode((await _currentReport(tailscale, serve)).toJson()));
+  await response.close();
 }

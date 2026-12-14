@@ -43,6 +43,28 @@ void main() {
     });
   });
 
+  group('TunnelServeStateJson', () {
+    test('parses the wire values', () {
+      expect(
+        TunnelServeStateJson.fromWire('inactive'),
+        TunnelServeState.inactive,
+      );
+      expect(TunnelServeStateJson.fromWire('active'), TunnelServeState.active);
+      expect(TunnelServeStateJson.fromWire('denied'), TunnelServeState.denied);
+    });
+
+    test('an unknown value is inactive', () {
+      expect(TunnelServeStateJson.fromWire('weird'), TunnelServeState.inactive);
+      expect(TunnelServeStateJson.fromWire(null), TunnelServeState.inactive);
+    });
+
+    test('the wire values match the contract', () {
+      expect(TunnelServeState.inactive.toWire(), 'inactive');
+      expect(TunnelServeState.active.toWire(), 'active');
+      expect(TunnelServeState.denied.toWire(), 'denied');
+    });
+  });
+
   group('TunnelReport', () {
     const report = TunnelReport(
       status: TunnelStatus.connected,
@@ -50,14 +72,42 @@ void main() {
       tailnetIp: '100.100.100.100',
     );
 
+    const serveReport = TunnelReport(
+      status: TunnelStatus.connected,
+      magicDnsName: 'test-host.tailnet-test.ts.net',
+      tailnetIp: '100.100.100.100',
+      serve: TunnelServeState.active,
+      serveUrl: 'https://test-host.tailnet-test.ts.net',
+    );
+
+    const deniedReport = TunnelReport(
+      status: TunnelStatus.connected,
+      magicDnsName: 'test-host.tailnet-test.ts.net',
+      tailnetIp: '100.100.100.100',
+      serve: TunnelServeState.denied,
+      serveGuidance:
+          'Linux gates the tailscale serve config behind the operator role. '
+          r'Run the one-time fix, then configure serve again: '
+          r'sudo tailscale set --operator=$USER',
+    );
+
     test('round-trips through the wire format', () {
       final decoded = TunnelReport.fromJson(report.toJson());
       expect(decoded, report);
     });
 
+    test('the serve state round-trips too (#655)', () {
+      expect(TunnelReport.fromJson(serveReport.toJson()), serveReport);
+      expect(TunnelReport.fromJson(deniedReport.toJson()), deniedReport);
+    });
+
     test('a report without the optional fields round-trips too', () {
       const none = TunnelReport(status: TunnelStatus.notConfigured);
       expect(TunnelReport.fromJson(none.toJson()), none);
+      // The serve state defaults to inactive (the not-fronted state).
+      expect(none.serve, TunnelServeState.inactive);
+      expect(none.serveUrl, isNull);
+      expect(none.serveGuidance, isNull);
     });
 
     test('a non-map body is an empty not_installed report', () {
@@ -65,6 +115,19 @@ void main() {
       expect(decoded.status, TunnelStatus.notInstalled);
       expect(decoded.magicDnsName, isNull);
       expect(decoded.tailnetIp, isNull);
+      expect(decoded.serve, TunnelServeState.inactive);
+    });
+
+    test('a report without the serve fields reads as inactive (#655: an old '
+        'bridge answers the #654 shape)', () {
+      final decoded = TunnelReport.fromJson({
+        'status': 'connected',
+        'magic_dns_name': 'test-host.tailnet-test.ts.net',
+        'tailnet_ip': '100.100.100.100',
+      });
+      expect(decoded.serve, TunnelServeState.inactive);
+      expect(decoded.serveUrl, isNull);
+      expect(decoded.serveGuidance, isNull);
     });
 
     test('the wire keys are the Tailscale lifecycle shape (no cloudflared '
@@ -72,7 +135,14 @@ void main() {
       final json = report.toJson();
       expect(
         json.keys,
-        containsAll(<String>['status', 'magic_dns_name', 'tailnet_ip']),
+        containsAll(<String>[
+          'status',
+          'magic_dns_name',
+          'tailnet_ip',
+          'serve',
+          'serve_url',
+          'serve_guidance',
+        ]),
       );
       // The old cloudflared report fields are gone from the shape (#654).
       expect(json.keys, isNot(contains('running')));
