@@ -3808,6 +3808,111 @@ void main() {
       },
     );
 
+    test(
+      'a websearch.provider form never notifies (issue #662: the internal '
+      'websearch provider-choice form is the service\'s own business)',
+      () async {
+        scriptDispatch();
+        orbs.createResult = _runningOrb();
+        notifyHolders[service]!.service = pushNotify(
+          kinds: {NotifyKind.permissionAsked},
+        );
+        await service.spawn(
+          task: 'do the thing',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+        // The dispatch's own prompt (onto the orb session) is not the test's
+        // subject: the fake records it — clear it.
+        backend.opencode.landed.clear();
+        backend.opencode.prompts.clear();
+
+        // The real shape from the live reproduction (issue #654's orb,
+        // 2026-12-14): the agent's websearch call (no default provider
+        // configured) emitted a form.created with
+        // `metadata.kind: "websearch.provider"` — the fields carry the
+        // websearch question, but the kind is not the agent's question tool.
+        final route = OrbQuestionRoute(() => service);
+        await route.write(
+          _formCreatedFrame(
+            kind: 'websearch.provider',
+            fields: [
+              {
+                'title': 'Web search',
+                'description':
+                    'Allow OpenCode to search the web for up-to-date '
+                    'information?',
+              },
+            ],
+          ),
+        );
+
+        expect(pushSender.sent, isEmpty);
+        expect(backend.opencode.prompts, isEmpty);
+        expect(backend.opencode.landed, isEmpty);
+      },
+    );
+
+    test('an mcp-elicitation form never notifies (issue #662: the MCP '
+        'elicitation prompt is the service\'s own business)', () async {
+      scriptDispatch();
+      orbs.createResult = _runningOrb();
+      notifyHolders[service]!.service = pushNotify(
+        kinds: {NotifyKind.permissionAsked},
+      );
+      await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+
+      backend.opencode.landed.clear();
+      backend.opencode.prompts.clear();
+
+      final route = OrbQuestionRoute(() => service);
+      await route.write(
+        _formCreatedFrame(
+          kind: 'mcp-elicitation',
+          fields: [
+            {
+              'title': 'Elicitation',
+              'description': 'The MCP server asks for an input.',
+            },
+          ],
+        ),
+      );
+
+      expect(pushSender.sent, isEmpty);
+      expect(backend.opencode.prompts, isEmpty);
+      expect(backend.opencode.landed, isEmpty);
+    });
+
+    test('a form without metadata never notifies (issue #662: the defensive '
+        'guard — an unknown form owes no caller notification)', () async {
+      scriptDispatch();
+      orbs.createResult = _runningOrb();
+      notifyHolders[service]!.service = pushNotify(
+        kinds: {NotifyKind.permissionAsked},
+      );
+      await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+
+      backend.opencode.landed.clear();
+      backend.opencode.prompts.clear();
+
+      // No `metadata` at all: the guard drops it (only an explicit
+      // `metadata.kind == "question"` notifies).
+      final route = OrbQuestionRoute(() => service);
+      await route.write(_formCreatedFrame(kind: null));
+
+      expect(pushSender.sent, isEmpty);
+      expect(backend.opencode.prompts, isEmpty);
+      expect(backend.opencode.landed, isEmpty);
+    });
+
     test('a non-form event never reaches the task service', () async {
       var looked = 0;
       final route = OrbQuestionRoute(() {
@@ -3864,11 +3969,14 @@ void main() {
 /// One `form.created` event frame as the hub fans it out: the session id
 /// nested under `data.form` (the bridge-event decoder resolves it from
 /// there), the questions in the form's `fields` (each field's `description`
-/// is the question text, its `title` the short header).
+/// is the question text, its `title` the short header), and the form kind in
+/// `form.metadata.kind` — the `question` tool's forms carry `"question"`, the
+/// service's internal forms their own kinds (issue #662).
 String _formCreatedFrame({
   String session = 'ses_task',
   List<Map<String, Object?>> fields = const [],
   bool titled = true,
+  String? kind = 'question',
 }) {
   return jsonEncode({
     'id': 'evt_1',
@@ -3880,6 +3988,7 @@ String _formCreatedFrame({
         if (titled) 'title': 'Questions',
         'sessionID': session,
         'fields': fields,
+        if (kind != null) 'metadata': {'kind': kind},
       },
     },
     'durable': {'aggregateID': session, 'seq': 7},
