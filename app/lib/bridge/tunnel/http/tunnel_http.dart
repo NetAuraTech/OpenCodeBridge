@@ -5,6 +5,14 @@
 /// route and what it serves live together. The composition root (the bridge's
 /// start wiring) splices this table into the dispatch order; the order is
 /// pinned by the route shape test and is unchanged by the move.
+///
+/// Since the Tailscale pivot (ADR-0014, ticket #654), the report the
+/// endpoints answer is the Tailscale lifecycle shape: the four states
+/// (not installed / installed-not-running / running-not-connected /
+/// connected, plus the MagicDNS name and tailnet IP when connected) detected
+/// through the injectable process seam. The cloudflared-shaped report
+/// (tunnel name, edge connections, missing steps) is gone from the shape;
+/// the cloudflared *code* survives until the cleanup ticket #659.
 library;
 
 import 'dart:convert';
@@ -13,12 +21,14 @@ import 'dart:io';
 import '../../../tunnel/model/tunnel_report.dart';
 import '../../../tunnel/model/tunnel_setup.dart';
 import '../../core/http/router.dart';
+import '../tailscale_status.dart';
 import '../tunnel_cli.dart';
 import '../tunnel_setup.dart';
 import '../tunnel_supervisor.dart';
 
-/// The tunnel status (issue #22): the cloudflared child the bridge
-/// supervises, and the setup steps still missing when the tunnel is down.
+/// The tunnel status (issue #22; the Tailscale lifecycle state, ADR-0014 /
+/// #654): the bridge detects the tailscaled state and reports where remote
+/// access stands along the full lifecycle.
 const String tunnelPath = '/api/tunnel';
 
 /// The tunnel recheck (issue #22): re-runs the precondition pass and
@@ -43,32 +53,35 @@ const String tunnelLoginPath = '/api/tunnel/login';
 /// The tunnel domain's route table (v1.0.0, ticket #456): the status read,
 /// the recheck, the manual (re)start, the assisted setup, and the login, in
 /// dispatch order. Built over the domain's live components — the
-/// [TunnelSupervisor] (the host cloudflared child, `null` when this bridge
-/// does not run a tunnel) and the assisted-setup service — so a wiring change
-/// is visible to a running bridge without re-building the table.
+/// [TailscaleStatusDetector] (the tailnet state detection, ADR-0014 / #654;
+/// `null` when this bridge has no tunnel support) and the cloudflared
+/// supervisor + assisted-setup service the setup/login routes still drive —
+/// so a wiring change is visible to a running bridge without re-building the
+/// table.
 RouteTable tunnelRouteTable(
+  TailscaleStatusDetector? tailscale,
   TunnelSupervisor? tunnel,
   TunnelSetup Function(TunnelSupervisor) tunnelSetup,
 ) => RouteTable([
   RouteEntry.fixed(
     'GET',
     tunnelPath,
-    (request) => _tunnelStatus(request, tunnel),
+    (request) => _tunnelStatus(request, tailscale),
   ),
   RouteEntry.fixed(
     'POST',
     tunnelCheckPath,
-    (request) => _tunnelAction(request, tunnel, (s) => s.check()),
+    (request) => _tunnelAction(request, tunnel, (s) => s.check(), tailscale),
   ),
   RouteEntry.fixed(
     'POST',
     tunnelStartPath,
-    (request) => _tunnelAction(request, tunnel, (s) => s.restart()),
+    (request) => _tunnelAction(request, tunnel, (s) => s.restart(), tailscale),
   ),
   RouteEntry.fixed(
     'POST',
     tunnelSetupPath,
-    (request) => _tunnelSetup(request, tunnel, tunnelSetup),
+    (request) => _tunnelSetup(request, tunnel, tunnelSetup, tailscale),
   ),
   RouteEntry.fixed(
     'POST',
@@ -77,34 +90,31 @@ RouteTable tunnelRouteTable(
   ),
 ]);
 
-/// The tunnel status (issue #22): the child's liveness plus its registered
-/// edge connections. A bridge without a tunnel supervisor (one that does
-/// not run a tunnel) answers `not_configured`.
+/// The tunnel status (issue #22; the Tailscale lifecycle state, ADR-0014 /
+/// #654): the detected tailnet state. A bridge without a Tailscale
+/// detector (one that does not run a tunnel) answers `not_configured`.
 Future<void> _tunnelStatus(
   HttpRequest request,
-  TunnelSupervisor? tunnel,
+  TailscaleStatusDetector? tailscale,
 ) async {
   final response = request.response;
   response.headers.contentType = ContentType.json;
   response.statusCode = HttpStatus.ok;
-  final report = tunnel == null
-      ? const TunnelReport(
-          status: TunnelStatus.notConfigured,
-          running: false,
-          registeredConnections: 0,
-        )
-      : await tunnel.report();
+  final report = tailscale == null
+      ? const TunnelReport(status: TunnelStatus.notConfigured)
+      : (await tailscale.detect()).toReport();
   response.write(jsonEncode(report.toJson()));
   await response.close();
 }
 
 /// The tunnel recheck and manual start (issue #22): each runs its half of
-/// the supervisor, then answers with the fresh report. A bridge without a
-/// tunnel supervisor answers 404.
+/// the supervisor, then answers with the fresh Tailscale report. A bridge
+/// without a tunnel supervisor answers 404.
 Future<void> _tunnelAction(
   HttpRequest request,
   TunnelSupervisor? tunnel,
   Future<void> Function(TunnelSupervisor) action,
+  TailscaleStatusDetector? tailscale,
 ) async {
   final response = request.response;
   response.headers.contentType = ContentType.json;
@@ -116,7 +126,9 @@ Future<void> _tunnelAction(
   }
   await action(tunnel);
   response.statusCode = HttpStatus.ok;
-  final report = await tunnel.report();
+  final report = tailscale == null
+      ? const TunnelReport(status: TunnelStatus.notConfigured)
+      : (await tailscale.detect()).toReport();
   response.write(jsonEncode(report.toJson()));
   await response.close();
 }
@@ -125,13 +137,14 @@ Future<void> _tunnelAction(
 /// file owner, writes the app-owned files from the pasted credentials and
 /// the chosen hostname, then re-runs the precondition pass and, when
 /// every step is met, (re)starts the tunnel child — answering with the
-/// fresh report. An invalid payload answers 400 with the explanation;
-/// unwriteable files answer 500; a bridge without a tunnel supervisor
-/// answers 404.
+/// fresh Tailscale report. An invalid payload answers 400 with the
+/// explanation; unwriteable files answer 500; a bridge without a tunnel
+/// supervisor answers 404.
 Future<void> _tunnelSetup(
   HttpRequest request,
   TunnelSupervisor? tunnel,
   TunnelSetup Function(TunnelSupervisor) tunnelSetup,
+  TailscaleStatusDetector? tailscale,
 ) async {
   final response = request.response;
   response.headers.contentType = ContentType.json;
@@ -165,7 +178,9 @@ Future<void> _tunnelSetup(
     return;
   }
   response.statusCode = HttpStatus.ok;
-  final report = await tunnel.report();
+  final report = tailscale == null
+      ? const TunnelReport(status: TunnelStatus.notConfigured)
+      : (await tailscale.detect()).toReport();
   response.write(jsonEncode(report.toJson()));
   await response.close();
 }

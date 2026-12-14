@@ -12,6 +12,11 @@
 /// (which needs the concrete child it will (re)start), stay internal to the
 /// tunnel domain; a sibling that needs the tunnel talks through this type, not
 /// the [TunnelSupervisor].
+///
+/// Since the Tailscale pivot (ADR-0014, ticket #654), [TunnelApi.report]
+/// answers the Tailscale lifecycle report ([TunnelReport] carries the four
+/// lifecycle states plus the MagicDNS name and tailnet IP when connected) —
+/// the cloudflared fields are gone from the report shape.
 library;
 
 import '../../tunnel/model/tunnel_report.dart';
@@ -22,8 +27,9 @@ import 'tunnel_supervisor.dart';
 /// [TunnelSupervisor] implementation. Implemented by [TunnelSupervisor]; the
 /// composition root injects the concrete.
 abstract interface class TunnelApi {
-  /// The current tunnel report (issue #22): liveness, the registered edge
-  /// connections, and the setup steps still missing.
+  /// The current tunnel report (issue #22; the Tailscale lifecycle shape,
+  /// ADR-0014 / #654): the lifecycle state, plus the node's MagicDNS name
+  /// and tailnet IP when connected.
   Future<TunnelReport> report();
 
   /// The recheck (issue #22): re-runs the precondition pass and, when every

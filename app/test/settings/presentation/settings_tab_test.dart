@@ -81,22 +81,13 @@ class FakeTunnelClient extends TunnelRepository {
 }
 
 const TunnelReport _kUpReport = TunnelReport(
-  status: TunnelStatus.up,
-  running: true,
-  registeredConnections: 2,
-  metricsPort: 20241,
-  hostname: 'bridge.example.com',
+  status: TunnelStatus.connected,
+  magicDnsName: 'test-host.tailnet-test.ts.net.',
+  tailnetIp: '100.100.100.100',
 );
 
 const TunnelReport _kDownReport = TunnelReport(
-  status: TunnelStatus.down,
-  running: false,
-  registeredConnections: 0,
-  missing: ['config', 'dns_route'],
-  missingDetails: [
-    'the app-owned config is missing: write ~/.config/opencodebridge/cloudflared.yml',
-    'the DNS route for bridge.example.com is not in place',
-  ],
+  status: TunnelStatus.installedNotRunning,
 );
 
 /// The [FocusNode] of the field carrying [key]: the node a focus loss must
@@ -678,7 +669,7 @@ void main() {
   });
 
   group('SettingsTab tunnel section', () {
-    testWidgets('a tunnel up shows the status, the host, and the edge count', (
+    testWidgets('a connected tunnel shows the status and the MagicDNS name', (
       tester,
     ) async {
       SharedPreferences.setMockInitialValues({});
@@ -693,14 +684,15 @@ void main() {
       await scrollSettings(tester, find.byKey(const ValueKey('tunnel-status')));
       expect(find.byKey(const ValueKey('tunnel-status')), findsOneWidget);
       expect(find.text('Tunnel up'), findsOneWidget);
-      expect(find.text('bridge.example.com'), findsOneWidget);
-      expect(find.textContaining('2 edge connections'), findsOneWidget);
+      // The connected node's MagicDNS name (the serve-URL raw material).
+      expect(find.text('test-host.tailnet-test.ts.net.'), findsOneWidget);
+      expect(find.textContaining('connected to the tailnet'), findsOneWidget);
       // An up tunnel needs no actions.
       expect(find.text('Check now'), findsNothing);
       expect(find.text('Start tunnel'), findsNothing);
     });
 
-    testWidgets('a tunnel down lists the missing steps and the actions', (
+    testWidgets('a not-connected tunnel shows the lifecycle state', (
       tester,
     ) async {
       SharedPreferences.setMockInitialValues({});
@@ -713,20 +705,11 @@ void main() {
       );
 
       await scrollSettings(tester, find.byKey(const ValueKey('tunnel-status')));
-      expect(find.text('Tunnel down'), findsOneWidget);
       expect(
-        find.textContaining(
-          'the app-owned config is missing: write '
-          '~/.config/opencodebridge/cloudflared.yml',
-        ),
+        find.text('Tailscale installed, daemon not running'),
         findsOneWidget,
       );
-      expect(
-        find.textContaining(
-          'the DNS route for bridge.example.com is not in place',
-        ),
-        findsOneWidget,
-      );
+      expect(find.textContaining('start the Tailscale daemon'), findsOneWidget);
       expect(find.text('Check now'), findsOneWidget);
       expect(find.text('Start tunnel'), findsOneWidget);
     });
@@ -756,11 +739,7 @@ void main() {
     testWidgets('a bridge without a tunnel says so', (tester) async {
       SharedPreferences.setMockInitialValues({});
       final tunnel = FakeTunnelClient()
-        ..reportValue = const TunnelReport(
-          status: TunnelStatus.notConfigured,
-          running: false,
-          registeredConnections: 0,
-        );
+        ..reportValue = const TunnelReport(status: TunnelStatus.notConfigured);
       await pumpSettings(
         tester,
         mode: AppMode.server,
@@ -883,7 +862,12 @@ void main() {
       final tunnel = FakeTunnelClient()..reportValue = _kDownReport;
       await pumpSettings(tester, mode: AppMode.client, tunnelClient: tunnel);
 
-      expect(find.text('Tunnel down'), findsOneWidget);
+      // The not-connected lifecycle state (the client UI re-shape is #656;
+      // until then the section shows the state line).
+      expect(
+        find.text('Tailscale installed, daemon not running'),
+        findsOneWidget,
+      );
       expect(find.byKey(const ValueKey('tunnel-setup')), findsNothing);
       expect(find.text('Set up the tunnel'), findsNothing);
     });

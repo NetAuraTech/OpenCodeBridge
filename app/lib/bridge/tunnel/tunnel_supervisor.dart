@@ -88,6 +88,13 @@ Future<TunnelProcess> hostSpawnProcess(List<String> argv) async {
 /// the app-owned config, handles the orphaned tunnel, auto-respawns with a
 /// cap, and reports the tunnel health.
 ///
+/// The cloudflared supervisor survives the Tailscale pivot (ADR-0014) only
+/// until the cleanup ticket #659: the *report* the tunnel endpoints answer
+/// is the Tailscale lifecycle shape (ticket #654), and this supervisor's
+/// cloudflared-shaped [report] is dead code the endpoints no longer call.
+/// Its process seam (`TunnelProcess`/`ProcessSpawner`) survives the pivot —
+/// the Tailscale detection reuses it.
+///
 /// Implements the tunnel domain's [TunnelApi] contract (v1.0.0, ticket
 /// #456): the read/act surface a sibling domain depends on instead of this
 /// implementation type.
@@ -149,8 +156,6 @@ class TunnelSupervisor implements TunnelApi {
   bool _respawnCapExhausted = false;
   final List<DateTime> _respawnTimes = [];
   PreconditionResult? _lastCheck;
-  ParsedCloudflaredConfig? _lastConfig;
-  String? _binaryError;
 
   /// Whether the supervisor is running (between `start` and `stop`).
   bool get active => _active;
@@ -166,7 +171,6 @@ class TunnelSupervisor implements TunnelApi {
     _stopping = false;
     _respawnCapExhausted = false;
     _respawnTimes.clear();
-    _binaryError = null;
     await _refreshCheck();
     if (_lastCheck == null || _lastCheck!.allMet) {
       await _spawn();
@@ -183,9 +187,7 @@ class TunnelSupervisor implements TunnelApi {
   Future<PreconditionResult?> check() async {
     final preconditions = this.preconditions;
     if (preconditions == null) return null;
-    _binaryError = null;
     _lastCheck = await preconditions.check();
-    _lastConfig = _lastCheck!.config;
     if (_lastCheck!.allMet && _child == null) {
       _active = true;
       await _spawn();
@@ -202,9 +204,7 @@ class TunnelSupervisor implements TunnelApi {
   Future<PreconditionResult?> applySetup() async {
     final preconditions = this.preconditions;
     if (preconditions == null) return null;
-    _binaryError = null;
     _lastCheck = await preconditions.check();
-    _lastConfig = _lastCheck!.config;
     if (_lastCheck!.allMet) {
       await _killChild();
       _respawnCapExhausted = false;
@@ -224,7 +224,6 @@ class TunnelSupervisor implements TunnelApi {
     }
     try {
       _lastCheck = await preconditions.check();
-      _lastConfig = _lastCheck!.config;
     } catch (_) {
       _lastCheck = null;
     }
@@ -237,7 +236,6 @@ class TunnelSupervisor implements TunnelApi {
     await _killChild();
     _respawnCapExhausted = false;
     _respawnTimes.clear();
-    _binaryError = null;
     _active = true;
     await _refreshCheck();
     if (_lastCheck == null || _lastCheck!.allMet) {
@@ -310,13 +308,13 @@ class TunnelSupervisor implements TunnelApi {
   Future<void> _spawn() async {
     final config = _configFile.read();
     if (config == null) return;
-    _lastConfig = config;
     File binary;
     try {
       binary = await _binary.ensure();
-      _binaryError = null;
     } catch (e) {
-      _binaryError = 'the cloudflared binary could not be installed: $e';
+      // The binary could not be installed: no child to spawn (the report
+      // no longer carries a binary-error step — the cloudflared-shaped
+      // report is dead code since the pivot, ADR-0014 / #654).
       return;
     }
     final port = await _resolveMetricsPort();
@@ -400,9 +398,15 @@ class TunnelSupervisor implements TunnelApi {
     await _spawn();
   }
 
-  /// The current tunnel report. The health definition: `up` is the child
-  /// running *and* holding registered connections to the edge; anything
-  /// else is `down` (with the missing steps when the setup is incomplete).
+  /// The current tunnel report.
+  ///
+  /// **Dead code since the Tailscale pivot (ADR-0014, ticket #654):** the
+  /// tunnel endpoints answer the Tailscale lifecycle report
+  /// (`TailscaleStatusDetector`), never this one; the cloudflared-shaped
+  /// health (the child's liveness, the registered edge connections, the
+  /// missing setup steps) is gone from the report shape. The method survives
+  /// only to keep the [TunnelApi] contract whole until the cleanup ticket
+  /// #659 removes the whole cloudflared supervisor.
   @override
   Future<TunnelReport> report() async {
     var running = false;
@@ -413,31 +417,10 @@ class TunnelSupervisor implements TunnelApi {
         _metricsPort = null;
       }
     }
-    var connections = 0;
-    if (running && _metricsPort != null) {
-      connections = await _scrape(_metricsPort!) ?? 0;
-    }
-    final missing = <String>[];
-    final details = <String>[];
-    final check = _lastCheck;
-    if (check != null) {
-      for (final step in check.missing) {
-        missing.add(step.id);
-        details.add(step.message);
-      }
-    }
-    if (_binaryError != null && !missing.contains(TunnelSetupStep.binary)) {
-      missing.add(TunnelSetupStep.binary);
-      details.add(_binaryError!);
-    }
     return TunnelReport(
-      status: running && connections > 0 ? TunnelStatus.up : TunnelStatus.down,
-      running: running,
-      registeredConnections: connections,
-      metricsPort: running ? _metricsPort : null,
-      hostname: _lastConfig?.hostname,
-      missing: missing,
-      missingDetails: details,
+      status: running
+          ? TunnelStatus.runningNotConnected
+          : TunnelStatus.installedNotRunning,
     );
   }
 

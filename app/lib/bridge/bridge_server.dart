@@ -44,6 +44,7 @@ import 'sessions/session_lifecycle.dart';
 import 'tunnel/cloudflared_binary.dart';
 import 'tunnel/cloudflared_config.dart';
 import 'tunnel/http/tunnel_http.dart';
+import 'tunnel/tailscale_status.dart';
 import 'tunnel/tunnel_cli.dart';
 import 'tunnel/tunnel_preconditions.dart';
 import 'tunnel/tunnel_setup.dart';
@@ -87,6 +88,7 @@ class BridgeServer {
     this._orbs,
     this._tasks,
     this._tunnel,
+    this._tailscale,
     this._tunnelSetupService,
     this._dockerLogKeepAlive,
     this._notify,
@@ -181,6 +183,12 @@ class BridgeServer {
   /// does not run a tunnel, in which case the tunnel endpoints report
   /// `not_configured`.
   final TunnelSupervisor? _tunnel;
+
+  /// The Tailscale state detection (ADR-0014, ticket #654): the bridge
+  /// answers the tunnel endpoints with the tailnet lifecycle state; `null`
+  /// when this bridge has no tunnel support, in which case the tunnel
+  /// endpoints report `not_configured`.
+  final TailscaleStatusDetector? _tailscale;
 
   /// The assisted-setup service (issue #34, ADR-0003).
   final TunnelSetup Function(TunnelSupervisor) _tunnelSetupService;
@@ -315,6 +323,12 @@ class BridgeServer {
   /// tunnel child is spawned. The default is no tunnel, in which case the
   /// tunnel endpoints report `not_configured`; the app passes
   /// [BridgeServer.defaultTunnel] in server mode.
+  /// [tailscale], when provided, is the Tailscale state detection
+  /// (ADR-0014, ticket #654): the tunnel endpoints answer the tailnet
+  /// lifecycle state through it. The default builds a
+  /// [TailscaleStatusDetector] over the host CLI seam; pass `null` (a
+  /// test) for a bridge without tunnel support, in which case the tunnel
+  /// endpoints report `not_configured`.
   /// [tunnelSetup], when provided, builds the assisted-setup service
   /// (issue #34, ADR-0003) for the supervisor (tests); the default writes
   /// the app-owned files at the host paths and drives the app-managed
@@ -362,6 +376,7 @@ class BridgeServer {
     OrbService? orbs,
     OrbTaskService? tasks,
     TunnelSupervisor? tunnel,
+    TailscaleStatusDetector? tailscale,
     TunnelSetup Function(TunnelSupervisor)? tunnelSetup,
     Duration dockerLogKeepAlive = const Duration(seconds: 20),
     NotifyService? notify,
@@ -560,6 +575,15 @@ class BridgeServer {
       );
     }
     final tunnelSupervisor = tunnel;
+    // The Tailscale state detection (ADR-0014, ticket #654): the tunnel
+    // endpoints answer the tailnet lifecycle state through it. The default
+    // builds the detector over the host CLI seam (the same `CliSpawner`
+    // shape the cloudflared CLI drives); an explicitly-injected `null`
+    // (a test's bridge without tunnel support) keeps the endpoints at
+    // `not_configured`.
+    final tunnelDetector = tailscale == null && tunnelSupervisor == null
+        ? null
+        : tailscale ?? TailscaleStatusDetector();
     final tunnelSetupService =
         tunnelSetup ??
         (supervisor) => TunnelSetup(
@@ -675,6 +699,7 @@ class BridgeServer {
       orbService,
       null, // The task service; assigned below (issue #260).
       tunnelSupervisor,
+      tunnelDetector,
       tunnelSetupService,
       dockerLogKeepAlive,
       notifyService,
@@ -1361,6 +1386,7 @@ class BridgeServer {
     final orb = _orb;
     final orbs = _orbs;
     final tunnel = _tunnel;
+    final tailscale = _tailscale;
     final tunnelSetup = _tunnelSetupService;
     final dockerLogKeepAlive = _dockerLogKeepAlive;
     return RouteTable([
@@ -1398,9 +1424,10 @@ class BridgeServer {
       // — see the dispatch-order doc on [_buildRoutes]). The live [_tasks] is
       // read per request (the task-service re-arm, issue #211).
       ...orbRouteTable(orb, sessions, orbs, () => _tasks).entries,
-      // 8/9 — tunnel (supervisor + assisted setup, issues #22/#34/#37; before
-      // the session matchers — see the dispatch-order doc on [_buildRoutes]).
-      ...tunnelRouteTable(tunnel, tunnelSetup).entries,
+      // 8/9 — tunnel (supervisor + assisted setup + the Tailscale state
+      // detection, issues #22/#34/#37 and ADR-0014/#654; before the session
+      // matchers — see the dispatch-order doc on [_buildRoutes]).
+      ...tunnelRouteTable(tailscale, tunnel, tunnelSetup).entries,
       // 9/9 — sessions (LAST — spec section 5 + the `/` command menu, issue
       // #46; its bare list paths precede its own session-id matchers, and the
       // command catch-all is the final entry — see the dispatch-order doc on

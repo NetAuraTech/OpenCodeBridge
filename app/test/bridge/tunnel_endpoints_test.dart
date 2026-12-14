@@ -6,11 +6,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_binary.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_config.dart';
+import 'package:opencodebridge/bridge/tunnel/tailscale_status.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_cli.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_preconditions.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_setup.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_supervisor.dart';
-import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 
 /// The cloudflared binary file name for the current host OS: `cloudflared.exe`
 /// on Windows (the executable suffix the process identity and the PATH lookup
@@ -49,11 +49,14 @@ class FakeTunnelProcess implements TunnelProcess {
   }
 }
 
-/// A fake CLI child: exits with [code], carrying [err] on stderr.
+/// A fake CLI child: exits with [code], carrying [out] on stdout and [err]
+/// on stderr (the tailscale detector reads stdout; the cloudflared login
+/// reads stderr).
 class FakeCliProcess implements CliProcess {
-  FakeCliProcess(this.code, {this.err = ''});
+  FakeCliProcess(this.code, {this.out = '', this.err = ''});
 
   final int code;
+  final String out;
   final String err;
 
   final Completer<int> _exited = Completer<int>();
@@ -69,7 +72,7 @@ class FakeCliProcess implements CliProcess {
   }
 
   @override
-  Stream<List<int>> get stdout => Stream.value(const <int>[]);
+  Stream<List<int>> get stdout => Stream.value(utf8.encode(out));
 
   @override
   Stream<List<int>> get stderr => Stream.value(utf8.encode(err));
@@ -183,12 +186,37 @@ void main() {
     late BridgeServer server;
     late Uri base;
     late TunnelSupervisor tunnel;
+    late TailscaleStatusDetector tailscale;
     late FakeTunnelProcess initialChild;
     late List<List<String>> cliArgvs;
 
     /// The exit code / stderr the fake CLI child reports (tests set these).
     int cliCode = 0;
     String cliErr = '';
+
+    /// The `tailscale status --json` payload the fake detector child replays
+    /// (tests set this; the default is a connected node).
+    String tailscaleOut = '';
+    int tailscaleCode = 0;
+    String tailscaleErr = '';
+
+    /// Whether the tailscale CLI spawn itself fails (the binary is absent:
+    /// the not-installed path).
+    bool tailscaleSpawnFails = false;
+
+    /// A `tailscale status --json` payload for a connected node (the `Self`
+    /// block carries the MagicDNS name and the tailnet IP). The values are
+    /// fictional — the real ones live in the probe doc, never in tests.
+    String connectedStatusJson() => jsonEncode({
+      'Version': '1.106.5',
+      'BackendState': 'Running',
+      'Self': {
+        'DNSName': 'test-host.tailnet-test.ts.net.',
+        'Addresses': <String>['100.100.100.100', 'fd00::2'],
+        'OS': 'linux',
+      },
+      'Peer': <String, Object>{},
+    });
 
     setUp(() async {
       dir = await Directory.systemTemp.createTemp(
@@ -197,10 +225,33 @@ void main() {
       host = FakeHost(dir);
       await host.setup();
       tunnel = host.supervisor();
+      tailscale = TailscaleStatusDetector(
+        spawner: (List<String> argv) async {
+          if (tailscaleSpawnFails) {
+            throw const ProcessException(
+              'tailscale',
+              <String>[],
+              'not found',
+              2,
+            );
+          }
+          return FakeCliProcess(
+            tailscaleCode,
+            out: tailscaleOut,
+            err: tailscaleErr,
+          );
+        },
+        timeout: const Duration(milliseconds: 100),
+      );
+      tailscaleOut = connectedStatusJson();
+      tailscaleCode = 0;
+      tailscaleErr = '';
+      tailscaleSpawnFails = false;
       cliArgvs = [];
       server = await BridgeServer.start(
         port: 0,
         tunnel: tunnel,
+        tailscale: tailscale,
         tunnelSetup: (supervisor) => TunnelSetup(
           supervisor: supervisor,
           bridgePort: 48201,
@@ -240,17 +291,66 @@ void main() {
       },
     );
 
-    test('GET /api/tunnel answers the current report', () async {
+    test('GET /api/tunnel answers the Tailscale lifecycle report', () async {
       final (status, reported) = await request(base, 'GET', '/api/tunnel');
       expect(status, HttpStatus.ok);
+      // The connected node: the report carries the lifecycle state plus the
+      // serve-URL raw material (the MagicDNS name and the tailnet IP). The
+      // old cloudflared fields (running, connections, port, hostname,
+      // missing, details) are gone from the shape (#654).
       expect(reported, {
-        'status': 'up',
-        'running': true,
-        'connections': 3,
-        'port': kPrimaryMetricsPort,
-        'hostname': 'bridge.example.com',
-        'missing': <String>[],
-        'details': <String>[],
+        'status': 'connected',
+        'magic_dns_name': 'test-host.tailnet-test.ts.net.',
+        'tailnet_ip': '100.100.100.100',
+      });
+    });
+
+    group('the four lifecycle states (#654)', () {
+      test('not installed: the CLI is not on the PATH', () async {
+        tailscaleSpawnFails = true;
+        final (status, reported) = await request(base, 'GET', '/api/tunnel');
+        expect(status, HttpStatus.ok);
+        expect(reported, {
+          'status': 'not_installed',
+          'magic_dns_name': null,
+          'tailnet_ip': null,
+        });
+      });
+
+      test('installed but the daemon does not run', () async {
+        tailscaleCode = 1;
+        tailscaleErr = 'Tailscale is stopped.';
+        final (status, reported) = await request(base, 'GET', '/api/tunnel');
+        expect(status, HttpStatus.ok);
+        expect(reported['status'], 'installed_not_running');
+        expect(reported['magic_dns_name'], isNull);
+        expect(reported['tailnet_ip'], isNull);
+        // Restore the fake's defaults for the tests that follow.
+        tailscaleCode = 0;
+        tailscaleErr = '';
+      });
+
+      test('the daemon runs but the node is not connected', () async {
+        tailscaleOut = jsonEncode({
+          'BackendState': 'NeedsLogin',
+          'Self': <String, Object>{},
+        });
+        final (status, reported) = await request(base, 'GET', '/api/tunnel');
+        expect(status, HttpStatus.ok);
+        expect(reported['status'], 'running_not_connected');
+        expect(reported['magic_dns_name'], isNull);
+        expect(reported['tailnet_ip'], isNull);
+        // Restore the connected-node default.
+        tailscaleOut = connectedStatusJson();
+      });
+
+      test('connected: the MagicDNS name and the tailnet IP', () async {
+        // The setUp default is the connected node.
+        final (status, reported) = await request(base, 'GET', '/api/tunnel');
+        expect(status, HttpStatus.ok);
+        expect(reported['status'], 'connected');
+        expect(reported['magic_dns_name'], 'test-host.tailnet-test.ts.net.');
+        expect(reported['tailnet_ip'], '100.100.100.100');
       });
     });
 
@@ -262,11 +362,11 @@ void main() {
         '/api/tunnel/check',
       );
       expect(status, HttpStatus.ok);
-      // The child still runs and holds edge connections, so the tunnel is
-      // still up; the recheck surfaces the now-missing config as a step.
-      expect(reported['status'], 'up');
-      expect(reported['missing'], [TunnelSetupStep.config]);
-      expect((reported['details'] as List).first, contains('cloudflared.yml'));
+      // The report is the Tailscale lifecycle state (the connected node the
+      // fake detector replays); the cloudflared missing-steps shape is gone
+      // from the endpoint's answer (#654).
+      expect(reported['status'], 'connected');
+      expect(reported['magic_dns_name'], 'test-host.tailnet-test.ts.net.');
     });
 
     test('POST /api/tunnel/start respawns the child', () async {
@@ -294,10 +394,12 @@ void main() {
         }),
       );
       expect(status, HttpStatus.ok);
-      // The answer is the fresh report, already on the fresh files.
-      expect(reported['status'], 'up');
-      expect(reported['hostname'], 'setup.example.com');
-      expect(reported['missing'], <String>[]);
+      // The answer is the fresh Tailscale lifecycle report (the connected
+      // node the fake detector replays); the cloudflared fields are gone
+      // from the shape (#654).
+      expect(reported['status'], 'connected');
+      expect(reported['magic_dns_name'], 'test-host.tailnet-test.ts.net.');
+      expect(reported['tailnet_ip'], '100.100.100.100');
 
       // The pasted credentials are written verbatim.
       expect(
@@ -422,12 +524,8 @@ void main() {
       expect(status, HttpStatus.ok);
       expect(reported, {
         'status': 'not_configured',
-        'running': false,
-        'connections': 0,
-        'port': null,
-        'hostname': null,
-        'missing': <String>[],
-        'details': <String>[],
+        'magic_dns_name': null,
+        'tailnet_ip': null,
       });
     });
 

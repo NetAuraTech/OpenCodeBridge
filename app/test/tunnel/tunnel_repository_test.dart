@@ -22,13 +22,9 @@ void main() {
       bodies = [];
       notFound = null;
       reportBody = {
-        'status': 'up',
-        'running': true,
-        'connections': 2,
-        'port': 20241,
-        'hostname': 'bridge.example.com',
-        'missing': <String>[],
-        'details': <String>[],
+        'status': 'connected',
+        'magic_dns_name': 'test-host.tailnet-test.ts.net.',
+        'tailnet_ip': '100.100.100.100',
       };
       server = await HttpServer.bind('127.0.0.1', 0);
       base = Uri.parse('http://127.0.0.1:${server.port}');
@@ -58,26 +54,25 @@ void main() {
       final report = await client.report();
 
       expect(paths, ['GET /api/tunnel']);
-      expect(report.status.name, 'up');
-      expect(report.running, isTrue);
-      expect(report.registeredConnections, 2);
-      expect(report.metricsPort, 20241);
-      expect(report.hostname, 'bridge.example.com');
-      expect(report.missing, isEmpty);
+      // The Tailscale lifecycle shape (ADR-0014, #654): the state plus the
+      // serve-URL raw material when connected.
+      expect(report.status.name, 'connected');
+      expect(report.magicDnsName, 'test-host.tailnet-test.ts.net.');
+      expect(report.tailnetIp, '100.100.100.100');
     });
 
     test('check() POSTs the recheck', () async {
       final report = await client.check();
 
       expect(paths, ['POST /api/tunnel/check']);
-      expect(report.registeredConnections, 2);
+      expect(report.tailnetIp, '100.100.100.100');
     });
 
     test('start() POSTs the manual start', () async {
       final report = await client.start();
 
       expect(paths, ['POST /api/tunnel/start']);
-      expect(report.registeredConnections, 2);
+      expect(report.tailnetIp, '100.100.100.100');
     });
 
     test('setup() POSTs the assisted setup payload', () async {
@@ -94,7 +89,7 @@ void main() {
       expect(sent['tunnel'], 'my-tunnel');
       expect(sent['hostname'], 'bridge.example.com');
       expect(sent['credentials'], credentials);
-      expect(report.registeredConnections, 2);
+      expect(report.tailnetIp, '100.100.100.100');
     });
 
     test(

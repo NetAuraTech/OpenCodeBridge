@@ -381,7 +381,10 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
     if (ref.read(tunnelProvider) == null) return;
     final report = await TunnelSetupWizardDialog.show(
       context,
-      initialHostname: _report?.hostname,
+      // The wizard's hostname prefill (the cloudflared ingress hostname);
+      // the Tailscale report carries the MagicDNS name, a different fact —
+      // no prefill from it (the wizard dies in #657/#659).
+      initialHostname: null,
     );
     if (report != null) {
       setState(() => _report = report);
@@ -449,8 +452,12 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
         child: Text('This host does not run a tunnel.'),
       );
     }
-    final up = report.status == TunnelStatus.up;
-    final hostname = report.hostname;
+    // The tailnet lifecycle state (ADR-0014, ticket #654): the four states
+    // along the Tailscale lifecycle, and the MagicDNS name when connected.
+    // The client UI re-shape (the lifecycle controls) is ticket #656; until
+    // then the section shows the state line and the connected node's name.
+    final connected = report.status == TunnelStatus.connected;
+    final hostname = report.magicDnsName;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       child: Column(
@@ -462,13 +469,21 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
                 width: 8,
                 height: 8,
                 decoration: BoxDecoration(
-                  color: up ? Colors.green : Colors.red,
+                  color: connected ? Colors.green : Colors.red,
                   shape: BoxShape.circle,
                 ),
               ),
               const SizedBox(width: 8),
               Text(
-                up ? 'Tunnel up' : 'Tunnel down',
+                switch (report.status) {
+                  TunnelStatus.connected => 'Tunnel up',
+                  TunnelStatus.notInstalled => 'Tailscale not installed',
+                  TunnelStatus.installedNotRunning =>
+                    'Tailscale installed, daemon not running',
+                  TunnelStatus.runningNotConnected =>
+                    'Tailscale running, not connected',
+                  TunnelStatus.notConfigured => 'Tunnel down',
+                },
                 key: const ValueKey('tunnel-status'),
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
@@ -490,29 +505,24 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
           ),
           const SizedBox(height: 4),
           Text(
-            up
-                ? '${report.registeredConnections} edge connection'
-                      '${report.registeredConnections == 1 ? '' : 's'}'
-                : report.running
-                ? 'cloudflared runs, but holds no edge connections'
-                : 'cloudflared does not run',
+            switch (report.status) {
+              TunnelStatus.connected =>
+                'connected to the tailnet'
+                    '${report.tailnetIp == null ? '' : ' (${report.tailnetIp})'}',
+              TunnelStatus.notInstalled =>
+                'install Tailscale to enable remote access',
+              TunnelStatus.installedNotRunning =>
+                'start the Tailscale daemon to enable remote access',
+              TunnelStatus.runningNotConnected =>
+                'sign in to the tailnet to enable remote access',
+              TunnelStatus.notConfigured => '',
+            },
             style: TextStyle(
               fontSize: 12,
               color: Theme.of(context).colorScheme.outline,
             ),
           ),
-          if (report.missing.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            for (var i = 0; i < report.missing.length; i++)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 2),
-                child: Text(
-                  '• ${report.missingDetails[i]}',
-                  style: const TextStyle(fontSize: 12),
-                ),
-              ),
-          ],
-          if (!up)
+          if (!connected)
             Row(
               children: [
                 OutlinedButton(
