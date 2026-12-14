@@ -14,6 +14,7 @@ import 'package:opencodebridge/bridge/tunnel/tunnel_preconditions.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_setup.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_supervisor.dart';
 import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
+import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 
 /// The server-mode end-to-end contract test (issue #544, spec #536 phase 2):
 /// the Windows-shaped sequence a real Windows host runs, driven here through
@@ -370,11 +371,11 @@ void main() {
         isTrue,
         reason: 'the service booted — boot log: ${boot.error}',
       );
-      // The tunnel child runs (the report says so through the adapter's
-      // liveness): the quit is what stops it.
+      // The tunnel child runs (the stub report says so through the
+      // adapter's liveness): the quit is what stops it.
       expect(
-        (await tunnel.report()).running,
-        isTrue,
+        (await tunnel.report()).status,
+        TunnelStatus.runningNotConnected,
         reason: 'the tunnel was running before the quit',
       );
 

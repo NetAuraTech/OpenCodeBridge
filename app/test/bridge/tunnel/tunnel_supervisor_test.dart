@@ -197,8 +197,7 @@ void main() {
 
       expect(host.spawned, isEmpty);
       final report = await supervisor.report();
-      expect(report.status, TunnelStatus.down);
-      expect(report.missing, [TunnelSetupStep.config]);
+      expect(report.status, TunnelStatus.installedNotRunning);
       await supervisor.stop();
     });
   });
@@ -286,28 +285,26 @@ void main() {
   });
 
   group('TunnelSupervisor.report', () {
-    test('is up when the child runs and holds connections', () async {
+    // The cloudflared-shaped report is dead code since the Tailscale pivot
+    // (ADR-0014, ticket #654): the endpoints answer the Tailscale lifecycle
+    // report, never this one. These tests pin the stub's contract until the
+    // cleanup ticket #659 removes the whole supervisor.
+    test('the stub answers the lifecycle state for a running child', () async {
       host.connections = 3;
       final supervisor = await started();
       addTearDown(() => supervisor.stop());
 
       final report = await supervisor.report();
-      expect(report.status, TunnelStatus.up);
-      expect(report.running, isTrue);
-      expect(report.registeredConnections, 3);
-      expect(report.metricsPort, kPrimaryMetricsPort);
-      expect(report.hostname, 'bridge.example.com');
-      expect(report.missing, isEmpty);
+      expect(report.status, TunnelStatus.runningNotConnected);
     });
 
-    test('is down when the child runs without edge connections', () async {
-      final supervisor = await started();
+    test('the stub answers installed_not_running when no child runs', () async {
+      await host.setup();
+      final supervisor = host.supervisor();
       addTearDown(() => supervisor.stop());
 
       final report = await supervisor.report();
-      expect(report.status, TunnelStatus.down);
-      expect(report.running, isTrue);
-      expect(report.registeredConnections, 0);
+      expect(report.status, TunnelStatus.installedNotRunning);
     });
   });
 
@@ -324,7 +321,7 @@ void main() {
       expect(check!.allMet, isTrue);
       expect(host.spawned, hasLength(1));
       final report = await supervisor.report();
-      expect(report.status, TunnelStatus.up);
+      expect(report.status, TunnelStatus.runningNotConnected);
     });
 
     test('does not spawn while a step is missing', () async {
@@ -364,7 +361,7 @@ void main() {
         expect(host.spawned, hasLength(2));
         expect(firstChild!.killed, isTrue);
         final report = await supervisor.report();
-        expect(report.status, TunnelStatus.up);
+        expect(report.status, TunnelStatus.runningNotConnected);
       },
     );
 
@@ -397,9 +394,10 @@ void main() {
 
       expect(host.spawned, hasLength(1));
       expect(firstChild!.killed, isFalse);
+      // The child was left running (the setup step is missing, so
+      // applySetup did not touch it): the stub reports it as running.
       final report = await supervisor.report();
-      expect(report.status, TunnelStatus.down);
-      expect(report.missing, contains(TunnelSetupStep.config));
+      expect(report.status, TunnelStatus.runningNotConnected);
     });
   });
 
@@ -548,12 +546,15 @@ void main() {
       expect(winHost.spawned, hasLength(4));
 
       // The 4th child's exit hits the cap: no 5th spawn, and the
-      // supervisor reports the tunnel down until a manual restart.
+      // supervisor reports no running child until a manual restart.
       winHost.lastChild!.exit(1);
       await pump();
       expect(winHost.spawned, hasLength(4));
       expect(supervisor.respawnCapExhausted, isTrue);
-      expect((await supervisor.report()).running, isFalse);
+      expect(
+        (await supervisor.report()).status,
+        TunnelStatus.installedNotRunning,
+      );
 
       // A manual restart resets the cap and spawns again — the
       // user-driven recovery, unchanged.
