@@ -147,6 +147,7 @@ class AppActionsBag {
     this.onServiceAccountCommitted,
     this.onThemeModeChanged,
     this.onAfkChanged,
+    this.onTailscaleReconfigure,
   });
 
   /// Re-points the connection at the tunnel URL after it is committed.
@@ -178,6 +179,13 @@ class AppActionsBag {
   /// tab's per-project arm toggle call it; `null` in client mode (the bridge
   /// runs on the host, not here).
   final void Function()? onAfkChanged;
+
+  /// Re-runs the whole install/configure flow (ADR-0014, ticket #656): the
+  /// Settings' Re-configure control calls it. Ticket #657 binds it to the
+  /// Tailscale serve re-configure flow; while it is `null` the control falls
+  /// back to the assisted-setup wizard (the interim flow, #659 cleans it
+  /// out). `null`-tolerant like the bag's other fields.
+  final void Function()? onTailscaleReconfigure;
 }
 
 /// The app-level, kept-alive home of the root's imperative app actions

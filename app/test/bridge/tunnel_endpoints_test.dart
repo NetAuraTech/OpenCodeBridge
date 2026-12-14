@@ -7,6 +7,7 @@ import 'package:opencodebridge/bridge/bridge_server.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_binary.dart';
 import 'package:opencodebridge/bridge/tunnel/cloudflared_config.dart';
 import 'package:opencodebridge/bridge/tunnel/root_elevation.dart';
+import 'package:opencodebridge/bridge/tunnel/tailscale_daemon.dart';
 import 'package:opencodebridge/bridge/tunnel/tailscale_serve.dart';
 import 'package:opencodebridge/bridge/tunnel/tailscale_status.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_cli.dart';
@@ -190,6 +191,27 @@ class FakeRootElevator implements RootElevator {
   Future<RootElevationResult> request(RootElevationRequest request) async {
     requests.add(request);
     return RootElevationResult(outcome: outcome, run: run);
+  }
+}
+
+/// The fake daemon-control CLI: replays `tailscale up` / `tailscale down`
+/// with a scripted outcome and the pkexec elevation children the daemon
+/// control offers on failure.
+class FakeDaemonCli {
+  /// The scripted outcome of the daemon-control action (exit code + output);
+  /// tests set it to fail the plain run.
+  int code = 0;
+  String out = '';
+  String err = '';
+
+  /// The recorded spawns, in order.
+  final List<List<String>> argvs = [];
+
+  /// The spawner seam: records the argv and replays the scripted child (the
+  /// elevation children go through the granted [FakeRootElevator], not here).
+  Future<CliProcess> spawn(List<String> argv) async {
+    argvs.add(argv);
+    return FakeCliProcess(code, out: out, err: err);
   }
 }
 
@@ -844,6 +866,128 @@ void main() {
       });
     });
 
+    group('the tailscale daemon endpoints (#656)', () {
+      late TailscaleDaemonController daemon;
+      late FakeDaemonCli daemonCli;
+      late BridgeServer daemonServer;
+      late Uri daemonBase;
+
+      setUp(() async {
+        // The daemon control drives its own fake CLI (the `tailscale up` /
+        // `tailscale down` children) plus a granted elevation seam, with a
+        // fake detector/serve so the report composition stays scripted.
+        daemonCli = FakeDaemonCli();
+        daemon = TailscaleDaemonController(
+          spawner: daemonCli.spawn,
+          elevator: FakeRootElevator(
+            run: const CliRun(exitCode: 0, stdout: '', stderr: ''),
+          ),
+          timeout: const Duration(milliseconds: 100),
+        );
+        daemonServer = await BridgeServer.start(
+          port: 0,
+          tailscale: tailscale,
+          tailscaleServe: tailscaleServe,
+          tailscaleDaemon: daemon,
+        );
+        daemonBase = daemonServer.baseUri;
+      });
+
+      tearDown(() async {
+        await daemonServer.stop();
+      });
+
+      test('POST /api/tunnel/daemon/start drives `tailscale up` and answers '
+          'the fresh report', () async {
+        final (status, reported) = await request(
+          daemonBase,
+          'POST',
+          '/api/tunnel/daemon/start',
+        );
+        expect(status, HttpStatus.ok);
+        expect(reported['status'], 'connected');
+        expect(
+          daemonCli.argvs,
+          containsAll(<List<String>>[
+            ['tailscale', 'up'],
+          ]),
+        );
+      });
+
+      test('POST /api/tunnel/daemon/stop drives `tailscale down` — the daemon '
+          'only, never the bridge — and answers the fresh report', () async {
+        final (status, reported) = await request(
+          daemonBase,
+          'POST',
+          '/api/tunnel/daemon/stop',
+        );
+        expect(status, HttpStatus.ok);
+        expect(reported['status'], 'connected');
+        expect(
+          daemonCli.argvs,
+          containsAll(<List<String>>[
+            ['tailscale', 'down'],
+          ]),
+        );
+        // The stop semantics (ADR-0014): the tailscale daemon, never the
+        // bridge — the bridge server is still up and answering.
+        final (health, _) = await request(daemonBase, 'GET', '/api/health');
+        expect(health, HttpStatus.ok);
+      });
+
+      test('POST /api/tunnel/daemon/start answers 500 when the daemon start '
+          'fails on its own merits', () async {
+        // No elevation seam: the plain-run failure is the answer (a denied
+        // elevation also surfaces the CLI output — the consent was withheld).
+        final strict = TailscaleDaemonController(
+          spawner: daemonCli.spawn,
+          timeout: const Duration(milliseconds: 100),
+        );
+        final strictServer = await BridgeServer.start(
+          port: 0,
+          tailscale: tailscale,
+          tailscaleServe: tailscaleServe,
+          tailscaleDaemon: strict,
+        );
+        daemonCli.code = 1;
+        daemonCli.err = 'Error: login required';
+        final (status, reported) = await request(
+          strictServer.baseUri,
+          'POST',
+          '/api/tunnel/daemon/start',
+        );
+        expect(status, HttpStatus.internalServerError);
+        expect(reported['error'], 'daemon_start_failed');
+        expect(reported['details'], contains('login required'));
+        await strictServer.stop();
+      });
+
+      test('POST /api/tunnel/daemon/stop answers 500 when the daemon stop '
+          'fails on its own merits', () async {
+        final strict = TailscaleDaemonController(
+          spawner: daemonCli.spawn,
+          timeout: const Duration(milliseconds: 100),
+        );
+        final strictServer = await BridgeServer.start(
+          port: 0,
+          tailscale: tailscale,
+          tailscaleServe: tailscaleServe,
+          tailscaleDaemon: strict,
+        );
+        daemonCli.code = 1;
+        daemonCli.err = 'Error: cannot connect to tailscaled';
+        final (status, reported) = await request(
+          strictServer.baseUri,
+          'POST',
+          '/api/tunnel/daemon/stop',
+        );
+        expect(status, HttpStatus.internalServerError);
+        expect(reported['error'], 'daemon_stop_failed');
+        expect(reported['details'], contains('cannot connect to tailscaled'));
+        await strictServer.stop();
+      });
+    });
+
     test('stop() terminates the tunnel child', () async {
       await server.stop();
       expect(initialChild.killed, isTrue);
@@ -877,8 +1021,8 @@ void main() {
       });
     });
 
-    test('the login, check, start, setup, and serve actions answer 404 '
-        'tunnel_not_configured', () async {
+    test('the login, check, start, setup, serve, and daemon actions answer '
+        '404 tunnel_not_configured', () async {
       for (final path in [
         '/api/tunnel/login',
         '/api/tunnel/check',
@@ -886,6 +1030,8 @@ void main() {
         '/api/tunnel/setup',
         '/api/tunnel/serve',
         '/api/tunnel/serve/reset',
+        '/api/tunnel/daemon/start',
+        '/api/tunnel/daemon/stop',
       ]) {
         final (status, reported) = await request(base, 'POST', path);
         expect(status, HttpStatus.notFound);

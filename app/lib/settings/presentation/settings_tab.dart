@@ -1,9 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../access/access_providers.dart';
-import '../../access/access_service.dart';
-import '../../access/presentation/access_section.dart';
 import '../../afk/model/afk_settings.dart';
 import '../../core/app/app_info.dart';
 import '../../core/app/app_mode.dart';
@@ -18,23 +15,24 @@ import '../../tunnel/tunnel_repository.dart';
 import '../settings_providers.dart';
 import '../settings_repository.dart';
 
-/// The Settings tab (spec: section 13), now the settings domain's
-/// presentation: the theme choice (issue #49: Light, Dark, or System), host
-/// connection (client mode: the tunnel URL), the Access login (issue #23,
-/// read from the app-level [accessSessionProvider]), the tunnel status
-/// (issue #22), the push setup (issue #24: the Firebase project pasted once,
-/// and the three per-event toggles), the desktop session-sound toggle
-/// (issue #246), and the app version.
+/// The Settings tab (spec: section 13, reshaped for the Tailscale pivot —
+/// ADR-0014, issue #656), now the settings domain's presentation: the theme
+/// choice (issue #49: Light, Dark, or System), host connection (client mode:
+/// the tailnet URL), the tunnel status (issue #22 — the Tailscale lifecycle
+/// state plus the `tailscale serve` state and the remote-access URL), the
+/// daemon lifecycle controls (start/stop the tailscale daemon, never the
+/// bridge), the re-configure control, the push setup (issue #24: the Firebase
+/// project pasted once, and the per-event toggles), the desktop
+/// session-sound toggle (issue #246), and the app version. The Cloudflare
+/// Access "Connect" login section is gone: on a tailnet it can never
+/// succeed.
 ///
 /// All of its app-level inputs come from the app-level kept-alive providers
 /// (ADR-0011, issue #469) instead of being threaded down the shell's
 /// callback chain: the persisted settings from [appSettingsProvider], the
-/// mode entry (the mode, the local bridge URI) from [appModeProvider], the
-/// root's imperative actions from [appActionsProvider], and the tunnel's
-/// Access login from [accessSessionProvider]. The tunnel section still needs
-/// the Access login's header provider for its authenticated requests — it
-/// derives that from the same session ([AccessService.authorizationHeader])
-/// rather than receiving a second, separately threaded copy.
+/// mode entry (the mode, the local bridge URI) from [appModeProvider], and
+/// the root's imperative actions (the re-configure hook, the push
+/// re-registration) from [appActionsProvider].
 class SettingsTab extends ConsumerStatefulWidget {
   const SettingsTab({super.key, this.serviceAccountPath});
 
@@ -93,9 +91,21 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
     final entry = ref.watch(appModeProvider);
     final actions = ref.watch(appActionsProvider);
     final mode = entry.mode;
+    // The mobile first-launch explanation (issue #656, spec #652): client
+    // mode only, shown once until dismissed — the phone cannot install
+    // Tailscale itself; the host computer's tailnet is what makes remote
+    // access work.
+    final showTailscaleExplainer =
+        mode == AppMode.client && !settings.tailscaleExplainerDismissed;
     return ListView(
       padding: const EdgeInsets.all(8),
       children: [
+        if (showTailscaleExplainer)
+          _TailscaleExplainerCard(
+            onDismiss: () {
+              setState(() => settings.tailscaleExplainerDismissed = true);
+            },
+          ),
         const _SectionLabel('Theme'),
         _ThemeSection(
           settings: settings,
@@ -110,8 +120,11 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
               controller: _urlController,
               key: const ValueKey('tunnel-url-field'),
               decoration: const InputDecoration(
-                labelText: 'Tunnel URL',
-                hintText: 'https://bridge.example.com',
+                labelText: 'Tailnet URL',
+                hintText: 'https://test-host.tailnet-test.ts.net',
+                helperText:
+                    'The serve URL of the host on your tailnet '
+                    '(https://<host>.<tailnet>.ts.net).',
               ),
               onChanged: (value) => settings.tunnelUrl = value.trim(),
               onSubmitted: (_) => actions.onTunnelUrlCommitted?.call(),
@@ -132,11 +145,6 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
         if (mode == AppMode.server) ...[
           const _SectionLabel('AFK agent'),
           _AfkSection(settings: settings, onChanged: actions.onAfkChanged),
-          const SizedBox(height: 8),
-        ],
-        if (mode == AppMode.client) ...[
-          const _SectionLabel('Access login'),
-          const AccessSection(),
           const SizedBox(height: 8),
         ],
         const _SectionLabel('Tunnel'),
@@ -216,24 +224,29 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
   }
 }
 
-/// The tunnel section (issue #22): the tunnel health from the bridge
-/// (child liveness plus registered edge connections), the guided-setup
-/// steps that are still missing when the tunnel is down, and the recheck /
-/// manual-start actions. The status is fetched when the tab is built and
+/// The tunnel section (issue #22, reshaped for the Tailscale pivot —
+/// ADR-0014, issue #656): the bridge's Tailscale report (the lifecycle
+/// state — ADR-0014 / #654 — plus the `tailscale serve` state and the
+/// remote-access URL — ADR-0014 / #655), the daemon lifecycle controls
+/// (start/stop the tailscale daemon, **never the bridge**), and the
+/// re-configure control that re-runs the whole install/configure flow
+/// (#657 binds it to the Tailscale flow; until then it opens the interim
+/// assisted-setup wizard). The status is fetched when the tab is built and
 /// after every action (the bridge has no tunnel events, so this does not
 /// poll).
 ///
 /// Now the tunnel domain's presentation: it reads the bridge's tunnel
 /// repository from the app-level kept-alive [tunnelProvider] (ADR-0011)
 /// instead of receiving a `TunnelClient` down the callback chain, and the
-/// Access login it re-fetches on (issue #41) from the app-level
-/// [accessSessionProvider]. The constructor-injection fakes the tests used
-/// map one-to-one onto overrides of those providers.
+/// root's re-configure hook from [appActionsProvider]. The
+/// constructor-injection fakes the tests used map one-to-one onto overrides
+/// of those providers.
 class _TunnelSection extends ConsumerStatefulWidget {
   const _TunnelSection({required this.serverMode});
 
-  /// Server mode: offers the assisted-setup wizard (issue #34), a
-  /// server-mode feature (client mode only connects to the hostname).
+  /// Server mode: offers the re-configure control (the install/configure
+  /// flow runs on the host that owns the bridge; a client device only
+  /// connects to the tailnet URL).
   final bool serverMode;
 
   @override
@@ -261,39 +274,17 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
   /// progress).
   bool _checking = false;
 
-  /// True while the manual start is in flight (its button shows progress).
-  bool _starting = false;
-
-  /// The Access session this section's listener is attached to (issue #41);
-  /// `null` in server mode or until the app seeds one.
-  AccessService? _accessListener;
+  /// True while a daemon lifecycle action is in flight (its button shows
+  /// progress).
+  bool _daemonBusy = false;
 
   @override
   void initState() {
     super.initState();
     // The section's initial state: the repository is read from the provider
     // (the app root seeds it before the shell — and this tab — is built);
-    // `null` reads as "no bridge". The access listener is attached here too,
-    // so a login finishing while the section is mounted re-fetches the status
-    // (issue #41).
-    final access = ref.read(accessSessionProvider);
-    if (access != null) {
-      access.addListener(_onAccessState);
-      _accessListener = access;
-    }
+    // `null` reads as "no bridge".
     _init(ref.read(tunnelProvider));
-  }
-
-  @override
-  void dispose() {
-    _accessListener?.removeListener(_onAccessState);
-    super.dispose();
-  }
-
-  /// The login finished (issue #41): the status fetched before the token
-  /// existed saw a `401`; the token is in hand, so fetch it again.
-  void _onAccessState(AccessLoginState state) {
-    if (state == AccessLoginState.loggedIn) _load();
   }
 
   void _init(TunnelRepository? repository) {
@@ -337,48 +328,117 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
     }
   }
 
-  /// Runs the recheck (the precondition pass) or the manual start, then
-  /// takes the bridge's fresh report; a failed action re-fetches instead.
-  Future<void> _act(bool start) async {
+  /// Runs the recheck (the precondition pass), then takes the bridge's
+  /// fresh report; a failed action re-fetches instead.
+  Future<void> _act() async {
     final repository = ref.read(tunnelProvider);
-    if (repository == null || _checking || _starting) return;
-    if (start) {
-      setState(() => _starting = true);
-    } else {
-      setState(() => _checking = true);
-    }
+    if (repository == null || _checking || _daemonBusy) return;
+    setState(() => _checking = true);
     try {
-      final report = start
-          ? await repository.start()
-          : await repository.check();
+      final report = await repository.check();
       if (!mounted) return;
       setState(() => _report = report);
     } on TunnelRepositoryError catch (e) {
       if (!mounted) return;
       _snackBar(
-        'Could not ${start ? 'start' : 'recheck'} the tunnel '
+        'Could not recheck the tunnel '
         '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
       );
       await _load();
     } catch (_) {
       if (!mounted) return;
-      _snackBar('Could not ${start ? 'start' : 'recheck'} the tunnel.');
+      _snackBar('Could not recheck the tunnel.');
       await _load();
     } finally {
       if (mounted) {
         setState(() {
           _checking = false;
-          _starting = false;
         });
       }
     }
   }
 
-  /// Opens the assisted-setup wizard (issue #34, server mode only); on
-  /// success takes the bridge's fresh report. The wizard reads the same
-  /// [tunnelProvider] this section does.
-  Future<void> _openSetup() async {
+  /// Drives the tailscale daemon lifecycle (ADR-0014, ticket #656): start
+  /// (`tailscale up`) or stop (`tailscale down`), then adopts the bridge's
+  /// fresh report. **Stop stops only the daemon** — the bridge and the app
+  /// keep running, the tailnet goes down with the daemon; the confirmation
+  /// dialog states it (and the possible elevation prompt) before firing. A
+  /// failed action re-fetches the status instead.
+  Future<void> _daemon(bool start) async {
+    final repository = ref.read(tunnelProvider);
+    if (repository == null || _checking || _daemonBusy) return;
+    if (!start && !await _confirmStop()) return;
+    if (!mounted) return;
+    setState(() => _daemonBusy = true);
+    try {
+      final report = start
+          ? await repository.daemonStart()
+          : await repository.daemonStop();
+      if (!mounted) return;
+      setState(() => _report = report);
+    } on TunnelRepositoryError catch (e) {
+      if (!mounted) return;
+      _snackBar(
+        'Could not ${start ? 'start' : 'stop'} Tailscale '
+        '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
+      );
+      await _load();
+    } catch (_) {
+      if (!mounted) return;
+      _snackBar('Could not ${start ? 'start' : 'stop'} Tailscale.');
+      await _load();
+    } finally {
+      if (mounted) {
+        setState(() {
+          _daemonBusy = false;
+        });
+      }
+    }
+  }
+
+  /// The stop confirmation (issue #656): states the stop semantics ADR-0014
+  /// records — only the tailscale daemon stops, the bridge and the app keep
+  /// running (local mode is unaffected), the tailnet goes down with the
+  /// daemon — and the possible elevation prompt. `false` when cancelled.
+  Future<bool> _confirmStop() async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Stop Tailscale?'),
+        content: const Text(
+          'This stops only the Tailscale daemon — the bridge and the app '
+          'keep running, and local mode is unaffected. The tailnet goes '
+          'down with the daemon: remote access stops until Tailscale is '
+          'started again. Stopping may ask for elevation.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const ValueKey('tunnel-daemon-stop-confirm'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Stop Tailscale'),
+          ),
+        ],
+      ),
+    );
+    return result ?? false;
+  }
+
+  /// Re-runs the whole install/configure flow (issue #656, server mode):
+  /// the root's [AppActionsBag.onTailscaleReconfigure] hook when #657's
+  /// flow is bound; until then it opens the interim assisted-setup wizard
+  /// (issue #34 — #657 replaces its driving, #659 removes it). On a wizard
+  /// success takes the bridge's fresh report.
+  Future<void> _reconfigure() async {
     if (ref.read(tunnelProvider) == null) return;
+    final hook = ref.read(appActionsProvider).onTailscaleReconfigure;
+    if (hook != null) {
+      hook();
+      return;
+    }
     final report = await TunnelSetupWizardDialog.show(
       context,
       // The wizard's hostname prefill (the cloudflared ingress hostname);
@@ -386,7 +446,7 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
       // no prefill from it (the wizard dies in #657/#659).
       initialHostname: null,
     );
-    if (report != null) {
+    if (report != null && mounted) {
       setState(() => _report = report);
     }
   }
@@ -452,10 +512,11 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
         child: Text('This host does not run a tunnel.'),
       );
     }
-    // The tailnet lifecycle state (ADR-0014, ticket #654): the four states
-    // along the Tailscale lifecycle, and the MagicDNS name when connected.
-    // The client UI re-shape (the lifecycle controls) is ticket #656; until
-    // then the section shows the state line and the connected node's name.
+    // The tailnet lifecycle state (ADR-0014, ticket #654): the states along
+    // the Tailscale lifecycle, the MagicDNS name when connected, and the
+    // `tailscale serve` state (ticket #655, rendered here per ticket
+    // #656): the remote-access URL when serve is active, the one-time-fix
+    // guidance when the serve config was denied, or the not-fronted note.
     final connected = report.status == TunnelStatus.connected;
     final hostname = report.magicDnsName;
     return Padding(
@@ -522,12 +583,50 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
               color: Theme.of(context).colorScheme.outline,
             ),
           ),
+          // The serve state (ADR-0014, ticket #655): the remote-access URL
+          // when serve fronts the bridge's port, the one-time-fix guidance
+          // when the Linux operator gating denied the config, or the
+          // not-fronted note when there is no serve config yet.
+          if (report.serve == TunnelServeState.active &&
+              report.serveUrl != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Remote access: ${report.serveUrl} (serve active)',
+              key: const ValueKey('tunnel-serve-url'),
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+            ),
+          ] else if (report.serve == TunnelServeState.denied &&
+              report.serveGuidance != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              report.serveGuidance!,
+              key: const ValueKey('tunnel-serve-guidance'),
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.error,
+              ),
+            ),
+          ] else if (connected) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Remote access is not fronted yet — configure the serve edge '
+              'with Re-configure.',
+              key: const ValueKey('tunnel-serve-inactive'),
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.outline,
+              ),
+            ),
+          ],
           if (!connected)
             Row(
               children: [
                 OutlinedButton(
                   key: const ValueKey('tunnel-check'),
-                  onPressed: _checking || _starting ? null : () => _act(false),
+                  onPressed: _checking || _daemonBusy ? null : _act,
                   child: _checking
                       ? const SizedBox(
                           width: 14,
@@ -538,26 +637,40 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
                 ),
                 const SizedBox(width: 8),
                 OutlinedButton(
-                  key: const ValueKey('tunnel-start'),
-                  onPressed: _checking || _starting ? null : () => _act(true),
-                  child: _starting
+                  key: const ValueKey('tunnel-daemon-start'),
+                  onPressed: _checking || _daemonBusy
+                      ? null
+                      : () => _daemon(true),
+                  child: _daemonBusy
                       ? const SizedBox(
                           width: 14,
                           height: 14,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Text('Start tunnel'),
+                      : const Text('Start Tailscale'),
                 ),
-                if (widget.serverMode) ...[
-                  const SizedBox(width: 8),
-                  OutlinedButton(
-                    key: const ValueKey('tunnel-setup'),
-                    onPressed: _checking || _starting ? null : _openSetup,
-                    child: const Text('Set up the tunnel'),
-                  ),
-                ],
               ],
             ),
+          if (connected)
+            OutlinedButton(
+              key: const ValueKey('tunnel-daemon-stop'),
+              onPressed: _checking || _daemonBusy ? null : () => _daemon(false),
+              child: _daemonBusy
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Text('Stop Tailscale'),
+            ),
+          if (widget.serverMode) ...[
+            const SizedBox(height: 8),
+            OutlinedButton(
+              key: const ValueKey('tunnel-reconfigure'),
+              onPressed: _checking || _daemonBusy ? null : _reconfigure,
+              child: const Text('Re-configure'),
+            ),
+          ],
         ],
       ),
     );
@@ -842,6 +955,55 @@ class _SectionLabel extends StatelessWidget {
       text,
       style: Theme.of(context).textTheme.labelLarge
           ?.copyWith(color: Theme.of(context).colorScheme.primary),
+    ),
+  );
+}
+
+/// The mobile first-launch explanation (issue #656, spec #652): client
+/// mode only, shown at the top of Settings until dismissed — the phone
+/// cannot install Tailscale for the user; the host computer's tailnet is
+/// what makes remote access work. The dismiss is persisted
+/// ([SettingsRepository.tailscaleExplainerDismissed]), so it shows once.
+class _TailscaleExplainerCard extends StatelessWidget {
+  const _TailscaleExplainerCard({required this.onDismiss});
+
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) => Card(
+    key: const ValueKey('tailscale-explainer'),
+    margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Tailscale is required for remote access',
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'This app connects to your host computer over your private '
+            'tailnet. Tailscale must be installed and signed in on that '
+            'computer — the app cannot install it on the host for you. '
+            'Install Tailscale on the host, sign it in to your tailnet, '
+            'then paste its tailnet URL above.',
+            style: TextStyle(
+              fontSize: 12,
+              color: Theme.of(context).colorScheme.outline,
+            ),
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              key: const ValueKey('tailscale-explainer-dismiss'),
+              onPressed: onDismiss,
+              child: const Text('Got it'),
+            ),
+          ),
+        ],
+      ),
     ),
   );
 }

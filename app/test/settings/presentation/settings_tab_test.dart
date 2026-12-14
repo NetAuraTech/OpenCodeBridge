@@ -3,11 +3,7 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/access/access_service.dart';
-import 'package:opencodebridge/access/model/token.dart';
-import 'package:opencodebridge/access/access_providers.dart';
 import 'package:opencodebridge/notify/model/firebase_service_account.dart';
-import 'package:opencodebridge/access/access_token_store.dart';
 import 'package:opencodebridge/core/app/app_info.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
 // `hide AppMode`: the providers file carries a notifier class with the enum's
@@ -27,6 +23,10 @@ class FakeTunnelClient extends TunnelRepository {
 
   TunnelReport? reportValue;
   Object? reportError;
+
+  /// The daemon-control value the start/stop calls answer with (issue
+  /// #656); defaults to [reportValue] when `null`.
+  TunnelReport? daemonReportValue;
   final List<String> actions = [];
 
   /// The last assisted-setup arguments, recorded by [setup].
@@ -58,6 +58,22 @@ class FakeTunnelClient extends TunnelRepository {
   }
 
   @override
+  Future<TunnelReport> daemonStart() async {
+    actions.add('daemon-start');
+    final error = reportError;
+    if (error is Object) throw error;
+    return daemonReportValue ?? reportValue!;
+  }
+
+  @override
+  Future<TunnelReport> daemonStop() async {
+    actions.add('daemon-stop');
+    final error = reportError;
+    if (error is Object) throw error;
+    return daemonReportValue ?? reportValue!;
+  }
+
+  @override
   Future<void> login() async {
     actions.add('login');
     final error = reportError;
@@ -86,6 +102,27 @@ const TunnelReport _kUpReport = TunnelReport(
   tailnetIp: '100.100.100.100',
 );
 
+/// The connected report with the serve edge fronted (ADR-0014, #655):
+/// the report the Settings' status section renders the remote-access URL
+/// from (issue #656).
+const TunnelReport _kServeUpReport = TunnelReport(
+  status: TunnelStatus.connected,
+  magicDnsName: 'test-host.tailnet-test.ts.net.',
+  tailnetIp: '100.100.100.100',
+  serve: TunnelServeState.active,
+  serveUrl: 'https://test-host.tailnet-test.ts.net',
+);
+
+/// The connected report with the serve config denied on this host
+/// (ADR-0014, #655): the report carries the one-time-fix guidance.
+const TunnelReport _kServeDeniedReport = TunnelReport(
+  status: TunnelStatus.connected,
+  magicDnsName: 'test-host.tailnet-test.ts.net.',
+  tailnetIp: '100.100.100.100',
+  serve: TunnelServeState.denied,
+  serveGuidance: 'sudo tailscale set --operator=\$USER',
+);
+
 const TunnelReport _kDownReport = TunnelReport(
   status: TunnelStatus.installedNotRunning,
 );
@@ -109,28 +146,26 @@ void main() {
     AppMode mode = AppMode.client,
     Uri? localBridgeUri,
     FakeTunnelClient? tunnelClient,
-    AccessService? access,
     String? tunnelUrl,
     VoidCallback? onNotifyToggled,
     VoidCallback? onPushProjectCommitted,
     VoidCallback? onServiceAccountCommitted,
     String? serviceAccountPath,
     VoidCallback? onAfkChanged,
+    VoidCallback? onTailscaleReconfigure,
   }) async {
     final settings = await SettingsRepository.load();
     if (tunnelUrl != null) settings.tunnelUrl = tunnelUrl;
     // The tab now reads its domain inputs from the app-level kept-alive
     // providers (ADR-0011) rather than receiving them as constructor args:
     // the constructor-injection fakes map one-to-one onto these overrides.
-    // The access and tunnel overrides are `null` when nothing is injected,
-    // matching the providers' own defaults (no session / no bridge: the tab
-    // shows the "set a tunnel URL" hint and "No bridge configured."
-    // respectively).
+    // The tunnel override is `null` when nothing is injected, matching the
+    // provider's own default (no bridge: the tab shows "No bridge
+    // configured.").
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           appSettingsProvider.overrideWithValue(settings),
-          accessSessionProvider.overrideWithValue(access),
           tunnelProvider.overrideWithValue(tunnelClient),
           // The mode entry (the mode, the local bridge URI) and the root's
           // imperative actions are the app-level kept-alive providers the tab
@@ -146,6 +181,7 @@ void main() {
               onPushProjectCommitted: onPushProjectCommitted,
               onServiceAccountCommitted: onServiceAccountCommitted,
               onAfkChanged: onAfkChanged,
+              onTailscaleReconfigure: onTailscaleReconfigure,
             ),
           ),
         ],
@@ -687,9 +723,13 @@ void main() {
       // The connected node's MagicDNS name (the serve-URL raw material).
       expect(find.text('test-host.tailnet-test.ts.net.'), findsOneWidget);
       expect(find.textContaining('connected to the tailnet'), findsOneWidget);
-      // An up tunnel needs no actions.
+      // An up tunnel needs no recheck or daemon start; it carries the
+      // daemon stop (issue #656) and — server mode — the re-configure
+      // control.
       expect(find.text('Check now'), findsNothing);
-      expect(find.text('Start tunnel'), findsNothing);
+      expect(find.text('Start Tailscale'), findsNothing);
+      expect(find.byKey(const ValueKey('tunnel-daemon-stop')), findsOneWidget);
+      expect(find.byKey(const ValueKey('tunnel-reconfigure')), findsOneWidget);
     });
 
     testWidgets('a not-connected tunnel shows the lifecycle state', (
@@ -711,10 +751,14 @@ void main() {
       );
       expect(find.textContaining('start the Tailscale daemon'), findsOneWidget);
       expect(find.text('Check now'), findsOneWidget);
-      expect(find.text('Start tunnel'), findsOneWidget);
+      // The daemon lifecycle controls (issue #656): start (the daemon is
+      // not running), no stop; no re-configure in the lifecycle row — it
+      // sits below.
+      expect(find.byKey(const ValueKey('tunnel-daemon-start')), findsOneWidget);
+      expect(find.byKey(const ValueKey('tunnel-daemon-stop')), findsNothing);
     });
 
-    testWidgets('the manual start asks the bridge and shows the new report', (
+    testWidgets('the daemon start asks the bridge and shows the new report', (
       tester,
     ) async {
       SharedPreferences.setMockInitialValues({});
@@ -727,13 +771,158 @@ void main() {
       );
 
       await scrollSettings(tester, find.byKey(const ValueKey('tunnel-status')));
-      tunnel.reportValue = _kUpReport;
-      await tester.tap(find.byKey(const ValueKey('tunnel-start')));
+      tunnel.daemonReportValue = _kUpReport;
+      await tester.tap(find.byKey(const ValueKey('tunnel-daemon-start')));
       await tester.pump();
 
-      expect(tunnel.actions, ['start']);
+      expect(tunnel.actions, ['daemon-start']);
       expect(find.text('Tunnel up'), findsOneWidget);
       expect(find.text('Check now'), findsNothing);
+    });
+
+    testWidgets('the daemon stop confirms first, then stops only the '
+        'daemon (issue #656)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final tunnel = FakeTunnelClient()..reportValue = _kUpReport;
+      await pumpSettings(
+        tester,
+        mode: AppMode.server,
+        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
+        tunnelClient: tunnel,
+      );
+
+      await scrollSettings(tester, find.byKey(const ValueKey('tunnel-status')));
+      await tester.tap(find.byKey(const ValueKey('tunnel-daemon-stop')));
+      await tester.pump();
+
+      // The confirmation states the stop semantics: only the daemon stops,
+      // the bridge and the app keep running, the tailnet goes down with
+      // the daemon, and stopping may need elevation.
+      expect(
+        find.textContaining('stops only the Tailscale daemon'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('bridge and the app keep running'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('tailnet goes down'), findsOneWidget);
+      expect(find.textContaining('elevation'), findsOneWidget);
+
+      // Confirming drives the daemon stop and adopts the fresh report.
+      tunnel.daemonReportValue = _kDownReport;
+      await tester.tap(
+        find.byKey(const ValueKey('tunnel-daemon-stop-confirm')),
+      );
+      await tester.pump();
+
+      expect(tunnel.actions, ['daemon-stop']);
+      expect(
+        find.text('Tailscale installed, daemon not running'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('cancelling the daemon-stop confirmation stops nothing', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final tunnel = FakeTunnelClient()..reportValue = _kUpReport;
+      await pumpSettings(
+        tester,
+        mode: AppMode.server,
+        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
+        tunnelClient: tunnel,
+      );
+
+      await scrollSettings(tester, find.byKey(const ValueKey('tunnel-status')));
+      await tester.tap(find.byKey(const ValueKey('tunnel-daemon-stop')));
+      await tester.pump();
+      await tester.tap(find.text('Cancel'));
+      await tester.pump();
+
+      expect(tunnel.actions, isEmpty);
+      expect(find.text('Tunnel up'), findsOneWidget);
+    });
+
+    testWidgets('the serve state renders the remote-access URL when active '
+        '(issue #655/#656)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final tunnel = FakeTunnelClient()..reportValue = _kServeUpReport;
+      await pumpSettings(
+        tester,
+        mode: AppMode.client,
+        tunnelClient: tunnel,
+        tunnelUrl: 'https://test-host.tailnet-test.ts.net/',
+      );
+
+      await scrollSettings(tester, find.byKey(const ValueKey('tunnel-status')));
+      expect(
+        find.text(
+          'Remote access: https://test-host.tailnet-test.ts.net '
+          '(serve active)',
+        ),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('tunnel-serve-url')), findsOneWidget);
+    });
+
+    testWidgets('a denied serve state renders the one-time-fix guidance '
+        '(issue #655/#656)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final tunnel = FakeTunnelClient()..reportValue = _kServeDeniedReport;
+      await pumpSettings(
+        tester,
+        mode: AppMode.client,
+        tunnelClient: tunnel,
+        tunnelUrl: 'https://test-host.tailnet-test.ts.net/',
+      );
+
+      await scrollSettings(tester, find.byKey(const ValueKey('tunnel-status')));
+      expect(find.text('sudo tailscale set --operator=\$USER'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('tunnel-serve-guidance')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('a connected tunnel without serve says remote access is '
+        'not fronted yet (issue #656)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final tunnel = FakeTunnelClient()..reportValue = _kUpReport;
+      await pumpSettings(
+        tester,
+        mode: AppMode.client,
+        tunnelClient: tunnel,
+        tunnelUrl: 'https://test-host.tailnet-test.ts.net/',
+      );
+
+      await scrollSettings(tester, find.byKey(const ValueKey('tunnel-status')));
+      expect(find.textContaining('not fronted yet'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('tunnel-serve-inactive')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('a connected tunnel needs no setup (issue #656)', (
+      tester,
+    ) async {
+      // The "Set up the tunnel" wizard entry is gone from the tunnel
+      // section: the re-configure control replaces it (it opens the
+      // wizard until #657 binds its own flow).
+      SharedPreferences.setMockInitialValues({});
+      final tunnel = FakeTunnelClient()..reportValue = _kUpReport;
+      await pumpSettings(
+        tester,
+        mode: AppMode.server,
+        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
+        tunnelClient: tunnel,
+      );
+
+      expect(find.byKey(const ValueKey('tunnel-setup')), findsNothing);
+      expect(find.text('Set up the tunnel'), findsNothing);
+      expect(find.text('Re-configure'), findsOneWidget);
     });
 
     testWidgets('a bridge without a tunnel says so', (tester) async {
@@ -788,47 +977,138 @@ void main() {
       expect(find.text('No bridge configured.'), findsOneWidget);
       expect(tunnel.actions, isEmpty);
     });
+  });
 
-    testWidgets('the login finishing re-fetches the tunnel status', (
+  group('SettingsTab re-configure (issue #656)', () {
+    testWidgets('the hook fires when bound (#657\'s flow)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      var reconfigures = 0;
+      final tunnel = FakeTunnelClient()..reportValue = _kDownReport;
+      await pumpSettings(
+        tester,
+        mode: AppMode.server,
+        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
+        tunnelClient: tunnel,
+        onTailscaleReconfigure: () => reconfigures++,
+      );
+
+      await scrollSettings(
+        tester,
+        find.byKey(const ValueKey('tunnel-reconfigure')),
+      );
+      await tester.tap(find.byKey(const ValueKey('tunnel-reconfigure')));
+      await tester.pump();
+
+      expect(reconfigures, 1);
+      // The bound hook replaces the wizard: no dialog opens.
+      expect(find.byKey(const ValueKey('setup-tunnel-name')), findsNothing);
+    });
+
+    testWidgets('unbound, the control opens the interim wizard', (
       tester,
     ) async {
       SharedPreferences.setMockInitialValues({});
-      final tunnel = FakeTunnelClient()
-        ..reportError = const TunnelRepositoryError(401, 'unauthorized');
-      final store = await AccessTokenStore.load();
-      final access = AccessService(
-        tunnelBase: () => Uri.parse('https://tunnel.test/'),
-        store: store,
+      final tunnel = FakeTunnelClient()..reportValue = _kDownReport;
+      await pumpSettings(
+        tester,
+        mode: AppMode.server,
+        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
+        tunnelClient: tunnel,
       );
+
+      await scrollSettings(
+        tester,
+        find.byKey(const ValueKey('tunnel-reconfigure')),
+      );
+      await tester.tap(find.byKey(const ValueKey('tunnel-reconfigure')));
+      await tester.pump();
+
+      // The interim wizard (issue #34) — #657 replaces its driving, #659
+      // removes it.
+      expect(find.byKey(const ValueKey('setup-tunnel-name')), findsOneWidget);
+    });
+
+    testWidgets('client mode has no re-configure control', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final tunnel = FakeTunnelClient()..reportValue = _kDownReport;
+      await pumpSettings(tester, mode: AppMode.client, tunnelClient: tunnel);
+
+      expect(find.byKey(const ValueKey('tunnel-reconfigure')), findsNothing);
+    });
+  });
+
+  group('SettingsTab first-launch explainer (issue #656)', () {
+    testWidgets('client mode shows it until dismissed, then persists', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final settings = await pumpSettings(tester, mode: AppMode.client);
+
+      expect(
+        find.text('Tailscale is required for remote access'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('cannot install it on the host'), findsOne);
+
+      await tester.tap(
+        find.byKey(const ValueKey('tailscale-explainer-dismiss')),
+      );
+      await tester.pump();
+
+      expect(
+        find.text('Tailscale is required for remote access'),
+        findsNothing,
+      );
+      expect(settings.tailscaleExplainerDismissed, isTrue);
+      expect(
+        (await SettingsRepository.load()).tailscaleExplainerDismissed,
+        isTrue,
+      );
+    });
+
+    testWidgets('a dismissed explainer stays dismissed across launches', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues(const {
+        'client.tailscaleExplainerDismissed': true,
+      });
+      await pumpSettings(tester, mode: AppMode.client);
+
+      expect(
+        find.text('Tailscale is required for remote access'),
+        findsNothing,
+      );
+    });
+
+    testWidgets('server mode never shows it', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await pumpSettings(
+        tester,
+        mode: AppMode.server,
+        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
+      );
+
+      expect(
+        find.text('Tailscale is required for remote access'),
+        findsNothing,
+      );
+    });
+
+    testWidgets('the client-mode Settings carry no Access login section '
+        '(issue #656)', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'client.tailscaleExplainerDismissed': true,
+      });
       await pumpSettings(
         tester,
         mode: AppMode.client,
-        tunnelClient: tunnel,
-        tunnelUrl: 'https://tunnel.test/',
-        access: access,
+        tunnelUrl: 'https://test-host.tailnet-test.ts.net/',
       );
 
-      // Before the token exists, the status is a 401 with a retry.
-      expect(find.byKey(const ValueKey('tunnel-retry')), findsOneWidget);
-
-      // The browser bounce brought the app to the foreground before the
-      // token exchange finished; the login completes now: the status
-      // re-fetches with the token.
-      tunnel.reportError = null;
-      tunnel.reportValue = _kUpReport;
-      store.save(
-        'tunnel.test',
-        AccessLoginRecord(
-          clientId: 'c1',
-          accessToken: 'tok',
-          refreshToken: 'rtok',
-          accessTokenExpiresAt: DateTime.now().add(const Duration(hours: 1)),
-        ),
-      );
-      await access.restore();
-      await tester.pump();
-
-      expect(find.text('Tunnel up'), findsOneWidget);
+      // The Cloudflare Access "Connect" section is gone: on a tailnet it
+      // can never succeed.
+      expect(find.text('Access login'), findsNothing);
+      expect(find.text('Connect'), findsNothing);
     });
   });
 
@@ -848,9 +1128,15 @@ void main() {
         tunnelClient: tunnel,
       );
 
-      await scrollSettings(tester, find.byKey(const ValueKey('tunnel-setup')));
-      expect(find.byKey(const ValueKey('tunnel-setup')), findsOneWidget);
-      expect(find.text('Set up the tunnel'), findsOneWidget);
+      // The wizard entry moved into the re-configure control (issue #656):
+      // until #657 binds its own flow, Re-configure opens the interim
+      // wizard.
+      await scrollSettings(
+        tester,
+        find.byKey(const ValueKey('tunnel-reconfigure')),
+      );
+      expect(find.byKey(const ValueKey('tunnel-reconfigure')), findsOneWidget);
+      expect(find.text('Set up the tunnel'), findsNothing);
     });
 
     testWidgets('client mode does not offer the assisted setup', (
@@ -858,17 +1144,19 @@ void main() {
     ) async {
       SharedPreferences.setMockInitialValues({
         'host.tunnelUrl': 'https://bridge.example.com/',
+        'client.tailscaleExplainerDismissed': true,
       });
       final tunnel = FakeTunnelClient()..reportValue = _kDownReport;
       await pumpSettings(tester, mode: AppMode.client, tunnelClient: tunnel);
 
-      // The not-connected lifecycle state (the client UI re-shape is #656;
-      // until then the section shows the state line).
+      // The not-connected lifecycle state, with the daemon start control
+      // (issue #656); no re-configure (the flow runs on the host).
       expect(
         find.text('Tailscale installed, daemon not running'),
         findsOneWidget,
       );
-      expect(find.byKey(const ValueKey('tunnel-setup')), findsNothing);
+      expect(find.byKey(const ValueKey('tunnel-daemon-start')), findsOneWidget);
+      expect(find.byKey(const ValueKey('tunnel-reconfigure')), findsNothing);
       expect(find.text('Set up the tunnel'), findsNothing);
     });
 
@@ -882,7 +1170,9 @@ void main() {
         tunnelClient: tunnel,
       );
 
-      expect(find.byKey(const ValueKey('tunnel-setup')), findsNothing);
+      // The re-configure control stays available (it re-runs the whole
+      // flow, not just the missing setup).
+      expect(find.byKey(const ValueKey('tunnel-reconfigure')), findsOneWidget);
     });
 
     testWidgets(
@@ -898,9 +1188,9 @@ void main() {
         );
         await scrollSettings(
           tester,
-          find.byKey(const ValueKey('tunnel-setup')),
+          find.byKey(const ValueKey('tunnel-reconfigure')),
         );
-        await tester.tap(find.byKey(const ValueKey('tunnel-setup')));
+        await tester.tap(find.byKey(const ValueKey('tunnel-reconfigure')));
         await tester.pump();
 
         expect(find.byKey(const ValueKey('setup-tunnel-name')), findsOneWidget);
@@ -947,9 +1237,9 @@ void main() {
         );
         await scrollSettings(
           tester,
-          find.byKey(const ValueKey('tunnel-setup')),
+          find.byKey(const ValueKey('tunnel-reconfigure')),
         );
-        await tester.tap(find.byKey(const ValueKey('tunnel-setup')));
+        await tester.tap(find.byKey(const ValueKey('tunnel-reconfigure')));
         await tester.pump();
 
         // No credentials pasted: the app-driven login offer shows.
@@ -984,9 +1274,9 @@ void main() {
         );
         await scrollSettings(
           tester,
-          find.byKey(const ValueKey('tunnel-setup')),
+          find.byKey(const ValueKey('tunnel-reconfigure')),
         );
-        await tester.tap(find.byKey(const ValueKey('tunnel-setup')));
+        await tester.tap(find.byKey(const ValueKey('tunnel-reconfigure')));
         await tester.pump();
 
         await tester.enterText(
@@ -1024,8 +1314,11 @@ void main() {
         localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
         tunnelClient: tunnel,
       );
-      await scrollSettings(tester, find.byKey(const ValueKey('tunnel-setup')));
-      await tester.tap(find.byKey(const ValueKey('tunnel-setup')));
+      await scrollSettings(
+        tester,
+        find.byKey(const ValueKey('tunnel-reconfigure')),
+      );
+      await tester.tap(find.byKey(const ValueKey('tunnel-reconfigure')));
       await tester.pump();
 
       tunnel.reportValue = _kUpReport;
@@ -1071,8 +1364,11 @@ void main() {
         localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
         tunnelClient: tunnel,
       );
-      await scrollSettings(tester, find.byKey(const ValueKey('tunnel-setup')));
-      await tester.tap(find.byKey(const ValueKey('tunnel-setup')));
+      await scrollSettings(
+        tester,
+        find.byKey(const ValueKey('tunnel-reconfigure')),
+      );
+      await tester.tap(find.byKey(const ValueKey('tunnel-reconfigure')));
       await tester.pump();
 
       tunnel.reportError = const TunnelRepositoryError(
