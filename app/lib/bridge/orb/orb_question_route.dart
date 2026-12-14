@@ -10,6 +10,12 @@ import 'orb_task_service.dart';
 /// (the one that dispatched the task via `orb_spawn`) is notified — the same
 /// way it is notified when the task completes.
 ///
+/// Only the `question`-kind forms notify (issue #662): the service emits
+/// `form.created` for its own internal forms too — the websearch
+/// provider-choice form (`metadata.kind: "websearch.provider"`) and MCP
+/// elicitation prompts (`metadata.kind: "mcp-elicitation"`) — which are the
+/// service's own business and must not reach the caller.
+///
 /// A downstream connection on the event hub (a connection on the stream the
 /// hub ingests — no second upstream subscription, ADR-0001's
 /// one-subscription rule), like the turn tracker and the step speed feed. On
@@ -41,6 +47,18 @@ class OrbQuestionRoute implements EventConnection {
     final event = parseEventFrame(rawPayload);
     if (event == null) return;
     if (event.type != OpencodeEventType.formCreated) return;
+
+    // The kind filter (issue #662): only the agent's `question` tool forms
+    // notify. The form payload nests the form under `data.form`, and the
+    // kind lives at `form.metadata.kind` — the internal forms (the websearch
+    // provider choice, MCP elicitation) carry their own kinds and are the
+    // service's own business.
+    final form = event.data['form'];
+    if (form is! Map<String, Object?>) return;
+    final metadata = form['metadata'];
+    if (metadata is! Map<String, Object?> || metadata['kind'] != 'question') {
+      return;
+    }
 
     final tasks = _tasksOf();
     if (tasks == null) return;
