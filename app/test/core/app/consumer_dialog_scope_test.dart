@@ -15,10 +15,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// **production tree shape**: the app's [UncontrolledProviderScope] must sit
 /// above the [MaterialApp]. It used to sit *inside the home route* — below the
 /// root Navigator the dialog and bottom-sheet routes mount on — so a
-/// Consumer dialog (`TunnelSetupWizardDialog`, `NewOrbSheet`) was mounted
+/// Consumer dialog (`TailscaleSetupDialog`, `NewOrbSheet`) was mounted
 /// above the scope and its first `ref.read` threw
-/// `Bad state: No ProviderScope found`: every wizard button died silently
-/// (the live trace: `tunnel_setup_wizard.dart:80` → `_login`, 2026-12-10).
+/// `Bad state: No ProviderScope found`: every dialog button died silently
+/// (the live trace: `tunnel_setup_wizard.dart:80` → `_login`, 2026-12-10 —
+/// the wizard since retired into `tailscale_setup.dart`, ticket #657; the
+/// dialog it answers is the same shape the regression pinned).
 ///
 /// The per-widget tests (settings_tab_test et al.) pump `ProviderScope >
 /// MaterialApp > section` — the dialog ends up *under* their scope there, so
@@ -28,15 +30,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   group('the Consumer dialog routes under the production scope (issue #590)', () {
     testWidgets(
-      'the setup wizard reads tunnelProvider from the root tree: the login '
-      'tap reaches the bridge',
+      'the Tailscale setup dialog reads tunnelProvider from the root tree: '
+      'the re-triggered tap reaches the bridge',
       (tester) async {
         debugDefaultTargetPlatformOverride = TargetPlatform.linux;
         addTearDown(() => debugDefaultTargetPlatformOverride = null);
         SharedPreferences.setMockInitialValues({});
 
         // Real HTTP against the stand-in bridge (the app_test server pattern):
-        // the wizard's login is a real POST the stand-in records.
+        // the dialog's report GET and the flow's serve POST are real requests
+        // the stand-in records.
         final previousOverrides = HttpOverrides.current;
         HttpOverrides.global = null;
         final standIn = await _bindStandIn(tester);
@@ -70,7 +73,9 @@ void main() {
           // monitor's polling timer and the tunnel section's loading spinner
           // never settle on the fake clock (the app_test server pattern pumps
           // explicitly and delivers the real HTTP through runAsync).
-          final setup = find.byKey(const ValueKey('tunnel-setup'));
+          // The re-configure control (issue #656) opens the interim wizard
+          // until #657 binds its own flow.
+          final setup = find.byKey(const ValueKey('tunnel-reconfigure'));
           await tester.dragUntilVisible(
             setup,
             find.byType(ListView),
@@ -82,21 +87,37 @@ void main() {
             await tester.pump(const Duration(milliseconds: 100)); // dialog fade
           }
 
-          // The tap that died with `Bad state: No ProviderScope found`: the
-          // repository the wizard reads through tunnelProvider.
-          await tester.tap(find.byKey(const ValueKey('setup-login')));
-          await _deliverToStandIn(tester); // the login POST lands
-
+          // The re-triggered path runs the flow straight away (no prompt —
+          // the user already asked from Settings): the Consumer dialog built
+          // under the production scope — the #590 crash point (its first
+          // `ref.read` resolved, its first frame painted). The stand-in
+          // answers the section's load with `not_installed` (the button
+          // renders) and the dialog's flow with a FINISHED report
+          // (connected + serve active): the flow takes the finished-state
+          // shortcut and the dialog shows the done shape — the fake zone's
+          // process seam is never reached, so no spawn timer is left pending
+          // at teardown.
+          await _deliverToStandIn(tester); // the dialog's own report GET
           expect(
-            standIn.recorded,
-            contains('POST /api/tunnel/login'),
+            find.text('Remote access is live'),
+            findsOneWidget,
             reason:
-                'the wizard login reached the bridge (no No ProviderScope '
-                'crash — issue #590)',
+                'the Consumer dialog completed its flow under the production '
+                'scope (no No ProviderScope crash — issue #590)',
           );
           expect(
-            find.textContaining('Logged in to Cloudflare'),
+            find.text('https://test-host.tailnet-test.ts.net'),
             findsOneWidget,
+          );
+          // The dialog's flow leg reached the bridge: the re-triggered
+          // path's report GET is recorded (the tap wired the dialog to the
+          // provider's repository — the read itself never threw).
+          expect(
+            standIn.recorded.where((r) => r == 'GET /api/tunnel').length,
+            greaterThanOrEqualTo(2),
+            reason:
+                'the dialog\'s flow read tunnelProvider and issued its own '
+                'report GET (no No ProviderScope crash — issue #590)',
           );
 
           await _tearDownApp(tester, standIn);
@@ -222,6 +243,11 @@ class _StandInBridge {
   final Uri uri;
   final List<String> recorded = [];
 
+  /// How many `GET /api/tunnel` reports have been served so far: the section
+  /// loads the report (the first), the setup dialog's flow reads its own
+  /// (the second and on).
+  int tunnelReportsServed = 0;
+
   Future<void> close() => _server.close(force: true);
 }
 
@@ -235,24 +261,31 @@ Future<_StandInBridge> _bindStandIn(WidgetTester tester) async {
     server.listen((req) async {
       bound.recorded.add('${req.method} ${req.uri.path}');
       await req.drain<void>();
-      // GET /api/tunnel answers a real down-status report (the shape the
-      // bridge's endpoint writes: status/running/connections/port/hostname/
-      // missing/details — the app-side TunnelRepository parses it). The test
-      // must not ride TunnelReport.fromJson's defaults (a malformed payload
-      // falls through to `down`): the wizard's setup section renders on a
-      // REAL down report (issue #590's regression test).
+      // GET /api/tunnel answers a real tunnel report (the shape the bridge's
+      // endpoint writes: status/magic_dns_name/tailnet_ip/serve/serve_url —
+      // the app-side TunnelReport parses it). The test must not ride
+      // TunnelReport.fromJson's defaults (a malformed payload falls through
+      // to `not_installed`): the setup section renders on a REAL down report
+      // (the first GET — the section's load), and the dialog's flow reads a
+      // FINISHED report on its own GETs (connected + serve active — the
+      // flow's finished-state shortcut, so the fake zone's process seam is
+      // never reached; issue #590's regression test).
       final isTunnelReport =
           req.method == 'GET' && req.uri.path == '/api/tunnel';
+      var body = '[]';
+      if (isTunnelReport) {
+        body = ++bound.tunnelReportsServed == 1
+            ? '{"status":"not_installed"}'
+            : '{"status":"connected","magic_dns_name":'
+                  '"test-host.tailnet-test.ts.net",'
+                  '"tailnet_ip":"100.100.100.100",'
+                  '"serve":"active",'
+                  '"serve_url":"https://test-host.tailnet-test.ts.net"}';
+      }
       req.response
         ..statusCode = HttpStatus.ok
         ..headers.contentType = ContentType.json
-        ..write(
-          isTunnelReport
-              ? '{"status":"down","running":false,"connections":0,'
-                    '"port":null,"hostname":null,"missing":[],'
-                    '"details":[]}'
-              : '[]',
-        );
+        ..write(body);
       await req.response.close();
     });
     return bound;

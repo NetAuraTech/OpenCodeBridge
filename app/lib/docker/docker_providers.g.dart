@@ -13,7 +13,7 @@ part of 'docker_providers.dart';
 /// the start/stop/restart actions, the compose projects, and the live log
 /// stream) lives for the app's life, **seeded by the app root** once there is
 /// a bridge to point at — the root's imperative boot builds the repository at
-/// the current base URI and Access header provider, and hands it in here.
+/// the current base URI, and hands it in here.
 ///
 /// **Replaces the hand-rolled docker threading** (ADR-0011): the Docker tab's
 /// repository is no longer a field passed down the shell's callback chain; it
@@ -35,7 +35,7 @@ final dockerProvider = DockerProvider._();
 /// the start/stop/restart actions, the compose projects, and the live log
 /// stream) lives for the app's life, **seeded by the app root** once there is
 /// a bridge to point at — the root's imperative boot builds the repository at
-/// the current base URI and Access header provider, and hands it in here.
+/// the current base URI, and hands it in here.
 ///
 /// **Replaces the hand-rolled docker threading** (ADR-0011): the Docker tab's
 /// repository is no longer a field passed down the shell's callback chain; it
@@ -55,7 +55,7 @@ final class DockerProvider
   /// the start/stop/restart actions, the compose projects, and the live log
   /// stream) lives for the app's life, **seeded by the app root** once there is
   /// a bridge to point at — the root's imperative boot builds the repository at
-  /// the current base URI and Access header provider, and hands it in here.
+  /// the current base URI, and hands it in here.
   ///
   /// **Replaces the hand-rolled docker threading** (ADR-0011): the Docker tab's
   /// repository is no longer a field passed down the shell's callback chain; it
@@ -102,7 +102,7 @@ String _$dockerHash() => r'bbc26cdf8922886529d72a7b3152491bcebfd52f';
 /// the start/stop/restart actions, the compose projects, and the live log
 /// stream) lives for the app's life, **seeded by the app root** once there is
 /// a bridge to point at — the root's imperative boot builds the repository at
-/// the current base URI and Access header provider, and hands it in here.
+/// the current base URI, and hands it in here.
 ///
 /// **Replaces the hand-rolled docker threading** (ADR-0011): the Docker tab's
 /// repository is no longer a field passed down the shell's callback chain; it
@@ -204,7 +204,7 @@ final class DockerTabControllerProvider
 }
 
 String _$dockerTabControllerHash() =>
-    r'e6c6987470203be343ebfb4f51e0c67145c0911a';
+    r'91fd6734580ef9469d3b0f42de3bfb7430487073';
 
 /// The Docker tab's per-tab state (ADR-0011, tab scope): the fetched container
 /// rows and the compose projects — the data the list and the compose section

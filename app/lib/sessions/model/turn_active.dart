@@ -127,3 +127,87 @@ bool historyEndsOnIdle(List<SessionMessage> history) {
   }
   return false;
 }
+
+/// The newest **non-compaction** row of the [history] (the history walking
+/// newest-first, as the reads serve it), or `null` when the history carries
+/// none. The row [stepActiveAt] and the terminal-error scan read: a
+/// compaction marker carries no turn signal, so the decision skips it — the
+/// same walk [turnActive] runs.
+SessionMessage? newestHistoryRow(List<SessionMessage> history) {
+  for (var i = history.length - 1; i >= 0; i--) {
+    if (history[i].role == 'compaction') continue;
+    return history[i];
+  }
+  return null;
+}
+
+/// Whether the turn is **mid-step**: its newest non-compaction row is an
+/// assistant message without a `completed` timestamp (the step is streaming,
+/// or waiting out a scheduled provider retry — either way the turn is still
+/// running, whatever the service's active list says). This is the one fact
+/// [turnActive] derives from the same row — split out because the settle
+/// path (issue #673) needs it **without** the detail: the premature-settle
+/// bug was the active list dropping the session mid-generation, so the
+/// history's own word must be able to hold the task back on its own.
+///
+/// A mid-retry step counts as mid-step: the service schedules the next
+/// attempt (`MessageRetry.at`) and the row stays incomplete until it lands,
+/// so a step waiting out its retry is not an orphaned stream — the stalled
+/// valve must not fire on it (issue #673, scenario 3).
+bool stepActiveAt(List<SessionMessage> history) {
+  final row = newestHistoryRow(history);
+  return row != null && row.role == 'assistant' && row.completed == null;
+}
+
+/// The newest row in the **current turn** of [history] carrying a terminal
+/// error (the service's `Session.StructuredError` on an assistant or idle
+/// row — an exhausted retry's error, a provider abort, or the turn's
+/// failure on the closing marker), or `null` when no row of the current
+/// turn carries one **and still speaks for the turn**.
+///
+/// The **current turn** is everything after the newest `idle` marker (the
+/// row that closes a turn — `null` for a session that has not closed one
+/// yet, so the whole history): an error in an EARLIER turn is that turn's
+/// settled business and must never settle the running task, so the scan is
+/// scoped here the way [turnFailureAt] scopes a turn's window.
+///
+/// Within the turn, an error only speaks for the turn while **no newer
+/// assistant row follows it**: an aborted step that a later steer resumed
+/// (a new assistant row after the error, issue #123's steer shape) has been
+/// superseded — the newest row's own shape decides, and the stale error must
+/// never settle the task `failed` while the agent works on. An error row
+/// followed only by markers (or nothing) is the turn's death: it is the
+/// signal.
+///
+/// This is the persisted error opencode writes when a turn dies mid-step
+/// (issue #673, scenario 2: `finish: "error"`, `error:
+/// {"type":"aborted","message":"Step interrupted"}`) — the signal the
+/// settle path reads to settle a real failure instead of a fake `succeeded`
+/// with a reasoning fragment as its summary.
+SessionMessage? persistedTurnError(List<SessionMessage> history) {
+  // Find the start of the current turn: the row after the newest `idle`
+  // marker (skipping trailing compaction markers, which carry no signal).
+  var start = 0;
+  for (var i = history.length - 1; i >= 0; i--) {
+    if (history[i].role == 'idle') {
+      start = i + 1;
+      break;
+    }
+  }
+  SessionMessage? error;
+  var errorIndex = -1;
+  for (var i = history.length - 1; i >= start; i--) {
+    if (history[i].error != null) {
+      error = history[i];
+      errorIndex = i;
+      break;
+    }
+  }
+  if (error == null) return null;
+  // A newer assistant row after the error: work resumed after the abort —
+  // the error no longer speaks for the turn.
+  for (var i = errorIndex + 1; i < history.length; i++) {
+    if (history[i].role == 'assistant') return null;
+  }
+  return error;
+}

@@ -780,6 +780,201 @@ void main() {
 
       debugDefaultTargetPlatformOverride = null;
     });
+
+    group('the first-launch Tailscale prompt (issue #670)', () {
+      testWidgets(
+        'client mode: not installed shows the install prompt on entering; '
+        'skipping leaves the app usable and never re-prompts',
+        (tester) async {
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+          // The real networking dance (the file's established pattern): a
+          // real loopback stand-in bridge answers `GET /api/tunnel` with the
+          // "not installed" report — the first-launch condition — and the
+          // client mode's tunnel URL points at it, so the root seeds the
+          // controller over a live repository and the wired prompt fires
+          // end to end.
+          final previousOverrides = HttpOverrides.current;
+          HttpOverrides.global = null;
+          final standIn = await _bindStandIn(
+            tester,
+            tunnelBody: '{"status":"not_installed"}',
+          );
+          try {
+            SharedPreferences.setMockInitialValues({
+              'host.tunnelUrl': standIn.uri.toString(),
+            });
+            final eventsSource = _RecordingEventsSource();
+
+            await tester.pumpWidget(
+              OpenCodeBridgeApp(
+                overrides: [
+                  eventsSourceProvider.overrideWith(() => eventsSource),
+                ],
+              ),
+            );
+            await tester.pump(); // settings load
+
+            // Client is chosen and started: the tunnel URL is set, so the
+            // repositories bind at the stand-in and the shell enters.
+            await tester.tap(find.text('Client'));
+            await tester.pump();
+            await tester.tap(find.text('Start'));
+            await tester.pump();
+            await _deliverToStandIn(tester);
+
+            // The wired first-launch prompt: the report says not installed,
+            // so the install prompt shows on the root navigator.
+            expect(find.text('Install Tailscale?'), findsOneWidget);
+            expect(
+              find.byKey(const ValueKey('tailscale-prompt-install')),
+              findsOneWidget,
+            );
+            expect(
+              find.byKey(const ValueKey('tailscale-prompt-skip')),
+              findsOneWidget,
+            );
+
+            // Skipping leaves the app fully usable (local mode) and the
+            // prompt never re-nags within the launch (the controller's
+            // `answered` state). (No `pumpAndSettle`: the connection
+            // monitor's 5s polling timer never settles — the file's
+            // established pattern is `pump()` + explicit durations.)
+            await tester.tap(
+              find.byKey(const ValueKey('tailscale-prompt-skip')),
+            );
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 300));
+            expect(find.text('Install Tailscale?'), findsNothing);
+            expect(find.text('Sessions'), findsWidgets);
+            await tester.pump(); // no re-prompt on a later frame
+            expect(find.text('Install Tailscale?'), findsNothing);
+            // Tear down the real I/O (the file's pattern): quit the tree,
+            // then close the stand-in and the pooled client (the keep-alive
+            // idle timer would otherwise stay pending at test end).
+            await tester.pumpWidget(const SizedBox.shrink());
+            await tester.pump();
+            await tester.runAsync(() async {
+              sharedClientPool.forBase(standIn.uri).close(force: true);
+              await standIn.close();
+            });
+          } finally {
+            HttpOverrides.global = previousOverrides;
+            debugDefaultTargetPlatformOverride = null;
+          }
+        },
+      );
+
+      testWidgets(
+        'server mode: not installed shows the install prompt (#657\'s AC '
+        'end to end)',
+        (tester) async {
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+          // Server mode against the stand-in child: the report says not
+          // installed, so the prompt shows after the bridge starts.
+          final previousOverrides = HttpOverrides.current;
+          HttpOverrides.global = null;
+          final standIn = await _bindStandIn(
+            tester,
+            tunnelBody: '{"status":"not_installed"}',
+          );
+          try {
+            SharedPreferences.setMockInitialValues({});
+            final launcher = _FakeLauncher(healthUri: standIn.uri);
+            final eventsSource = _RecordingEventsSource();
+
+            await tester.pumpWidget(
+              OpenCodeBridgeApp(
+                launcher: launcher,
+                overrides: [
+                  eventsSourceProvider.overrideWith(() => eventsSource),
+                ],
+              ),
+            );
+            await tester.pump(); // settings load
+
+            // Server is the first-launch preselection; press Start.
+            await tester.tap(find.text('Start'));
+            await tester.pump();
+            await _deliverToStandIn(tester);
+
+            expect(find.text('Install Tailscale?'), findsOneWidget);
+
+            // Skipping leaves the app fully usable (no `pumpAndSettle`:
+            // the monitor's polling timer never settles).
+            await tester.tap(
+              find.byKey(const ValueKey('tailscale-prompt-skip')),
+            );
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 300));
+            expect(find.text('Install Tailscale?'), findsNothing);
+            expect(find.text('Sessions'), findsWidgets);
+            await tester.pumpWidget(const SizedBox.shrink());
+            await tester.pump();
+            await tester.runAsync(() async {
+              sharedClientPool.forBase(standIn.uri).close(force: true);
+              await standIn.close();
+            });
+          } finally {
+            HttpOverrides.global = previousOverrides;
+            debugDefaultTargetPlatformOverride = null;
+          }
+        },
+      );
+
+      testWidgets(
+        'a host with Tailscale installed does not prompt (the "not detected" '
+        'condition)',
+        (tester) async {
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+          // The report says the daemon is merely not running: the prompt is
+          // conditioned on "not installed", so it never nags this user.
+          final previousOverrides = HttpOverrides.current;
+          HttpOverrides.global = null;
+          final standIn = await _bindStandIn(
+            tester,
+            tunnelBody: '{"status":"installed_not_running"}',
+          );
+          try {
+            SharedPreferences.setMockInitialValues({});
+            final launcher = _FakeLauncher(healthUri: standIn.uri);
+            final eventsSource = _RecordingEventsSource();
+
+            await tester.pumpWidget(
+              OpenCodeBridgeApp(
+                launcher: launcher,
+                overrides: [
+                  eventsSourceProvider.overrideWith(() => eventsSource),
+                ],
+              ),
+            );
+            await tester.pump(); // settings load
+
+            await tester.tap(find.text('Start'));
+            await tester.pump();
+            await _deliverToStandIn(tester);
+
+            // No prompt; the shell is fully usable.
+            expect(find.text('Install Tailscale?'), findsNothing);
+            expect(find.text('Sessions'), findsWidgets);
+            await tester.pumpWidget(const SizedBox.shrink());
+            await tester.pump();
+            await tester.runAsync(() async {
+              sharedClientPool.forBase(standIn.uri).close(force: true);
+              await standIn.close();
+            });
+          } finally {
+            HttpOverrides.global = previousOverrides;
+            debugDefaultTargetPlatformOverride = null;
+          }
+        },
+      );
+    });
   });
 }
 
@@ -850,17 +1045,27 @@ class _RecordingEventsSource extends EventsSource {
 }
 
 /// A stand-in bridge: a real loopback [HttpServer] that records every request
-/// (`METHOD /path`) and answers `200` with an empty JSON array, so the app's
-/// client repositories and the #511 handoff clients all get a well-formed
-/// answer. Bound inside `runAsync` (the real zone) so its handler runs off the
-/// fake-async clock.
+/// (`METHOD /path`) and answers `200` with a well-formed body, so the app's
+/// client repositories and the #511 handoff clients all get one. Bound inside
+/// `runAsync` (the real zone) so its handler runs off the fake-async clock.
 class _StandInBridge {
-  _StandInBridge(this._server, this.uri);
+  _StandInBridge(this._server, this.uri, {this.tunnelBody = _kTunnelDefault});
+
+  /// The default `GET /api/tunnel` answer: a bridge that does not run a
+  /// tunnel (`not_configured`). It is **not** the empty array — `[]` decodes
+  /// through `TunnelReport.fromJson`'s lenient map to `notInstalled` (the
+  /// `fromWire` default), which would trip the wired first-launch prompt
+  /// (issue #670) in every test that does not script the report.
+  static const String _kTunnelDefault = '{"status":"not_configured"}';
 
   final HttpServer _server;
 
   /// The bridge's base URI (the fake launcher announces it as the child's).
   final Uri uri;
+
+  /// The body `GET /api/tunnel` answers (issue #670: the first-launch
+  /// tests script the "not installed" report through it).
+  final String tunnelBody;
 
   /// Every request the app made, as `METHOD /path`, in arrival order.
   final List<String> recorded = [];
@@ -870,20 +1075,29 @@ class _StandInBridge {
 
 /// Binds a [_StandInBridge] on an ephemeral loopback port. Runs inside
 /// `runAsync` so the server (and its handler) live on the real event loop.
-Future<_StandInBridge> _bindStandIn(WidgetTester tester) async {
+Future<_StandInBridge> _bindStandIn(
+  WidgetTester tester, {
+  String? tunnelBody,
+}) async {
   final standIn = await tester.runAsync<_StandInBridge>(() async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final bound = _StandInBridge(
       server,
       Uri.parse('http://127.0.0.1:${server.port}/'),
+      tunnelBody: tunnelBody ?? _StandInBridge._kTunnelDefault,
     );
     server.listen((req) async {
       bound.recorded.add('${req.method} ${req.uri.path}');
       await req.drain<void>();
+      // The tunnel endpoint answers its scripted report (issue #670's
+      // first-launch tests drive the "not installed" condition through it);
+      // everything else answers an empty JSON array (the repositories'
+      // well-formed default).
+      final body = req.uri.path == '/api/tunnel' ? bound.tunnelBody : '[]';
       req.response
         ..statusCode = HttpStatus.ok
         ..headers.contentType = ContentType.json
-        ..write('[]');
+        ..write(body);
       await req.response.close();
     });
     return bound;

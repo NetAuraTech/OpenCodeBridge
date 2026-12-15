@@ -5,9 +5,10 @@ import 'dart:io';
 /// there is no active login.
 ///
 /// When [forceRefresh] is true — a `401` was just received — the provider
-/// must attempt a silent token refresh before answering. (Issue #23,
-/// Cloudflare Access Managed OAuth: the token is opaque, short-lived, and
-/// refreshed until the grant session ends.)
+/// must attempt a silent token refresh before answering. (The generic
+/// bearer plumbing the client's repositories carry; the Managed-OAuth
+/// client stack that fed it was removed in the cleanup ticket #659 — no
+/// provider is bound today, and every call site passes `null`.)
 typedef AuthHeaderProvider = Future<String?> Function({bool forceRefresh});
 
 /// Performs one HTTP request against the bridge with Access authentication

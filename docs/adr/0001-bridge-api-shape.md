@@ -1,6 +1,6 @@
 # ADR-0001: Shape of the bridge API — wrapper contract, service-owned PTY
 
-- **Status**: accepted (2026-10-28, ticket #7), amended 2026-11-29 (ticket #452)
+- **Status**: accepted (2026-10-28, ticket #7), amended 2026-11-29 (ticket #452), amended 2026-12-14 (ticket #653) — see the Amendment section
 
 ## Context
 
@@ -10,7 +10,7 @@ The app needs real-time, interactive access to opencode sessions (terminal and s
 
 - The bridge exposes its own small, stable **wrapper API** (~15 endpoints over the opencode service and Docker). This wrapper is the contract: the app talks **only** to the bridge, in every mode and on every machine, and never to the opencode service directly. opencode credentials stay inside the bridge.
 - The terminal is a **service-owned persistent PTY**: the bridge asks the shared opencode service to spawn the TUI in a session-bound PTY (`POST /api/experimental/session/{id}/terminal`) and proxies the attach (connect-token → WebSocket with replay and resumption cursor). Controller/viewer arbitration, takeover, and replay are native service features; the app and the terminal window's attach client attach to the same PTY. The bridge-local-PTY alternative (local `forkpty` + self-managed scrollback) was rejected. (Superseded by ADR-0005, which retires the terminal surface and this decision with it — the remaining decisions of this ADR stand.)
-- The bridge listens **localhost-only**, is reachable only through the Cloudflare Access edge, and performs **no JWT verification of its own**. The terminal window's attach client authenticates with a random per-bridge-startup token, passed at spawn time, never persisted; the in-process client (server mode) is implicit.
+- The bridge listens **localhost-only**, is reachable only through the Cloudflare Access edge, and performs **no JWT verification of its own**. The terminal window's attach client authenticates with a random per-bridge-startup token, passed at spawn time, never persisted; the in-process client (server mode) is implicit. *(The Cloudflare-Access-edge clause is amended by ADR-0014 — the tailnet is the edge now; the loopback-only bind and the "no JWT verification of its own" posture survive explicitly. See the Amendment section.)*
 - **Events**: one SSE endpoint, `GET /api/events`. The bridge holds exactly one upstream `/api/event` subscription and fans out locally to N app connections. Bridge-native events (`docker.container.stopped|crashed`, `terminal.closed`, `session.closed`) are multiplexed with opencode events re-emitted verbatim (durable session seq included).
 - **Docker logs**: SSE `?follow=1`, containers addressed by name, keyword filtering client-side.
 - **Control plane vs data plane** (amendment, ticket #452). The app↔bridge boundary is split into two planes with different rules:
@@ -29,3 +29,12 @@ The app needs real-time, interactive access to opencode sessions (terminal and s
 - Single upstream subscription means event fan-out is a local concern: the bridge must survive and re-subscribe when the opencode service restarts.
 - The control/data-plane split is auditable by inspection: any new app↔bridge data path must appear as a route on the wrapper API; an in-process data call would be visible as a violation. The two control-plane hand-offs (AFK settings, notify reload) are the named exceptions — they have no HTTP endpoint and none is to be added for them.
 - The client half of the v1.0.0 rearchitecture (the repository layer, ADR-0010) migrates only to the HTTP surface; no in-process seam is introduced by the restructure, and its per-domain repositories are testable against a real HTTP server (the existing prior art) in both modes.
+
+## Amendment (Tailscale-serve pivot, 2026-12-14, ticket #653, spec #652)
+
+The Decision text above stands unchanged except for the Cloudflare-Access-edge clause, which ADR-0014 amends:
+
+- **The tailnet is the edge now.** The clause "reachable only through the Cloudflare Access edge" is retired: remote access runs on `tailscale serve` (ADR-0014) — `tailscaled`'s Serve proxy on the host accepts the tailnet connection at the MagicDNS HTTPS edge and dials out to loopback. The authorization gate moves from per-request Cloudflare Access policies to **tailnet membership + the ACL** (network layer). Every tailnet member can reach the serve edge; the documented mitigation is the default-deny ACL posture with a minimal phone→host rule for the serve port.
+- **The loopback-only bind survives explicitly.** The bridge still listens on `127.0.0.1` only — `tailscale serve` is precisely the route chosen because it preserves the bind (the daemon proxies to `127.0.0.1:48201`); rebinding the bridge to the tailnet interface was rejected (ADR-0014, route choice).
+- **"No JWT verification of its own" survives explicitly.** The bridge still performs no per-request authentication: the client sends no token (the Managed-OAuth stack is no longer the auth path), and the bridge answers unauthenticated tailnet callers exactly as today. What changed is only *who stands in front* — the tailnet, not Access.
+- The rest of this ADR is untouched: the wrapper API as the one contract, the one SSE endpoint and its fan-out, the Docker-logs surface, and the control/data-plane split (amendment, ticket #452) all stand — the probe verified the app's exact HTTP/SSE profile through `tailscale serve` end to end (`docs/research/tailscale-serve-probe.md` §1).

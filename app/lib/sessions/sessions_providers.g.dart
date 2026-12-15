@@ -13,7 +13,7 @@ part of 'sessions_providers.dart';
 /// per-session detail, the create/move/delete/archive/pin actions) lives for
 /// the app's life, **seeded by the app root** once there is a bridge to point
 /// at — the root's imperative boot builds the repository at the current base
-/// URI and Access header provider, and hands it in here.
+/// URI, and hands it in here.
 ///
 /// **Replaces the hand-rolled sessions threading** (ADR-0011): the Sessions
 /// tab's repository is no longer a field passed down the shell's callback
@@ -35,7 +35,7 @@ final sessionsProvider = SessionsProvider._();
 /// per-session detail, the create/move/delete/archive/pin actions) lives for
 /// the app's life, **seeded by the app root** once there is a bridge to point
 /// at — the root's imperative boot builds the repository at the current base
-/// URI and Access header provider, and hands it in here.
+/// URI, and hands it in here.
 ///
 /// **Replaces the hand-rolled sessions threading** (ADR-0011): the Sessions
 /// tab's repository is no longer a field passed down the shell's callback
@@ -55,7 +55,7 @@ final class SessionsProvider
   /// per-session detail, the create/move/delete/archive/pin actions) lives for
   /// the app's life, **seeded by the app root** once there is a bridge to point
   /// at — the root's imperative boot builds the repository at the current base
-  /// URI and Access header provider, and hands it in here.
+  /// URI, and hands it in here.
   ///
   /// **Replaces the hand-rolled sessions threading** (ADR-0011): the Sessions
   /// tab's repository is no longer a field passed down the shell's callback
@@ -102,7 +102,7 @@ String _$sessionsHash() => r'c4c295007ea5f83b4a712c54b4b9e9f812ba6af1';
 /// per-session detail, the create/move/delete/archive/pin actions) lives for
 /// the app's life, **seeded by the app root** once there is a bridge to point
 /// at — the root's imperative boot builds the repository at the current base
-/// URI and Access header provider, and hands it in here.
+/// URI, and hands it in here.
 ///
 /// **Replaces the hand-rolled sessions threading** (ADR-0011): the Sessions
 /// tab's repository is no longer a field passed down the shell's callback
@@ -331,7 +331,7 @@ final class SessionsTabControllerProvider
 }
 
 String _$sessionsTabControllerHash() =>
-    r'9f2c8e47d1b6a3f5c8e0d4b7a2f6c1e9d3b5a8f0';
+    r'3ef681571b5be8675d8a10d90bb4bbaf635effe6';
 
 /// The Sessions tab's per-tab state (ADR-0011, tab scope): the list's load
 /// lifecycle (the rows themselves live in the tab's [HomeListState] module,

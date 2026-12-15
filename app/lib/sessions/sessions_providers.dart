@@ -24,7 +24,7 @@ part 'sessions_providers.g.dart';
 /// per-session detail, the create/move/delete/archive/pin actions) lives for
 /// the app's life, **seeded by the app root** once there is a bridge to point
 /// at — the root's imperative boot builds the repository at the current base
-/// URI and Access header provider, and hands it in here.
+/// URI, and hands it in here.
 ///
 /// **Replaces the hand-rolled sessions threading** (ADR-0011): the Sessions
 /// tab's repository is no longer a field passed down the shell's callback

@@ -6,10 +6,10 @@ OpenCodeBridge is a cross-platform Flutter app (Android first, desktop Linux). T
 
 ## How it works
 
-- **Server mode** (desktop): the app hosts the embedded bridge (loopback-only HTTP at `http://127.0.0.1:48201`), manages the tunnel, and opens its own local client.
-- **Client mode** (desktop and Android): the app is a pure client that connects to a bridge at the tunnel URL entered in Settings. On the phone, this is how you reach the bridge running on your PC.
+- **Server mode** (desktop): the app hosts the embedded bridge (loopback-only HTTP at `http://127.0.0.1:48201`), pilots the Tailscale lifecycle, and opens its own local client.
+- **Client mode** (desktop and Android): the app is a pure client that connects to a bridge at the tailnet URL entered in Settings. On the phone, this is how you reach the bridge running on your PC.
 
-Remote access runs on a locally-managed **named Cloudflare tunnel** exposed on your domain and protected by **Cloudflare Access**. The whole local side is driven from an in-app assisted setup wizard: it collects the tunnel name and hostname, runs the app-managed `cloudflared tunnel login` (browser consent) and `cloudflared tunnel create`, writes the app-owned tunnel files (`~/.cloudflared/<uuid>.json` and `~/.config/opencodebridge/cloudflared.yml`), and re-checks and (re)starts the tunnel. You only do two things yourself in the Cloudflare dashboard — a proxied CNAME record and a Cloudflare Access policy (see [docs/cloudflare-setup.md](docs/cloudflare-setup.md)).
+Remote access runs on your **tailnet** (ADR-0014): the bridge keeps its loopback-only bind (`127.0.0.1:48201`), and `tailscale serve` on the host proxies the tailnet connection to it at the MagicDNS name `https://<host>.<tailnet>.ts.net`. **No domain, no Cloudflare account, no public exposure** — the tailnet is inaccessible from the public internet by construction, and authorization is tailnet membership + ACL. The app **pilots** the Tailscale lifecycle on user request (install prompt, browser SSO login, serve configuration, start/stop of the daemon — never of the bridge); stop stops only the tailscale daemon, and the tailnet goes down with it. The pas-à-pas — first launch, install, login, HTTPS certificates, the serve command, the Linux operator elevation, the ACL rule for default-deny tailnets, and the phone setup — is [docs/tailscale-setup.md](docs/tailscale-setup.md).
 
 ## Features
 
@@ -30,13 +30,13 @@ Remote access runs on a locally-managed **named Cloudflare tunnel** exposed on y
 ## Repository layout
 
 - `app/` — the Flutter app:
-  - `lib/bridge/` — the embedded bridge: loopback-only HTTP server over sessions, Docker, events, filesystem, notifications, tunnel, orbs, and the AFK system (the resident agent, the ready-gate poller, the run service);
+  - `lib/bridge/` — the embedded bridge: loopback-only HTTP server over sessions, Docker, events, filesystem, notifications, the Tailscale tailnet (detection, serve, daemon control), orbs, and the AFK system (the resident agent, the ready-gate poller, the run service);
   - `lib/client/` — the client side: authenticated HTTP, SSE events, health monitoring, per-domain clients;
-  - `lib/access/` — Cloudflare Access (managed OAuth, loopback server, token store);
-  - `lib/ui/` — mode choice, 4-tab shell (Sessions, Orbs, Docker, Settings), structured view, permission banner, tunnel setup wizard;
-  - `lib/model/` — data models; `lib/sse/` — the SSE transport; `lib/notify/` — FCM push and deep links; `lib/sound/` — desktop session sounds; `lib/settings/` — persisted settings (last mode, tunnel URL, theme, push toggles, AFK settings).
+  - `lib/access/` — the retired Cloudflare Access stack (managed OAuth, loopback server, token store) — dead code for the tailnet route, removed with the cloudflared path (spec #652);
+  - `lib/ui/` — mode choice, 4-tab shell (Sessions, Orbs, Docker, Settings), structured view, permission banner;
+  - `lib/model/` — data models; `lib/sse/` — the SSE transport; `lib/notify/` — FCM push and deep links; `lib/sound/` — desktop session sounds; `lib/settings/` — persisted settings (last mode, tailnet URL, theme, push toggles, AFK settings).
 - `GLOSSARY.md` — the domain glossary: bridge, session, turn, permission, orb, stop, wake, move, seed, and friends.
-- `docs/` — ADRs, the orbs spec, the Cloudflare dashboard setup reference, and research notes.
+- `docs/` — ADRs, the orbs spec, the Tailscale setup guide, and research notes.
 - `scripts/git-hooks/` — the committed git hooks (currently the pre-commit Dart format check; see [docs/git-hooks.md](docs/git-hooks.md)).
 
 ## Run
@@ -47,13 +47,13 @@ flutter run -d linux   # desktop — shows the mode choice at launch
 ```
 
 - **Server mode** — the app hosts the embedded bridge and its client connects to it locally.
-- **Client mode** — the app connects to a bridge at the tunnel URL entered in Settings. Android always launches in client mode.
+- **Client mode** — the app connects to a bridge at the tailnet URL entered in Settings. Android always launches in client mode.
 
 The previous mode is preselected at every desktop launch. The small dot in the bottom navigation bar (right of the Settings item) is the connection indicator: green = the bridge's `GET /api/health` answers, red = disconnected, grey = connecting.
 
 ### The bridge child process
 
-Since ADR-0013 (ticket #512), the bridge runs as an **app-owned child process**: launching the app in server mode spawns it (it owns the tunnel and the host opencode service), quitting the app stops it. The app resolves the bridge child command in this order:
+Since ADR-0013 (ticket #512), the bridge runs as an **app-owned child process**: launching the app in server mode spawns it (it owns the host opencode service), quitting the app stops it. The app resolves the bridge child command in this order:
 
 1. **`OPENCODEBRIDGE_BRIDGE_COMMAND`** (repo convention `OPENCODEBRIDGE_*`): when set, the child command is that space-separated argv (e.g. `dart run bin/bridge_main.dart`) — the development escape hatch for ad-hoc locations.
 2. **The `opencodebridge-bridge` binary next to the app executable** — the packaged resolution, and what the release bundle ships (see below).
@@ -90,7 +90,7 @@ Each release ships a portable **zip** (unzip anywhere and run — same as the ta
 .\opencodebridge_<version>_windows_x64-setup.exe
 ```
 
-The installer is **unsigned** — SmartScreen shows a warning on first run ("Windows protected your PC" → More info → Run anyway). `opencode` and `cloudflared` are not bundled: the app downloads them at runtime.
+The installer is **unsigned** — SmartScreen shows a warning on first run ("Windows protected your PC" → More info → Run anyway). `opencode` is not bundled: the app downloads it at runtime.
 
 ### Tests
 

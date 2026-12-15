@@ -73,20 +73,15 @@ Future<int> runBridgeChild(List<String> argv) async {
       // define (a dev run) — the marker stays absent from the payload.
       version: kBridgeChildVersion.isEmpty ? null : kBridgeChildVersion,
       // The host-platform adapter (issue #537): every host fact the defaults
-      // below build (the tunnel's binary and config, the opencode boot, the
-      // orb home) resolves through it.
+      // below build (the opencode boot, the orb home) resolves through it.
       hostPlatform: host,
-      // The tunnel supervision (ADR-0002): started after the port is bound,
-      // so a second instance (the port conflict) never spawns a second
-      // tunnel.
-      tunnel: BridgeServer.defaultTunnel(hostPlatform: host),
       // The automated lifecycle pass (issue #101, spec §2.10): server mode
       // is where the bridge owns orb automation.
       autoLifecyclePass: true,
       // The host opencode service boot (issue #153, ADR-0002/ADR-0008):
       // server mode is the on-switch. A failed boot degrades to
-      // `opencode_unavailable` — the child still serves, with the tunnel and
-      // orbs unchanged (the booter never throws).
+      // `opencode_unavailable` — the child still serves, with the orbs
+      // unchanged (the booter never throws).
       bootstrapOpencode: BridgeServer.defaultOpencodeBooter(hostPlatform: host),
     );
   } catch (error, stackTrace) {
@@ -100,14 +95,13 @@ Future<int> runBridgeChild(List<String> argv) async {
 
   // The ready line: the one line the launcher scans stdout for (the contract
   // — the child does not pass its port back any other way). Printed after
-  // the server is up (the port bound, the tunnel and the host opencode boot
-  // run), so a ready line always means a serving child.
+  // the server is up (the port bound and the host opencode boot run), so a
+  // ready line always means a serving child.
   stdout.writeln(bridgeReadyLine(server.healthUri));
 
-  // The ADR-0002 stop: SIGTERM/SIGINT stop the server (the tunnel and the
-  // host opencode service the child owns go down with it) and exit 0. The
-  // first signal wins; a second one is ignored (the server is already going
-  // down).
+  // The ADR-0002 stop: SIGTERM/SIGINT stop the server (the host opencode
+  // service the child owns goes down with it) and exit 0. The first signal
+  // wins; a second one is ignored (the server is already going down).
   //
   // Windows has no SIGTERM (issue #543): `ProcessSignal.sigterm.watch()`
   // is unavailable there — the watch is best-effort, and the stop is

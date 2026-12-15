@@ -1,0 +1,741 @@
+/// The desktop Tailscale setup flow (ADR-0014, ticket #657): the
+/// lifecycle-piloting model, implemented. The app pilots the Tailscale
+/// lifecycle **on user request** — it drives, but does not own the process:
+///
+/// - **First launch (desktop)**: when the bridge's report says the tailscale
+///   binary is not installed, the install prompt asks whether the user wants
+///   to install it. Skipping leaves the app fully usable in local mode, and
+///   the prompt never nags again until the flow is re-triggered from
+///   Settings (#656's control calls the same [TailscaleSetupFlow]).
+/// - **Accepted**: the installation runs through the injectable process seam
+///   (the same `CliSpawner`/`CliRun` shape #654/#655 drive), requesting root
+///   elevation on demand when the installer needs it — #655's
+///   [RootElevator] seam, explicit consent, never silent.
+/// - **Browser login**: `tailscale up` opens the SSO login in the user's
+///   browser; the app drives it and the user signs in — nothing
+///   account-shaped is stored by the app.
+/// - **Configuration**: once connected, the app completes the rest without
+///   further user action — #655's serve controller through the bridge's
+///   `POST /api/tunnel/serve` endpoint (reuse, not a second implementation)
+///   — then reports the finished state: "remote access is live at
+///   https://… — open this on your phone".
+/// - **Already installed**: the flow detects the existing installation (and
+///   its login state) and skips the installer; if already connected and
+///   served, it reports the finished state.
+///
+/// No Cloudflare dashboard step and no cloudflared-driving step exists in
+/// this flow: the ADR-0003 vocabulary (tunnel name, hostname, pasted
+/// credentials, the dashboard deep links) is gone with the cloudflared path
+/// (the cleanup ticket #659 removed it).
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../bridge/tunnel/root_elevation_contract.dart';
+import '../../bridge/tunnel/tunnel_cli_contract.dart';
+import '../model/tunnel_report.dart';
+import '../tunnel_repository.dart';
+
+/// How one [TailscaleSetupFlow.run] pass settled.
+enum TailscaleSetupResult {
+  /// The tailnet is configured (or was already): the flow's [FlowOutcome.report]
+  /// carries the finished state — the tailnet HTTPS URL when the serve edge
+  /// is active ("remote access is live at https://… — open this on your
+  /// phone").
+  completed,
+
+  /// The user skipped (the prompt's "Later", or the dialog's dismissal):
+  /// local mode stays fully usable and the prompt never nags again until
+  /// the flow is re-triggered from Settings.
+  skipped,
+
+  /// The flow failed: [FlowOutcome.message] explains what went wrong, shown
+  /// as-is with a Retry from the same prompt.
+  failed,
+}
+
+/// The outcome of one [TailscaleSetupFlow.run] pass: the [result], the
+/// finished state's [report] (when [TailscaleSetupResult.completed]), and
+/// the failure's [message] (when [TailscaleSetupResult.failed]).
+class FlowOutcome {
+  const FlowOutcome._(this.result, this.report, this.message);
+
+  /// How the pass settled.
+  final TailscaleSetupResult result;
+
+  /// The finished state's report, present exactly when [result] is
+  /// [TailscaleSetupResult.completed].
+  final TunnelReport? report;
+
+  /// The failure explanation, present exactly when [result] is
+  /// [TailscaleSetupResult.failed].
+  final String? message;
+
+  /// The completed outcome carrying [report].
+  factory FlowOutcome.completed(TunnelReport report) =>
+      FlowOutcome._(TailscaleSetupResult.completed, report, null);
+
+  /// The skipped outcome.
+  const FlowOutcome.skipped()
+    : result = TailscaleSetupResult.skipped,
+      report = null,
+      message = null;
+
+  /// The failed outcome carrying [message].
+  const FlowOutcome.failed(this.message)
+    : result = TailscaleSetupResult.failed,
+      report = null;
+}
+
+/// The flow's host-process seams (ADR-0014, #657): the installation and the
+/// browser login run as host children through the injectable spawner (the
+/// `CliSpawner` shape #654/#655 drive), the on-demand root elevation rides
+/// #655's [RootElevator], and the state detection plus the serve
+/// configuration ride the bridge's tunnel endpoints. A test injects fakes
+/// for every seam; the production defaults drive the real host and the
+/// bridge.
+///
+/// The seams are the three contracts the acceptance criteria name —
+/// "installation through the injectable process seam", "root elevation on
+/// demand", "the app-driven login flow" — so the flow (the user-visible
+/// choreography) is exactly what the widget tests pin, and every host
+/// detail stays behind one of them.
+class TailscaleSetupSeams {
+  const TailscaleSetupSeams({
+    this.spawner = hostCliSpawn,
+    this.elevator,
+    this.timeout = const Duration(minutes: 5),
+  });
+
+  /// Spawns the host CLI child (tests inject a fake — the same seam the
+  /// detection, the serve controller, and the elevation fulfillment drive).
+  final CliSpawner spawner;
+
+  /// The on-demand root-elevation seam (#655's [RootElevator]): `null`
+  /// skips the elevation offer — the installer falls back to its own
+  /// consent path (the package manager prompts on its own). The production
+  /// wiring passes the same instance the bridge's serve controller drives:
+  /// the explicit-consent request, never a silent privilege escalation.
+  final RootElevator? elevator;
+
+  /// How long one driven CLI invocation may run: generous, because the
+  /// login waits for the user's browser consent (the cloudflared login's
+  /// five minutes was the same reasoning, issue #37).
+  final Duration timeout;
+}
+
+/// The desktop Tailscale setup flow (ADR-0014, #657), as **one
+/// re-triggerable code path**: the first-launch prompt and Settings'
+/// control (#656) both run this — the same choreography, no second
+/// implementation.
+///
+/// The flow is a plain class over the seams ([TailscaleSetupSeams]) and the
+/// bridge's tunnel repository (the report — the lifecycle state and the
+/// serve state): the presentation ([TailscaleSetupDialog]) owns the
+/// user-visible steps and drives it; the tests drive it through the dialog
+/// with faked seams, exactly as the first-run/mode-choice prior art drives
+/// its screens.
+class TailscaleSetupFlow {
+  TailscaleSetupFlow({
+    required this.seams,
+    required this.repository,
+    this.loginTimeout,
+  });
+
+  /// The host-process seams (spawner, elevation, timeout).
+  final TailscaleSetupSeams seams;
+
+  /// The bridge's tunnel repository: the lifecycle report (the state
+  /// detection, #654) and the serve configuration endpoint (#655's
+  /// controller behind it).
+  final TunnelRepository repository;
+
+  /// The login's own timeout override (the seam's [TailscaleSetupSeams.timeout]
+  /// is the default); `null` uses the seam's.
+  final Duration? loginTimeout;
+
+  /// Runs one pass of the flow.
+  ///
+  /// The choreography (the ADR's lifecycle-piloting model):
+  /// 1. Read the current state. **Already connected and served** → the
+  ///    finished state, reported (the already-installed shortcut's
+  ///    endpoint — no reinstall, no re-login, no re-serve).
+  /// 2. **Not installed** → the installation through the process seam, with
+  ///    the on-demand elevation request when the installer needs root.
+  /// 3. **Not connected** (installed) → the browser SSO login
+  ///    (`tailscale up` — the CLI opens the browser and waits).
+  /// 4. **Connected but not served** → the serve configuration through the
+  ///    bridge's endpoint (#655's controller, reuse — its own denial
+  ///    guidance surfaces on the fresh report).
+  /// 5. The fresh report — the finished state.
+  ///
+  /// A skipped pass never happens inside [run] (the caller decides to skip
+  /// before invoking it — [skip] is the caller's shortcut); a failure is
+  /// the [FlowOutcome.failed] with the explanation, never a throw.
+  Future<FlowOutcome> run() async {
+    // 1. The current state: the finished-state shortcut first.
+    final TunnelReport current;
+    try {
+      current = await repository.report();
+    } on TunnelRepositoryError {
+      return const FlowOutcome.failed(
+        'Cannot reach the bridge — start the server first, then run the '
+        'Tailscale setup again.',
+      );
+    }
+    if (_isFinished(current)) return FlowOutcome.completed(current);
+
+    // 2. The installation half: not installed → install through the
+    // process seam, elevation on demand when it needs root.
+    if (current.status == TunnelStatus.notInstalled) {
+      final installed = await _install();
+      if (!installed) {
+        return const FlowOutcome.failed(
+          'The Tailscale installation did not complete. Install Tailscale '
+          'from tailscale.com/download (or your distribution\'s package '
+          'manager), then run the setup again.',
+        );
+      }
+    }
+
+    // 3. The login half: not connected → the browser SSO login.
+    final TunnelReport afterInstall;
+    try {
+      afterInstall = await repository.report();
+    } on TunnelRepositoryError {
+      return const FlowOutcome.failed(
+        'Cannot reach the bridge — start the server first, then run the '
+        'Tailscale setup again.',
+      );
+    }
+    if (afterInstall.status == TunnelStatus.runningNotConnected ||
+        afterInstall.status == TunnelStatus.installedNotRunning) {
+      final loggedIn = await _login();
+      if (!loggedIn) {
+        return const FlowOutcome.failed(
+          'The Tailscale sign-in did not complete. Finish it in the browser '
+          '(or run `tailscale up` in a terminal), then run the setup again.',
+        );
+      }
+    }
+
+    // 4. The configuration half: connected but not served → the serve
+    // configuration through the bridge's endpoint (#655's controller). A
+    // failed configure is not a flow failure: the controller's denial
+    // guidance (the operator one-time fix) rides the fresh report, which
+    // the finished state answers.
+    final TunnelReport connected;
+    try {
+      connected = await repository.report();
+    } on TunnelRepositoryError {
+      return const FlowOutcome.failed(
+        'Cannot reach the bridge — start the server first, then run the '
+        'Tailscale setup again.',
+      );
+    }
+    if (connected.status == TunnelStatus.connected &&
+        connected.serve != TunnelServeState.active) {
+      try {
+        await repository.configureServe();
+      } on TunnelRepositoryError {
+        // The bridge's serve endpoint failed (its own denial memory answers
+        // the next report with the guidance): the flow answers the state it
+        // finds, never a raw error.
+      }
+    }
+
+    // 5. The finished state: the fresh report.
+    try {
+      return FlowOutcome.completed(await repository.report());
+    } on TunnelRepositoryError {
+      return const FlowOutcome.failed(
+        'Cannot reach the bridge — start the server first, then run the '
+        'Tailscale setup again.',
+      );
+    }
+  }
+
+  /// The installation half on its own (the accepted prompt's action): the
+  /// install through the process seam, with the on-demand elevation request
+  /// when the installer needs root (#655's seam — explicit consent, never
+  /// silent). Answers whether the installation completed.
+  Future<bool> install() => _install();
+
+  Future<bool> _install() async {
+    final elevator = seams.elevator;
+    if (elevator != null) {
+      // The installer may need root: the on-demand elevation request names
+      // the action and the command; the fulfilled seam obtains the
+      // explicit consent (the platform dialog) and runs it under it — the
+      // app never holds root silently (ADR-0014). A denied or unavailable
+      // consent falls back to the plain install (the installer's own
+      // consent path — the package manager prompts on its own).
+      final result = await elevator.request(
+        const RootElevationRequest(
+          reason: 'install Tailscale (the tailscale system service)',
+          argv: ['tailscale', 'install'],
+        ),
+      );
+      if (result.outcome == RootElevationOutcome.granted) {
+        final run = result.run;
+        // The consent was given; the command may still have failed on its
+        // own merits — that is the installation's failure, not the
+        // elevation's.
+        return run == null || run.success;
+      }
+    }
+    // The plain install through the process seam (the seam's spawner — the
+    // same `CliSpawner` shape the detection, the serve controller, and the
+    // elevation fulfillment drive). The install command is the host's own
+    // installer entry point (`tailscale install` — the CLI's own install
+    // form where it exists); a failure is the flow's failure message.
+    final run = await _runCli(const ['tailscale', 'install']);
+    return run != null && run.success;
+  }
+
+  Future<bool> _login() async {
+    // `tailscale up`: the CLI opens the browser on the SSO consent page and
+    // waits for the sign-in; the node is connected when it exits 0 (the
+    // app never sees a token — nothing account-shaped is stored).
+    final run = await _runCli(const ['tailscale', 'up']);
+    return run != null && run.success;
+  }
+
+  /// Runs the CLI through the seam, answering its run — `null` when the
+  /// spawn failed or it timed out (the CLI could not run at all).
+  Future<CliRun?> _runCli(List<String> argv) async {
+    try {
+      final child = await seams.spawner(argv);
+      final stdout = child.stdout
+          .transform(const SystemEncoding().decoder)
+          .join();
+      final stderr = child.stderr
+          .transform(const SystemEncoding().decoder)
+          .join();
+      final code = await child.exitCode.timeout(seams.timeout);
+      return CliRun(exitCode: code, stdout: await stdout, stderr: await stderr);
+    } on TimeoutException {
+      return null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /// Whether the state is the finished one: connected to the tailnet **and**
+  /// served (the tailnet HTTPS URL live).
+  bool _isFinished(TunnelReport report) =>
+      report.status == TunnelStatus.connected &&
+      report.serve == TunnelServeState.active;
+}
+
+/// The desktop install/login/configure dialog (ADR-0014, #657): the
+/// user-visible flow — the first-launch prompt ("Install Tailscale?",
+/// install / skip) and the progress it drives into (installing → the
+/// browser sign-in → configuring → done, "remote access is live at
+/// https://… — open this on your phone").
+///
+/// The dialog is the flow's presentation, not a second implementation:
+/// every step is the [TailscaleSetupFlow] over the injected seams. The
+/// first-launch check and the Settings control (#656) both go through
+/// [TailscaleSetupController] — the same code path.
+class TailscaleSetupDialog extends ConsumerStatefulWidget {
+  const TailscaleSetupDialog({
+    super.key,
+    required this.flow,
+    this.prompt = true,
+  });
+
+  /// The flow the dialog drives (injected: the first-launch path and the
+  /// Settings control build the same flow over their seams).
+  final TailscaleSetupFlow flow;
+
+  /// Whether the first-launch prompt shows before the flow runs: `true`
+  /// for the first-launch path (the prompt is the point), `false` for the
+  /// re-triggered path (the user already asked for it from Settings — the
+  /// flow runs straight away, no second prompt).
+  final bool prompt;
+
+  /// Shows the dialog; completes with the flow's [FlowOutcome] (`null`
+  /// collapsed to the skipped outcome — a dismissal is a skip).
+  static Future<FlowOutcome?> show(
+    BuildContext context, {
+    required TailscaleSetupFlow flow,
+    bool prompt = true,
+  }) => showDialog<FlowOutcome>(
+    context: context,
+    barrierDismissible: true,
+    builder: (context) => TailscaleSetupDialog(flow: flow, prompt: prompt),
+  );
+
+  /// Shows the dialog on a captured [Navigator] (the caller's context is
+  /// not held across an async gap — the first-launch check awaits the
+  /// report before showing the prompt).
+  static Future<FlowOutcome?> showOn(
+    NavigatorState navigator, {
+    required TailscaleSetupFlow flow,
+    bool prompt = true,
+  }) => showDialog<FlowOutcome>(
+    context: navigator.context,
+    barrierDismissible: true,
+    builder: (context) => TailscaleSetupDialog(flow: flow, prompt: prompt),
+  );
+
+  @override
+  ConsumerState<TailscaleSetupDialog> createState() =>
+      _TailscaleSetupDialogState();
+}
+
+class _TailscaleSetupDialogState extends ConsumerState<TailscaleSetupDialog> {
+  /// The user accepted the prompt (or the re-triggered path is running):
+  /// `null` until the answer on the prompt shape.
+  bool _accepted = false;
+
+  /// True while a flow pass is running.
+  bool _busy = false;
+
+  /// The finished pass's outcome (`null` until one lands).
+  FlowOutcome? _outcome;
+
+  /// The last failure message, shown as-is (the Retry re-runs the flow).
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    // The re-triggered path (Settings' control): the user already asked —
+    // no prompt, straight into the flow.
+    if (!widget.prompt) {
+      _accepted = true;
+      _run();
+    }
+  }
+
+  /// The user accepted the prompt: run the flow.
+  void _accept() {
+    setState(() => _accepted = true);
+    _run();
+  }
+
+  /// The user skipped (or dismissed): the app stays fully usable in local
+  /// mode and the prompt never nags again until re-triggered from Settings.
+  void _skip() => Navigator.of(context).pop(const FlowOutcome.skipped());
+
+  Future<void> _run() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final outcome = await widget.flow.run();
+      if (!mounted) return;
+      if (outcome.result == TailscaleSetupResult.completed) {
+        setState(() {
+          _outcome = outcome;
+          _busy = false;
+        });
+      } else if (outcome.result == TailscaleSetupResult.failed) {
+        setState(() {
+          _busy = false;
+          _error = outcome.message;
+        });
+      } else {
+        Navigator.of(context).pop(outcome);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = 'The Tailscale setup could not complete.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final outcome = _outcome;
+    if (outcome != null) {
+      // The finished state (AC: "remote access is live at https://… — open
+      // this on your phone").
+      final url = outcome.report?.serveUrl;
+      return Dialog(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Remote access is live',
+                  key: const ValueKey('tailscale-setup-done-title'),
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 12),
+                if (url != null) ...[
+                  const Text('Open this on your phone:'),
+                  const SizedBox(height: 4),
+                  SelectableText(
+                    url,
+                    key: const ValueKey('tailscale-setup-url'),
+                  ),
+                ] else ...[
+                  const Text(
+                    'The tailnet is configured; open the bridge from your '
+                    'phone through its tailnet URL.',
+                  ),
+                ],
+                const SizedBox(height: 16),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton(
+                    key: const ValueKey('tailscale-setup-close'),
+                    onPressed: () => Navigator.of(context).pop(outcome),
+                    child: const Text('Done'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    if (!_accepted) {
+      // The first-launch prompt (AC: install / skip; skipping leaves the
+      // app fully usable and does not re-prompt).
+      return Dialog(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Install Tailscale?',
+                  key: const ValueKey('tailscale-prompt-title'),
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Tailscale was not detected on this machine. Remote access '
+                  'runs on your private tailnet: the app can install it, '
+                  'open the sign-in in your browser, and configure the rest '
+                  'automatically. You can also skip — the app stays fully '
+                  'usable in local mode, and you can set this up later from '
+                  'Settings.',
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      key: const ValueKey('tailscale-prompt-skip'),
+                      onPressed: _busy ? null : _skip,
+                      child: const Text('Later'),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      key: const ValueKey('tailscale-prompt-install'),
+                      onPressed: _busy ? null : _accept,
+                      child: _busy
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Text('Install'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    // The progress shape: the flow is running (installing / the browser
+    // sign-in / configuring), or failed (the Retry re-runs the flow from
+    // the same prompt).
+    return Dialog(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Setting up Tailscale',
+                key: const ValueKey('tailscale-progress-title'),
+                style: Theme.of(context).textTheme.titleMedium
+                    ?.copyWith(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 12),
+              if (_busy) ...[
+                const Text(
+                  'Installing, then the sign-in opens in your browser — '
+                  'sign in there and the app configures the rest.',
+                ),
+                const SizedBox(height: 16),
+                const Center(
+                  child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                ),
+              ] else ...[
+                Text(
+                  _error ?? 'The setup did not settle.',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      key: const ValueKey('tailscale-progress-cancel'),
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('Close'),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      key: const ValueKey('tailscale-progress-retry'),
+                      onPressed: _run,
+                      child: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The kept-alive home of the desktop Tailscale setup flow's entry points
+/// (ADR-0014, #657): the first-launch check and the Settings control (#656)
+/// both go through here — **the same code path, not a second
+/// implementation** (the AC).
+///
+/// The controller holds the flow's construction (the seams over the bridge's
+/// tunnel repository) and the two entry points:
+///
+/// - [firstLaunchPrompt]: the desktop first-launch check — shows the prompt
+///   only when the report says the tailscale binary is **not installed**
+///   (so it never nags users who already have it), and only until the user
+///   answers (skipping never re-prompts within the launch; the decision is
+///   recorded here for the app's life).
+/// - [rerunFromSettings]: the re-triggered path (#656's control) — the same
+///   flow, straight into the run (no prompt; the user already asked).
+///
+/// The seams are injected (the test override maps one-to-one, the
+/// constructor-injection-fake pattern): [configure] builds the production
+/// seams over a repository; a test overrides the whole controller with a
+/// fake that counts its calls.
+class TailscaleSetupController extends Notifier<TailscaleSetupState> {
+  TailscaleSetupSeams? _seams;
+  TunnelRepository? _repository;
+
+  @override
+  TailscaleSetupState build() => const TailscaleSetupState();
+
+  /// Builds the controller's seams over the bridge's tunnel repository (the
+  /// app root calls it when it seeds the bridge; `null` repository keeps the
+  /// controller inert — the first-launch check answers "no prompt").
+  void configure({
+    required TailscaleSetupSeams seams,
+    TunnelRepository? repository,
+  }) {
+    _seams = seams;
+    _repository = repository;
+  }
+
+  /// The desktop first-launch check (ADR-0014, #657): when the report says
+  /// Tailscale is not installed and the user has not answered yet, shows
+  /// the install prompt ([TailscaleSetupDialog] with [TailscaleSetupDialog.prompt]
+  /// true) and returns its outcome; otherwise answers the current state
+  /// without prompting (already installed — the flow goes straight to
+  /// configuration when invoked — or already answered this launch).
+  Future<FlowOutcome?> firstLaunchPrompt(BuildContext context) async {
+    final repository = _repository;
+    if (repository == null) return null;
+    if (state.answered) return null;
+    // The navigator is captured BEFORE the report's await, so the dialog
+    // shows on it after the gap without a context use across it.
+    final navigator = Navigator.of(context);
+    final TunnelReport report;
+    try {
+      report = await repository.report();
+    } on TunnelRepositoryError {
+      // The bridge is unreachable at first launch: no prompt (the
+      // first-launch check never blocks the app), and the question stays
+      // unanswered for a later trigger.
+      return null;
+    }
+    if (report.status != TunnelStatus.notInstalled) return null;
+    final outcome = await TailscaleSetupDialog.showOn(
+      navigator,
+      flow: _buildFlow(repository),
+    );
+    // Any answer (install, skip, or dismissal) ends the first-launch
+    // prompt for this launch: the prompt never nags again (AC).
+    state = state.copyWith(answered: true);
+    return outcome;
+  }
+
+  /// The re-triggered path (#656's control): the same flow, straight into
+  /// the run — no prompt, no first-launch gate (the user asked for it).
+  Future<FlowOutcome?> rerunFromSettings(BuildContext context) async {
+    final repository = _repository;
+    if (repository == null) return null;
+    return TailscaleSetupDialog.show(
+      context,
+      flow: _buildFlow(repository),
+      prompt: false,
+    );
+  }
+
+  TailscaleSetupFlow _buildFlow(TunnelRepository repository) =>
+      TailscaleSetupFlow(
+        seams: _seams ?? const TailscaleSetupSeams(),
+        repository: repository,
+      );
+}
+
+/// The controller's state: whether the first-launch prompt has been
+/// answered this launch (the skip's "never nags again" memory — per
+/// launch, by design: a later launch re-checks the report, which is the
+/// "not detected" condition the AC names).
+class TailscaleSetupState {
+  const TailscaleSetupState({this.answered = false});
+
+  /// Whether the first-launch prompt was answered (accepted or skipped)
+  /// this launch.
+  final bool answered;
+
+  TailscaleSetupState copyWith({bool? answered}) =>
+      TailscaleSetupState(answered: answered ?? this.answered);
+}
+
+/// The app-level, kept-alive home of the desktop Tailscale setup controller
+/// (ADR-0014, #657): the first-launch prompt and Settings' control (#656)
+/// both read it through this provider. A test's constructor-injection fake
+/// maps one-to-one onto an override of the notifier:
+/// `tailscaleSetupControllerProvider.overrideWith(() => fake)`.
+final tailscaleSetupControllerProvider =
+    NotifierProvider<TailscaleSetupController, TailscaleSetupState>(
+      TailscaleSetupController.new,
+    );

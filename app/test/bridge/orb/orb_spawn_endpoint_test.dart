@@ -92,6 +92,10 @@ class _FakeOpencode extends OpencodeService {
   /// delivers none (issue #149).
   final List<(String, String)> prompts = [];
 
+  /// Session ids whose `prompt` throws (a dead session — the #672 notify
+  /// endpoint's best-effort failure shape scripts it).
+  final Set<String> failingPrompts = {};
+
   @override
   Future<void> prompt(
     String id,
@@ -100,6 +104,9 @@ class _FakeOpencode extends OpencodeService {
     List<Map<String, Object?>>? skills,
   }) async {
     prompts.add((id, text));
+    if (failingPrompts.contains(id)) {
+      throw const OpencodeServiceError(502, 'session is gone');
+    }
   }
 
   @override
@@ -1577,6 +1584,166 @@ void main() {
       } finally {
         await server.stop();
       }
+    });
+  });
+
+  // Issue #672 (the extension's symmetrical direction): the orb → host
+  // notify endpoint (`POST /api/orb/notify`), behind the global `orb_notify`
+  // tool. The route rides the orb's task identity: the task service resolves
+  // the calling session (the one that dispatched the task via orb_spawn) from
+  // the running task whose session is the notifying orb's, and injects the
+  // message into it — the handleQuestionAsked mechanism.
+  group('POST /api/orb/notify (issue #672)', () {
+    Future<(int, String)> notify(OrbTaskService? tasks, String body) async {
+      final server = await serverWith(tasks: tasks);
+      try {
+        return await _postRaw(server.baseUri, '/api/orb/notify', body);
+      } finally {
+        await server.stop();
+      }
+    }
+
+    test('a notify from a running task injects the message into the calling '
+        'session (204), and the orb keeps running', () async {
+      final tasks = OrbTaskService(
+        orbs: orbs,
+        sessions: backend,
+        file: tasksFile,
+        modelService: modelClient,
+      );
+      backend.opencode.detailOf = (id) => _detail(id);
+      final server = await serverWith(tasks: tasks);
+      try {
+        // The dispatch: the task lands on the orb's session, the caller is
+        // ses_caller.
+        final (_, spawnBody) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+          }),
+        );
+        final taskSession = jsonDecode(spawnBody)['session'] as String;
+        backend.opencode.prompts.clear();
+
+        // The orb's agent notifies mid-task: the message is injected into
+        // the CALLING session (the one that dispatched the task).
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/notify',
+          jsonEncode({
+            'message': 'the commit is done but the push failed',
+            'session': taskSession,
+          }),
+        );
+        expect(status, 204);
+        expect(body, '');
+        expect(backend.opencode.prompts, [
+          (
+            'ses_caller',
+            'Orb worker reports: the commit is done but the push failed',
+          ),
+        ]);
+        // The task keeps running (the notify does not end the run).
+        final wait = await _postRaw(
+          server.baseUri,
+          '/api/orb/wait',
+          jsonEncode({'id': jsonDecode(spawnBody)['id']}),
+        );
+        expect(wait.$1, 200);
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('a session with no running task is a 404 not_found (a manual '
+        'session owes no notification)', () async {
+      final (status, body) = await notify(
+        OrbTaskService(
+          orbs: orbs,
+          sessions: backend,
+          file: tasksFile,
+          modelService: modelClient,
+        ),
+        jsonEncode({'message': 'flagging', 'session': 'ses_manual'}),
+      );
+      expect(status, 404);
+      expect(jsonDecode(body), {'error': 'not_found'});
+      expect(backend.opencode.prompts, isEmpty);
+    });
+
+    test('a malformed body is a 400 invalid_body', () async {
+      final tasks = OrbTaskService(
+        orbs: orbs,
+        sessions: backend,
+        file: tasksFile,
+        modelService: modelClient,
+      );
+      // Missing message.
+      var (status, _) = await notify(
+        tasks,
+        jsonEncode({'session': 'ses_task'}),
+      );
+      expect(status, 400);
+      // Missing session (the notifying orb's own id — the task identity).
+      (status, _) = await notify(tasks, jsonEncode({'message': 'flagging'}));
+      expect(status, 400);
+      // A blank message.
+      (status, _) = await notify(
+        tasks,
+        jsonEncode({'message': '   ', 'session': 'ses_task'}),
+      );
+      expect(status, 400);
+      expect(backend.opencode.prompts, isEmpty);
+    });
+
+    test('a dead caller session is a 502 opencode_unreachable (the '
+        'notification is dropped best-effort)', () async {
+      final tasks = OrbTaskService(
+        orbs: orbs,
+        sessions: backend,
+        file: tasksFile,
+        modelService: modelClient,
+      );
+      backend.opencode.detailOf = (id) => _detail(id);
+      // The caller is dead: every prompt to it fails.
+      backend.opencode.failingPrompts.add('ses_caller');
+      final server = await serverWith(tasks: tasks);
+      try {
+        final (_, spawnBody) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+          }),
+        );
+        final taskSession = jsonDecode(spawnBody)['session'] as String;
+
+        // The notify cannot be injected (the caller is gone): the answer is
+        // the service-failure shape — the orb's run continues regardless.
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/notify',
+          jsonEncode({'message': 'flagging', 'session': taskSession}),
+        );
+        expect(status, 502);
+        expect(jsonDecode(body), {'error': 'opencode_unreachable'});
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('without a task service answers 503 opencode_unavailable', () async {
+      final (status, body) = await notify(
+        null,
+        jsonEncode({'message': 'flagging', 'session': 'ses_task'}),
+      );
+      expect(status, 503);
+      expect(jsonDecode(body), {'error': 'opencode_unavailable'});
     });
   });
 }

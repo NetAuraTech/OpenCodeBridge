@@ -70,7 +70,7 @@ class OpencodeBinary {
   /// (downloading and extracting it first when missing or outdated).
   ///
   /// The download is staged in a temp file and renamed onto the installed
-  /// binary only on success (the `CloudflaredBinary` pattern): a failed
+  /// binary only on success (the staged-download pattern): a failed
   /// re-download of an outdated binary keeps the previously installed one.
   Future<File> ensure() async {
     final binaryName = _binaryFileName;

@@ -3,8 +3,6 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../access/access_providers.dart';
-import '../../access/access_service.dart';
 import '../../bridge/events/bridge_event.dart';
 import '../../sessions/events_client.dart';
 import '../../sessions/sessions_providers.dart';
@@ -39,8 +37,8 @@ import 'compose_section.dart';
 /// The event stream (spec §8) is the sessions domain's shared source (issue
 /// #467): the app-level kept-alive [eventsSourceProvider] — one SSE connection
 /// for the whole app — and the tab and its detail only subscribe; the
-/// connection's lifetime is the provider's, never the tab's. The foreground /
-/// login reconnection is the app root's (issue #41); the tab re-fetches its
+/// connection's lifetime is the provider's, never the tab's. The foreground
+/// reconnection is the app root's (issue #41); the tab re-fetches its
 /// views.
 class DockerTab extends ConsumerStatefulWidget {
   const DockerTab({super.key});
@@ -59,10 +57,6 @@ class DockerTabState extends ConsumerState<DockerTab>
 
   StreamSubscription<BridgeEvent>? _eventSub;
 
-  /// The Access session this tab's listener is attached to (issue #41);
-  /// `null` in server mode or until the app seeds one.
-  AccessService? _accessListener;
-
   /// Guards the deep-link open against double-scheduling across rebuilds
   /// (the open is deferred to a post-frame; the one-shot is consumed there).
   bool _pendingOpen = false;
@@ -71,11 +65,6 @@ class DockerTabState extends ConsumerState<DockerTab>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    final access = ref.read(accessSessionProvider);
-    if (access != null) {
-      access.addListener(_onAccessState);
-      _accessListener = access;
-    }
     _attachEvents(ref.read(eventsSourceProvider));
     final repo = ref.read(dockerProvider);
     if (repo != null) {
@@ -104,15 +93,6 @@ class DockerTabState extends ConsumerState<DockerTab>
     // go out again, so container state that changed while backgrounded
     // shows up on return. The shared event stream's reconnection on resume
     // is the app root's (issue #41); the tab only re-fetches its views.
-    ref.read(dockerTabControllerProvider.notifier).refreshAll();
-  }
-
-  void _onAccessState(AccessLoginState state) {
-    if (state != AccessLoginState.loggedIn) return;
-    // The login finished (issue #41): the browser bounce brought the app to
-    // the foreground before the token exchange finished, so the foreground
-    // re-fetch saw a `401`; now the token is in hand. (The event stream's
-    // reconnection with the new token is the app root's.)
     ref.read(dockerTabControllerProvider.notifier).refreshAll();
   }
 
@@ -180,21 +160,12 @@ class DockerTabState extends ConsumerState<DockerTab>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _accessListener?.removeListener(_onAccessState);
     _eventSub?.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    // Re-attach the access listener if the app re-seeds the session (a new
-    // tunnel URL, issue #41); the provider's value is the live session.
-    final access = ref.watch(accessSessionProvider);
-    if (_accessListener != access) {
-      _accessListener?.removeListener(_onAccessState);
-      access?.addListener(_onAccessState);
-      _accessListener = access;
-    }
     // The app root rebinds the providers when the bridge is (re)seeded
     // (issue #41): once a repository appears, re-fetch both views; when the
     // shared source (re)appears, (re)subscribe to it.
