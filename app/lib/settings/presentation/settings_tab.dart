@@ -444,14 +444,13 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
       hook();
       return;
     }
-    final outcome = await TailscaleSetupDialog.show(
-      context,
-      flow: TailscaleSetupFlow(
-        seams: const TailscaleSetupSeams(),
-        repository: ref.read(tunnelProvider)!,
-      ),
-      prompt: false,
-    );
+    // The re-triggered path runs through the controller (#656/#657): the same
+    // flow **and the same seams the root configured** (the on-demand elevation
+    // on Linux, #681) — not a second flow construction with bare seams (which
+    // would skip the elevation offer the first-launch path gets).
+    final outcome = await ref
+        .read(tailscaleSetupControllerProvider.notifier)
+        .rerunFromSettings(context);
     final report =
         outcome != null && outcome.result == TailscaleSetupResult.completed
         ? outcome.report

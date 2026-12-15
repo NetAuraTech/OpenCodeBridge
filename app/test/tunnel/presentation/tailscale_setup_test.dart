@@ -202,15 +202,29 @@ void main() {
       final outcome = await flow.run();
 
       // The accepted install runs through the on-demand elevation seam
-      // (#655's RootElevator): the request names the install command and
-      // its reason — the explicit-consent request, never a silent
-      // privilege escalation.
+      // (#655's RootElevator): the request names the official install
+      // script and its reason (#681) — the explicit-consent request, never
+      // a silent privilege escalation — and carries the install's longer
+      // timeout (the repo add + download can exceed the two-minute default
+      // on a slow link).
       expect(elevator.requests, hasLength(1));
-      expect(elevator.requests.single.argv, ['tailscale', 'install']);
+      expect(elevator.requests.single.argv, [
+        'sh',
+        '-c',
+        'curl -fsSL https://tailscale.com/install.sh | sh',
+      ]);
       expect(elevator.requests.single.reason, contains('install Tailscale'));
-      // The granted elevation settles the install; the login leg drives
-      // `tailscale up` through the process seam (the browser SSO).
+      expect(elevator.requests.single.timeout, isNotNull);
+      expect(
+        elevator.requests.single.timeout,
+        greaterThan(const Duration(minutes: 2)),
+      );
+      // The granted elevation settles the install through the post-install
+      // detection (the `tailscale version` probe through the process seam —
+      // the script's exit code is not the signal, #681); the login leg then
+      // drives `tailscale up` through the process seam (the browser SSO).
       expect(argvs, [
+        ['tailscale', 'version'],
         ['tailscale', 'up'],
       ]);
       // The configuration half ran through the bridge's endpoint (#655's
@@ -235,11 +249,13 @@ void main() {
 
       final outcome = await flow.run();
 
-      // The denied consent: the install falls back to the plain command
-      // through the spawner (the installer's own consent path), then the
+      // The denied consent: the install falls back to the official script
+      // through the spawner (the script's own sudo path), the post-install
+      // detection probes the binary (`tailscale version` — #681), then the
       // login runs — the flow still completes.
       expect(argvs, [
-        ['tailscale', 'install'],
+        ['sh', '-c', 'curl -fsSL https://tailscale.com/install.sh | sh'],
+        ['tailscale', 'version'],
         ['tailscale', 'up'],
       ]);
       expect(repository.actions, ['configureServe']);
@@ -282,6 +298,37 @@ void main() {
       // plain install failed): the explanation, never a throw.
       expect(outcome.result, TailscaleSetupResult.failed);
       expect(outcome.message, contains('installation did not complete'));
+      expect(repository.actions, isEmpty);
+    });
+
+    test('the install success is the post-install detection: the binary '
+        'resolving (#681)', () async {
+      // The shared fake child exits 0: the script runs, and the `tailscale
+      // version` probe the detection drives exits 0 too — the binary
+      // resolves, so `install()` answers true.
+      final (flow, _, _) = flowWith(const [
+        TunnelReport(status: TunnelStatus.notInstalled),
+      ]);
+
+      expect(await flow.install(), isTrue);
+    });
+
+    test('the install success is NOT the script exit code: the binary still '
+        'missing answers false — the fallback guide shows (#681)', () async {
+      // The script exits 0 (its own merits) but the `tailscale version`
+      // probe exits non-zero (the binary does not resolve — a failed repo
+      // add): the detection answers false, and the flow's failure message
+      // points at the manual guide.
+      final (flow, repository, _) = flowWith(const [
+        TunnelReport(status: TunnelStatus.notInstalled),
+      ], cli: FakeSetupCliProcess(code: 1, err: 'tailscale: not found'));
+
+      expect(await flow.install(), isFalse);
+
+      final outcome = await flow.run();
+      expect(outcome.result, TailscaleSetupResult.failed);
+      expect(outcome.message, contains('installation did not complete'));
+      expect(outcome.message, contains('tailscale.com/download'));
       expect(repository.actions, isEmpty);
     });
 

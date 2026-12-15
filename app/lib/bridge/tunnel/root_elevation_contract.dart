@@ -29,7 +29,11 @@ import 'tunnel_cli_contract.dart';
 /// Why root is needed and what to run elevated: one elevation request, the
 /// unit the fulfilled seam acts on.
 class RootElevationRequest {
-  const RootElevationRequest({required this.reason, required this.argv});
+  const RootElevationRequest({
+    required this.reason,
+    required this.argv,
+    this.timeout,
+  });
 
   /// The human-readable reason the action needs root (shown to the user, or
   /// carried to the platform mechanism's dialog): e.g.
@@ -40,6 +44,14 @@ class RootElevationRequest {
   /// fulfillment prepends its own: `pkexec` on Linux). E.g.
   /// `['tailscale', 'serve', '--https=443', '--yes', '48201']`.
   final List<String> argv;
+
+  /// How long **this** elevated action may run, or `null` to let the
+  /// fulfillment use its own default. The install action (#681) sets a longer
+  /// one: Tailscale's official install script adds the distribution's repo and
+  /// downloads the package, which can exceed the fulfillment's two-minute
+  /// default on a slow link. The other actions (serve configuration, daemon
+  /// control) leave it `null` and keep the default.
+  final Duration? timeout;
 }
 
 /// How an elevation request settled.

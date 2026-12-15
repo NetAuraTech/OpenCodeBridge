@@ -60,7 +60,10 @@ class PkexecRootElevator implements RootElevator {
   final CliSpawner spawner;
 
   /// How long one elevated run may take: generous, because the polkit dialog
-  /// waits for the user (the default is two minutes; the tests shorten it).
+  /// waits for the user (the default is two minutes; the tests shorten it). A
+  /// request may override it per action ([RootElevationRequest.timeout] — the
+  /// install action #681 sets a longer one: a repo add + download can exceed
+  /// the default on a slow link).
   final Duration timeout;
 
   /// Runs [request]'s command under `pkexec` and maps the exit codes to the
@@ -70,7 +73,7 @@ class PkexecRootElevator implements RootElevator {
   Future<RootElevationResult> request(RootElevationRequest request) async {
     CliRun run;
     try {
-      run = await _run(['pkexec', ...request.argv]);
+      run = await _run(['pkexec', ...request.argv], request.timeout ?? timeout);
     } catch (_) {
       // The spawn failed (no pkexec on this host) or the run timed out (the
       // user never answered the dialog): the mechanism is unavailable here —
@@ -89,7 +92,7 @@ class PkexecRootElevator implements RootElevator {
     return RootElevationResult(outcome: RootElevationOutcome.granted, run: run);
   }
 
-  Future<CliRun> _run(List<String> argv) async {
+  Future<CliRun> _run(List<String> argv, Duration timeout) async {
     final child = await spawner(argv);
     final stdout = child.stdout
         .transform(const SystemEncoding().decoder)

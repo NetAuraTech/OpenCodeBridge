@@ -12,6 +12,7 @@ import '../../afk/afk_client.dart';
 import '../../afk/model/afk_settings.dart';
 import 'bridge_launcher.dart';
 import '../../bridge/core/http/health_http.dart';
+import '../../bridge/tunnel/root_elevation.dart';
 import '../net/connection_monitor.dart';
 import '../net/net_providers.dart';
 import '../../notify/deep_link.dart';
@@ -185,10 +186,23 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     // first-launch check answers "no prompt"). The controller itself is the
     // app-level kept-alive provider the first-launch prompt and Settings'
     // re-configure both read.
+    //
+    // The install's on-demand elevation seam (#681): on Linux the install
+    // action requests root through `pkexec` (the polkit consent — the
+    // explicit-consent request, never a silent privilege escalation); the
+    // other platforms (and the opt-out) leave it `null` — the install script
+    // then runs through the plain process seam and its own sudo path. The
+    // composition root is the documented place that wires the two halves
+    // (ADR-0010's gray zone), so the elevator is built here rather than in
+    // the client-half flow.
     _container
         .read(tailscaleSetupControllerProvider.notifier)
         .configure(
-          seams: const TailscaleSetupSeams(),
+          seams: TailscaleSetupSeams(
+            elevator: defaultTargetPlatform == TargetPlatform.linux
+                ? PkexecRootElevator()
+                : null,
+          ),
           repository: base != null ? TunnelRepository(base) : null,
         );
     // The desktop session sounds (issue #246): re-aimed at the shared source
