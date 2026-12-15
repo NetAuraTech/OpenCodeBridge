@@ -159,12 +159,17 @@ void main() {
   });
 
   /// The flow over the fakes: the spawner records the argvs and replays
-  /// [cli] (or a fresh child), the elevator the scripted one (or null —
-  /// the plain-install fallback).
+  /// [cli] (or a fresh child per spawn when [cliSequence] is given — one
+  /// scripted child per spawn, the last one repeating), the elevator the
+  /// scripted one (or null — the plain-install fallback). The username
+  /// resolver (#683) is injected so the one-time fix's argv is pinnable
+  /// regardless of the test environment.
   (TailscaleSetupFlow, FakeSetupRepository, FakeSetupElevator?) flowWith(
     List<TunnelReport> script, {
     FakeSetupElevator? elevator,
     FakeSetupCliProcess? cli,
+    List<FakeSetupCliProcess>? cliSequence,
+    String username = 'tester',
     Duration timeout = const Duration(milliseconds: 100),
   }) {
     final repository = FakeSetupRepository(script);
@@ -172,16 +177,26 @@ void main() {
     // outlive its test and complete a later test's future (the "denied"
     // test's install leg replays the "accepted" test's child).
     final spawnChild = cli ?? FakeSetupCliProcess();
+    var sequenceCursor = 0;
     final flow = TailscaleSetupFlow(
       seams: TailscaleSetupSeams(
         spawner: (List<String> argv) async {
           argvs.add(argv);
+          if (cliSequence != null) {
+            final child =
+                cliSequence[sequenceCursor < cliSequence.length - 1
+                    ? sequenceCursor
+                    : cliSequence.length - 1];
+            sequenceCursor++;
+            return child;
+          }
           return spawnChild;
         },
         elevator: elevator,
         timeout: timeout,
       ),
       repository: repository,
+      currentUser: () => username,
     );
     return (flow, repository, elevator);
   }
@@ -285,6 +300,135 @@ void main() {
       expect(outcome.result, TailscaleSetupResult.completed);
       expect(outcome.report, kFinishedReport);
     });
+
+    test('the login denied by the operator gate: the one-time fix is offered, '
+        'then the login is retried without root (#683)', () async {
+      // The scripted sequence: the first `tailscale up` is denied by the
+      // operator gate (the Tailscale 1.106.6 shape — "Access denied:
+      // checkprefs access denied" plus the `sudo tailscale set
+      // --operator=$USER` hint), the fix runs under the granted elevation,
+      // and the retry succeeds — the login completes.
+      final elevator = FakeSetupElevator(
+        run: const CliRun(exitCode: 0, stdout: '', stderr: ''),
+      );
+      final (flow, repository, _) = flowWith(
+        const [
+          TunnelReport(status: TunnelStatus.installedNotRunning),
+          TunnelReport(status: TunnelStatus.installedNotRunning),
+          kConnectedReport,
+          kFinishedReport,
+        ],
+        elevator: elevator,
+        cliSequence: [
+          FakeSetupCliProcess(
+            code: 1,
+            err:
+                'Access denied: checkprefs access denied\n'
+                "Use 'sudo tailscale up'.\n"
+                "To not require root, use 'sudo tailscale set "
+                "--operator=\$USER' once.",
+          ),
+          FakeSetupCliProcess(), // the retry after the fix: exit 0
+        ],
+      );
+
+      final outcome = await flow.run();
+
+      // The direct attempt ran first (the AC: avoid elevation when
+      // possible), the one-time fix was offered under the explicit
+      // consent — the reason names the action, and the argv carries the
+      // resolved username, never a literal `$USER` — and the login was
+      // retried direct (no elevation on the retry).
+      expect(argvs, [
+        ['tailscale', 'up'],
+        ['tailscale', 'up'],
+      ]);
+      expect(elevator.requests, hasLength(1));
+      expect(
+        elevator.requests.single.reason,
+        contains('set the tailscale operator role (one time)'),
+      );
+      expect(elevator.requests.single.argv, [
+        'tailscale',
+        'set',
+        '--operator=tester',
+      ]);
+      expect(repository.actions, ['configureServe']);
+      expect(outcome.result, TailscaleSetupResult.completed);
+      expect(outcome.report, kFinishedReport);
+    });
+
+    test('the login denied and the operator fix denied: the sign-in failure '
+        'answers with the one-time-fix guidance (#683)', () async {
+      // The polkit dialog dismissed (the consent withheld): no retry — the
+      // flow answers the sign-in failure whose guidance names the one-time
+      // fix (mirroring the serve's denial guidance, #655).
+      final elevator = FakeSetupElevator(outcome: RootElevationOutcome.denied);
+      final (flow, repository, _) = flowWith(
+        const [
+          TunnelReport(status: TunnelStatus.installedNotRunning),
+          TunnelReport(status: TunnelStatus.installedNotRunning),
+        ],
+        elevator: elevator,
+        cliSequence: [
+          FakeSetupCliProcess(
+            code: 1,
+            err: 'Access denied: checkprefs access denied',
+          ),
+        ],
+      );
+
+      final outcome = await flow.run();
+
+      expect(outcome.result, TailscaleSetupResult.failed);
+      expect(outcome.message, contains('sign-in did not complete'));
+      expect(outcome.message, contains(r'sudo tailscale set --operator=$USER'));
+      // The fix ran once (denied) and no retry followed.
+      expect(elevator.requests, hasLength(1));
+      expect(argvs, [
+        ['tailscale', 'up'],
+      ]);
+      expect(repository.actions, isEmpty);
+    });
+
+    test(
+      'the login denied and the fix failed on its own merits: the '
+      'sign-in failure answers with the one-time-fix guidance (#683)',
+      () async {
+        // The consent was granted but `tailscale set --operator=<user>`
+        // failed (a non-zero exit under the granted consent): no retry —
+        // the failure message names the one-time fix.
+        final elevator = FakeSetupElevator(
+          run: const CliRun(exitCode: 1, stdout: '', stderr: 'set failed'),
+        );
+        final (flow, repository, _) = flowWith(
+          const [
+            TunnelReport(status: TunnelStatus.installedNotRunning),
+            TunnelReport(status: TunnelStatus.installedNotRunning),
+          ],
+          elevator: elevator,
+          cliSequence: [
+            FakeSetupCliProcess(
+              code: 1,
+              err: 'Access denied: checkprefs access denied',
+            ),
+          ],
+        );
+
+        final outcome = await flow.run();
+
+        expect(outcome.result, TailscaleSetupResult.failed);
+        expect(outcome.message, contains('sign-in did not complete'));
+        expect(
+          outcome.message,
+          contains(r'sudo tailscale set --operator=$USER'),
+        );
+        expect(argvs, [
+          ['tailscale', 'up'],
+        ]);
+        expect(repository.actions, isEmpty);
+      },
+    );
 
     test('a failed install answers the failure with the explanation', () async {
       final (flow, repository, _) = flowWith(const [
