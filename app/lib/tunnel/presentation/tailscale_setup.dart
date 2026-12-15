@@ -145,6 +145,7 @@ class TailscaleSetupFlow {
     required this.seams,
     required this.repository,
     this.loginTimeout,
+    this.currentUser,
   });
 
   /// The host-process seams (spawner, elevation, timeout).
@@ -158,6 +159,12 @@ class TailscaleSetupFlow {
   /// The login's own timeout override (the seam's [TailscaleSetupSeams.timeout]
   /// is the default); `null` uses the seam's.
   final Duration? loginTimeout;
+
+  /// The current user's name resolver (#683, the one-time fix's
+  /// `--operator=` value): `null` falls back to the environment probe
+  /// (`$USER`, then `LOGNAME`, then `USERNAME`). Tests inject a fixed name
+  /// (the environment is not theirs to pin).
+  final String? Function()? currentUser;
 
   /// Runs one pass of the flow.
   ///
@@ -217,9 +224,15 @@ class TailscaleSetupFlow {
         afterInstall.status == TunnelStatus.installedNotRunning) {
       final loggedIn = await _login();
       if (!loggedIn) {
+        // The guidance names the one-time operator fix (#683): the denial
+        // path (the fix denied or failed) lands here, and the same
+        // guidance answers the browser sign-in's own failure — mirroring
+        // the serve controller's denial guidance (#655).
         return const FlowOutcome.failed(
           'The Tailscale sign-in did not complete. Finish it in the browser '
-          '(or run `tailscale up` in a terminal), then run the setup again.',
+          '(or run `tailscale up` in a terminal), then run the setup again. '
+          r'If the tailscale CLI denies access, run the one-time fix: '
+          r'sudo tailscale set --operator=$USER',
         );
       }
     }
@@ -346,12 +359,74 @@ class TailscaleSetupFlow {
     return run != null && run.success;
   }
 
+  /// The operator-gate denial shape of `tailscale up` (#683, measured on
+  /// Tailscale 1.106.6): "Access denied: checkprefs access denied / Use
+  /// `sudo tailscale up`. / To not require root, use `sudo tailscale set
+  /// --operator=$USER` once." Matched case-insensitively on either fragment
+  /// — the same approach as the serve's `_isOperatorDenied` (#655), so a
+  /// CLI rewording that keeps one fragment still detects.
+  static bool _isLoginDenied(CliRun run) {
+    final text = '${run.stdout}\n${run.stderr}'.toLowerCase();
+    return text.contains('checkprefs access denied') ||
+        text.contains('access denied');
+  }
+
+  /// The login half (#683): `tailscale up` **direct** first (the CLI opens
+  /// the browser on the SSO consent page and waits for the sign-in; the node
+  /// is connected when it exits 0 — nothing account-shaped is stored). A
+  /// direct success changes nothing — no elevation is ever offered when the
+  /// host does not gate the login.
+  ///
+  /// On the operator-gate denial (the fresh-install "Access denied:
+  /// checkprefs access denied" shape) the one-time operator fix is offered:
+  /// the on-demand elevation ([RootElevator] — explicit consent, never a
+  /// silent privilege escalation) runs `tailscale set --operator=<user>`
+  /// under pkexec (`tailscale set` requires root), and the login is then
+  /// retried **without root** — the operator role lets the user's own
+  /// `tailscale up` work (ADR-0014: elevation at the action that needs it,
+  /// behind explicit consent). When the fix is denied (the polkit dialog was
+  /// dismissed) or fails, or the retry still fails, the answer is the
+  /// failure — the caller's guidance names the one-time fix.
   Future<bool> _login() async {
-    // `tailscale up`: the CLI opens the browser on the SSO consent page and
-    // waits for the sign-in; the node is connected when it exits 0 (the
-    // app never sees a token — nothing account-shaped is stored).
     final run = await _runCli(const ['tailscale', 'up']);
-    return run != null && run.success;
+    if (run != null && run.success) return true;
+    if (run == null || !_isLoginDenied(run)) return false;
+
+    // The operator gate denied the login: offer the one-time fix. The
+    // username is resolved from the environment before the argv is built
+    // (the argv is free-form — never a literal `$USER`: the fix must name
+    // the actual user).
+    final user = _currentUser();
+    if (user == null) return false;
+    final fix = await seams.elevator?.request(
+      RootElevationRequest(
+        reason: 'set the tailscale operator role (one time)',
+        argv: ['tailscale', 'set', '--operator=$user'],
+      ),
+    );
+    if (fix?.outcome != RootElevationOutcome.granted) return false;
+    if (fix!.run != null && !fix.run!.success) return false;
+
+    // The fix ran under the granted consent: retry the login **without
+    // root** — the operator role now lets the user's own `tailscale up`
+    // work.
+    final retry = await _runCli(const ['tailscale', 'up']);
+    return retry != null && retry.success;
+  }
+
+  /// The current user's name (the one-time fix's `--operator=` value,
+  /// #683): the injected resolver when one exists, otherwise the
+  /// environment probe (`$USER`, then `LOGNAME`, then `USERNAME`). `null`
+  /// when none resolves — the caller skips the offer (a literal `$USER`
+  /// would set the wrong operator role).
+  String? _currentUser() {
+    final resolver = currentUser;
+    if (resolver != null) return resolver();
+    for (final key in const ['USER', 'LOGNAME', 'USERNAME']) {
+      final value = Platform.environment[key];
+      if (value != null && value.isNotEmpty) return value;
+    }
+    return null;
   }
 
   /// Runs the CLI through the seam, answering its run — `null` when the
