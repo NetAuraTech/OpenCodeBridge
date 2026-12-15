@@ -73,7 +73,9 @@ void main() {
           // monitor's polling timer and the tunnel section's loading spinner
           // never settle on the fake clock (the app_test server pattern pumps
           // explicitly and delivers the real HTTP through runAsync).
-          final setup = find.byKey(const ValueKey('tunnel-setup'));
+          // The re-configure control (issue #656) opens the interim wizard
+          // until #657 binds its own flow.
+          final setup = find.byKey(const ValueKey('tunnel-reconfigure'));
           await tester.dragUntilVisible(
             setup,
             find.byType(ListView),

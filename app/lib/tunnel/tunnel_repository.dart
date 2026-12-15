@@ -50,10 +50,44 @@ class TunnelRepository {
 
   /// The manual tunnel start, for after the guided setup or a capped
   /// auto-respawn. The bridge answers with the fresh tunnel report.
+  ///
+  /// **Cloudflared-era vocabulary, superseded by [daemonStart]** (ADR-0014,
+  /// ticket #656): this restarts the cloudflared supervisor, not the
+  /// tailscale daemon. It survives only because the endpoint still exists
+  /// on the bridge; the Settings' lifecycle controls drive [daemonStart] /
+  /// [daemonStop] instead.
   Future<TunnelReport> start() async {
     final body = await TunnelRepository._post(
       _base,
       'api/tunnel/start',
+      auth: _auth,
+    );
+    return TunnelReport.fromJson(jsonDecode(body));
+  }
+
+  /// The `tailscale` daemon start (ADR-0014, ticket #656): the bridge runs
+  /// `tailscale up` — the first start may open the browser SSO login on the
+  /// host. The bridge answers with the fresh report (the lifecycle state
+  /// after the action). [TunnelRepositoryError] when the daemon control
+  /// fails (a 500 carrying the explanation).
+  Future<TunnelReport> daemonStart() async {
+    final body = await TunnelRepository._post(
+      _base,
+      'api/tunnel/daemon/start',
+      auth: _auth,
+    );
+    return TunnelReport.fromJson(jsonDecode(body));
+  }
+
+  /// The `tailscale` daemon stop (ADR-0014, ticket #656): stops **only the
+  /// tailscale daemon** (`tailscale down`) — the tailnet goes down with the
+  /// daemon, but the bridge and the app keep running (local mode is
+  /// unaffected). The bridge answers with the fresh report. Stopping may
+  /// require elevation (the bridge's on-demand consent seam).
+  Future<TunnelReport> daemonStop() async {
+    final body = await TunnelRepository._post(
+      _base,
+      'api/tunnel/daemon/stop',
       auth: _auth,
     );
     return TunnelReport.fromJson(jsonDecode(body));
@@ -65,10 +99,9 @@ class TunnelRepository {
   /// user's own `~/.cloudflared/`. [TunnelRepositoryError] when the login
   /// fails or times out.
   ///
-  /// Cloudflared-era vocabulary — the Tailscale-serve pivot (ADR-0014)
-  /// retired the Cloudflare login; this method and the endpoint die with
-  /// the cleanup ticket #659. The Tailscale browser login (#657) is the
-  /// flow's own seam, not this endpoint.
+  /// **Cloudflared-era vocabulary, dead since the Tailscale pivot**
+  /// (ADR-0014): only the assisted-setup wizard still drives it; the method
+  /// dies with the wizard in the cleanup ticket #659.
   Future<void> login() async {
     await TunnelRepository._post(_base, 'api/tunnel/login', auth: _auth);
   }

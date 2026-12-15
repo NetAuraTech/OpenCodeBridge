@@ -31,6 +31,8 @@ class SettingsRepository {
   static const String _keyAfkArmedRepos = 'afk.armedRepos';
   static const String _keyAfkParallelOrbs = 'afk.parallelOrbs';
   static const String _keyAfkModel = 'afk.model';
+  static const String _keyTailscaleExplainerDismissed =
+      'client.tailscaleExplainerDismissed';
 
   final SharedPreferences _prefs;
 
@@ -184,6 +186,18 @@ class SettingsRepository {
     parallelOrbs: afkParallelOrbs,
     model: afkModel,
   );
+
+  /// The mobile first-launch Tailscale explanation (issue #656, spec
+  /// #652): dismissed once, in client mode, the explanation never shows
+  /// again — the persistence is client-mode-scoped (a server entry does not
+  /// consume it), so a first client entry on a host that previously ran in
+  /// server mode still explains. Default `false` (the explanation shows
+  /// until dismissed).
+  bool get tailscaleExplainerDismissed =>
+      _prefs.getBool(_keyTailscaleExplainerDismissed) ?? false;
+
+  set tailscaleExplainerDismissed(bool value) =>
+      _prefs.setBool(_keyTailscaleExplainerDismissed, value);
 
   /// The Firebase project's `google-services.json` (issue #24, pasted in
   /// Settings): the FCM token's setup step. `''` when not set yet.

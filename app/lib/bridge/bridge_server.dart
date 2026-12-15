@@ -45,6 +45,7 @@ import 'tunnel/cloudflared_binary.dart';
 import 'tunnel/cloudflared_config.dart';
 import 'tunnel/http/tunnel_http.dart';
 import 'tunnel/root_elevation.dart';
+import 'tunnel/tailscale_daemon.dart';
 import 'tunnel/tailscale_serve.dart';
 import 'tunnel/tailscale_status.dart';
 import 'tunnel/tunnel_cli.dart';
@@ -92,6 +93,7 @@ class BridgeServer {
     this._tunnel,
     this._tailscale,
     this._tailscaleServe,
+    this._tailscaleDaemon,
     this._tunnelSetupService,
     this._dockerLogKeepAlive,
     this._notify,
@@ -198,6 +200,12 @@ class BridgeServer {
   /// reset actions on it; `null` when this bridge has no tunnel support, in
   /// which case the serve endpoints answer 404.
   final TailscaleServeController? _tailscaleServe;
+
+  /// The `tailscaled` daemon start/stop (ADR-0014, ticket #656): the tunnel
+  /// endpoints drive the daemon control through it (the lifecycle-piloting
+  /// model — the app drives, never owns the daemon); `null` when this bridge
+  /// has no tunnel support, in which case the daemon endpoints answer 404.
+  final TailscaleDaemonController? _tailscaleDaemon;
 
   /// The assisted-setup service (issue #34, ADR-0003).
   final TunnelSetup Function(TunnelSupervisor) _tunnelSetupService;
@@ -345,6 +353,12 @@ class BridgeServer {
   /// with the [PkexecRootElevator] as the on-demand elevation seam (the
   /// explicit-consent root request the install flow #657 reuses); pass
   /// `null` (a test) for a bridge without tunnel support.
+  /// [tailscaleDaemon], when provided, is the `tailscaled` daemon start/stop
+  /// (ADR-0014, ticket #656): the tunnel endpoints drive the
+  /// lifecycle-piloted daemon control through it. The default builds a
+  /// [TailscaleDaemonController] over the host CLI seam with the same
+  /// on-demand elevation seam; pass `null` (a test) for a bridge without
+  /// tunnel support.
   /// [tunnelSetup], when provided, builds the assisted-setup service
   /// (issue #34, ADR-0003) for the supervisor (tests); the default writes
   /// the app-owned files at the host paths and drives the app-managed
@@ -394,6 +408,7 @@ class BridgeServer {
     TunnelSupervisor? tunnel,
     TailscaleStatusDetector? tailscale,
     TailscaleServeController? tailscaleServe,
+    TailscaleDaemonController? tailscaleDaemon,
     TunnelSetup Function(TunnelSupervisor)? tunnelSetup,
     Duration dockerLogKeepAlive = const Duration(seconds: 20),
     NotifyService? notify,
@@ -616,6 +631,16 @@ class BridgeServer {
                 bridgePort: defaultPort,
                 elevator: PkexecRootElevator(),
               );
+    // The `tailscaled` daemon start/stop (ADR-0014, ticket #656): built
+    // alongside the serve controller — the daemon endpoints drive the
+    // lifecycle-piloted start/stop through it. The default carries the same
+    // on-demand elevation seam (the daemon control needs root on Linux); an
+    // explicitly-injected `null` (a test's bridge without tunnel support)
+    // keeps the daemon endpoints at 404.
+    final tunnelDaemonController = tunnelDetector == null
+        ? null
+        : tailscaleDaemon ??
+              TailscaleDaemonController(elevator: PkexecRootElevator());
     final tunnelSetupService =
         tunnelSetup ??
         (supervisor) => TunnelSetup(
@@ -733,6 +758,7 @@ class BridgeServer {
       tunnelSupervisor,
       tunnelDetector,
       tunnelServeController,
+      tunnelDaemonController,
       tunnelSetupService,
       dockerLogKeepAlive,
       notifyService,
@@ -1421,6 +1447,7 @@ class BridgeServer {
     final tunnel = _tunnel;
     final tailscale = _tailscale;
     final tailscaleServe = _tailscaleServe;
+    final tailscaleDaemon = _tailscaleDaemon;
     final tunnelSetup = _tunnelSetupService;
     final dockerLogKeepAlive = _dockerLogKeepAlive;
     return RouteTable([
@@ -1459,12 +1486,13 @@ class BridgeServer {
       // read per request (the task-service re-arm, issue #211).
       ...orbRouteTable(orb, sessions, orbs, () => _tasks).entries,
       // 8/9 — tunnel (supervisor + assisted setup + the Tailscale state
-      // detection + the serve configuration, issues #22/#34/#37 and
-      // ADR-0014/#654/#655; before the session matchers — see the
-      // dispatch-order doc on [_buildRoutes]).
+      // detection + the serve configuration + the daemon start/stop, issues
+      // #22/#34/#37 and ADR-0014/#654/#655/#656; before the session matchers
+      // — see the dispatch-order doc on [_buildRoutes]).
       ...tunnelRouteTable(
         tailscale,
         tailscaleServe,
+        tailscaleDaemon,
         tunnel,
         tunnelSetup,
       ).entries,

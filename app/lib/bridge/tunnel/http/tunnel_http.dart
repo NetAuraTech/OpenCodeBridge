@@ -24,6 +24,7 @@ import 'dart:io';
 import '../../../tunnel/model/tunnel_report.dart';
 import '../../../tunnel/model/tunnel_setup.dart';
 import '../../core/http/router.dart';
+import '../tailscale_daemon.dart';
 import '../tailscale_serve.dart';
 import '../tailscale_status.dart';
 import '../tunnel_cli_contract.dart';
@@ -68,18 +69,33 @@ const String tunnelServePath = '/api/tunnel/serve';
 /// "no serve".
 const String tunnelServeResetPath = '/api/tunnel/serve/reset';
 
+/// The `tailscale` daemon start (ADR-0014, ticket #656): the app pilots the
+/// daemon's lifecycle on user request (`tailscale up` — the first start may
+/// open the browser SSO login), answering with the fresh report. The stop
+/// semantics ADR-0014 records: the daemon, never the bridge — the bridge and
+/// the app keep running, local mode unaffected.
+const String tunnelDaemonStartPath = '/api/tunnel/daemon/start';
+
+/// The `tailscale` daemon stop (ADR-0014, ticket #656): stops **only the
+/// tailscale daemon** (`tailscale down`) — the tailnet goes down with the
+/// daemon, the bridge and the app keep running — answering with the fresh
+/// report. Stopping may require elevation (the on-demand consent seam).
+const String tunnelDaemonStopPath = '/api/tunnel/daemon/stop';
+
 /// The tunnel domain's route table (v1.0.0, ticket #456): the status read,
-/// the recheck, the manual (re)start, the assisted setup, the login, and the
-/// serve configure/reset, in dispatch order. Built over the domain's live
-/// components — the [TailscaleStatusDetector] (the tailnet state detection,
-/// ADR-0014 / #654), the [TailscaleServeController] (the serve configuration,
-/// ADR-0014 / #655; `null` when this bridge has no tunnel support), and the
-/// cloudflared supervisor + assisted-setup service the setup/login routes
-/// still drive — so a wiring change is visible to a running bridge without
-/// re-building the table.
+/// the recheck, the manual (re)start, the assisted setup, the login, the
+/// serve configure/reset, and the daemon start/stop, in dispatch order. Built
+/// over the domain's live components — the [TailscaleStatusDetector] (the
+/// tailnet state detection, ADR-0014 / #654), the [TailscaleServeController]
+/// (the serve configuration, ADR-0014 / #655), the [TailscaleDaemonController]
+/// (the daemon start/stop, ADR-0014 / #656; `null` when this bridge has no
+/// tunnel support), and the cloudflared supervisor + assisted-setup service
+/// the setup/login routes still drive — so a wiring change is visible to a
+/// running bridge without re-building the table.
 RouteTable tunnelRouteTable(
   TailscaleStatusDetector? tailscale,
   TailscaleServeController? serve,
+  TailscaleDaemonController? daemon,
   TunnelSupervisor? tunnel,
   TunnelSetup Function(TunnelSupervisor) tunnelSetup,
 ) => RouteTable([
@@ -119,6 +135,16 @@ RouteTable tunnelRouteTable(
     'POST',
     tunnelServeResetPath,
     (request) => _tunnelServeReset(request, serve, tailscale),
+  ),
+  RouteEntry.fixed(
+    'POST',
+    tunnelDaemonStartPath,
+    (request) => _tunnelDaemon(request, daemon, true, tailscale, serve),
+  ),
+  RouteEntry.fixed(
+    'POST',
+    tunnelDaemonStopPath,
+    (request) => _tunnelDaemon(request, daemon, false, tailscale, serve),
   ),
 ]);
 
@@ -227,6 +253,49 @@ Future<void> _tunnelSetup(
     response.statusCode = HttpStatus.internalServerError;
     response.write(
       jsonEncode({'error': 'tunnel_files_not_writable', 'details': e.message}),
+    );
+    await response.close();
+    return;
+  }
+  response.statusCode = HttpStatus.ok;
+  response.write(jsonEncode((await _currentReport(tailscale, serve)).toJson()));
+  await response.close();
+}
+
+/// The `tailscale` daemon start/stop (ADR-0014, ticket #656): drives the
+/// daemon control (`tailscale up` / `tailscale down`) and answers with the
+/// fresh report — the lifecycle state the detection reports after the action
+/// (the daemon up moves the state to running/connected; the daemon down moves
+/// it to installed-not-running). A daemon-control failure answers 500 with
+/// the explanation; a bridge without a daemon controller answers 404.
+Future<void> _tunnelDaemon(
+  HttpRequest request,
+  TailscaleDaemonController? daemon,
+  bool start,
+  TailscaleStatusDetector? tailscale,
+  TailscaleServeController? serve,
+) async {
+  final response = request.response;
+  response.headers.contentType = ContentType.json;
+  if (daemon == null || tailscale == null) {
+    response.statusCode = HttpStatus.notFound;
+    response.write(jsonEncode({'error': 'tunnel_not_configured'}));
+    await response.close();
+    return;
+  }
+  try {
+    if (start) {
+      await daemon.start();
+    } else {
+      await daemon.stop();
+    }
+  } on TailscaleDaemonError catch (e) {
+    response.statusCode = HttpStatus.internalServerError;
+    response.write(
+      jsonEncode({
+        'error': 'daemon_${start ? 'start' : 'stop'}_failed',
+        'details': e.message,
+      }),
     );
     await response.close();
     return;
