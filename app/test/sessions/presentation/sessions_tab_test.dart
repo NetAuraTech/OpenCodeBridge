@@ -4,10 +4,6 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/access/access_providers.dart';
-import 'package:opencodebridge/access/access_service.dart';
-import 'package:opencodebridge/access/model/token.dart';
-import 'package:opencodebridge/access/access_token_store.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
 // `hide AppMode`: the providers file carries a notifier class with the enum's
 // name; this file wants the enum only.
@@ -483,7 +479,6 @@ Future<_FakeSessionsRepository> _pumpTab(
   List<Session> rows = const [],
   List<Project> projects = const [],
   _FakeEventsSource? events,
-  AccessService? access,
   _FakeFsClient? fs,
   _FakeOrbsRepository? orbs,
   SettingsRepository? settings,
@@ -509,7 +504,6 @@ Future<_FakeSessionsRepository> _pumpTab(
         fsProvider.overrideWithValue(fs ?? _FakeFsClient()),
         orbsProvider.overrideWithValue(orbs ?? _FakeOrbsRepository()),
         appSettingsProvider.overrideWithValue(settings),
-        accessSessionProvider.overrideWithValue(access),
         appModeProvider.overrideWithValue(AppModeEntry(mode: mode)),
         appActionsProvider.overrideWithValue(
           AppActionsBag(onAfkChanged: onAfkChanged),
@@ -1127,46 +1121,6 @@ void main() {
       });
     });
 
-    group('access login completion (issue #41)', () {
-      testWidgets('the login finishing re-fetches the list', (tester) async {
-        SharedPreferences.setMockInitialValues({});
-        final store = await AccessTokenStore.load();
-        final access = AccessService(
-          tunnelBase: () => Uri.parse('https://tunnel.test/'),
-          store: store,
-        );
-        final events = _FakeEventsSource();
-        final client = await _pumpTab(
-          tester,
-          rows: [_one],
-          events: events,
-          access: access,
-        );
-        expect(client.listCalls, 1);
-        // The shared stream's reconnection with the fresh token is the app
-        // root's (issue #467); the tab only re-fetches, and there is no
-        // root here.
-        expect(events.reconnectCalls, 0);
-
-        // The browser bounce brought the app to the foreground before the
-        // token exchange finished (the resumed re-fetch saw a 401); the
-        // login completes now: the tab goes out again with the token.
-        store.save(
-          'tunnel.test',
-          AccessLoginRecord(
-            clientId: 'c1',
-            accessToken: 'tok',
-            refreshToken: 'rtok',
-            accessTokenExpiresAt: DateTime.now().add(const Duration(hours: 1)),
-          ),
-        );
-        await access.restore();
-        await tester.pump();
-
-        expect(client.listCalls, 2);
-      });
-    });
-
     group('two-pane deep link and settings (issue #131)', () {
       testWidgets(
         'a deep link selects the targeted session in the detail pane',
@@ -1236,7 +1190,6 @@ void main() {
               fsProvider.overrideWithValue(_FakeFsClient()),
               orbsProvider.overrideWithValue(_FakeOrbsRepository()),
               appSettingsProvider.overrideWithValue(null),
-              accessSessionProvider.overrideWithValue(null),
               appModeProvider.overrideWithValue(const AppModeEntry()),
               appActionsProvider.overrideWithValue(const AppActionsBag()),
             ],
@@ -1679,7 +1632,6 @@ void main() {
               fsProvider.overrideWithValue(_FakeFsClient()),
               orbsProvider.overrideWithValue(_FakeOrbsRepository(orbs: [orb])),
               appSettingsProvider.overrideWithValue(null),
-              accessSessionProvider.overrideWithValue(null),
               appModeProvider.overrideWithValue(const AppModeEntry()),
               appActionsProvider.overrideWithValue(const AppActionsBag()),
             ],

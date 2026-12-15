@@ -1,6 +1,6 @@
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
-import '../../access/browser_opener.dart';
+import '../net/browser_opener.dart';
 import '../../notify/deep_link_target.dart';
 import 'app_mode.dart' as app_mode;
 
@@ -182,9 +182,9 @@ class AppActionsBag {
 
   /// Re-runs the whole install/configure flow (ADR-0014, ticket #656): the
   /// Settings' Re-configure control calls it. Ticket #657 binds it to the
-  /// Tailscale serve re-configure flow; while it is `null` the control falls
-  /// back to the assisted-setup wizard (the interim flow, #659 cleans it
-  /// out). `null`-tolerant like the bag's other fields.
+  /// Tailscale serve re-configure flow; while it is `null` the control runs
+  /// the flow itself (#657's [TailscaleSetupDialog]). `null`-tolerant like
+  /// the bag's other fields.
   final void Function()? onTailscaleReconfigure;
 }
 

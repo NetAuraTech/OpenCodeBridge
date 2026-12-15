@@ -152,7 +152,7 @@ class LinuxHostPlatformAdapter implements HostPlatformAdapter {
     // Desktop Linux: hands the URL to the desktop's default opener. The
     // process exits right after handing off; its streams are drained so a
     // full pipe cannot hold it up. Inlined here (not imported from
-    // access/browser_opener.dart) because the bridge child compiles this
+    // core/net/browser_opener.dart) because the bridge child compiles this
     // adapter with plain `dart compile exe`: browser_opener.dart pulls
     // url_launcher, which needs dart:ui and is not a pure-Dart library.
     final process = await Process.start('xdg-open', [url.toString()]);

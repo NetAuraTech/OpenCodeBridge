@@ -187,113 +187,93 @@ void main() {
   }
 
   group('the flow choreography (the AC scenarios over the fakes)', () {
-    test(
-      'accepted: the elevation request names the install command, and the '
-      'flow completes through login and configuration',
-      () async {
-        final elevator = FakeSetupElevator(
-          run: const CliRun(exitCode: 0, stdout: '', stderr: ''),
-        );
-        final (flow, repository, _) = flowWith(
-          const [
-            TunnelReport(status: TunnelStatus.notInstalled),
-            TunnelReport(status: TunnelStatus.runningNotConnected),
-            kConnectedReport,
-            kFinishedReport,
-          ],
-          elevator: elevator,
-        );
+    test('accepted: the elevation request names the install command, and the '
+        'flow completes through login and configuration', () async {
+      final elevator = FakeSetupElevator(
+        run: const CliRun(exitCode: 0, stdout: '', stderr: ''),
+      );
+      final (flow, repository, _) = flowWith(const [
+        TunnelReport(status: TunnelStatus.notInstalled),
+        TunnelReport(status: TunnelStatus.runningNotConnected),
+        kConnectedReport,
+        kFinishedReport,
+      ], elevator: elevator);
 
-        final outcome = await flow.run();
+      final outcome = await flow.run();
 
-        // The accepted install runs through the on-demand elevation seam
-        // (#655's RootElevator): the request names the install command and
-        // its reason — the explicit-consent request, never a silent
-        // privilege escalation.
-        expect(elevator.requests, hasLength(1));
-        expect(elevator.requests.single.argv, ['tailscale', 'install']);
-        expect(elevator.requests.single.reason, contains('install Tailscale'));
-        // The granted elevation settles the install; the login leg drives
-        // `tailscale up` through the process seam (the browser SSO).
-        expect(argvs, [
-          ['tailscale', 'up'],
-        ]);
-        // The configuration half ran through the bridge's endpoint (#655's
-        // controller behind it — reuse, not a second implementation).
-        expect(repository.actions, ['configureServe']);
-        // The finished state: the flow's outcome carries the finished
-        // report — "remote access is live at https://… — open this on your
-        // phone".
-        expect(outcome.result, TailscaleSetupResult.completed);
-        expect(outcome.report, kFinishedReport);
-      },
-    );
+      // The accepted install runs through the on-demand elevation seam
+      // (#655's RootElevator): the request names the install command and
+      // its reason — the explicit-consent request, never a silent
+      // privilege escalation.
+      expect(elevator.requests, hasLength(1));
+      expect(elevator.requests.single.argv, ['tailscale', 'install']);
+      expect(elevator.requests.single.reason, contains('install Tailscale'));
+      // The granted elevation settles the install; the login leg drives
+      // `tailscale up` through the process seam (the browser SSO).
+      expect(argvs, [
+        ['tailscale', 'up'],
+      ]);
+      // The configuration half ran through the bridge's endpoint (#655's
+      // controller behind it — reuse, not a second implementation).
+      expect(repository.actions, ['configureServe']);
+      // The finished state: the flow's outcome carries the finished
+      // report — "remote access is live at https://… — open this on your
+      // phone".
+      expect(outcome.result, TailscaleSetupResult.completed);
+      expect(outcome.report, kFinishedReport);
+    });
 
-    test(
-      'denied: the withheld consent falls back to the plain install through '
-      'the process seam',
-      () async {
-        final elevator = FakeSetupElevator(
-          outcome: RootElevationOutcome.denied,
-        );
-        final (flow, repository, _) = flowWith(
-          const [
-            TunnelReport(status: TunnelStatus.notInstalled),
-            TunnelReport(status: TunnelStatus.runningNotConnected),
-            kConnectedReport,
-            kFinishedReport,
-          ],
-          elevator: elevator,
-        );
+    test('denied: the withheld consent falls back to the plain install through '
+        'the process seam', () async {
+      final elevator = FakeSetupElevator(outcome: RootElevationOutcome.denied);
+      final (flow, repository, _) = flowWith(const [
+        TunnelReport(status: TunnelStatus.notInstalled),
+        TunnelReport(status: TunnelStatus.runningNotConnected),
+        kConnectedReport,
+        kFinishedReport,
+      ], elevator: elevator);
 
-        final outcome = await flow.run();
+      final outcome = await flow.run();
 
-        // The denied consent: the install falls back to the plain command
-        // through the spawner (the installer's own consent path), then the
-        // login runs — the flow still completes.
-        expect(argvs, [
-          ['tailscale', 'install'],
-          ['tailscale', 'up'],
-        ]);
-        expect(repository.actions, ['configureServe']);
-        expect(outcome.result, TailscaleSetupResult.completed);
-        expect(outcome.report, kFinishedReport);
-      },
-    );
+      // The denied consent: the install falls back to the plain command
+      // through the spawner (the installer's own consent path), then the
+      // login runs — the flow still completes.
+      expect(argvs, [
+        ['tailscale', 'install'],
+        ['tailscale', 'up'],
+      ]);
+      expect(repository.actions, ['configureServe']);
+      expect(outcome.result, TailscaleSetupResult.completed);
+      expect(outcome.report, kFinishedReport);
+    });
 
-    test(
-      'installed but not connected: the browser login runs, then the serve '
-      'configuration, then the finished state',
-      () async {
-        final (flow, repository, _) = flowWith(
-          const [
-            TunnelReport(status: TunnelStatus.installedNotRunning),
-            TunnelReport(status: TunnelStatus.installedNotRunning),
-            kConnectedReport,
-            kFinishedReport,
-          ],
-        );
+    test('installed but not connected: the browser login runs, then the serve '
+        'configuration, then the finished state', () async {
+      final (flow, repository, _) = flowWith(const [
+        TunnelReport(status: TunnelStatus.installedNotRunning),
+        TunnelReport(status: TunnelStatus.installedNotRunning),
+        kConnectedReport,
+        kFinishedReport,
+      ]);
 
-        final outcome = await flow.run();
+      final outcome = await flow.run();
 
-        // The installed state skips the install leg: the browser SSO login
-        // (`tailscale up` — the CLI opens the browser and waits) through
-        // the process seam, then the serve configuration through the
-        // bridge's endpoint, then the finished state.
-        expect(argvs, [
-          ['tailscale', 'up'],
-        ]);
-        expect(repository.actions, ['configureServe']);
-        expect(outcome.result, TailscaleSetupResult.completed);
-        expect(outcome.report, kFinishedReport);
-      },
-    );
+      // The installed state skips the install leg: the browser SSO login
+      // (`tailscale up` — the CLI opens the browser and waits) through
+      // the process seam, then the serve configuration through the
+      // bridge's endpoint, then the finished state.
+      expect(argvs, [
+        ['tailscale', 'up'],
+      ]);
+      expect(repository.actions, ['configureServe']);
+      expect(outcome.result, TailscaleSetupResult.completed);
+      expect(outcome.report, kFinishedReport);
+    });
 
     test('a failed install answers the failure with the explanation', () async {
-      final (flow, repository, _) = flowWith(
-        const [TunnelReport(status: TunnelStatus.notInstalled)],
-        cli: FakeSetupCliProcess(code: 1, err: 'installer: no candidate'),
-      );
+      final (flow, repository, _) = flowWith(const [
+        TunnelReport(status: TunnelStatus.notInstalled),
+      ], cli: FakeSetupCliProcess(code: 1, err: 'installer: no candidate'));
 
       final outcome = await flow.run();
 
@@ -305,42 +285,45 @@ void main() {
       expect(repository.actions, isEmpty);
     });
 
-    test('a failed sign-in answers the failure with the browser guidance', () async {
-      final (flow, repository, _) = flowWith(
-        const [
+    test(
+      'a failed sign-in answers the failure with the browser guidance',
+      () async {
+        final (flow, repository, _) = flowWith(const [
           TunnelReport(status: TunnelStatus.installedNotRunning),
           TunnelReport(status: TunnelStatus.installedNotRunning),
-        ],
-        cli: FakeSetupCliProcess(code: 1, err: 'connection refused'),
-      );
+        ], cli: FakeSetupCliProcess(code: 1, err: 'connection refused'));
 
-      final outcome = await flow.run();
+        final outcome = await flow.run();
 
-      expect(outcome.result, TailscaleSetupResult.failed);
-      expect(outcome.message, contains('sign-in did not complete'));
-      expect(repository.actions, isEmpty);
-    });
+        expect(outcome.result, TailscaleSetupResult.failed);
+        expect(outcome.message, contains('sign-in did not complete'));
+        expect(repository.actions, isEmpty);
+      },
+    );
 
-    test('an unreachable bridge answers the start-the-server message', () async {
-      final repository = FakeSetupRepository(const [kFinishedReport])
-        ..unreachable = true;
-      final flow = TailscaleSetupFlow(
-        seams: TailscaleSetupSeams(
-          spawner: (List<String> argv) async {
-            argvs.add(argv);
-            return FakeSetupCliProcess();
-          },
-          timeout: const Duration(milliseconds: 100),
-        ),
-        repository: repository,
-      );
+    test(
+      'an unreachable bridge answers the start-the-server message',
+      () async {
+        final repository = FakeSetupRepository(const [kFinishedReport])
+          ..unreachable = true;
+        final flow = TailscaleSetupFlow(
+          seams: TailscaleSetupSeams(
+            spawner: (List<String> argv) async {
+              argvs.add(argv);
+              return FakeSetupCliProcess();
+            },
+            timeout: const Duration(milliseconds: 100),
+          ),
+          repository: repository,
+        );
 
-      final outcome = await flow.run();
+        final outcome = await flow.run();
 
-      expect(outcome.result, TailscaleSetupResult.failed);
-      expect(outcome.message, contains('Cannot reach the bridge'));
-      expect(argvs, isEmpty);
-    });
+        expect(outcome.result, TailscaleSetupResult.failed);
+        expect(outcome.message, contains('Cannot reach the bridge'));
+        expect(argvs, isEmpty);
+      },
+    );
   });
 
   group('the first-launch prompt (AC: shown / skipped)', () {
@@ -438,10 +421,9 @@ void main() {
       // install leg settles without a pending timer, so the test can end
       // cleanly — the shape transition is the widget group's claim, the
       // choreography behind it the unit group's.
-      final (flow, _, _) = flowWith(
-        const [TunnelReport(status: TunnelStatus.notInstalled)],
-        cli: FakeSetupCliProcess.immediate(code: 1, err: 'no candidate'),
-      );
+      final (flow, _, _) = flowWith(const [
+        TunnelReport(status: TunnelStatus.notInstalled),
+      ], cli: FakeSetupCliProcess.immediate(code: 1, err: 'no candidate'));
 
       await tester.pumpWidget(
         ProviderScope(
@@ -521,52 +503,54 @@ void main() {
       },
     );
 
-    testWidgets(
-      'a failed run answers the failure shape with the Retry',
-      (tester) async {
-        // The failed install (the unit group pins the choreography): the
-        // dialog answers the failure with the explanation and a Retry from
-        // the same prompt — the flow never throws.
-        final (flow, _, _) = flowWith(
-          const [TunnelReport(status: TunnelStatus.notInstalled)],
-          cli: FakeSetupCliProcess.immediate(code: 1, err: 'installer: no candidate'),
-          timeout: const Duration(milliseconds: 500),
-        );
+    testWidgets('a failed run answers the failure shape with the Retry', (
+      tester,
+    ) async {
+      // The failed install (the unit group pins the choreography): the
+      // dialog answers the failure with the explanation and a Retry from
+      // the same prompt — the flow never throws.
+      final (flow, _, _) = flowWith(
+        const [TunnelReport(status: TunnelStatus.notInstalled)],
+        cli: FakeSetupCliProcess.immediate(
+          code: 1,
+          err: 'installer: no candidate',
+        ),
+        timeout: const Duration(milliseconds: 500),
+      );
 
-        await tester.pumpWidget(
-          ProviderScope(
-            child: MaterialApp(
-              home: Scaffold(
-                body: Builder(
-                  builder: (context) => TextButton(
-                    onPressed: () => TailscaleSetupDialog.show(
-                      context,
-                      flow: flow,
-                      prompt: true,
-                    ),
-                    child: const Text('open'),
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => TailscaleSetupDialog.show(
+                    context,
+                    flow: flow,
+                    prompt: true,
                   ),
+                  child: const Text('open'),
                 ),
               ),
             ),
           ),
-        );
-        await tester.tap(find.text('open'));
-        await tester.pump();
-        await tester.tap(find.byKey(const ValueKey('tailscale-prompt-install')));
-        // The immediate child settles the pass: the failure shape answers.
-        await tester.pumpAndSettle();
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('tailscale-prompt-install')));
+      // The immediate child settles the pass: the failure shape answers.
+      await tester.pumpAndSettle();
 
-        expect(
-          find.textContaining('installation did not complete'),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('tailscale-progress-retry')),
-          findsOneWidget,
-        );
-      },
-    );
+      expect(
+        find.textContaining('installation did not complete'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('tailscale-progress-retry')),
+        findsOneWidget,
+      );
+    });
 
     testWidgets('the re-triggered path runs the flow straight away', (
       tester,

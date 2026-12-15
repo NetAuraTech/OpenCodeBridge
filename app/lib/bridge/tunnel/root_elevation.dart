@@ -33,7 +33,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'root_elevation_contract.dart';
-import 'tunnel_cli.dart';
+import 'tunnel_cli_contract.dart';
 
 export 'root_elevation_contract.dart';
 
@@ -102,7 +102,7 @@ class PkexecRootElevator implements RootElevator {
       code = await child.exitCode.timeout(timeout);
     } on TimeoutException {
       child.kill();
-      throw const CloudflaredCliError('the elevation request timed out');
+      throw const CliError('the elevation request timed out');
     }
     return CliRun(exitCode: code, stdout: await stdout, stderr: await stderr);
   }

@@ -3,10 +3,6 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/access/access_providers.dart';
-import 'package:opencodebridge/access/access_service.dart';
-import 'package:opencodebridge/access/model/token.dart';
-import 'package:opencodebridge/access/access_token_store.dart';
 import 'package:opencodebridge/docker/docker_providers.dart';
 import 'package:opencodebridge/docker/docker_repository.dart';
 import 'package:opencodebridge/sessions/events_client.dart';
@@ -14,7 +10,6 @@ import 'package:opencodebridge/sessions/sessions_providers.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
 import 'package:opencodebridge/docker/presentation/docker_tab.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 /// A scripted [DockerRepository] for the tab tests.
 class _FakeDockerClient extends DockerRepository {
@@ -136,34 +131,30 @@ Future<(_FakeDockerClient, _FakeEventsSource)> _pumpTab(
   WidgetTester tester, {
   List<DockerContainer> rows = const [],
   List<ComposeProject> composeProjects = const [],
-  AccessService? access,
 }) async {
   final client = _FakeDockerClient(
     rows: List.of(rows),
     composeProjects: List.of(composeProjects),
   );
   final events = _FakeEventsSource();
-  await _pumpDockerTab(tester, client: client, events: events, access: access);
+  await _pumpDockerTab(tester, client: client, events: events);
   return (client, events);
 }
 
-/// Pumps the Docker tab under a [ProviderScope] that overrides the three
+/// Pumps the Docker tab under a [ProviderScope] that overrides the two
 /// providers the tab now reads (ADR-0011, issue #467): the docker repository
-/// (the tab's data layer), the access session (the login the tab re-fetches
-/// on, issue #41), and the shared event source (one SSE connection for the
-/// whole app, owned by the provider — the tab only subscribes). The
+/// (the tab's data layer) and the shared event source (one SSE connection for
+/// the whole app, owned by the provider — the tab only subscribes). The
 /// constructor-injection fakes map one-to-one onto these overrides.
 Future<void> _pumpDockerTab(
   WidgetTester tester, {
   DockerRepository? client,
   EventSource? events,
-  AccessService? access,
 }) async {
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
         dockerProvider.overrideWithValue(client),
-        accessSessionProvider.overrideWithValue(access),
         eventsSourceProvider.overrideWithValue(events ?? _FakeEventsSource()),
       ],
       child: const MaterialApp(home: Scaffold(body: DockerTab())),
@@ -630,46 +621,6 @@ void main() {
         // the two views of the same containers stay in sync.
         expect(client.listCalls, 2);
         expect(client.composeCalls, 2);
-      });
-    });
-
-    group('access login completion (issue #41)', () {
-      testWidgets('the login finishing re-fetches both views', (tester) async {
-        SharedPreferences.setMockInitialValues({});
-        final store = await AccessTokenStore.load();
-        final access = AccessService(
-          tunnelBase: () => Uri.parse('https://tunnel.test/'),
-          store: store,
-        );
-        final (client, events) = await _pumpTab(
-          tester,
-          rows: [_web],
-          access: access,
-        );
-        expect(client.listCalls, 1);
-        expect(client.composeCalls, 1);
-        expect(events.reconnectCalls, 0);
-
-        // The browser bounce brought the app to the foreground before the
-        // token exchange finished (the foreground re-fetch saw a 401); the
-        // login completes now: the tab goes out again with the token. (The
-        // event stream's reconnection with the new token is the app root's,
-        // issue #41 — the tab does not touch the connection.)
-        store.save(
-          'tunnel.test',
-          AccessLoginRecord(
-            clientId: 'c1',
-            accessToken: 'tok',
-            refreshToken: 'rtok',
-            accessTokenExpiresAt: DateTime.now().add(const Duration(hours: 1)),
-          ),
-        );
-        await access.restore();
-        await tester.pump();
-
-        expect(client.listCalls, 2);
-        expect(client.composeCalls, 2);
-        expect(events.reconnectCalls, 0);
       });
     });
   });

@@ -8,15 +8,15 @@
 /// `docker_repository_contract.dart`'s run/spawn seam): the one CLI
 /// invocation's result ([CliRun]), the live CLI child ([CliProcess]) and its
 /// spawner ([CliSpawner], with the host default [hostCliSpawn]), and the CLI
-/// failure ([CloudflaredCliError]) that crosses the HTTP wire into the
-/// client half. [TunnelCli] (the cloudflared-driving implementation) lives
-/// in `tunnel_cli.dart`, which re-exports this file.
+/// failure ([CliError]) that crosses the HTTP wire into the client half.
+/// The detection, the serve controller, the daemon control, and the elevation
+/// fulfillment all drive the same seam.
 library;
 
 import 'dart:io';
 
-/// One driven `cloudflared` CLI invocation's result (issue #37, ADR-0003):
-/// the exit code plus the captured output.
+/// One driven CLI invocation's result: the exit code plus the captured
+/// output.
 class CliRun {
   const CliRun({
     required this.exitCode,
@@ -47,20 +47,20 @@ class CliRun {
   }
 }
 
-/// Driving the app-managed cloudflared binary failed (issue #37): the
-/// binary could not be made available, or the invocation timed out.
-class CloudflaredCliError implements Exception {
-  const CloudflaredCliError(this.message);
+/// Driving the CLI failed: the invocation timed out (the child was killed),
+/// or the binary could not be run at all.
+class CliError implements Exception {
+  const CliError(this.message);
 
   /// The human-readable explanation, shown as-is.
   final String message;
 
   @override
-  String toString() => 'CloudflaredCliError: $message';
+  String toString() => 'CliError: $message';
 }
 
 /// A live CLI child. `Process` from `dart:io` is adapted to this (the
-/// repo's `TunnelProcess` pattern).
+/// repo's process-seam pattern).
 abstract class CliProcess {
   /// The child's pid.
   int get pid;
@@ -105,7 +105,8 @@ class _CliProcessAdapter implements CliProcess {
 
 /// Spawns the CLI child on the host with `Process.start`. The contract's
 /// default fulfillment of [CliSpawner] — the same seam the domain's
-/// detectors, the serve controller, and the install flow (#657) default to.
+/// detectors, the serve controller, the daemon control, and the install flow
+/// (#657) default to.
 Future<CliProcess> hostCliSpawn(List<String> argv) async {
   final process = await Process.start(argv.first, argv.sublist(1));
   return _CliProcessAdapter(process);

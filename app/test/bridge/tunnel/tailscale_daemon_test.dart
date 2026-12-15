@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/tunnel/root_elevation.dart';
 import 'package:opencodebridge/bridge/tunnel/tailscale_daemon.dart';
-import 'package:opencodebridge/bridge/tunnel/tunnel_cli.dart';
+import 'package:opencodebridge/bridge/tunnel/tunnel_cli_contract.dart';
 
 /// A fake CLI child replaying a fixed answer (the `FakeCliProcess` pattern
 /// of the tunnel tests): the exit code plus the stdout/stderr payloads.

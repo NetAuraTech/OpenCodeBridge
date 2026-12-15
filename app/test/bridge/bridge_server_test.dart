@@ -23,9 +23,6 @@ import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service_boot.dart';
 import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
-import 'package:opencodebridge/bridge/tunnel/cloudflared_binary.dart';
-import 'package:opencodebridge/bridge/tunnel/cloudflared_config.dart';
-import 'package:opencodebridge/bridge/tunnel/tunnel_supervisor.dart';
 import 'package:opencodebridge/sessions/model/command.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
@@ -202,55 +199,17 @@ void main() {
       () async {
         // A second server-mode instance: the port is already bound (the first
         // instance). The conflict must surface at the bridge port bind,
-        // before any opencode service is spawned — and before the tunnel is
-        // supervised (ADR-0013: a second instance must never spawn a second
-        // tunnel).
+        // before any opencode service is spawned (ADR-0013: a second
+        // instance must never spawn a second service).
         final taken = await ServerSocket.bind('127.0.0.1', 0);
         try {
           final booter = _BootFake(dir).booter();
-          // A recording fake tunnel (the degraded-boot test's pattern): the
-          // binary is seeded so `ensure()` needs no download, and the config
-          // is valid — so the only thing that could keep the tunnel from
-          // spawning is the bind-first order, which is what this asserts.
-          final tunnelDir = await Directory('${dir.path}/cloudflared').create();
-          await File('${tunnelDir.path}/cloudflared')
-              .writeAsString('the binary');
-          await File('${tunnelDir.path}/version')
-              .writeAsString(CloudflaredBinary.pinnedVersion);
-          final configFile = File('${dir.path}/cloudflared.yml');
-          await configFile.writeAsString(
-            'tunnel: my-tunnel\n'
-            'credentials-file: ${dir.path}/creds.json\n'
-            'ingress:\n'
-            '  - hostname: bridge.example.com\n'
-            '    service: http://127.0.0.1:48201\n',
-          );
-          final tunnelSpawned = <List<String>>[];
-          final tunnel = TunnelSupervisor(
-            binary: CloudflaredBinary(dir: tunnelDir),
-            configFile: CloudflaredConfigFile(file: configFile),
-            spawner: (List<String> argv) async {
-              tunnelSpawned.add(argv);
-              return _NoopTunnelProcess();
-            },
-            // Nothing holds the metrics port (no real /proc probing in the
-            // test).
-            portHolder: (int port) async => null,
-          );
           await expectLater(
-            () => BridgeServer.start(
-              port: taken.port,
-              bootstrapOpencode: booter,
-              tunnel: tunnel,
-            ),
+            () =>
+                BridgeServer.start(port: taken.port, bootstrapOpencode: booter),
             throwsA(isA<SocketException>()),
           );
           expect(booter.result, isNull, reason: 'the boot never ran');
-          expect(
-            tunnelSpawned,
-            isEmpty,
-            reason: 'the tunnel never spawned (bind precedes supervision)',
-          );
         } finally {
           await taken.close();
         }
@@ -262,12 +221,10 @@ void main() {
       // The same bind-first order, proven through the host-platform
       // adapter with the composition root's DEFAULTS the bridge child
       // entry wires (issue #544): a Windows-shaped fake drives the
-      // second-instance detection — the default tunnel (the app-managed
-      // Windows binary's dir, the adapter's lifecycle seams) and the
-      // default opencode booter (the adapter's CLI-resolution chain) —
-      // and the failure surfaces at the fixed-port bind, before any
-      // opencode service or tunnel child spawns. The adapter's lifecycle
-      // is never touched (nothing was spawned to kill), and the
+      // second-instance detection — the default opencode booter (the
+      // adapter's CLI-resolution chain) — and the failure surfaces at the
+      // fixed-port bind, before any opencode service spawns. The adapter's
+      // lifecycle is never touched (nothing was spawned to kill), and the
       // bind-first ordering is what keeps it that way.
       final adapter = FakeHostPlatformAdapter();
       // The port is already held (the first instance): the bind of the
@@ -278,47 +235,11 @@ void main() {
       final taken = await ServerSocket.bind('127.0.0.1', 0);
       try {
         final booter = _BootFake(dir).booter();
-        final tunnelDir = await Directory('${dir.path}/cloudflared').create();
-        await File('${tunnelDir.path}/cloudflared.exe')
-            .writeAsString('the windows binary');
-        await File('${tunnelDir.path}/version')
-            .writeAsString(CloudflaredBinary.pinnedVersion);
-        final configFile = File('${dir.path}/cloudflared.yml');
-        await configFile.writeAsString(
-          'tunnel: my-tunnel\n'
-          'credentials-file: ${dir.path}/creds.json\n'
-          'ingress:\n'
-          '  - hostname: bridge.example.com\n'
-          '    service: http://127.0.0.1:48201\n',
-        );
-        final tunnelSpawned = <List<String>>[];
-        final tunnel = TunnelSupervisor(
-          // The default tunnel's seam mapping (issue #544): the app-managed
-          // Windows binary, the adapter's lifecycle, liveness, and
-          // port-holder — only the spawn stays faked (a fake process).
-          binary: CloudflaredBinary(
-            dir: tunnelDir,
-            windows: true,
-            resolveArch: () async => 'amd64',
-            downloader: (Uri url, File target) async {},
-          ),
-          configFile: CloudflaredConfigFile(file: configFile),
-          spawner: (List<String> argv) async {
-            tunnelSpawned.add(argv);
-            return _NoopTunnelProcess();
-          },
-          kill: (pid, signal) => signal == ProcessSignal.sigkill
-              ? adapter.forceKillPid(pid)
-              : adapter.terminatePid(pid),
-          pidAlive: adapter.isPidAlive,
-          portHolder: adapter.resolvePortHolder,
-        );
         await expectLater(
           () => BridgeServer.start(
             port: taken.port,
             hostPlatform: adapter,
             bootstrapOpencode: booter,
-            tunnel: tunnel,
             // The default booter's CLI-resolution chain (issue #544):
             // `OPENCODE_CLI` → PATH (`opencode.exe`) → the adapter-driven
             // app-managed Windows install. The chain runs only if the boot
@@ -327,14 +248,9 @@ void main() {
           ),
           throwsA(isA<SocketException>()),
         );
-        // The boot never ran and the tunnel never spawned: the
-        // bind-first order holds with the adapter injected.
+        // The boot never ran: the bind-first order holds with the adapter
+        // injected.
         expect(booter.result, isNull, reason: 'the boot never ran');
-        expect(
-          tunnelSpawned,
-          isEmpty,
-          reason: 'the tunnel never spawned (bind precedes supervision)',
-        );
         // Nothing was spawned, so nothing was killed: the adapter's
         // lifecycle is untouched.
         expect(
@@ -347,50 +263,13 @@ void main() {
       }
     });
 
-    test('a failed boot degrades: health unreachable, sessions 503, '
-        'the tunnel still starts', () async {
+    test('a failed boot degrades: health unreachable, sessions 503', () async {
       if (hostHasServiceDescriptor()) return;
       final boot = _BootFake(dir);
       boot.cli = null; // No opencode at all: the boot fails.
-      // The tunnel still starts (it is independent of the opencode boot).
-      // A real-looking supervisor whose child is faked: the binary is
-      // seeded so `ensure()` needs no download, and the config is valid.
-      final tunnelDir = await Directory('${dir.path}/cloudflared').create();
-      // The seed carries the host's own binary name — the name
-      // `CloudflaredBinary.ensure()` looks for (`_binaryFileName` is per host
-      // OS, issue #542). Seeding the extension-less Linux name on a Windows
-      // host left `ensure()` with no binary: it took the download branch and
-      // the supervisor recorded a binary error instead of spawning. The same
-      // host-shaped seed the tunnel tests use.
-      final seededBinary = Platform.isWindows
-          ? 'cloudflared.exe'
-          : 'cloudflared';
-      await File('${tunnelDir.path}/$seededBinary').writeAsString('the binary');
-      await File('${tunnelDir.path}/version')
-          .writeAsString(CloudflaredBinary.pinnedVersion);
-      final configFile = File('${dir.path}/cloudflared.yml');
-      await configFile.writeAsString(
-        'tunnel: my-tunnel\n'
-        'credentials-file: ${dir.path}/creds.json\n'
-        'ingress:\n'
-        '  - hostname: bridge.example.com\n'
-        '    service: http://127.0.0.1:48201\n',
-      );
-      final tunnelSpawned = <List<String>>[];
-      final tunnel = TunnelSupervisor(
-        binary: CloudflaredBinary(dir: tunnelDir),
-        configFile: CloudflaredConfigFile(file: configFile),
-        spawner: (List<String> argv) async {
-          tunnelSpawned.add(argv);
-          return _NoopTunnelProcess();
-        },
-        // Nothing holds the metrics port (no real /proc probing in the test).
-        portHolder: (int port) async => null,
-      );
       final server = await BridgeServer.start(
         port: 0,
         bootstrapOpencode: boot.booter(),
-        tunnel: tunnel,
       );
       try {
         final (status, body) = await _get(server.baseUri, 'api/health');
@@ -406,8 +285,6 @@ void main() {
         );
         expect(sessionsStatus, 503);
         expect(jsonDecode(sessionsBody), {'error': 'opencode_unavailable'});
-        // The tunnel is unaffected by the failed boot.
-        expect(tunnelSpawned, hasLength(1));
       } finally {
         await server.stop();
       }
@@ -5855,25 +5732,6 @@ class _RecordingEventConnection implements EventConnection {
 
   @override
   Future<void> get done => Completer<void>().future;
-}
-
-/// A supervised tunnel child (the degraded-boot test only wants to know the
-/// tunnel was spawned, not to run it): `kill()` completes the exit code, so
-/// the bridge's `stop()` does not wait out the grace period.
-class _NoopTunnelProcess implements TunnelProcess {
-  final Completer<int> _exited = Completer<int>();
-
-  @override
-  int get pid => 99999;
-
-  @override
-  Future<int> get exitCode => _exited.future;
-
-  @override
-  bool kill() {
-    if (!_exited.isCompleted) _exited.complete(0);
-    return true;
-  }
 }
 
 /// A fake opencode child (issue #153 bridge tests): controllable stdout

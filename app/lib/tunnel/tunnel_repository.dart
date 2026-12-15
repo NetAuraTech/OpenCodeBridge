@@ -13,8 +13,8 @@ import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 ///
 /// The plain data layer behind the [tunnelProvider] (ADR-0011): it knows how
 /// to talk to the bridge, nothing about how it is provided or how long it
-/// lives. The tunnel section of the Settings tab and the assisted-setup
-/// wizard read it through the provider.
+/// lives. The tunnel section of the Settings tab reads it through the
+/// provider.
 class TunnelRepository {
   TunnelRepository(this._base, {this._auth});
 
@@ -30,38 +30,10 @@ class TunnelRepository {
   /// base.
   Uri get base => _base;
 
-  /// The current tunnel status: the cloudflared child's liveness plus its
-  /// registered edge connections, and the setup steps still missing.
+  /// The current tunnel status: the tailnet lifecycle state, and the
+  /// `tailscale serve` state when configured.
   Future<TunnelReport> report() async {
     final body = await TunnelRepository._get(_base, 'api/tunnel', _auth);
-    return TunnelReport.fromJson(jsonDecode(body));
-  }
-
-  /// Re-runs the precondition pass on the bridge (the guided-setup recheck)
-  /// and returns the fresh tunnel report.
-  Future<TunnelReport> check() async {
-    final body = await TunnelRepository._post(
-      _base,
-      'api/tunnel/check',
-      auth: _auth,
-    );
-    return TunnelReport.fromJson(jsonDecode(body));
-  }
-
-  /// The manual tunnel start, for after the guided setup or a capped
-  /// auto-respawn. The bridge answers with the fresh tunnel report.
-  ///
-  /// **Cloudflared-era vocabulary, superseded by [daemonStart]** (ADR-0014,
-  /// ticket #656): this restarts the cloudflared supervisor, not the
-  /// tailscale daemon. It survives only because the endpoint still exists
-  /// on the bridge; the Settings' lifecycle controls drive [daemonStart] /
-  /// [daemonStop] instead.
-  Future<TunnelReport> start() async {
-    final body = await TunnelRepository._post(
-      _base,
-      'api/tunnel/start',
-      auth: _auth,
-    );
     return TunnelReport.fromJson(jsonDecode(body));
   }
 
@@ -93,19 +65,6 @@ class TunnelRepository {
     return TunnelReport.fromJson(jsonDecode(body));
   }
 
-  /// The app-driven Cloudflare login (issue #37, ADR-0003): the bridge runs
-  /// the app-managed `cloudflared tunnel login`, which opens the default
-  /// browser on Cloudflare's consent page and stores the session in the
-  /// user's own `~/.cloudflared/`. [TunnelRepositoryError] when the login
-  /// fails or times out.
-  ///
-  /// **Cloudflared-era vocabulary, dead since the Tailscale pivot**
-  /// (ADR-0014): only the assisted-setup wizard still drives it; the method
-  /// dies with the wizard in the cleanup ticket #659.
-  Future<void> login() async {
-    await TunnelRepository._post(_base, 'api/tunnel/login', auth: _auth);
-  }
-
   /// Configures the `tailscale serve` edge for the bridge's loopback port
   /// (ADR-0014, ticket #655): the bridge runs
   /// `tailscale serve --https=443 --yes <port>` through its serve controller
@@ -129,30 +88,6 @@ class TunnelRepository {
     final body = await TunnelRepository._post(
       _base,
       'api/tunnel/serve/reset',
-      auth: _auth,
-    );
-    return TunnelReport.fromJson(jsonDecode(body));
-  }
-
-  /// The assisted setup (issue #34, ADR-0003): the bridge, the sole file
-  /// owner, writes the app-owned files from the pasted credentials and the
-  /// chosen hostname, then re-runs the precondition pass, answering with
-  /// the fresh tunnel report.
-  ///
-  /// [credentials] is optional (issue #37): when absent, the bridge drives
-  /// `cloudflared tunnel create <tunnel>` (the Cloudflare login is
-  /// required) and uses the credentials file the CLI writes.
-  Future<TunnelReport> setup(
-    String tunnel,
-    String hostname, [
-    String? credentials,
-  ]) async {
-    final payload = <String, Object?>{'tunnel': tunnel, 'hostname': hostname};
-    if (credentials != null) payload['credentials'] = credentials;
-    final body = await TunnelRepository._post(
-      _base,
-      'api/tunnel/setup',
-      body: jsonEncode(payload),
       auth: _auth,
     );
     return TunnelReport.fromJson(jsonDecode(body));

@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/tunnel/tailscale_status.dart';
-import 'package:opencodebridge/bridge/tunnel/tunnel_cli.dart';
+import 'package:opencodebridge/bridge/tunnel/tunnel_cli_contract.dart';
 import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 
 /// A fake CLI child replaying a fixed `tailscale status --json` answer

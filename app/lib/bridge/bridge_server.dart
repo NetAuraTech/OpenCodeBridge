@@ -34,6 +34,7 @@ import 'sessions/composite_service.dart';
 import 'sessions/http/sessions_http.dart';
 import '../core/host/host_platform_adapter.dart';
 import '../core/host/host_platform_adapter_selector.dart';
+import '../core/host/host_path_join.dart';
 import 'core/opencode/opencode_cli.dart';
 import 'core/opencode/opencode_http_service.dart';
 import 'core/opencode/opencode_service_boot.dart';
@@ -41,17 +42,11 @@ import 'core/opencode/opencode_service.dart';
 import 'sessions/order_cleanup.dart';
 import 'sessions/order_store.dart';
 import 'sessions/session_lifecycle.dart';
-import 'tunnel/cloudflared_binary.dart';
-import 'tunnel/cloudflared_config.dart';
 import 'tunnel/http/tunnel_http.dart';
 import 'tunnel/root_elevation.dart';
 import 'tunnel/tailscale_daemon.dart';
 import 'tunnel/tailscale_serve.dart';
 import 'tunnel/tailscale_status.dart';
-import 'tunnel/tunnel_cli.dart';
-import 'tunnel/tunnel_preconditions.dart';
-import 'tunnel/tunnel_setup.dart';
-import 'tunnel/tunnel_supervisor.dart';
 import 'orb/orb_build_context.dart';
 import 'orb/orb_agent_tools.dart';
 import 'orb/orb_image_builder.dart';
@@ -90,11 +85,9 @@ class BridgeServer {
     this._orb,
     this._orbs,
     this._tasks,
-    this._tunnel,
     this._tailscale,
     this._tailscaleServe,
     this._tailscaleDaemon,
-    this._tunnelSetupService,
     this._dockerLogKeepAlive,
     this._notify,
     this._pushDispatcher,
@@ -111,7 +104,7 @@ class BridgeServer {
   final HostPlatformAdapter _host;
 
   /// The fixed port the bridge listens on. It is pinned so the tunnel
-  /// configuration (spec section 9) can point the ingress at it.
+  /// configuration (spec section 9) can point the serve edge at it.
   static const int defaultPort = 48201;
 
   /// The loopback host. The bridge never listens on anything else.
@@ -184,11 +177,6 @@ class BridgeServer {
   /// been cancelled. Cancelled in [stop].
   Timer? _tasksArmTimer;
 
-  /// The tunnel supervisor (issue #22, ADR-0002); `null` when this bridge
-  /// does not run a tunnel, in which case the tunnel endpoints report
-  /// `not_configured`.
-  final TunnelSupervisor? _tunnel;
-
   /// The Tailscale state detection (ADR-0014, ticket #654): the bridge
   /// answers the tunnel endpoints with the tailnet lifecycle state; `null`
   /// when this bridge has no tunnel support, in which case the tunnel
@@ -206,9 +194,6 @@ class BridgeServer {
   /// model — the app drives, never owns the daemon); `null` when this bridge
   /// has no tunnel support, in which case the daemon endpoints answer 404.
   final TailscaleDaemonController? _tailscaleDaemon;
-
-  /// The assisted-setup service (issue #34, ADR-0003).
-  final TunnelSetup Function(TunnelSupervisor) _tunnelSetupService;
 
   /// The keep-alive pacing on a followed container's log stream.
   final Duration _dockerLogKeepAlive;
@@ -334,12 +319,6 @@ class BridgeServer {
   /// [orbs], when provided, serves the orbs create/list endpoints (issue
   /// #93, tests); the default builds an [OrbService] over the host docker
   /// and git CLIs, the orb state under `~/.config/opencodebridge/orbs`.
-  /// [tunnel], when provided, is the cloudflared child the bridge
-  /// supervises (issue #22); it is started here, after the port is bound,
-  /// so a port conflict (a second server-mode instance) fails before any
-  /// tunnel child is spawned. The default is no tunnel, in which case the
-  /// tunnel endpoints report `not_configured`; the app passes
-  /// [BridgeServer.defaultTunnel] in server mode.
   /// [tailscale], when provided, is the Tailscale state detection
   /// (ADR-0014, ticket #654): the tunnel endpoints answer the tailnet
   /// lifecycle state through it. The default builds a
@@ -359,10 +338,6 @@ class BridgeServer {
   /// [TailscaleDaemonController] over the host CLI seam with the same
   /// on-demand elevation seam; pass `null` (a test) for a bridge without
   /// tunnel support.
-  /// [tunnelSetup], when provided, builds the assisted-setup service
-  /// (issue #34, ADR-0003) for the supervisor (tests); the default writes
-  /// the app-owned files at the host paths and drives the app-managed
-  /// cloudflared CLI (the login and the create, issue #37).
   /// [dockerLogKeepAlive] paces the keep-alive comment on a followed
   /// container's log stream (20s, as on the events stream); the keep-alive
   /// write is what surfaces a client disconnect, so tests shorten it.
@@ -376,11 +351,10 @@ class BridgeServer {
   ///
   /// [hostPlatform] is the host-platform adapter (issue #537, ADR-0002's
   /// per-OS adapter decision): every host fact the defaults below build —
-  /// the tunnel's binary and config paths, the opencode boot's seams, the
-  /// orb home — resolves through it. `null` (the default) selects the
-  /// running host's adapter through [hostPlatformAdapter] (the composition
-  /// root's seam); the tests inject a [FakeHostPlatformAdapter] to drive
-  /// Windows-shaped behavior on Linux.
+  /// the opencode boot's seams, the orb home — resolves through it. `null`
+  /// (the default) selects the running host's adapter through
+  /// [hostPlatformAdapter] (the composition root's seam); the tests inject a
+  /// [FakeHostPlatformAdapter] to drive Windows-shaped behavior on Linux.
   ///
   /// [autoLifecyclePass] arms the automated lifecycle pass (issue #101,
   /// spec §2.10) on the orb service at [lifecyclePassInterval] (default the
@@ -405,11 +379,9 @@ class BridgeServer {
     OrbImageBuilder? orb,
     OrbService? orbs,
     OrbTaskService? tasks,
-    TunnelSupervisor? tunnel,
     TailscaleStatusDetector? tailscale,
     TailscaleServeController? tailscaleServe,
     TailscaleDaemonController? tailscaleDaemon,
-    TunnelSetup Function(TunnelSupervisor)? tunnelSetup,
     Duration dockerLogKeepAlive = const Duration(seconds: 20),
     NotifyService? notify,
     String? notifyCredential,
@@ -421,8 +393,8 @@ class BridgeServer {
   }) async {
     // The host-platform adapter (issue #537): the injected one, or the
     // running host's — the composition root's seam. Every default built
-    // below (the tunnel, the opencode boot, the orb home) resolves its host
-    // facts through it; the domains never check Platform for a host fact.
+    // below (the opencode boot, the orb home) resolves its host facts
+    // through it; the domains never check Platform for a host fact.
     final hostAdapter = hostPlatform ?? hostPlatformAdapter();
     final plumbing = await BridgeServerPlumbing.bind(host: host, port: port);
     // The host opencode service boot (issue #153, ADR-0002/ADR-0008): it runs
@@ -606,16 +578,12 @@ class BridgeServer {
         afkSession: afkSessionResolver(afkComponent),
       );
     }
-    final tunnelSupervisor = tunnel;
     // The Tailscale state detection (ADR-0014, ticket #654): the tunnel
     // endpoints answer the tailnet lifecycle state through it. The default
-    // builds the detector over the host CLI seam (the same `CliSpawner`
-    // shape the cloudflared CLI drives); an explicitly-injected `null`
-    // (a test's bridge without tunnel support) keeps the endpoints at
+    // builds the detector over the host CLI seam; an explicitly-injected
+    // `null` (a test's bridge without tunnel support) keeps the endpoints at
     // `not_configured`.
-    final tunnelDetector = tailscale == null && tunnelSupervisor == null
-        ? null
-        : tailscale ?? TailscaleStatusDetector();
+    final tunnelDetector = tailscale;
     // The `tailscale serve` configuration (ADR-0014, ticket #655): built
     // alongside the detector — the serve endpoints answer the serve state
     // through it and drive the configure / reset actions on it. The default
@@ -641,17 +609,6 @@ class BridgeServer {
         ? null
         : tailscaleDaemon ??
               TailscaleDaemonController(elevator: PkexecRootElevator());
-    final tunnelSetupService =
-        tunnelSetup ??
-        (supervisor) => TunnelSetup(
-          supervisor: supervisor,
-          bridgePort: defaultPort,
-          cli: TunnelCli(binary: supervisor.binary),
-          // The app-owned tunnel files (config + credentials dir) resolve
-          // through the adapter's home by default (issue #545): the
-          // Windows user profile on a Windows host.
-          host: hostAdapter,
-        );
     // The task service is declared here (before the AFK run service) so the
     // run service's liveness closure can read it live at reconciliation time
     // (the AFK-attributed orbs in flight); it is assigned further below once
@@ -755,11 +712,9 @@ class BridgeServer {
       orbBuilder,
       orbService,
       null, // The task service; assigned below (issue #260).
-      tunnelSupervisor,
       tunnelDetector,
       tunnelServeController,
       tunnelDaemonController,
-      tunnelSetupService,
       dockerLogKeepAlive,
       notifyService,
       pushDispatcher,
@@ -848,9 +803,6 @@ class BridgeServer {
     // running until the bridge stops.
     if (autoLifecyclePass) {
       orbService?.startLifecyclePass(interval: lifecyclePassInterval);
-    }
-    if (tunnelSupervisor != null) {
-      await tunnelSupervisor.start();
     }
     plumbing.listen(bridge._route);
     await bridge._listenOnHostIp();
@@ -1036,7 +988,6 @@ class BridgeServer {
     await _events?.close();
     await _stepSpeed?.close();
     await _docker?.close();
-    await _tunnel?.stop();
     await _notify?.close();
     // The host opencode service the app owns (issue #153, ADR-0002/ADR-0008):
     // stopped last (after the surfaces that reach it are closed). A service
@@ -1298,41 +1249,6 @@ class BridgeServer {
     );
   }
 
-  /// The default tunnel supervisor (issue #22, ADR-0002): the app-managed
-  /// pinned cloudflared binary, the app-owned config
-  /// `~/.config/opencodebridge/cloudflared.yml`, and the precondition
-  /// checker against the bridge's fixed port. It is not started here:
-  /// [BridgeServer.start] starts it, after the port is bound, so a second
-  /// server-mode instance (detected by the port conflict) never spawns a
-  /// second tunnel child. [hostPlatform] is the host-platform adapter
-  /// (issue #537) the binary's and config's host paths and the lifecycle
-  /// seams resolve through; `null` selects the running host's adapter.
-  static TunnelSupervisor defaultTunnel({HostPlatformAdapter? hostPlatform}) {
-    final host = hostPlatform ?? hostPlatformAdapter();
-    final binary = CloudflaredBinary(host: host);
-    final configFile = CloudflaredConfigFile(host: host);
-    return TunnelSupervisor(
-      binary: binary,
-      configFile: configFile,
-      // The lifecycle seams (issue #537): the adapter's terminate/force,
-      // liveness, and port-holder resolution — the supervisor's logic stays
-      // platform-agnostic, the host facts come from the adapter.
-      kill: (pid, signal) => signal == ProcessSignal.sigkill
-          ? host.forceKillPid(pid)
-          : host.terminatePid(pid),
-      pidAlive: host.isPidAlive,
-      portHolder: host.resolvePortHolder,
-      preconditions: TunnelPreconditionChecker(
-        binary: binary,
-        configFile: configFile,
-        bridgePort: defaultPort,
-        // The credentials `~`-expansion resolves through the adapter's
-        // home (issue #545): the Windows user profile on a Windows host.
-        host: host,
-      ),
-    );
-  }
-
   /// The default health report (no [health] passed to [start]): the bridge is
   /// up, and the opencode component reflects the host service boot
   /// (issue #153) — `ok` when the app reached (or attached to) a live service,
@@ -1409,8 +1325,9 @@ class BridgeServer {
   ///     controls, the protected deletion, and the lifecycle actions
   ///     (issues #92/#93/#99/#496): bare fixed paths, before the session
   ///     matchers.
-  ///  8. **tunnel** — the supervisor + assisted-setup endpoints (issues
-  ///     #22/#34/#37): bare fixed paths, before the session matchers.
+  ///  8. **tunnel** — the Tailscale lifecycle report + the serve
+  ///     configuration + the daemon control (ADR-0014, #654–#656): bare
+  ///     fixed paths, before the session matchers.
   ///  9. **sessions** — LAST (spec section 5 + the `/` command menu, issue
   ///     #46): its home-list + project reads (`GET /api/sessions`,
   ///     `GET /api/projects`) are bare list paths, so they dispatch before
@@ -1444,11 +1361,9 @@ class BridgeServer {
     final docker = _docker;
     final orb = _orb;
     final orbs = _orbs;
-    final tunnel = _tunnel;
     final tailscale = _tailscale;
     final tailscaleServe = _tailscaleServe;
     final tailscaleDaemon = _tailscaleDaemon;
-    final tunnelSetup = _tunnelSetupService;
     final dockerLogKeepAlive = _dockerLogKeepAlive;
     return RouteTable([
       // 1/9 — events (the unified event stream, endpoint 14; see the
@@ -1485,17 +1400,11 @@ class BridgeServer {
       // — see the dispatch-order doc on [_buildRoutes]). The live [_tasks] is
       // read per request (the task-service re-arm, issue #211).
       ...orbRouteTable(orb, sessions, orbs, () => _tasks).entries,
-      // 8/9 — tunnel (supervisor + assisted setup + the Tailscale state
-      // detection + the serve configuration + the daemon start/stop, issues
-      // #22/#34/#37 and ADR-0014/#654/#655/#656; before the session matchers
-      // — see the dispatch-order doc on [_buildRoutes]).
-      ...tunnelRouteTable(
-        tailscale,
-        tailscaleServe,
-        tailscaleDaemon,
-        tunnel,
-        tunnelSetup,
-      ).entries,
+      // 8/9 — tunnel (the Tailscale state detection + the serve
+      // configuration + the daemon start/stop, ADR-0014/#654/#655/#656;
+      // before the session matchers — see the dispatch-order doc on
+      // [_buildRoutes]).
+      ...tunnelRouteTable(tailscale, tailscaleServe, tailscaleDaemon).entries,
       // 9/9 — sessions (LAST — spec section 5 + the `/` command menu, issue
       // #46; its bare list paths precede its own session-id matchers, and the
       // command catch-all is the final entry — see the dispatch-order doc on
