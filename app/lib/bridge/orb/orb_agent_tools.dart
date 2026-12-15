@@ -111,6 +111,12 @@ abstract class OrbAgentTools {
       // 8d38ef4~1 (#613): the orb_answer_question tool (Part 2 of #587).
       // The version every install holds before this change.
       '4ed6830d0f42765de2e41d602fc89e817eb19329e3d75846d29080809c3b47b5',
+      // 8d38ef4 (#613): the orb_answer_question tool as it shipped (the
+      // version every install holds before the #672 messaging tools). The
+      // bytes are the ones 8d38ef4 introduced — the literal is untouched
+      // by the commits between it and this change (only previousDigests
+      // itself moved), so the ref certifies them.
+      '18fc8c21aa76e7409bd96e2e423bfe2cd2c40a9cbabd99f5c0725d4381364ddc',
     },
   };
 
@@ -164,10 +170,17 @@ abstract class OrbAgentTools {
   /// until a dispatched task completes and returns the structured result,
   /// `orb_stop`/`orb_delete`/`orb_export` are the spawn-tree-scoped orb
   /// controls (issue #100 — the bridge scopes every call to the caller's
-  /// tree; the human is unrestricted), and `orb_answer_question` answers a
+  /// tree; the human is unrestricted), `orb_answer_question` answers a
   /// pending question form on an orb session through the composite routing
   /// (issue #613, Part 2 of #587 — the notification, Part 1, shipped in
-  /// #597).
+  /// #597), and `orb_message`/`orb_notify` are the orb ↔ host messaging
+  /// pair (issue #672): `orb_message` sends a prompt to an existing orb
+  /// session of the caller's spawn tree (the composite's `prompt` — resume
+  /// a settled orb with its context, steer a running one), `orb_notify`
+  /// flags something to the host mid-task from inside an orb (injected into
+  /// the calling session — the `handleQuestionAsked` mechanism). Both
+  /// orbs and host agents see both tools: the plugin rides the host config
+  /// copy (§6.2), so nested spawning works the same way.
   static const String _spawnPlugin = r'''
 import fs from "fs"
 import os from "os"
@@ -692,6 +705,129 @@ export default {
             return { output: "Orb answer-question failed: " + code + (result.row && result.row.details ? " — " + result.row.details : "") }
           }
           return { output: "Question answered: the orb's agent on " + args.orb_session + " is unblocked with " + args.answers.length + " answer" + (args.answers.length === 1 ? "" : "s") + "." }
+        },
+      })
+      // The host → orb message (issue #672): send a prompt to an existing
+      // orb session of this session's spawn tree through the composite
+      // routing — the tool-shaped way to resume a settled orb with its
+      // context (a premature settle, e.g. push_unverified while the agent is
+      // still exploring) instead of a fresh orb_spawn that loses the
+      // session's exploration. Spawn-tree-scoped like orb_answer_question
+      // (issue #100, spec §8.4): the bridge refuses an orb outside the
+      // caller's tree.
+      editor.add({
+        name: "orb_message",
+        description:
+          "Send a prompt to an existing orb session of this session's spawn tree: resumes the " +
+          "orb's session with its context (a task that settled prematurely — e.g. push_unverified " +
+          "while the agent is still exploring — can be resumed here instead of re-spawning with a " +
+          "fresh context), or steers a running one mid-turn (the message queues as a mid-turn " +
+          "prompt when the orb is running, or starts a new turn when idle). Use it to tell an orb " +
+          "to continue, correct course, or finish — not to dispatch a new task (that is orb_spawn). " +
+          "An orb outside this session's spawn tree is refused; an unknown session answers as " +
+          "not found.",
+        input: {
+          type: "object",
+          properties: {
+            orb_session: {
+              type: "string",
+              description: 'The orb\'s session id to message ("ses_…")',
+            },
+            text: {
+              type: "string",
+              description: "The prompt to send to the orb's agent",
+            },
+          },
+          required: ["orb_session", "text"],
+        },
+        output,
+        // Issue #141: opencode v2's registry defaults every registered tool
+        // into Code Mode; without this opt-out the plain name the model sees
+        // is a decoy whose first direct call always fails ("No tool named").
+        options: { codemode: false },
+        async execute(args, context) {
+          let result
+          try {
+            result = await post("/api/orb/message", {
+              orb_session: args.orb_session,
+              text: args.text,
+              session: context?.sessionID,
+            })
+          } catch (e) {
+            return { output: "Orb message failed: the OpenCodeBridge is unreachable at " + bridgeUrl() + " (" + e + ")." }
+          }
+          if (!result.ok) {
+            const row = result.row
+            const code = row && row.error ? row.error : "http_" + result.status
+            if (code === "permission_denied") {
+              return { output: "Refused: that orb session is outside this session's spawn tree (an agent messages only the orbs it spawned)." }
+            }
+            if (code === "not_found") {
+              return { output: 'No orb session "' + args.orb_session + '": the session is unknown, or it is not on a running orb (a host session, or an orb whose service has stopped). Check the orb\'s session id.' }
+            }
+            return { output: "Orb message failed: " + code + (result.row && result.row.details ? " — " + result.row.details : "") }
+          }
+          return { output: "Message sent: the orb's agent on " + args.orb_session + " received the prompt (queued mid-turn if it is running, a new turn if idle)." }
+        },
+      })
+      // The orb → host notify (issue #672, the extension's symmetrical
+      // direction): an orb's agent flags something to the host BEFORE its
+      // run ends — the injection lands in the calling session (the one that
+      // dispatched this orb's task via orb_spawn), the same mechanism as the
+      // completion/question notifications. The orb continues its task; the
+      // host is notified mid-run. Orbs inherit this tool through the host
+      // config copy (§6.2), so nested spawning works the same way.
+      editor.add({
+        name: "orb_notify",
+        description:
+          "Notify the host mid-task, before this run ends: the message is injected into the " +
+          "calling session (the one that dispatched this orb's task), which receives it while " +
+          "the task is still running. Use it to flag something the orchestrator must know now " +
+          "but that must not end the run — e.g. \"the commit is done but the push failed\", " +
+          "\"the ticket is ambiguous, I'm proceeding with an assumption\". This is best-effort: " +
+          "a failing notification never breaks this run (a dead caller drops the message; the " +
+          "task's completion notification still arrives when the task settles) — do not retry " +
+          "to \"fix\" the run. For a question that must be answered before continuing, use the " +
+          "question tool instead (it blocks for the answer).",
+        input: {
+          type: "object",
+          properties: {
+            message: {
+              type: "string",
+              description: "The text to flag to the host (injected into the calling session)",
+            },
+          },
+          required: ["message"],
+        },
+        output,
+        // Issue #141: opencode v2's registry defaults every registered tool
+        // into Code Mode; without this opt-out the plain name the model sees
+        // is a decoy whose first direct call always fails ("No tool named").
+        options: { codemode: false },
+        async execute(args, context) {
+          let result
+          try {
+            result = await post("/api/orb/notify", {
+              message: args.message,
+              session: context?.sessionID,
+            })
+          } catch (e) {
+            // Best-effort: an unreachable bridge drops the notification, the
+            // run continues — say so instead of inviting a retry.
+            return { output: "Orb notify: the OpenCodeBridge is unreachable (" + e + ") — the notification is dropped, but this run continues; the task's completion notification still arrives when the task settles." }
+          }
+          if (!result.ok) {
+            const row = result.row
+            const code = row && row.error ? row.error : "http_" + result.status
+            if (code === "not_found") {
+              return { output: "Orb notify: no running task matches this session — the notify rides the orb's task identity (a session not dispatched via orb_spawn owes no notification). The run continues; nothing was delivered." }
+            }
+            if (code === "opencode_unreachable") {
+              return { output: "Orb notify: the message could not be injected into the calling session (it may be gone) — the notification is dropped best-effort. This run continues; the task's completion notification still arrives when the task settles. Do not retry to \"fix\" the run." }
+            }
+            return { output: "Orb notify: the notification was not delivered (" + code + ") — this run continues; the task's completion notification still arrives when the task settles." }
+          }
+          return { output: "Notification delivered: the calling session (the one that dispatched this orb's task) received the message. Continue the task." }
         },
       })
     })

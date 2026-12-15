@@ -69,6 +69,27 @@ class OrbPermissionError implements Exception {
   String toString() => 'OrbPermissionError($orb)';
 }
 
+/// The outcome of an orb's mid-task notify (issue #672, the orb → host
+/// direction): what [OrbTaskService.handleNotify] resolved the notifying
+/// session to, and whether the message reached the calling session.
+enum OrbNotifyOutcome {
+  /// The message was injected into the calling session (the one that
+  /// dispatched the orb's task via `orb_spawn`).
+  delivered,
+
+  /// No running task matches the notifying session (an unknown session, a
+  /// manual session, or a settled task): the notify rides the orb's task
+  /// identity, so there is no caller to notify — the same early return the
+  /// question path ([OrbTaskService.handleQuestionAsked]) takes.
+  notOwed,
+
+  /// The task and its caller resolved, but the injection failed (a dead
+  /// caller session): the notification is dropped best-effort — the same
+  /// contract the question notification keeps (the orb's run continues; the
+  /// task's completion is still delivered when it settles).
+  injectionFailed,
+}
+
 /// The outcome of the settle's push verification (issue #352): [ok] whether
 /// the turn may settle `succeeded` (the push is verified), [sha] the
 /// remote-verified tip (the artifact's sha, set only when [ok]), and [note]
@@ -2196,6 +2217,68 @@ class OrbTaskService {
       // The injection is best-effort: a dead caller session (a prompt failure)
       // means the notification is dropped, but the task continues to run and
       // its completion will be delivered when the caller becomes reachable.
+    }
+  }
+
+  /// The orb's mid-task notify (issue #672, the orb → host direction): an
+  /// orb's agent flags something to the host **before its run ends** — the
+  /// symmetrical direction to [handleQuestionAsked]'s question notification,
+  /// and to the `orb_message` tool's host → orb direction.
+  ///
+  /// [session] is the **notifying orb's own session** (the tool's context
+  /// session id — the session the orb's agent runs in): the task is looked up
+  /// by it exactly like the question path does (the orb has at most one
+  /// running task — the busy-orb refusal, issue #351 — so the match is
+  /// unique), and the message is injected into that task's **calling session**
+  /// (the one that dispatched the task via `orb_spawn`):
+  /// `"Orb <name> reports: <message>"`. The orb continues its task; the host
+  /// is notified mid-run.
+  ///
+  /// The outcome (the [OrbNotifyOutcome] the HTTP route maps):
+  /// - [OrbNotifyOutcome.notOwed] — no running task matches the session (an
+  ///   unknown session, a manual session never dispatched via `orb_spawn`, or
+  ///   a settled task), or the task carries no caller: the same early return
+  ///   the question path takes — no notification is owed.
+  /// - [OrbNotifyOutcome.injectionFailed] — the task and its caller resolved,
+  ///   but `sessions.service.prompt` threw (a dead caller session): the
+  ///   notification is dropped **best-effort** — the same contract the
+  ///   question notification keeps (the task continues to run; its completion
+  ///   is still delivered when it settles).
+  /// - [OrbNotifyOutcome.delivered] — the injection landed.
+  Future<OrbNotifyOutcome> handleNotify({
+    required String session,
+    required String message,
+  }) async {
+    // Find the running task by session (the question path's lookup).
+    OrbTask? task;
+    for (final t in _tasks) {
+      if (t.session == session && !t.isDone) {
+        task = t;
+        break;
+      }
+    }
+    // No running task for this session: the notify is from a manual session
+    // (never dispatched via orb_spawn), or the task already settled — no
+    // caller to notify (the question path's early return).
+    if (task == null) return OrbNotifyOutcome.notOwed;
+
+    final caller = task.callerSession;
+    if (caller == null || caller.isEmpty) return OrbNotifyOutcome.notOwed;
+
+    // The in-app injection into the calling session — the same mechanism as
+    // the completion and question notifications.
+    try {
+      await sessions.service.prompt(
+        caller,
+        'Orb ${task.orbName} reports: $message',
+      );
+      return OrbNotifyOutcome.delivered;
+    } catch (_) {
+      // The injection is best-effort: a dead caller session (a prompt
+      // failure) means the notification is dropped, but the orb's run
+      // continues and its completion will be delivered when the task
+      // settles.
+      return OrbNotifyOutcome.injectionFailed;
     }
   }
 

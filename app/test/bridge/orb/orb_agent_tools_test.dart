@@ -162,6 +162,16 @@ void main() {
     expect(source, contains('/api/orb/answer-question'));
     expect(source, contains('orb_session: args.orb_session'));
     expect(source, contains('form_id: args.form_id'));
+    // The issue #672 contract: the orb ↔ host messaging pair — orb_message
+    // (host → orb, through the composite's prompt) and orb_notify (orb →
+    // host, injected into the calling session) — both calling only the
+    // bridge HTTP API (§8.1).
+    expect(source, contains('name: "orb_message"'));
+    expect(source, contains('/api/orb/message'));
+    expect(source, contains('text: args.text'));
+    expect(source, contains('name: "orb_notify"'));
+    expect(source, contains('/api/orb/notify'));
+    expect(source, contains('message: args.message'));
     expect(source, isNot(contains('docker')));
     expect(OrbAgentTools.files.keys, ['opencodebridge_orbs.ts']);
   });
@@ -223,6 +233,20 @@ x''';
         isTrue,
         reason:
             'the #597-era plugin (replaced by the #613 change) must stay a '
+            'recognized stale copy so a startup refreshes it in place',
+      );
+      // Issue #672: this change replaces the #613-era plugin (the shipped
+      // orb_answer_question version) with the one that adds orb_message and
+      // orb_notify, so the SHA-256 of the replaced version's bytes must be
+      // recorded too — same contract, same convention (the digest the check
+      // re-derives from the named git reference 8d38ef4).
+      expect(
+        OrbAgentTools.previousDigests['opencodebridge_orbs.ts']?.contains(
+          '18fc8c21aa76e7409bd96e2e423bfe2cd2c40a9cbabd99f5c0725d4381364ddc',
+        ),
+        isTrue,
+        reason:
+            'the #613-era plugin (replaced by the #672 change) must stay a '
             'recognized stale copy so a startup refreshes it in place',
       );
       // Issue #615: the #588-era entry be9158c0 was computed over the
@@ -469,9 +493,9 @@ function bridgeUrl() {''';
 
   // Issue #141: opencode v2's tool registry defaults every registered tool
   // into Code Mode unless the registration opts out, so the plain names the
-  // model sees were guaranteed to fail their first direct call. The six orb
+  // model sees were guaranteed to fail their first direct call. The eight orb
   // tools must each carry the opt-out.
-  test('the six orb tools register as direct tools, outside Code Mode '
+  test('the eight orb tools register as direct tools, outside Code Mode '
       '(issue #141)', () async {
     await OrbAgentTools.materialize(into: temp);
     final source = File('${temp.path}/opencodebridge_orbs.ts')
@@ -481,10 +505,11 @@ function bridgeUrl() {''';
     // Code-Mode-only.
     expect(
       RegExp(r'options:\s*\{\s*codemode:\s*false\s*\}').allMatches(source),
-      hasLength(6),
+      hasLength(8),
       reason:
           'one opt-out per orb_spawn / orb_wait / orb_stop / '
-          'orb_delete / orb_export / orb_answer_question registration',
+          'orb_delete / orb_export / orb_answer_question / '
+          'orb_message / orb_notify registration',
     );
     // Each opt-out belongs to a tool registration: every `editor.add` of
     // an orb tool carries one (each add block holds both strings).
@@ -495,6 +520,8 @@ function bridgeUrl() {''';
       'orb_delete',
       'orb_export',
       'orb_answer_question',
+      'orb_message',
+      'orb_notify',
     ]) {
       final block = RegExp(
         'editor\\.add\\(\\{\\s*name: "$name"[\\s\\S]*?\\n      \\}\\)',
@@ -729,6 +756,243 @@ function bridgeUrl() {''';
     expect(output, contains('task task_abc'));
     expect(output, contains('Status: running'));
     expect(output, contains('Branch: t123-test'));
+  });
+
+  // Issue #672: the orb ↔ host messaging pair's behavior tests — the same
+  // node-against-a-fake-bridge harness as the #588 tests above, driving one
+  // call of each new tool and checking the request body it sent and the
+  // `output` it answered with.
+
+  test('orb_message posts the prompt to /api/orb/message with the caller '
+      'session (issue #672)', () async {
+    final nodeAvailable = await Process.run('node', [
+      '--version',
+    ]).then((r) => r.exitCode == 0, onError: (_) => false);
+    if (!nodeAvailable) {
+      markTestSkipped('node not found on PATH');
+      return;
+    }
+
+    final bridge = _FakeBridge();
+    addTearDown(bridge.dispose);
+    await bridge.server;
+    bridge.status = 202; // The sessions prompt endpoint's answer.
+    bridge.body = null;
+
+    final source = OrbAgentTools.files['opencodebridge_orbs.ts']!;
+    final output = await _runPluginTool(
+      source: source,
+      tool: 'orb_message',
+      args: {'orb_session': 'ses_orb', 'text': 'reprends, committe et push'},
+      bridge: bridge,
+      scenario: 'orb_message success',
+    );
+
+    // The request: the endpoint, the prompt fields, and the caller's own
+    // session (the spawn-tree scoping fact the bridge reads).
+    expect(bridge.requests, hasLength(1));
+    final sent = jsonDecode(bridge.requests.single) as Map<String, Object?>;
+    expect(sent['orb_session'], 'ses_orb');
+    expect(sent['text'], 'reprends, committe et push');
+    expect(sent['session'], 'ses_test');
+    // The answer names the target and the delivery semantics.
+    expect(output, contains('Message sent'));
+    expect(output, contains('ses_orb'));
+  });
+
+  test('orb_message renders the spawn-tree refusal and the unknown session '
+      '(issue #672)', () async {
+    final nodeAvailable = await Process.run('node', [
+      '--version',
+    ]).then((r) => r.exitCode == 0, onError: (_) => false);
+    if (!nodeAvailable) {
+      markTestSkipped('node not found on PATH');
+      return;
+    }
+
+    final source = OrbAgentTools.files['opencodebridge_orbs.ts']!;
+
+    // The scoping refusal (the orb_answer_question guard's shape): 403
+    // permission_denied → the orb session is outside the caller's tree.
+    final denied = _FakeBridge();
+    addTearDown(denied.dispose);
+    await denied.server;
+    denied.status = 403;
+    denied.body = {'error': 'permission_denied', 'orb': 'a1b2c3'};
+    final deniedOutput = await _runPluginTool(
+      source: source,
+      tool: 'orb_message',
+      args: {'orb_session': 'ses_foreign', 'text': 'hello'},
+      bridge: denied,
+      scenario: 'orb_message refused',
+    );
+    expect(deniedOutput, contains('Refused'));
+    expect(deniedOutput, contains("outside this session's spawn tree"));
+
+    // The unknown session: 404 not_found → a clear error naming the session.
+    final missing = _FakeBridge();
+    addTearDown(missing.dispose);
+    await missing.server;
+    missing.status = 404;
+    missing.body = {'error': 'not_found'};
+    final missingOutput = await _runPluginTool(
+      source: source,
+      tool: 'orb_message',
+      args: {'orb_session': 'ses_gone', 'text': 'hello'},
+      bridge: missing,
+      scenario: 'orb_message not found',
+    );
+    expect(missingOutput, contains('No orb session "ses_gone"'));
+  });
+
+  test('orb_notify posts the message to /api/orb/notify with the notifying '
+      'orb session (issue #672)', () async {
+    final nodeAvailable = await Process.run('node', [
+      '--version',
+    ]).then((r) => r.exitCode == 0, onError: (_) => false);
+    if (!nodeAvailable) {
+      markTestSkipped('node not found on PATH');
+      return;
+    }
+
+    final bridge = _FakeBridge();
+    addTearDown(bridge.dispose);
+    await bridge.server;
+    bridge.status = 204; // The injected answer.
+    bridge.body = null;
+
+    final source = OrbAgentTools.files['opencodebridge_orbs.ts']!;
+    final output = await _runPluginTool(
+      source: source,
+      tool: 'orb_notify',
+      args: {'message': 'the commit is done but the push failed'},
+      bridge: bridge,
+      scenario: 'orb_notify success',
+    );
+
+    // The request: the endpoint, the message, and the NOTIFYING orb's own
+    // session (the task identity the bridge resolves the caller from).
+    expect(bridge.requests, hasLength(1));
+    final sent = jsonDecode(bridge.requests.single) as Map<String, Object?>;
+    expect(sent['message'], 'the commit is done but the push failed');
+    expect(sent['session'], 'ses_test');
+    expect(output, contains('Notification delivered'));
+    expect(output, contains('Continue the task'));
+  });
+
+  test('orb_notify is best-effort: every failure answer tells the agent the '
+      'run continues (issue #672)', () async {
+    final nodeAvailable = await Process.run('node', [
+      '--version',
+    ]).then((r) => r.exitCode == 0, onError: (_) => false);
+    if (!nodeAvailable) {
+      markTestSkipped('node not found on PATH');
+      return;
+    }
+
+    final source = OrbAgentTools.files['opencodebridge_orbs.ts']!;
+
+    // No running task (a manual session): 404 not_found.
+    final notOwed = _FakeBridge();
+    addTearDown(notOwed.dispose);
+    await notOwed.server;
+    notOwed.status = 404;
+    notOwed.body = {'error': 'not_found'};
+    final notOwedOutput = await _runPluginTool(
+      source: source,
+      tool: 'orb_notify',
+      args: {'message': 'flagging something'},
+      bridge: notOwed,
+      scenario: 'orb_notify not owed',
+    );
+    expect(notOwedOutput, contains('no running task'));
+    expect(notOwedOutput, contains('run continues'));
+
+    // Dead caller session (the injection failed): 502 opencode_unreachable —
+    // the notification is dropped best-effort, the run continues.
+    final dead = _FakeBridge();
+    addTearDown(dead.dispose);
+    await dead.server;
+    dead.status = 502;
+    dead.body = {'error': 'opencode_unreachable'};
+    final deadOutput = await _runPluginTool(
+      source: source,
+      tool: 'orb_notify',
+      args: {'message': 'flagging something'},
+      bridge: dead,
+      scenario: 'orb_notify injection failed',
+    );
+    expect(deadOutput, contains('dropped best-effort'));
+    expect(deadOutput, contains('run continues'));
+    expect(deadOutput, contains('Do not retry'));
+  });
+
+  test('the messaging tools register with the issue #672 schemas '
+      '(issue #672)', () async {
+    final nodeAvailable = await Process.run('node', [
+      '--version',
+    ]).then((r) => r.exitCode == 0, onError: (_) => false);
+    if (!nodeAvailable) {
+      markTestSkipped('node not found on PATH');
+      return;
+    }
+
+    // The schema dump: every registered tool's name + input schema, as JSON
+    // (the driver prints what the registry would hand the model).
+    final dir = await Directory.systemTemp.createTemp('orb-plugin-schema');
+    try {
+      final pluginFile = File('${dir.path}/opencodebridge_orbs.mjs')
+        ..writeAsStringSync(OrbAgentTools.files['opencodebridge_orbs.ts']!);
+      final driverFile = File('${dir.path}/driver.mjs')
+        ..writeAsStringSync('''
+import plugin from ${jsonEncode(Uri.file(pluginFile.path).toString())}
+
+const tools = {}
+const ctx = { tool: { transform: (cb) => cb({ add: (tool) => { tools[tool.name] = tool } }) } }
+await plugin.setup(ctx)
+const shapes = {}
+for (const name of ["orb_message", "orb_notify"]) {
+  const tool = tools[name]
+  if (!tool) throw new Error('the plugin did not register ' + name)
+  shapes[name] = tool.input
+}
+process.stdout.write(JSON.stringify(shapes))
+''');
+      final result = await Process.run(
+        'node',
+        [driverFile.path],
+        environment: {
+          'PATH': Platform.environment['PATH'] ?? '',
+          'HOME': dir.path,
+        },
+      ).timeout(const Duration(seconds: 60));
+      expect(result.exitCode, 0, reason: 'node stderr: ${result.stderr}');
+      final shapes =
+          jsonDecode(result.stdout as String) as Map<String, Object?>;
+
+      // orb_message: orb_session + text, both required.
+      final message = shapes['orb_message']! as Map<String, Object?>;
+      final messageProps = message['properties']! as Map<String, Object?>;
+      expect(messageProps.keys, containsAll(['orb_session', 'text']));
+      expect(message['required'], ['orb_session', 'text']);
+      expect(
+        (messageProps['orb_session']! as Map<String, Object?>)['type'],
+        'string',
+      );
+      expect((messageProps['text']! as Map<String, Object?>)['type'], 'string');
+
+      // orb_notify: message, required.
+      final notify = shapes['orb_notify']! as Map<String, Object?>;
+      final notifyProps = notify['properties']! as Map<String, Object?>;
+      expect(notifyProps.keys, ['message']);
+      expect(notify['required'], ['message']);
+      expect(
+        (notifyProps['message']! as Map<String, Object?>)['type'],
+        'string',
+      );
+    } finally {
+      await dir.delete(recursive: true);
+    }
   });
 
   // Issue #624 (spec #625, finding H1): the digest guard for the plugin's

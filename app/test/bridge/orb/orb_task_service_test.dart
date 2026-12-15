@@ -3964,6 +3964,114 @@ void main() {
       expect(backend.opencode.landed.any((p) => p.$1 == 'ses_caller'), isTrue);
     });
   });
+
+  // Issue #672 (the extension's symmetrical direction): the orb's mid-task
+  // notify — handleNotify injects the message into the CALLING session (the
+  // one that dispatched the task via orb_spawn), the handleQuestionAsked
+  // mechanism, while the orb continues its run.
+  group('the orb notify (issue #672)', () {
+    test('a notify on a running task injects the message into the calling '
+        'session (the orb continues its run)', () async {
+      scriptDispatch();
+      orbs.createResult = _runningOrb();
+
+      final task = await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      expect(task.status, 'running');
+      // The dispatch's own prompt (onto the orb session) is not the test's
+      // subject: the fake records it — clear it.
+      backend.opencode.landed.clear();
+      backend.opencode.prompts.clear();
+
+      // The orb's agent flags something mid-task: the notify rides the
+      // orb's task identity (the task's session) and lands in the caller.
+      final outcome = await service.handleNotify(
+        session: task.session,
+        message: 'the commit is done but the push failed',
+      );
+
+      expect(outcome, OrbNotifyOutcome.delivered);
+      expect(
+        backend.opencode.landed,
+        contains((
+          'ses_caller',
+          'Orb worker reports: the commit is done but the push failed',
+        )),
+      );
+      // The task keeps running (the notify does not end the run).
+      expect(task.isDone, isFalse);
+    });
+
+    test('a session with no running task owes no notification (a manual '
+        'session — the question path\'s early return)', () async {
+      final outcome = await service.handleNotify(
+        session: 'ses_manual',
+        message: 'flagging something',
+      );
+
+      expect(outcome, OrbNotifyOutcome.notOwed);
+      expect(backend.opencode.prompts, isEmpty);
+      expect(backend.opencode.landed, isEmpty);
+    });
+
+    test(
+      'a settled task owes no notify (the completion already delivered)',
+      () async {
+        scriptCompletedTask();
+
+        final task = await service.spawn(
+          task: 'do the thing',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+        await until(() => task.isDone);
+        backend.opencode.landed.clear();
+        backend.opencode.prompts.clear();
+
+        final outcome = await service.handleNotify(
+          session: task.session,
+          message: 'stale notify after the settle',
+        );
+
+        expect(outcome, OrbNotifyOutcome.notOwed);
+        expect(backend.opencode.landed, isEmpty);
+      },
+    );
+
+    test('a failing injection is best-effort: the notification is dropped, '
+        'the task keeps running', () async {
+      scriptDispatch();
+      orbs.createResult = _runningOrb();
+      // The caller is dead (a dead session rejects the prompt) — the same
+      // seam the question-asked best-effort test uses.
+      backend.opencode.failingPrompts.add('ses_caller');
+
+      final task = await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      expect(task.status, 'running');
+      backend.opencode.landed.clear();
+      backend.opencode.prompts.clear();
+
+      // The notify completes without throwing on the failure: the
+      // notification is dropped, the task keeps running.
+      final outcome = await service.handleNotify(
+        session: task.session,
+        message: 'flagging something',
+      );
+
+      expect(outcome, OrbNotifyOutcome.injectionFailed);
+      // The injection was attempted (and failed — the caller is dead).
+      expect(backend.opencode.prompts.map((p) => p.$1), contains('ses_caller'));
+      expect(backend.opencode.landed, isEmpty);
+      expect(task.isDone, isFalse);
+    });
+  });
 }
 
 /// One `form.created` event frame as the hub fans it out: the session id
