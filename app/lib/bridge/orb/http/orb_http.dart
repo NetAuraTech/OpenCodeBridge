@@ -94,6 +94,29 @@ const String orbExportPath = '/api/orb/export';
 /// unrestricted.
 const String orbAnswerQuestionPath = '/api/orb/answer-question';
 
+/// The spawn surface's host → orb message (issue #672): `POST` with the body
+/// `{"orb_session": "ses_…", "text": "…", "session"?: "…"}` — sends a prompt
+/// to an existing orb session through the composite session service's
+/// `prompt` (the same path `orb_spawn`'s task delivery uses: a mid-turn
+/// steer when the orb is running, a new turn when idle), behind the global
+/// `orb_message` tool. Spawn-tree-scoped like the answer-question endpoint
+/// (issue #100, spec §8.4): a call carrying a `session` (the tool always
+/// sends its own) may only message an orb of that session's spawn tree; a
+/// call without one is the human's, unrestricted.
+const String orbMessagePath = '/api/orb/message';
+
+/// The spawn surface's orb → host notify (issue #672, the extension's
+/// symmetrical direction): `POST` with the body `{"message": "…",
+/// "session": "ses_…"}` — an orb's agent flags something to the host
+/// **before its run ends**, behind the global `orb_notify` tool. Here
+/// `session` is the **notifying orb's own session** (the tool's context id):
+/// the route rides the orb's task identity — the task service resolves the
+/// **calling session** (the one that dispatched the task via `orb_spawn`)
+/// from the running task whose session is the notifying one, and injects
+/// the message into it (the `handleQuestionAsked` mechanism). Best-effort:
+/// a failing injection never breaks the orb's run.
+const String orbNotifyPath = '/api/orb/notify';
+
 /// The orb domain's route table (v1.0.0, ticket #462): the shared-base-image
 /// rebuild, the orb create and list, the spawn surface (dispatch, wait,
 /// recent tasks, the fleet-health read, the model-availability probe), the
@@ -192,6 +215,24 @@ RouteTable orbRouteTable(
     'POST',
     orbAnswerQuestionPath,
     (request) => _handleOrbAnswerQuestion(request, sessions, tasks()),
+  ),
+  // The spawn surface's host → orb message (issue #672): a prompt to an
+  // existing orb session through the composite routing, spawn-tree-scoped
+  // like the answer-question endpoint (issue #100, spec §8.4).
+  RouteEntry.fixed(
+    'POST',
+    orbMessagePath,
+    (request) => _handleOrbMessage(request, sessions, tasks()),
+  ),
+  // The spawn surface's orb → host notify (issue #672, the extension's
+  // symmetrical direction): the orb's agent flags something to the host
+  // mid-task; the route delegates to the task service's injection (the
+  // handleQuestionAsked mechanism — the caller resolved from the running
+  // task whose session is the notifying orb's).
+  RouteEntry.fixed(
+    'POST',
+    orbNotifyPath,
+    (request) => _handleOrbNotify(request, tasks()),
   ),
   RouteEntry.fixed('GET', orbsPath, (request) => _handleOrbList(request, orbs)),
   // The protected deletion (`DELETE /api/orbs/{id}`, issue #98).
@@ -920,6 +961,153 @@ List<List<String>>? _answersField(Map<String, Object?>? body) {
     return null;
   }
   return answers;
+}
+
+/// The spawn surface's host → orb message (issue #672): `POST /api/orb/
+/// message` with the body `{"orb_session": "ses_…", "text": "…",
+/// "session"?: "…"}` — the agent-facing counterpart to the human's sessions
+/// prompt endpoint (`POST /api/sessions/{id}/messages`), the one behind the
+/// global `orb_message` tool: the tool-shaped way to resume a settled orb
+/// with its context (or steer a running one) instead of a fresh `orb_spawn`
+/// that loses the session's exploration.
+///
+/// The shape mirrors the answer-question endpoint's (the prior art):
+/// - **orb resolution**: the `orb_session`'s home-list row carries the orb id
+///   when the session lives on a running orb (the composite stamps it), so
+///   the route resolves the orb from the session itself. A session that is
+///   not on an orb (a host session, an unknown id, or a session whose orb
+///   has stopped) has no orb to scope to: a 404 `not_found` — the same
+///   "unknown session" answer.
+/// - **spawn-tree scoping** (issue #100, spec §8.4): a call carrying a
+///   `session` (the tool always sends its own id) may only message an orb of
+///   that session's spawn tree — the same `canControl` the answer-question
+///   endpoint and the stop/delete/export controls use; a call without one is
+///   the human's, unrestricted. Out of tree → 403 `permission_denied`.
+/// - **routing**: the text goes through
+///   `sessions.service.prompt(orbSession, text)` — the composite resolves
+///   the session's owner (the orb's service, not the host's), so the message
+///   queues as a mid-turn prompt (`delivery: steer`) when the orb is running
+///   and starts a new turn when idle (the sessions prompt endpoint's
+///   contract).
+///
+/// A 202 on success (the sessions prompt endpoint's answer — the prompt is
+/// accepted, not yet processed); the error shape mirrors it (400
+/// `invalid_body` for a malformed body, 404 `not_found` for a missing
+/// session, 502 `opencode_unreachable` for a service failure).
+Future<void> _handleOrbMessage(
+  HttpRequest request,
+  SessionsRepositoryContract? sessions,
+  OrbTaskService? tasks,
+) async {
+  final response = request.response;
+  if (sessions == null || tasks == null) {
+    _unavailable(response);
+    await response.close();
+    return;
+  }
+  final body = await _jsonBody(request);
+  final orbSession = _stringField(body, 'orb_session');
+  final text = _stringField(body, 'text');
+  if (orbSession == null ||
+      orbSession.isEmpty ||
+      text == null ||
+      text.trim().isEmpty) {
+    await _invalidBody(response);
+    return;
+  }
+  final callerSession = _stringField(body, 'session');
+  try {
+    // The orb the session lives on (the row's orb stamp, set by the
+    // composite for a running orb's session) — the answer-question
+    // endpoint's resolution.
+    String? orbId;
+    for (final row in await sessions.list()) {
+      if (row.id == orbSession) {
+        orbId = row.orb;
+        break;
+      }
+    }
+    if (orbId == null) {
+      await _notFound(response);
+      return;
+    }
+    // The spawn-tree scope (issue #100, spec §8.4): a caller session may
+    // only message an orb of its own spawn tree.
+    if (callerSession != null &&
+        callerSession.isNotEmpty &&
+        !await tasks.canControl(callerSession: callerSession, orbId: orbId)) {
+      throw OrbPermissionError(orbId);
+    }
+    await sessions.service.prompt(orbSession, text);
+    // The sessions prompt endpoint's answer: accepted (202), not processed —
+    // the service queues a mid-turn steer when the orb is running.
+    response.statusCode = HttpStatus.accepted;
+  } on OrbPermissionError catch (e) {
+    response.statusCode = HttpStatus.forbidden;
+    response.write(jsonEncode({'error': 'permission_denied', 'orb': e.orb}));
+  } on OpencodeServiceError catch (e) {
+    _serviceError(response, e);
+  }
+  await response.close();
+}
+
+/// The spawn surface's orb → host notify (issue #672, the extension's
+/// symmetrical direction): `POST /api/orb/notify` with the body
+/// `{"message": "…", "session": "ses_…"}` — the route behind the global
+/// `orb_notify` tool, an orb's agent's way to flag something to the host
+/// **before its run ends** ("the commit is done but the push failed", "the
+/// ticket is ambiguous, I'm proceeding with an assumption").
+///
+/// The scoping rides the orb's own task identity: here `session` is the
+/// **notifying orb's own session** (the tool's context id — unlike the
+/// other orb endpoints' `session`, the *calling agent's* id), and the task
+/// service resolves the **calling session** (the one that dispatched the
+/// task via `orb_spawn`) from the running task whose session is the
+/// notifying one — the [OrbTaskService.handleNotify] lookup, the
+/// `handleQuestionAsked` mechanism. The message is injected into the calling
+/// session (`"Orb <name> reports: <message>"`); the orb continues its task.
+///
+/// The error shape: 400 `invalid_body` for a malformed body; 404
+/// `not_found` when no running task matches the session (an unknown session,
+/// a manual session, or a settled task — the notify owes no notification,
+/// the question path's early return); 502 `opencode_unreachable` when the
+/// injection failed (a dead caller session — the notification is dropped
+/// best-effort, the orb's run continues and its completion still arrives at
+/// the settle). A 204 when the message was injected.
+Future<void> _handleOrbNotify(
+  HttpRequest request,
+  OrbTaskService? tasks,
+) async {
+  final response = request.response;
+  if (tasks == null) {
+    _unavailable(response);
+    await response.close();
+    return;
+  }
+  final body = await _jsonBody(request);
+  final message = _stringField(body, 'message');
+  final session = _stringField(body, 'session');
+  if (message == null ||
+      message.trim().isEmpty ||
+      session == null ||
+      session.isEmpty) {
+    await _invalidBody(response);
+    return;
+  }
+  final outcome = await tasks.handleNotify(session: session, message: message);
+  switch (outcome) {
+    case OrbNotifyOutcome.delivered:
+      response.statusCode = HttpStatus.noContent;
+    case OrbNotifyOutcome.notOwed:
+      await _notFound(response);
+    case OrbNotifyOutcome.injectionFailed:
+      // The caller session is unreachable (a dead session): the same
+      // service-failure shape the bridge answers a dead upstream with — the
+      // notification is dropped best-effort, the orb's run continues.
+      response.statusCode = HttpStatus.badGateway;
+      response.write(jsonEncode({'error': 'opencode_unreachable'}));
+  }
+  await response.close();
 }
 
 /// (no registry file) — the labeled containers (running with their

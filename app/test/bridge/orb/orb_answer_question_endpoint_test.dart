@@ -124,6 +124,10 @@ class _FakeOpencode extends OpencodeService {
   /// When set, [answerQuestion] throws it (a service failure).
   Object? answerError;
 
+  /// Session ids whose `prompt` throws (a dead session — the #672 message
+  /// endpoint's service-failure shape scripts it).
+  final Set<String> failingPrompts = {};
+
   @override
   Future<List<OpencodeProject>> projects() async => const [_project];
 
@@ -150,6 +154,9 @@ class _FakeOpencode extends OpencodeService {
     List<Map<String, Object?>>? skills,
   }) async {
     prompts.add((id, text));
+    if (failingPrompts.contains(id)) {
+      throw const OpencodeServiceError(502, 'session is gone');
+    }
   }
 
   @override
@@ -774,6 +781,180 @@ void main() {
             ['Blue'],
           ],
         }),
+      );
+      expect(status, 503);
+      expect(jsonDecode(body), {'error': 'opencode_unavailable'});
+    });
+  });
+
+  // Issue #672: the host → orb message endpoint (`POST /api/orb/message`),
+  // behind the global `orb_message` tool — the same harness as the
+  // answer-question group above (the real route + task service over the fake
+  // composite, so the composite routing — the prompt reaches the orb's own
+  // service — is what is observed, and the spawn-tree scoping runs through
+  // the real `canControl`).
+  group('POST /api/orb/message (issue #672)', () {
+    Future<(int, String)> message(OrbTaskService? tasks, String body) async {
+      final server = await serverWith(tasks: tasks);
+      try {
+        return await _postRaw(server.baseUri, '/api/orb/message', body);
+      } finally {
+        await server.stop();
+      }
+    }
+
+    test('routes the prompt to the orb service, not the host', () async {
+      wireOrb();
+      final (status, _) = await message(
+        makeTasks(),
+        jsonEncode({'orb_session': 'ses_task', 'text': 'reprends'}),
+      );
+      // The sessions prompt endpoint's answer: accepted, not processed.
+      expect(status, 202);
+      // The prompt reached the ORB service (the session's owner) — the
+      // composite routing, not the host.
+      expect(orb.prompts, [('ses_task', 'reprends')]);
+      expect(host.prompts, isEmpty);
+    });
+
+    test(
+      'a caller session scopes the message to its spawn tree (issue #100)',
+      () async {
+        // The caller creates the orb (the spawn-tree edge, spec §8.4): no orb
+        // exists yet, so the spawn creates it and records the edge.
+        orbs.createResult = _runningOrb();
+        orbs.createSessionResult = _orbRow(taskSession.id, 'a1b2c3');
+        wireOrb();
+        orbs.listResult =
+            const []; // the orb is created by the spawn, not preset
+        final tasks = makeTasks();
+        final server = await serverWith(tasks: tasks);
+        try {
+          final (spawnStatus, _) = await _postRaw(
+            server.baseUri,
+            '/api/orb/spawn',
+            jsonEncode({
+              'task': 'do the thing',
+              'wait': false,
+              'session': 'ses_caller',
+            }),
+          );
+          expect(spawnStatus, 201, reason: 'the spawn-tree edge must land');
+          // The orb now exists (created by ses_caller). The spawn's own
+          // dispatch prompt (onto the orb session) is not the test's
+          // subject: clear it.
+          orbs.listResult = [_runningOrb()];
+          orb.prompts.clear();
+
+          // The spawner messages its own orb: 202.
+          final (ownStatus, _) = await _postRaw(
+            server.baseUri,
+            '/api/orb/message',
+            jsonEncode({
+              'orb_session': 'ses_task',
+              'text': 'reprends',
+              'session': 'ses_caller',
+            }),
+          );
+          expect(ownStatus, 202);
+          expect(orb.prompts, [('ses_task', 'reprends')]);
+
+          // A session with no edge into the orb's tree is refused (403).
+          final (otherStatus, otherBody) = await _postRaw(
+            server.baseUri,
+            '/api/orb/message',
+            jsonEncode({
+              'orb_session': 'ses_task',
+              'text': 'au revoir',
+              'session': 'ses_other',
+            }),
+          );
+          expect(otherStatus, 403);
+          expect(jsonDecode(otherBody), {
+            'error': 'permission_denied',
+            'orb': 'a1b2c3',
+          });
+          // The refused message reached no service.
+          expect(orb.prompts, hasLength(1));
+          expect(host.prompts, isEmpty);
+        } finally {
+          await server.stop();
+        }
+      },
+    );
+
+    test('the human (no caller session) messages unrestricted', () async {
+      wireOrb();
+      final (status, _) = await message(
+        makeTasks(),
+        jsonEncode({'orb_session': 'ses_task', 'text': 'finis-en'}),
+      );
+      expect(status, 202);
+      expect(orb.prompts, [('ses_task', 'finis-en')]);
+    });
+
+    test('a host session (no orb stamp) is a 404 not_found', () async {
+      wireOrb();
+      backend.rows = [_callerRow, _orbRow(taskSession.id, 'a1b2c3'), _hostRow];
+      final (status, body) = await message(
+        makeTasks(),
+        jsonEncode({'orb_session': 'ses_host', 'text': 'hello'}),
+      );
+      expect(status, 404);
+      expect(jsonDecode(body), {'error': 'not_found'});
+      expect(orb.prompts, isEmpty);
+      expect(host.prompts, isEmpty);
+    });
+
+    test('an unknown session id is a 404 not_found', () async {
+      wireOrb();
+      final (status, body) = await message(
+        makeTasks(),
+        jsonEncode({'orb_session': 'ses_gone', 'text': 'hello'}),
+      );
+      expect(status, 404);
+      expect(jsonDecode(body), {'error': 'not_found'});
+    });
+
+    test('a malformed body is a 400 invalid_body', () async {
+      wireOrb();
+      // Missing orb_session.
+      var (status, _) = await message(
+        makeTasks(),
+        jsonEncode({'text': 'hello'}),
+      );
+      expect(status, 400);
+      // Missing text.
+      (status, _) = await message(
+        makeTasks(),
+        jsonEncode({'orb_session': 'ses_task'}),
+      );
+      expect(status, 400);
+      // A blank text (the sessions prompt endpoint's shape: empty is invalid).
+      (status, _) = await message(
+        makeTasks(),
+        jsonEncode({'orb_session': 'ses_task', 'text': '   '}),
+      );
+      expect(status, 400);
+      expect(orb.prompts, isEmpty);
+    });
+
+    test('a service failure is a 502 opencode_unreachable', () async {
+      wireOrb();
+      orb.failingPrompts.add('ses_task');
+      final (status, body) = await message(
+        makeTasks(),
+        jsonEncode({'orb_session': 'ses_task', 'text': 'hello'}),
+      );
+      expect(status, 502);
+      expect(jsonDecode(body), {'error': 'opencode_unreachable'});
+    });
+
+    test('without a task service answers 503 opencode_unavailable', () async {
+      wireOrb();
+      final (status, body) = await message(
+        null,
+        jsonEncode({'orb_session': 'ses_task', 'text': 'hello'}),
       );
       expect(status, 503);
       expect(jsonDecode(body), {'error': 'opencode_unavailable'});
