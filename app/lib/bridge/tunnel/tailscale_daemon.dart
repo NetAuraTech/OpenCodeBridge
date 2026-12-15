@@ -17,7 +17,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'root_elevation.dart';
-import 'tunnel_cli.dart';
+import 'tunnel_cli_contract.dart';
 
 /// A failure of a daemon control action (the CLI failed on its own merits,
 /// or timed out): the endpoint answers 500 with the message, never a raw
@@ -90,9 +90,7 @@ class TailscaleDaemonController {
       run = await _exec(argv);
     } catch (error) {
       throw TailscaleDaemonError(
-        error is CloudflaredCliError
-            ? error.message
-            : 'the tailscale command failed',
+        error is CliError ? error.message : 'the tailscale command failed',
       );
     }
     if (run.success) return;
@@ -145,7 +143,7 @@ class TailscaleDaemonController {
       code = await child.exitCode.timeout(timeout);
     } on TimeoutException {
       child.kill();
-      throw const CloudflaredCliError('the tailscale command timed out');
+      throw const CliError('the tailscale command timed out');
     }
     return CliRun(exitCode: code, stdout: await stdout, stderr: await stderr);
   }

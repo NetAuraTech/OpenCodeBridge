@@ -61,34 +61,17 @@ void main() {
       expect(report.tailnetIp, '100.100.100.100');
     });
 
-    test('check() POSTs the recheck', () async {
-      final report = await client.check();
+    test('daemonStart() POSTs the daemon start (ADR-0014, #656)', () async {
+      final report = await client.daemonStart();
 
-      expect(paths, ['POST /api/tunnel/check']);
+      expect(paths, ['POST /api/tunnel/daemon/start']);
       expect(report.tailnetIp, '100.100.100.100');
     });
 
-    test('start() POSTs the manual start', () async {
-      final report = await client.start();
+    test('daemonStop() POSTs the daemon stop (ADR-0014, #656)', () async {
+      final report = await client.daemonStop();
 
-      expect(paths, ['POST /api/tunnel/start']);
-      expect(report.tailnetIp, '100.100.100.100');
-    });
-
-    test('setup() POSTs the assisted setup payload', () async {
-      const credentials =
-          '{"TunnelID":"11111111-2222-3333-4444-555555555555","APIKey":"secret"}';
-      final report = await client.setup(
-        'my-tunnel',
-        'bridge.example.com',
-        credentials,
-      );
-
-      expect(paths, ['POST /api/tunnel/setup']);
-      final sent = jsonDecode(bodies.single) as Map<String, Object?>;
-      expect(sent['tunnel'], 'my-tunnel');
-      expect(sent['hostname'], 'bridge.example.com');
-      expect(sent['credentials'], credentials);
+      expect(paths, ['POST /api/tunnel/daemon/stop']);
       expect(report.tailnetIp, '100.100.100.100');
     });
 
@@ -115,7 +98,7 @@ void main() {
         notFound = {'error': 'tunnel_not_configured'};
 
         try {
-          await client.start();
+          await client.daemonStart();
           fail('expected a TunnelRepositoryError');
         } on TunnelRepositoryError catch (e) {
           expect(e.statusCode, 404);

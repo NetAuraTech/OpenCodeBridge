@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/tunnel/root_elevation.dart';
 import 'package:opencodebridge/bridge/tunnel/tailscale_serve.dart';
-import 'package:opencodebridge/bridge/tunnel/tunnel_cli.dart';
+import 'package:opencodebridge/bridge/tunnel/tunnel_cli_contract.dart';
 import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 
 /// A fake CLI child replaying a fixed answer (the `FakeCliProcess` pattern
@@ -80,7 +80,7 @@ class FakeRootElevator implements RootElevator {
   Future<RootElevationResult> request(RootElevationRequest request) async {
     requests.add(request);
     if (throwOnRequest) {
-      throw const CloudflaredCliError('the elevation request failed');
+      throw const CliError('the elevation request failed');
     }
     return RootElevationResult(outcome: outcome, run: run);
   }

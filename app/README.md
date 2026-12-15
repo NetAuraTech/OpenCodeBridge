@@ -36,11 +36,9 @@ flutter pub get --enforce-lockfile && flutter analyze && dart format --set-exit-
 - `lib/client/` — the client side: authenticated HTTP, SSE events, the
   connection monitor, and per-domain clients (sessions, Docker, fs, events,
   notifications, tunnel).
-- `lib/access/` — Cloudflare Access: managed OAuth against the app-managed
-  cloudflared, loopback server, and the token store.
 - `lib/ui/` — mode choice screen, 4-tab shell (Sessions, Orbs, Docker,
   Settings), the structured view with its `/` and `@` menus and permission
-  banner, the Docker tab, and the tunnel setup wizard.
+  banner, the Docker tab, and the Tailscale setup flow.
 - `lib/model/` — the data models (sessions, messages, permissions, containers,
   tunnel reports).
 - `lib/sse/` — the SSE transport.

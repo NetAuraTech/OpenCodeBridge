@@ -3,8 +3,6 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../access/access_providers.dart';
-import '../../access/access_service.dart';
 import '../../bridge/events/bridge_event.dart';
 import '../../core/app/app_providers.dart';
 import '../../sessions/events_client.dart';
@@ -28,7 +26,7 @@ import 'orb_card.dart';
 ///
 /// Riverpod (ADR-0011): the tab reads the bridge's orbs repository from the
 /// app-level kept-alive [orbsProvider] (replacing the hand-rolled `client`
-/// threading and the `apiBase` / `auth` / `access` constructor params), and its
+/// threading and the `apiBase` / `auth` constructor params), and its
 /// per-tab state (the fetched cards, the per-orb session counts, the load
 /// flags, the per-action in-flight sets, and the highlight) from the tab-scoped
 /// [orbsTabControllerProvider] (replacing the hand-rolled `_orbs` /
@@ -42,7 +40,7 @@ import 'orb_card.dart';
 /// The event stream (spec §8) is the sessions domain's shared source (issue
 /// #467): the app-level kept-alive [eventsSourceProvider] — one SSE connection
 /// for the whole app — and the tab only subscribes; the connection's lifetime
-/// is the provider's, never the tab's. The foreground / login reconnection is
+/// is the provider's, never the tab's. The foreground reconnection is
 /// the app root's (issue #41); the tab re-fetches its list. The sessions API
 /// (the per-card session count, the wizard's project picker, the opened
 /// structured view) is the app-level kept-alive [sessionsProvider] (a real
@@ -69,10 +67,6 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
   /// against.
   SessionsRepository? _sessions;
 
-  /// The Access session this tab's listener is attached to (issue #41);
-  /// `null` in server mode or until the app seeds one.
-  AccessService? _accessListener;
-
   StreamSubscription<BridgeEvent>? _eventsSub;
 
   OrbsTabController get _controller =>
@@ -82,8 +76,6 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _accessListener?.removeListener(_onAccessState);
-    _attachAccess(ref.read(accessSessionProvider));
     final repo = ref.read(orbsProvider);
     _bindSessions(repo);
     _attachEvents(ref.read(eventsSourceProvider));
@@ -122,27 +114,11 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
     unawaited(_controller.load());
   }
 
-  void _onAccessState(AccessLoginState state) {
-    if (state != AccessLoginState.loggedIn) return;
-    // The login finished (issue #41): now the token is in hand. (The event
-    // stream's reconnection with the new token is the app root's.)
-    unawaited(_controller.load());
-  }
-
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _accessListener?.removeListener(_onAccessState);
     _eventsSub?.cancel();
     super.dispose();
-  }
-
-  /// Attaches (or detaches) the Access session listener (issue #41): the
-  /// login finishing re-fetches with the fresh token.
-  void _attachAccess(AccessService? access) {
-    _accessListener?.removeListener(_onAccessState);
-    access?.addListener(_onAccessState);
-    _accessListener = access;
   }
 
   /// Binds (or clears) the sessions API the tab counts against (issue #96):
@@ -232,10 +208,6 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    // Re-attach the access listener if the app re-seeds the session (a new
-    // tunnel URL, issue #41); the provider's value is the live session.
-    final access = ref.watch(accessSessionProvider);
-    if (_accessListener != access) _attachAccess(access);
     // The app root rebinds the providers when the bridge is (re)seeded
     // (issue #41): on a re-entry, re-bind the sessions client and re-fetch;
     // when the shared source (re)appears, (re)subscribe to it.

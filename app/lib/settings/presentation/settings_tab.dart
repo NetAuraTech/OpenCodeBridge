@@ -23,9 +23,8 @@ import '../settings_repository.dart';
 /// daemon lifecycle controls (start/stop the tailscale daemon, never the
 /// bridge), the re-configure control, the push setup (issue #24: the Firebase
 /// project pasted once, and the per-event toggles), the desktop
-/// session-sound toggle (issue #246), and the app version. The Cloudflare
-/// Access "Connect" login section is gone: on a tailnet it can never
-/// succeed.
+/// session-sound toggle (issue #246), and the app version. The "Connect"
+/// login section is gone: on a tailnet it can never succeed.
 ///
 /// All of its app-level inputs come from the app-level kept-alive providers
 /// (ADR-0011, issue #469) instead of being threaded down the shell's
@@ -230,8 +229,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
 /// remote-access URL — ADR-0014 / #655), the daemon lifecycle controls
 /// (start/stop the tailscale daemon, **never the bridge**), and the
 /// re-configure control that re-runs the whole install/configure flow
-/// (#657 binds it to the Tailscale flow; until then it opens the interim
-/// assisted-setup wizard). The status is fetched when the tab is built and
+/// (#657 binds it to the Tailscale flow). The status is fetched when the tab is built and
 /// after every action (the bridge has no tunnel events, so this does not
 /// poll).
 ///
@@ -270,7 +268,7 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
   /// True while the initial load is in flight.
   bool _loading = false;
 
-  /// True while the recheck action is in flight (its button shows
+  /// True while the report re-fetch is in flight (its button shows
   /// progress).
   bool _checking = false;
 
@@ -328,14 +326,15 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
     }
   }
 
-  /// Runs the recheck (the precondition pass), then takes the bridge's
-  /// fresh report; a failed action re-fetches instead.
+  /// Re-fetches the bridge's fresh report (the "Check now" action): the
+  /// report is a live probe of the tailnet state, so re-reading it is the
+  /// recheck; a failed action re-fetches instead.
   Future<void> _act() async {
     final repository = ref.read(tunnelProvider);
     if (repository == null || _checking || _daemonBusy) return;
     setState(() => _checking = true);
     try {
-      final report = await repository.check();
+      final report = await repository.report();
       if (!mounted) return;
       setState(() => _report = report);
     } on TunnelRepositoryError catch (e) {
@@ -430,8 +429,8 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
   /// Re-runs the whole install/login/configure flow (issues #656 + #657,
   /// server mode): the root's [AppActionsBag.onTailscaleReconfigure] hook
   /// when a flow is bound there; otherwise this tab drives the same flow
-  /// directly (#657's [TailscaleSetupDialog] — the interim wizard the hook
-  /// fell back to until now is gone, #659 removes its file). On a flow
+  /// directly (#657's [TailscaleSetupDialog] — the flow the hook falls back
+  /// to when it is not bound). On a flow
   /// completion takes the flow's fresh report.
   Future<void> _reconfigure() async {
     if (ref.read(tunnelProvider) == null) return;

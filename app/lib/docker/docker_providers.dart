@@ -11,7 +11,7 @@ part 'docker_providers.g.dart';
 /// the start/stop/restart actions, the compose projects, and the live log
 /// stream) lives for the app's life, **seeded by the app root** once there is
 /// a bridge to point at — the root's imperative boot builds the repository at
-/// the current base URI and Access header provider, and hands it in here.
+/// the current base URI, and hands it in here.
 ///
 /// **Replaces the hand-rolled docker threading** (ADR-0011): the Docker tab's
 /// repository is no longer a field passed down the shell's callback chain; it

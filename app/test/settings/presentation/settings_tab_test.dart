@@ -37,22 +37,6 @@ class FakeTunnelClient extends TunnelRepository {
   }
 
   @override
-  Future<TunnelReport> check() async {
-    actions.add('check');
-    final error = reportError;
-    if (error is Object) throw error;
-    return reportValue!;
-  }
-
-  @override
-  Future<TunnelReport> start() async {
-    actions.add('start');
-    final error = reportError;
-    if (error is Object) throw error;
-    return reportValue!;
-  }
-
-  @override
   Future<TunnelReport> daemonStart() async {
     actions.add('daemon-start');
     final error = reportError;
@@ -66,13 +50,6 @@ class FakeTunnelClient extends TunnelRepository {
     final error = reportError;
     if (error is Object) throw error;
     return daemonReportValue ?? reportValue!;
-  }
-
-  @override
-  Future<void> login() async {
-    actions.add('login');
-    final error = reportError;
-    if (error is Object) throw error;
   }
 }
 
@@ -1006,8 +983,8 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('tunnel-reconfigure')));
       await tester.pump();
 
-      // The #657 flow's dialog — the interim wizard (#34) is gone, #659
-      // removes its file. The re-triggered path runs the flow straight
+      // The #657 flow's dialog — the wizard entry (#34) is gone. The
+      // re-triggered path runs the flow straight
       // away (no first-launch prompt): the default spawner cannot run
       // `tailscale` in the fake zone, so the login leg fails and the
       // failure shape answers (the Retry) — settle it to drain the
@@ -1019,7 +996,6 @@ void main() {
       expect(find.text('Install Tailscale?'), findsNothing);
       await tester.pumpAndSettle();
       expect(find.textContaining('sign-in did not complete'), findsOneWidget);
-      expect(tunnel.actions, isNot(contains('login')));
     });
 
     testWidgets('client mode has no re-configure control', (tester) async {
@@ -1099,8 +1075,8 @@ void main() {
         tunnelUrl: 'https://test-host.tailnet-test.ts.net/',
       );
 
-      // The Cloudflare Access "Connect" section is gone: on a tailnet it
-      // can never succeed.
+      // The "Connect" login section is gone: on a tailnet it can never
+      // succeed.
       expect(find.text('Access login'), findsNothing);
       expect(find.text('Connect'), findsNothing);
     });
@@ -1196,10 +1172,6 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.textContaining('sign-in did not complete'), findsOneWidget);
-        // No cloudflared-driving step: the wizard's setup endpoint was
-        // never called (the ADR-0003 retirement).
-        expect(tunnel.actions, isNot(contains('setup')));
-        expect(tunnel.actions, isNot(contains('login')));
       },
     );
 

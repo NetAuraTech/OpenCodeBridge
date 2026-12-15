@@ -26,7 +26,7 @@
 /// No Cloudflare dashboard step and no cloudflared-driving step exists in
 /// this flow: the ADR-0003 vocabulary (tunnel name, hostname, pasted
 /// credentials, the dashboard deep links) is gone with the cloudflared path
-/// (the wizard file itself is deleted in the cleanup ticket #659).
+/// (the cleanup ticket #659 removed it).
 library;
 
 import 'dart:async';

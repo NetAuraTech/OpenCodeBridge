@@ -3,14 +3,13 @@
 /// state and reports it through the existing tunnel endpoints.
 ///
 /// The detection rides the existing process-spawn seam (the same
-/// `ProcessSpawner`/`TunnelProcess` types the cloudflared supervisor uses),
+/// `CliSpawner`/`CliProcess` types the tailscale controller family uses),
 /// driving the tailscale CLI (`tailscale status --json` or equivalent) to
 /// determine: installed (binary present), daemon running, connected,
 /// MagicDNS name, tailnet IP.
 ///
 /// No direct `Process.start` in the domain logic — the spawner is injected,
-/// so the detection is fakeable in tests exactly like the cloudflared
-/// supervisor tests.
+/// so the detection is fakeable in tests through the contract's seam.
 library;
 
 import 'dart:async';
@@ -18,7 +17,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../../tunnel/model/tunnel_report.dart';
-import 'tunnel_cli.dart';
+import 'tunnel_cli_contract.dart';
 
 /// The detected Tailscale state: the lifecycle position plus the node's
 /// identity facts (MagicDNS name, tailnet IP) when connected.
@@ -176,7 +175,7 @@ class TailscaleStatusDetector {
       code = await child.exitCode.timeout(timeout);
     } on TimeoutException {
       child.kill();
-      throw const CloudflaredCliError('the tailscale command timed out');
+      throw const CliError('the tailscale command timed out');
     }
     return CliRun(exitCode: code, stdout: await stdout, stderr: await stderr);
   }

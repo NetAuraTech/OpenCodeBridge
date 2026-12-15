@@ -5,8 +5,6 @@ import 'dart:math';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../access/access_service.dart';
-import '../../access/access_providers.dart';
 import '../../core/app/app_providers.dart';
 import '../../fs/fs_providers.dart';
 import '../../fs/fs_repository.dart';
@@ -69,13 +67,12 @@ const Duration kDrawerSlideDuration = Duration(milliseconds: 200);
 ///
 /// Riverpod (ADR-0011, issue #467): the tab reads the bridge's sessions
 /// repository from the app-level kept-alive [sessionsProvider] (replacing the
-/// hand-rolled `client` threading and the `apiBase` / `auth` / `access` /
-/// `settings` constructor params), the filesystem from [fsProvider], the
-/// **one shared SSE source** from [eventsSourceProvider] (replacing the
-/// tab-owned events client and the `onEventSource` threading — the app root
-/// owns the connection's lifetime, the foreground/access reconnection, and
-/// the desktop sounds' subscription), and the app settings from
-/// [appSettingsProvider]. The tab's own data state (the load lifecycle, the
+/// hand-rolled `client` threading and the `apiBase` / `auth` / `settings`
+/// constructor params), the filesystem from [fsProvider], the **one shared
+/// SSE source** from [eventsSourceProvider] (replacing the tab-owned events
+/// client and the `onEventSource` threading — the app root owns the
+/// connection's lifetime, the foreground reconnection, and the desktop
+/// sounds' subscription), and the app settings from [appSettingsProvider]. The tab's own data state (the load lifecycle, the
 /// action markers, the side facts the rows read against) lives in the
 /// tab-scoped [sessionsTabControllerProvider]; the list pane is the
 /// [SessionList] widget, fed from the controller and wiring the intents back
@@ -122,10 +119,6 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   /// view's `/themes` command) are unavailable.
   SettingsRepository? get _settings => ref.read(appSettingsProvider);
 
-  /// The Access session this tab's listener is attached to (issue #41);
-  /// `null` in server mode or until the app seeds one.
-  AccessService? _accessListener;
-
   /// The tab's own subscription to [_events] (spec §8): the session-level
   /// events that change *which rows exist* — a spawned/created session, a
   /// title the agent assigns (`session.renamed`), a deletion — and the turn
@@ -151,7 +144,6 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     super.initState();
     _sidebarCollapsed = _settings?.sessionsSidebarCollapsed ?? false;
     WidgetsBinding.instance.addObserver(this);
-    _attachAccess(ref.read(accessSessionProvider));
     _attachEvents(ref.read(eventsSourceProvider));
     _bindAfk();
     if (ref.read(sessionsProvider) != null) {
@@ -186,23 +178,6 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     unawaited(_controller.load());
   }
 
-  void _onAccessState(AccessLoginState state) {
-    if (state != AccessLoginState.loggedIn) return;
-    // The login finished (issue #41): the browser bounce brought the app to
-    // the foreground before the token exchange finished, so the foreground
-    // re-fetch saw a `401`; now the token is in hand. (The event stream's
-    // reconnection with the new token is the app root's.)
-    unawaited(_controller.load());
-  }
-
-  /// Attaches (or detaches) the Access session listener (issue #41): the
-  /// login finishing re-fetches the list with the fresh token.
-  void _attachAccess(AccessService? access) {
-    _accessListener?.removeListener(_onAccessState);
-    access?.addListener(_onAccessState);
-    _accessListener = access;
-  }
-
   /// Opens the provider's deep-link target when it is a session (issue
   /// #24): the detail pane (issue #131), whose banner shows the pending
   /// permission. No-op when there is no session target or the list has not
@@ -230,7 +205,6 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _accessListener?.removeListener(_onAccessState);
     _eventsSub?.cancel();
     super.dispose();
   }
@@ -320,10 +294,6 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
 
   @override
   Widget build(BuildContext context) {
-    // Re-attach the access listener if the app re-seeds the session (a new
-    // tunnel URL, issue #41); the provider's value is the live session.
-    final access = ref.watch(accessSessionProvider);
-    if (_accessListener != access) _attachAccess(access);
     // The shell may have been re-armed (a mode change, a new resolver): the
     // bind is fields only, so re-running it on every build keeps the
     // controller pointed at the current context.

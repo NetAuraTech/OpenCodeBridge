@@ -28,7 +28,7 @@ import 'dart:io';
 
 import '../../tunnel/model/tunnel_report.dart';
 import 'root_elevation.dart';
-import 'tunnel_cli.dart';
+import 'tunnel_cli_contract.dart';
 
 /// The one-time operator-elevation fix (ADR-0014, #655): the command the
 /// user runs once after the Linux serve-config denial, after which their own
@@ -278,7 +278,7 @@ class TailscaleServeController {
       code = await child.exitCode.timeout(timeout);
     } on TimeoutException {
       child.kill();
-      throw const CloudflaredCliError('the tailscale command timed out');
+      throw const CliError('the tailscale command timed out');
     }
     return CliRun(exitCode: code, stdout: await stdout, stderr: await stderr);
   }

@@ -75,51 +75,13 @@ extension TunnelServeStateJson on TunnelServeState {
   };
 }
 
-/// The guided-setup step ids, in the order the guided setup shows them
-/// (one-time manual setup, issue #22).
-///
-/// **Cloudflared-era vocabulary, dead since the Tailscale pivot
-/// (ADR-0014, ticket #654):** the report no longer carries missing steps;
-/// the ids survive only because the precondition checker
-/// (`tunnel_preconditions.dart`) still names them. The whole class dies with
-/// the cloudflared path in the cleanup ticket #659.
-class TunnelSetupStep {
-  const TunnelSetupStep._();
-
-  /// The tunnel has not been created yet (no `~/.cloudflared/<uuid>.json`).
-  static const String credentials = 'credentials';
-
-  /// The app-owned config `~/.config/opencodebridge/cloudflared.yml` is
-  /// missing or invalid.
-  static const String config = 'config';
-
-  /// The DNS route of the ingress hostname has not been created.
-  static const String dnsRoute = 'dns_route';
-
-  /// The Cloudflare Access application for the hostname has not been
-  /// created (or is not enforcing).
-  static const String access = 'access';
-
-  /// The app-managed cloudflared binary is unavailable (download failed).
-  static const String binary = 'binary';
-
-  /// Every step, in display order.
-  static const List<String> all = [
-    credentials,
-    config,
-    dnsRoute,
-    access,
-    binary,
-  ];
-}
-
 /// The payload of the bridge's tunnel endpoints (`GET /api/tunnel`, and the
-/// `POST /api/tunnel/check` / `POST /api/tunnel/start` / `POST
-/// /api/tunnel/serve` / `POST /api/tunnel/serve/reset` responses): the
-/// tailnet lifecycle state, and — when connected — the node's MagicDNS name
-/// and tailnet IP (the raw material for the serve URL, ADR-0014 / #654),
-/// plus the `tailscale serve` state (inactive / active + the tailnet HTTPS
-/// URL / denied + the operator-elevation guidance, ADR-0014 / #655).
+/// `POST /api/tunnel/serve` / `POST /api/tunnel/serve/reset` / `POST
+/// /api/tunnel/daemon/start` / `POST /api/tunnel/daemon/stop` responses):
+/// the tailnet lifecycle state, and — when connected — the node's MagicDNS
+/// name and tailnet IP (the raw material for the serve URL, ADR-0014 /
+/// #654), plus the `tailscale serve` state (inactive / active + the tailnet
+/// HTTPS URL / denied + the operator-elevation guidance, ADR-0014 / #655).
 class TunnelReport {
   const TunnelReport({
     required this.status,
