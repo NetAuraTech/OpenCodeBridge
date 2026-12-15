@@ -38,6 +38,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../bridge/tunnel/root_elevation_contract.dart';
 import '../../bridge/tunnel/tunnel_cli_contract.dart';
 import '../model/tunnel_report.dart';
+import '../tunnel_providers.dart';
 import '../tunnel_repository.dart';
 
 /// How one [TailscaleSetupFlow.run] pass settled.
@@ -260,10 +261,37 @@ class TailscaleSetupFlow {
   }
 
   /// The installation half on its own (the accepted prompt's action): the
-  /// install through the process seam, with the on-demand elevation request
-  /// when the installer needs root (#655's seam — explicit consent, never
-  /// silent). Answers whether the installation completed.
+  /// auto-install through the process seam, with the on-demand elevation
+  /// request when the installer needs root (#655's seam — explicit consent,
+  /// never silent). Answers whether the installation completed — **based on
+  /// the post-install detection** (the binary now resolves), not the install
+  /// command's exit code (#681).
   Future<bool> install() => _install();
+
+  /// The auto-install argv (#681): Tailscale's official cross-distro install
+  /// script — `sh -c 'curl -fsSL https://tailscale.com/install.sh | sh'`. The
+  /// script detects the distribution and package manager from `/etc/os-release`,
+  /// adds Tailscale's repo where the distribution does not ship it (Ubuntu,
+  /// Debian, openSUSE — only Arch and Fedora do), installs `tailscale`, and
+  /// enables/starts `tailscaled`. When run as root (under `pkexec`) it skips
+  /// `sudo` entirely — no tty wait.
+  ///
+  /// This replaces the old `['tailscale', 'install']`, which could never work
+  /// on Linux: the `tailscale` binary does not exist when Tailscale is not
+  /// installed (the spawn fails), and `install` is not a Linux `tailscale`
+  /// subcommand at all (it exists only as a sub-subcommand of `configure
+  /// mac-vpn`/`sysext` on macOS).
+  static const List<String> _installArgv = [
+    'sh',
+    '-c',
+    'curl -fsSL https://tailscale.com/install.sh | sh',
+  ];
+
+  /// How long the install action may run (#681): Tailscale's official script
+  /// adds the distribution's repo and downloads the package, which can exceed
+  /// the elevator's two-minute default on a slow link. The other actions (the
+  /// login, the serve configuration) keep their own timeouts.
+  static const Duration _installTimeout = Duration(minutes: 10);
 
   Future<bool> _install() async {
     final elevator = seams.elevator;
@@ -272,28 +300,49 @@ class TailscaleSetupFlow {
       // the action and the command; the fulfilled seam obtains the
       // explicit consent (the platform dialog) and runs it under it — the
       // app never holds root silently (ADR-0014). A denied or unavailable
-      // consent falls back to the plain install (the installer's own
-      // consent path — the package manager prompts on its own).
+      // consent falls back to the plain install (the script's own sudo path —
+      // the package manager prompts on its own).
+      //
+      // The install carries a longer timeout (#681): the official script adds
+      // the distribution's repo and downloads the package, which can exceed
+      // the elevator's two-minute default on a slow link.
       final result = await elevator.request(
-        const RootElevationRequest(
+        RootElevationRequest(
           reason: 'install Tailscale (the tailscale system service)',
-          argv: ['tailscale', 'install'],
+          argv: _installArgv,
+          timeout: _installTimeout,
         ),
       );
       if (result.outcome == RootElevationOutcome.granted) {
-        final run = result.run;
-        // The consent was given; the command may still have failed on its
-        // own merits — that is the installation's failure, not the
-        // elevation's.
-        return run == null || run.success;
+        // The consent was given and the script ran; whether the installation
+        // succeeded is answered by the post-install detection below, not by
+        // the script's exit code (the script may exit 0 while the binary does
+        // not resolve, or vice versa — the detection is the truth).
+        return await _verifyInstalled();
       }
     }
     // The plain install through the process seam (the seam's spawner — the
     // same `CliSpawner` shape the detection, the serve controller, and the
-    // elevation fulfillment drive). The install command is the host's own
-    // installer entry point (`tailscale install` — the CLI's own install
-    // form where it exists); a failure is the flow's failure message.
-    final run = await _runCli(const ['tailscale', 'install']);
+    // elevation fulfillment drive). The official script runs under the
+    // process seam's own timeout. Its exit code is **not** the success
+    // signal (#681): the script may exit non-zero while the binary did
+    // install (e.g. a `systemctl enable` warning in a container without
+    // systemd), or exit 0 while the binary does not resolve (a failed repo
+    // add) — so the post-install detection below answers, not the exit code.
+    await _runCli(_installArgv);
+    return await _verifyInstalled();
+  }
+
+  /// The post-install verification (#681): whether the `tailscale` binary now
+  /// resolves on this host. Probes `tailscale version` through the spawner
+  /// seam — exit 0 means the binary exists and runs; a spawn failure (the
+  /// binary is not on the PATH) or a non-zero exit means it does not. This is
+  /// the install's success signal, independent of the install command's exit
+  /// code: the script may exit 0 while the binary does not resolve (a failed
+  /// repo add), or exit non-zero while the binary did install (a daemon
+  /// warning).
+  Future<bool> _verifyInstalled() async {
+    final run = await _runCli(const ['tailscale', 'version']);
     return run != null && run.success;
   }
 
@@ -698,9 +747,14 @@ class TailscaleSetupController extends Notifier<TailscaleSetupState> {
 
   /// The re-triggered path (#656's control): the same flow, straight into
   /// the run — no prompt, no first-launch gate (the user asked for it).
-  Future<FlowOutcome?> rerunFromSettings(BuildContext context) async {
-    final repository = _repository;
-    if (repository == null) return null;
+  ///
+  /// The repository is the one the root seeded ([configure]); a `null` one
+  /// falls back to the live [tunnelProvider] binding (the same repository the
+  /// tab reads) — the controller stays self-sufficient on this path even when
+  /// no seed happened (a test container, or a re-seed that did not run yet).
+  Future<FlowOutcome?> rerunFromSettings(BuildContext context) {
+    final repository = _repository ?? ref.read(tunnelProvider);
+    if (repository == null) return Future.value(null);
     return TailscaleSetupDialog.show(
       context,
       flow: _buildFlow(repository),
