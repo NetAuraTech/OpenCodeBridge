@@ -680,7 +680,12 @@ void main() {
     late Uri base;
 
     setUp(() async {
-      server = await BridgeServer.start(port: 0);
+      // The explicit opt-out (issue #678): a bridge without tunnel support —
+      // the detector, and with it the serve and daemon controllers, stay
+      // null (the `tunnelEnabled: false` flag is the only way to express it:
+      // a single Dart optional param cannot distinguish "omitted" from
+      // "explicit null").
+      server = await BridgeServer.start(port: 0, tunnelEnabled: false);
       base = server.baseUri;
     });
 
@@ -715,6 +720,51 @@ void main() {
           expect(reported, {'error': 'tunnel_not_configured'});
         }
       },
+    );
+  });
+
+  group('BridgeServer with the default tunnel support (issue #678)', () {
+    test(
+      'a bare start() builds the detector: GET /api/tunnel answers a '
+      'lifecycle state, not `not_configured`',
+      () async {
+        // The production shape (issue #678): `bridge_child_entry.dart` calls
+        // `start(…)` with no `tailscale:` argument, so the documented default
+        // — a `TailscaleStatusDetector` over the host CLI seam — must be
+        // built. On this host the tailscale binary is absent (the sandbox,
+        // and the bug's reproduction: a desktop without Tailscale), so the
+        // detector's spawn fails and `detect()` answers `not_installed` —
+        // the lifecycle report the first-launch prompt gates on. A host that
+        // HAS tailscale answers one of the other lifecycle states instead;
+        // what the fix pins is that the answer is a real detection, never
+        // the null-detector's `not_configured`.
+        final server = await BridgeServer.start(port: 0);
+        addTearDown(server.stop);
+        final (status, reported) = await request(
+          server.baseUri,
+          'GET',
+          '/api/tunnel',
+        );
+        expect(status, HttpStatus.ok);
+        expect(reported['status'], isNot('not_configured'));
+        expect(
+          reported['status'],
+          anyOf(
+            'not_installed',
+            'installed_not_running',
+            'running_not_connected',
+            'connected',
+          ),
+        );
+      },
+      // The real detector shells out to the host `tailscale` binary: on a
+      // host that has one, the detection runs for real (the assertion above
+      // still holds — a non-`not_configured` answer); where the binary is
+      // absent the spawn failure is the detection itself. The serve and
+      // daemon controllers are built alongside (their endpoints come online
+      // too) — no side effect runs at detection time, so the bridge starts
+      // clean either way.
+      retry: 0,
     );
   });
 }

@@ -179,8 +179,9 @@ class BridgeServer {
 
   /// The Tailscale state detection (ADR-0014, ticket #654): the bridge
   /// answers the tunnel endpoints with the tailnet lifecycle state; `null`
-  /// when this bridge has no tunnel support, in which case the tunnel
-  /// endpoints report `not_configured`.
+  /// only for a bridge that opted out of tunnel support
+  /// (`tunnelEnabled: false`), in which case the tunnel endpoints report
+  /// `not_configured`.
   final TailscaleStatusDetector? _tailscale;
 
   /// The `tailscale serve` configuration (ADR-0014, ticket #655): the tunnel
@@ -319,25 +320,32 @@ class BridgeServer {
   /// [orbs], when provided, serves the orbs create/list endpoints (issue
   /// #93, tests); the default builds an [OrbService] over the host docker
   /// and git CLIs, the orb state under `~/.config/opencodebridge/orbs`.
+  /// [tunnelEnabled] is the explicit tunnel-support switch (issue #678):
+  /// `true` (the default — the production bridge) builds the documented
+  /// tunnel defaults; `false` (a test's bridge without tunnel support)
+  /// keeps every tunnel seam null. A single Dart optional param cannot
+  /// distinguish "omitted" from "explicit null", so the opt-out is a
+  /// distinct flag, not a `null` argument.
+  ///
   /// [tailscale], when provided, is the Tailscale state detection
   /// (ADR-0014, ticket #654): the tunnel endpoints answer the tailnet
-  /// lifecycle state through it. The default builds a
-  /// [TailscaleStatusDetector] over the host CLI seam; pass `null` (a
-  /// test) for a bridge without tunnel support, in which case the tunnel
-  /// endpoints report `not_configured`.
+  /// lifecycle state through it. The default (when [tunnelEnabled]) builds
+  /// a [TailscaleStatusDetector] over the host CLI seam — the documented
+  /// default the code honors since issue #678; a bridge without tunnel
+  /// support (`tunnelEnabled: false`) reports `not_configured`.
   /// [tailscaleServe], when provided, is the `tailscale serve`
   /// configuration (ADR-0014, ticket #655): the tunnel endpoints answer the
   /// serve state through it and drive the configure / reset actions on it.
   /// The default builds a [TailscaleServeController] over the host CLI seam
   /// with the [PkexecRootElevator] as the on-demand elevation seam (the
-  /// explicit-consent root request the install flow #657 reuses); pass
-  /// `null` (a test) for a bridge without tunnel support.
+  /// explicit-consent root request the install flow #657 reuses); the bridge
+  /// without tunnel support (`tunnelEnabled: false`) keeps it null.
   /// [tailscaleDaemon], when provided, is the `tailscaled` daemon start/stop
   /// (ADR-0014, ticket #656): the tunnel endpoints drive the
   /// lifecycle-piloted daemon control through it. The default builds a
   /// [TailscaleDaemonController] over the host CLI seam with the same
-  /// on-demand elevation seam; pass `null` (a test) for a bridge without
-  /// tunnel support.
+  /// on-demand elevation seam; the bridge without tunnel support
+  /// (`tunnelEnabled: false`) keeps it null.
   /// [dockerLogKeepAlive] paces the keep-alive comment on a followed
   /// container's log stream (20s, as on the events stream); the keep-alive
   /// write is what surfaces a client disconnect, so tests shorten it.
@@ -379,6 +387,7 @@ class BridgeServer {
     OrbImageBuilder? orb,
     OrbService? orbs,
     OrbTaskService? tasks,
+    bool tunnelEnabled = true,
     TailscaleStatusDetector? tailscale,
     TailscaleServeController? tailscaleServe,
     TailscaleDaemonController? tailscaleDaemon,
@@ -580,18 +589,24 @@ class BridgeServer {
     }
     // The Tailscale state detection (ADR-0014, ticket #654): the tunnel
     // endpoints answer the tailnet lifecycle state through it. The default
-    // builds the detector over the host CLI seam; an explicitly-injected
-    // `null` (a test's bridge without tunnel support) keeps the endpoints at
-    // `not_configured`.
-    final tunnelDetector = tailscale;
+    // builds the detector over the host CLI seam (issue #678 — the documented
+    // default the code honors; before it the production bridge never built a
+    // detector and `GET /api/tunnel` always answered `not_configured`, so the
+    // desktop first-launch prompt never fired). The explicit opt-out
+    // (`tunnelEnabled: false`, a test's bridge without tunnel support) keeps
+    // the detector — and with it the serve and daemon controllers — null, so
+    // the endpoints stay at `not_configured` / 404.
+    final tunnelDetector = !tunnelEnabled
+        ? null
+        : tailscale ?? TailscaleStatusDetector();
     // The `tailscale serve` configuration (ADR-0014, ticket #655): built
     // alongside the detector — the serve endpoints answer the serve state
     // through it and drive the configure / reset actions on it. The default
     // carries the on-demand elevation seam (the pkexec fulfillment — the
     // explicit-consent root request the install flow #657 reuses); the
     // bridge port it fronts is the fixed loopback port ADR-0001 preserves.
-    // An explicitly-injected `null` (a test's bridge without tunnel support)
-    // keeps the serve endpoints at 404.
+    // The opt-out bridge (`tunnelEnabled: false`) keeps the serve endpoints
+    // at 404.
     final tunnelServeController = tunnelDetector == null
         ? null
         : tailscaleServe ??
@@ -602,9 +617,9 @@ class BridgeServer {
     // The `tailscaled` daemon start/stop (ADR-0014, ticket #656): built
     // alongside the serve controller — the daemon endpoints drive the
     // lifecycle-piloted start/stop through it. The default carries the same
-    // on-demand elevation seam (the daemon control needs root on Linux); an
-    // explicitly-injected `null` (a test's bridge without tunnel support)
-    // keeps the daemon endpoints at 404.
+    // on-demand elevation seam (the daemon control needs root on Linux); the
+    // opt-out bridge (`tunnelEnabled: false`) keeps the daemon endpoints at
+    // 404.
     final tunnelDaemonController = tunnelDetector == null
         ? null
         : tailscaleDaemon ??
