@@ -147,7 +147,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
           const SizedBox(height: 8),
         ],
         const _SectionLabel('Tunnel'),
-        _TunnelSection(serverMode: mode == AppMode.server),
+        _TunnelSection(),
         const SizedBox(height: 8),
         const _SectionLabel('Notifications'),
         SwitchListTile(
@@ -239,13 +239,12 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
 /// root's re-configure hook from [appActionsProvider]. The
 /// constructor-injection fakes the tests used map one-to-one onto overrides
 /// of those providers.
+///
+/// The re-configure control is mode-agnostic (issue #670): the flow drives
+/// the bridge's endpoints through the seeded repository, so a client device
+/// can re-run it too (the host's tailnet changed, the serve config broke).
 class _TunnelSection extends ConsumerStatefulWidget {
-  const _TunnelSection({required this.serverMode});
-
-  /// Server mode: offers the re-configure control (the install/configure
-  /// flow runs on the host that owns the bridge; a client device only
-  /// connects to the tailnet URL).
-  final bool serverMode;
+  const _TunnelSection();
 
   @override
   ConsumerState<_TunnelSection> createState() => _TunnelSectionState();
@@ -427,7 +426,8 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
   }
 
   /// Re-runs the whole install/login/configure flow (issues #656 + #657,
-  /// server mode): the root's [AppActionsBag.onTailscaleReconfigure] hook
+  /// both modes — issue #670): the root's [AppActionsBag.onTailscaleReconfigure]
+  /// hook
   /// when a flow is bound there; otherwise this tab drives the same flow
   /// directly (#657's [TailscaleSetupDialog] — the flow the hook falls back
   /// to when it is not bound). On a flow
@@ -668,14 +668,16 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
                     )
                   : const Text('Stop Tailscale'),
             ),
-          if (widget.serverMode) ...[
-            const SizedBox(height: 8),
-            OutlinedButton(
-              key: const ValueKey('tunnel-reconfigure'),
-              onPressed: _checking || _daemonBusy ? null : _reconfigure,
-              child: const Text('Re-configure'),
-            ),
-          ],
+          // The re-configure control (issue #670): available in both modes —
+          // the flow drives the bridge's endpoints through the seeded
+          // repository, mode-agnostic (a client device re-runs it when the
+          // host's tailnet changed or the serve config broke).
+          const SizedBox(height: 8),
+          OutlinedButton(
+            key: const ValueKey('tunnel-reconfigure'),
+            onPressed: _checking || _daemonBusy ? null : _reconfigure,
+            child: const Text('Re-configure'),
+          ),
         ],
       ),
     );

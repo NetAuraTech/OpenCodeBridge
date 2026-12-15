@@ -28,6 +28,7 @@ import '../../sessions/sessions_providers.dart';
 import '../../sessions/sessions_repository.dart';
 import '../../tunnel/tunnel_providers.dart';
 import '../../tunnel/tunnel_repository.dart';
+import '../../tunnel/presentation/tailscale_setup.dart';
 import '../../settings/settings_providers.dart';
 import '../../settings/settings_repository.dart';
 import '../../sound/session_sound.dart';
@@ -178,6 +179,18 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
       _container.read(tunnelProvider.notifier).bind(null);
       _container.read(orbsProvider.notifier).bind(null);
     }
+    // The Tailscale setup controller's seams (issue #670, #657's controller):
+    // seeded on every (re)seed over the same repository the tunnel provider
+    // just got — a `null` repository keeps the controller inert (the
+    // first-launch check answers "no prompt"). The controller itself is the
+    // app-level kept-alive provider the first-launch prompt and Settings'
+    // re-configure both read.
+    _container
+        .read(tailscaleSetupControllerProvider.notifier)
+        .configure(
+          seams: const TailscaleSetupSeams(),
+          repository: base != null ? TunnelRepository(base) : null,
+        );
     // The desktop session sounds (issue #246): re-aimed at the shared source
     // — `null` (no bridge) is silence; the attach is idempotent per source.
     unawaited(
@@ -551,6 +564,31 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     _container.read(deepLinkTargetProvider.notifier).consume();
   }
 
+  /// The desktop first-launch Tailscale prompt (issue #670, #657's
+  /// [TailscaleSetupController.firstLaunchPrompt]): shown once per launch on
+  /// the desktop platforms (`_showsModeChoice` is the desktop gate:
+  /// Linux/Windows) after the mode is chosen, when the bridge's report says
+  /// Tailscale is not installed. Skipping leaves the app fully usable (local
+  /// mode), and the controller's `answered` state keeps the prompt from
+  /// re-nagging within the launch — a re-entry re-checks the report (a
+  /// re-entry moves the base), so a still-uninstalled host prompts again
+  /// only if the user has not answered yet (they have — `answered` holds
+  /// for the launch).
+  void _maybeShowTailscaleFirstLaunchPrompt(BuildContext context) {
+    if (!_showsModeChoice) return;
+    // The controller reads its seams over the seeded repository (the root
+    // seeds them in [_seedBridgeProviders]); a `null` repository keeps it
+    // inert, so an unbound base is a no-op — the prompt never blocks the
+    // app. Fire-and-forget: the controller swallows the repository failure
+    // (an unreachable bridge answers "no prompt").
+    unawaited(
+      _container
+          .read(tailscaleSetupControllerProvider.notifier)
+          .firstLaunchPrompt(context)
+          .catchError((_) => null),
+    );
+  }
+
   /// The app's [MaterialApp] (issue #49): the theme follows the persisted
   /// choice; a changed choice rebuilds here and re-themes the whole app
   /// live (no restart).
@@ -601,7 +639,17 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
       // The shell takes no params (issue #469): its dependencies are the
       // app-level providers, and the root's imperative callbacks ride the
       // kept-alive `appActionsProvider` (bound in `initState`).
-      const HomeShell(),
+      //
+      // The desktop first-launch Tailscale prompt (issue #670) hooks in
+      // here: the post-frame deferral sits INSIDE the home (below the
+      // MaterialApp's root Navigator), so the captured context has a
+      // Navigator to show the prompt on; `HomeShell` fires it once per
+      // launch (the controller's `answered` state is the per-launch
+      // guard).
+      _FirstLaunchPromptHost(
+        onFirstLaunch: _maybeShowTailscaleFirstLaunchPrompt,
+        child: const HomeShell(),
+      ),
     );
   }
 
@@ -627,4 +675,48 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     unawaited(_launcher.stop());
     super.dispose();
   }
+}
+
+/// The first-launch prompt's hook host (issue #670): wraps the entered
+/// state (the [HomeShell]) and fires [onFirstLaunch] on the first frame,
+/// from a context **inside the home** — below the MaterialApp's root
+/// Navigator, so the controller's `Navigator.of(context)` finds the
+/// Navigator to show the prompt on. The deferral is per launch: the host
+/// fires once (the controller's `answered` state is the per-launch guard —
+/// a re-entry rebuilds the host, but the check re-reads the report and the
+/// answered state keeps the prompt from re-nagging).
+class _FirstLaunchPromptHost extends StatefulWidget {
+  const _FirstLaunchPromptHost({
+    required this.child,
+    required this.onFirstLaunch,
+  });
+
+  /// The entered state (the shell).
+  final Widget child;
+
+  /// The root's first-launch hook (fires on the first frame).
+  final void Function(BuildContext context) onFirstLaunch;
+
+  @override
+  State<_FirstLaunchPromptHost> createState() => _FirstLaunchPromptHostState();
+}
+
+class _FirstLaunchPromptHostState extends State<_FirstLaunchPromptHost> {
+  /// Whether the first-frame hook has fired (once per host instance — a
+  /// re-entry rebuilds the host, but the controller's `answered` state is
+  /// the per-launch guard).
+  bool _fired = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _fired) return;
+      _fired = true;
+      widget.onFirstLaunch(context);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
