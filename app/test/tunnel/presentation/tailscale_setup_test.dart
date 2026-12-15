@@ -29,6 +29,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/bridge/tunnel/root_elevation_contract.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_cli_contract.dart';
+import 'package:opencodebridge/core/net/browser_opener.dart';
 import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 import 'package:opencodebridge/tunnel/presentation/tailscale_setup.dart';
 import 'package:opencodebridge/tunnel/tunnel_repository.dart';
@@ -101,6 +102,26 @@ class FakeSetupElevator implements RootElevator {
   }
 }
 
+/// The recording [BrowserOpener] fake (issue #686): records the URLs the
+/// login flow opens; [throws] makes the opener fail (the swallowed-error
+/// path — a host with no browser must still proceed). A class cannot
+/// `implements` a function typedef, so the injectable seam is [opener].
+class FakeBrowserOpener {
+  FakeBrowserOpener({this.throws = false});
+
+  /// Whether the opener throws (the swallowed-error test).
+  final bool throws;
+
+  /// The opened URLs, in order.
+  final List<Uri> opened = [];
+
+  /// The [BrowserOpener] to inject as the seam.
+  BrowserOpener get opener => (Uri url) async {
+    opened.add(url);
+    if (throws) throw StateError('no browser on this host');
+  };
+}
+
 /// The scripted [TunnelRepository]: the report queue the flow walks (each
 /// [report] advances one step, the last one repeating — the flow's fresh
 /// report after the configuration), and the serve-configuration calls it
@@ -163,7 +184,8 @@ void main() {
   /// scripted child per spawn, the last one repeating), the elevator the
   /// scripted one (or null — the plain-install fallback). The username
   /// resolver (#683) is injected so the one-time fix's argv is pinnable
-  /// regardless of the test environment.
+  /// regardless of the test environment; [browserOpener] (#686) is the
+  /// recording opener fake the login URL's open is asserted against.
   (TailscaleSetupFlow, FakeSetupRepository, FakeSetupElevator?) flowWith(
     List<TunnelReport> script, {
     FakeSetupElevator? elevator,
@@ -171,6 +193,7 @@ void main() {
     List<FakeSetupCliProcess>? cliSequence,
     String username = 'tester',
     Duration timeout = const Duration(milliseconds: 100),
+    BrowserOpener? browserOpener,
   }) {
     final repository = FakeSetupRepository(script);
     // A FRESH child per flow: the shared one's delayed completion could
@@ -193,6 +216,7 @@ void main() {
           return spawnChild;
         },
         elevator: elevator,
+        browserOpener: browserOpener,
         timeout: timeout,
       ),
       repository: repository,
@@ -491,6 +515,89 @@ void main() {
         expect(repository.actions, isEmpty);
       },
     );
+
+    test('the login URL from tailscale up stdout is opened via the app '
+        'BrowserOpener (#686)', () async {
+      // The measured 1.106.6 stdout shape: the URL on its own line after
+      // "To authorize, use this link:" — the app opens it through its own
+      // opener (the bridge child's xdg-open fails silently there), and the
+      // run's exit 0 completes the login as before.
+      final opener = FakeBrowserOpener();
+      final (flow, repository, _) = flowWith(
+        const [
+          TunnelReport(status: TunnelStatus.installedNotRunning),
+          TunnelReport(status: TunnelStatus.installedNotRunning),
+          kConnectedReport,
+          kFinishedReport,
+        ],
+        browserOpener: opener.opener,
+        cli: FakeSetupCliProcess(
+          out:
+              'To authorize, use this link:\n\n'
+              '    https://login.tailscale.com/a/g9d648318fbd5aadc\n\n'
+              'Your existing preferences will be retained.\n',
+        ),
+      );
+
+      final outcome = await flow.run();
+
+      expect(opener.opened, [
+        Uri.parse('https://login.tailscale.com/a/g9d648318fbd5aadc'),
+      ]);
+      expect(outcome.result, TailscaleSetupResult.completed);
+      expect(outcome.report, kFinishedReport);
+    });
+
+    test('a login run without a URL (already signed in) opens nothing '
+        '(#686)', () async {
+      // The run exits 0 straight away — no stdout URL: the opener is never
+      // called, and the login still completes.
+      final opener = FakeBrowserOpener();
+      final (flow, _, _) = flowWith(
+        const [
+          TunnelReport(status: TunnelStatus.installedNotRunning),
+          TunnelReport(status: TunnelStatus.installedNotRunning),
+          kConnectedReport,
+          kFinishedReport,
+        ],
+        browserOpener: opener.opener,
+        cli: FakeSetupCliProcess.immediate(),
+      );
+
+      final outcome = await flow.run();
+
+      expect(opener.opened, isEmpty);
+      expect(outcome.result, TailscaleSetupResult.completed);
+    });
+
+    test('a throwing browser opener is swallowed: the run exit code decides '
+        '(#686)', () async {
+      // No browser on this host (the opener throws): the error is swallowed
+      // — the run's exit 0 still completes the login (a second open on the
+      // same URL would be harmless anyway; the failure guidance names the
+      // URL for a manual open).
+      final opener = FakeBrowserOpener(throws: true);
+      final (flow, repository, _) = flowWith(
+        const [
+          TunnelReport(status: TunnelStatus.installedNotRunning),
+          TunnelReport(status: TunnelStatus.installedNotRunning),
+          kConnectedReport,
+          kFinishedReport,
+        ],
+        browserOpener: opener.opener,
+        cli: FakeSetupCliProcess(
+          out: 'Log in at: https://login.tailscale.com/a/g9d648318fbd5aadc\n',
+        ),
+      );
+
+      final outcome = await flow.run();
+
+      expect(opener.opened, [
+        Uri.parse('https://login.tailscale.com/a/g9d648318fbd5aadc'),
+      ]);
+      expect(outcome.result, TailscaleSetupResult.completed);
+      expect(repository.actions, ['configureServe']);
+    });
 
     test(
       'an unreachable bridge answers the start-the-server message',
