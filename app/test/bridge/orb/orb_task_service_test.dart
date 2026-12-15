@@ -87,20 +87,22 @@ Session _taskSession({String id = 'ses_task'}) => Session(
   orb: 'a1b2c3',
 );
 
-SessionDetail _detail(String id, {String? outcome}) => SessionDetail(
-  id: id,
-  title: 'task',
-  location: '/workspace',
-  cost: 0,
-  tokens: const TokenUsage(
-    input: 0,
-    output: 0,
-    reasoning: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-  ),
-  outcome: outcome,
-);
+SessionDetail _detail(String id, {String? outcome, bool active = false}) =>
+    SessionDetail(
+      id: id,
+      title: 'task',
+      location: '/workspace',
+      cost: 0,
+      tokens: const TokenUsage(
+        input: 0,
+        output: 0,
+        reasoning: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+      ),
+      outcome: outcome,
+      active: active,
+    );
 
 /// The scripted [OpencodeService] the [SessionsRepository] fake delegates the
 /// per-session operations to (the same seam style as the endpoint tests).
@@ -308,6 +310,8 @@ void main() {
   late Duration waitGrace;
   late Duration settleIdleWindow;
   late Duration settleMissingWindow;
+  late Duration settleStalledWindow;
+  late Duration settleResumeIdleWindow;
   late _FakePushSender pushSender;
 
   /// The AFK attribution the spawn boundary reads live (issue #379, spec
@@ -364,6 +368,8 @@ void main() {
       waitGrace: waitGrace,
       settleIdleWindow: settleIdleWindow,
       settleMissingWindow: settleMissingWindow,
+      settleStalledWindow: settleStalledWindow,
+      settleResumeIdleWindow: settleResumeIdleWindow,
       notifyProvider: holder.provider,
       // The per-orb model registry the probe reads (ticket #495): the test
       // default captures the (url, password) the per-orb client was built
@@ -400,6 +406,8 @@ void main() {
     waitGrace = const Duration(seconds: 1);
     settleIdleWindow = const Duration(seconds: 30);
     settleMissingWindow = const Duration(seconds: 30);
+    settleStalledWindow = const Duration(seconds: 30);
+    settleResumeIdleWindow = const Duration(seconds: 30);
     afkSessionIds = null; // The cap is disengaged unless a test arms it.
     afkCap = 5;
     modelServiceArgs = null;
@@ -2609,8 +2617,8 @@ void main() {
   });
 
   group('the settle windows (issue #169)', () {
-    test('an idle outcome-less session settles the task succeeded after the '
-        'window', () async {
+    test('an idle outcome-less session settles the task ended_prematurely '
+        'after the window (issue #673: never a fake succeeded)', () async {
       orbs.listResult = [_runningOrb()];
       scriptDispatch(); // 200 without an outcome, not active, forever.
       settleIdleWindow = const Duration(milliseconds: 30);
@@ -2623,8 +2631,12 @@ void main() {
       );
       await until(() => task.isDone);
 
-      expect(task.status, 'succeeded');
-      expect(task.summary, contains('no outcome was reported'));
+      // Issue #673, scenario 4: the turn ended without an outcome — the
+      // agent stopped before finishing. That is NOT a success: the honest
+      // `ended_prematurely` shape, never `succeeded` + a reasoning fragment.
+      expect(task.status, 'ended_prematurely');
+      expect(task.summary, contains('without reporting an outcome'));
+      expect(task.summary, contains('re-dispatch the same task'));
       // The completion injection carries the settle, as any completion.
       await until(
         () => backend.opencode.prompts.any((p) => p.$1 == 'ses_caller'),
@@ -2797,10 +2809,309 @@ void main() {
         await until(() => task.isDone);
 
         final decoded = jsonDecode(tasksFile.readAsStringSync());
-        expect(decoded[0]['status'], 'succeeded');
+        expect(decoded[0]['status'], 'ended_prematurely');
         expect(decoded[0]['completed'], isNotNull);
       },
     );
+  });
+
+  // The premature-settle fix (issue #673): the watcher must not settle a
+  // task while its orb's turn is genuinely in-flight. The in-flight-step
+  // check (the newest non-compaction history row is an assistant message
+  // without a `completed` timestamp) holds the task back whatever the active
+  // list says; the persisted-error settle carries the real failure; the
+  // stalled valve unblocks an orphaned stream; and the resume re-arm
+  // re-notifies a settled task whose orb goes active again.
+  group('the premature settle (issue #673)', () {
+    /// An assistant message mid-step: no `completed` timestamp (the step is
+    /// streaming, or waiting out a scheduled retry).
+    SessionMessage midStep([String id = 'a1']) =>
+        SessionMessage(id: id, role: 'assistant', text: 'Let me look…');
+
+    /// An assistant message whose step completed.
+    SessionMessage doneStep([String id = 'a1']) => SessionMessage(
+      id: id,
+      role: 'assistant',
+      text: 'All done.',
+      completed: 100,
+    );
+
+    test('a mid-turn session (incomplete step, idle, no outcome) does NOT '
+        'settle — the task stays running (the regression pin)', () async {
+      orbs.listResult = [_runningOrb()];
+      scriptDispatch();
+      settleIdleWindow = const Duration(milliseconds: 30);
+      settleStalledWindow = const Duration(seconds: 30);
+      // The session is NOT in the active list (the active list dropped it
+      // mid-generation — the premature-settle bug) and reports no outcome,
+      // but its history ends on an INCOMPLETE assistant step: the turn is
+      // mid-step, whatever the active list says.
+      backend.opencode.messagesResult = [
+        const SessionMessage(id: 'u1', role: 'user', text: 'do the thing'),
+        midStep(),
+      ];
+
+      final tasks = newService();
+      final task = await tasks.spawn(
+        task: 'mid-turn work',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      // Several polls well past the idle window: the old code settled
+      // `succeeded` + a reasoning fragment here; the in-flight check must
+      // hold the task back.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+
+      expect(
+        task.isDone,
+        isFalse,
+        reason:
+            'a mid-turn session settled while the agent was still working '
+            '(issue #673): the incomplete step must hold the task back',
+      );
+      expect(task.status, 'running');
+
+      // The turn completes and ends for real: the task settles the normal
+      // way — the hold was a pause, not a permanent block.
+      backend.opencode.messagesResult = [
+        const SessionMessage(id: 'u1', role: 'user', text: 'do the thing'),
+        doneStep(),
+      ];
+      backend.opencode.detailOf = (id) => _detail(id, outcome: 'succeeded');
+      await until(() => task.isDone);
+      expect(task.status, 'succeeded');
+    });
+
+    test('a mid-step turn with a persisted error settles failed with the '
+        'REAL error — never a fake succeeded + fragment', () async {
+      orbs.listResult = [_runningOrb()];
+      scriptDispatch();
+      settleIdleWindow = const Duration(milliseconds: 30);
+      // The turn died with a persisted error (scenario 2): opencode writes
+      // the exhausted retry's error or the abort onto the message row — the
+      // evidence from the t670 orb session (`finish: "error"`,
+      // `{"type":"aborted","message":"Step interrupted"}`).
+      backend.opencode.messagesResult = [
+        const SessionMessage(id: 'u1', role: 'user', text: 'do the thing'),
+        const SessionMessage(
+          id: 'a1',
+          role: 'assistant',
+          text: 'Let me look…',
+          error: StructuredError(type: 'aborted', message: 'Step interrupted'),
+        ),
+      ];
+
+      final tasks = newService();
+      final task = await tasks.spawn(
+        task: 'aborted work',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      await until(() => task.isDone);
+
+      expect(
+        task.status,
+        'failed',
+        reason:
+            'a turn that died with a persisted error must settle the real '
+            'failure, not a fake succeeded + reasoning fragment '
+            '(issue #673, scenario 2)',
+      );
+      expect(task.summary, contains('aborted'));
+      expect(task.summary, contains('Step interrupted'));
+      expect(task.summary, isNot(contains('succeeded')));
+      // The completion injection carries the real failure, as any settle.
+      await until(
+        () => backend.opencode.prompts.any((p) => p.$1 == 'ses_caller'),
+      );
+    });
+
+    test('an orphaned stream (incomplete step past the stalled window) '
+        'settles the dedicated stalled status', () async {
+      orbs.listResult = [_runningOrb()];
+      scriptDispatch();
+      settleIdleWindow = const Duration(milliseconds: 30);
+      // The stalled valve (scenario 3): the incomplete step stays incomplete
+      // with no error persisted — the stream is orphaned. A short window so
+      // the test does not wait ten minutes.
+      settleStalledWindow = const Duration(milliseconds: 60);
+      backend.opencode.messagesResult = [
+        const SessionMessage(id: 'u1', role: 'user', text: 'do the thing'),
+        midStep(),
+      ];
+
+      final tasks = newService();
+      final task = await tasks.spawn(
+        task: 'orphaned stream',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      await until(() => task.isDone);
+
+      expect(
+        task.status,
+        'stalled',
+        reason:
+            'an orphaned stream must settle the dedicated stalled status, '
+            'not hang the task running for the life of the bridge '
+            '(issue #673, scenario 3)',
+      );
+      expect(task.summary, contains('orphaned'));
+      expect(task.summary, contains('re-dispatch the same task'));
+    });
+
+    test('a mid-step turn that is merely SLOW (within the stalled window) '
+        'is never settled stalled', () async {
+      orbs.listResult = [_runningOrb()];
+      scriptDispatch();
+      settleIdleWindow = const Duration(milliseconds: 30);
+      // A long legitimate generation: the step stays incomplete, but well
+      // inside the stalled window — the valve must not fire on it.
+      settleStalledWindow = const Duration(seconds: 30);
+      backend.opencode.messagesResult = [
+        const SessionMessage(id: 'u1', role: 'user', text: 'do the thing'),
+        midStep(),
+      ];
+
+      final tasks = newService();
+      final task = await tasks.spawn(
+        task: 'slow generation',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      // Several polls past the idle window, well inside the stalled one.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+
+      expect(task.isDone, isFalse);
+      expect(task.status, 'running');
+    });
+
+    test('a mid-retry step (scheduled provider retry) is mid-step, not an '
+        'orphaned stream: the stalled valve does not fire on it', () async {
+      orbs.listResult = [_runningOrb()];
+      scriptDispatch();
+      settleIdleWindow = const Duration(milliseconds: 30);
+      settleStalledWindow = const Duration(milliseconds: 60);
+      // The step is waiting out a scheduled provider retry (issue #155's
+      // `retry`): incomplete, no error, but the service will land the retry
+      // — the valve must not mistake it for an orphaned stream.
+      backend.opencode.messagesResult = [
+        const SessionMessage(id: 'u1', role: 'user', text: 'do the thing'),
+        SessionMessage(
+          id: 'a1',
+          role: 'assistant',
+          text: 'Let me look…',
+          retry: MessageRetry(
+            attempt: 1,
+            at: DateTime.now()
+                .add(const Duration(seconds: 30))
+                .millisecondsSinceEpoch,
+            error: const StructuredError(
+              type: 'provider.rate-limit',
+              message: 'Rate limit exceeded',
+              status: 429,
+            ),
+          ),
+        ),
+      ];
+
+      final tasks = newService();
+      final task = await tasks.spawn(
+        task: 'retried step',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      // Several polls past both windows: the retry is scheduled, the step
+      // is mid-step — neither the idle window nor the stalled valve may
+      // settle it.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+
+      expect(task.isDone, isFalse);
+      expect(task.status, 'running');
+    });
+
+    test(
+      'a resumed session (active again after the settle) re-arms the '
+      'task and re-settles through the push gate (issue #673, second gap)',
+      () async {
+        orbs.listResult = [_runningOrb()];
+        scriptDispatch();
+        settleIdleWindow = const Duration(milliseconds: 30);
+        settleResumeIdleWindow = const Duration(milliseconds: 30);
+        // The task settles the honest premature-end shape first (the turn
+        // ended without an outcome).
+        backend.opencode.messagesResult = const [];
+
+        final tasks = newService();
+        final task = await tasks.spawn(
+          task: 'resumed work',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+        await until(() => task.isDone);
+        expect(task.status, 'ended_prematurely');
+        expect(task.resumed, isFalse);
+
+        // The operator resumes the orb: the session goes active again (a new
+        // turn — resumed via orb_message, a steer, anything). The active fact
+        // rides the service's active list (the composer folds it into the
+        // detail read), so the test arms the list, not the detail's field.
+        backend.opencode.activeIds = {'ses_task'};
+        await until(() => task.resumed);
+
+        // Re-armed: back to running, the resume marker stamped, the watcher's
+        // surface re-entered.
+        expect(task.isDone, isFalse);
+        expect(task.status, 'running');
+        expect(task.resumed, isTrue);
+        expect(task.resumedAt, isNotNull);
+        expect(task.summary, contains('went active again'));
+
+        // The resumed turn finishes for real: the task settles again through
+        // the same push gate (issue #352) — a fresh verification, not the old
+        // settle's.
+        backend.opencode.detailOf = (id) => _detail(id, outcome: 'succeeded');
+        backend.opencode.messagesResult = [
+          const SessionMessage(id: 'u1', role: 'user', text: 'do the thing'),
+          doneStep(),
+        ];
+        await until(() => task.isDone);
+
+        expect(task.status, 'succeeded');
+        expect(task.sha, _remoteTip);
+        expect(task.results, ['branch: orb/a1b2c3 @ $_remoteTip']);
+        // The re-arm is single-shot per burst: the record stays running until
+        // the resumed turn settles (it did — above), and the resume window
+        // cleared.
+        expect(task.resumed, isTrue);
+      },
+    );
+
+    test('a settled task whose session does NOT go active again is never '
+        're-armed (the re-arm is not a permanent watch)', () async {
+      orbs.listResult = [_runningOrb()];
+      scriptDispatch();
+      settleIdleWindow = const Duration(milliseconds: 30);
+      settleResumeIdleWindow = const Duration(milliseconds: 30);
+      backend.opencode.messagesResult = const [];
+
+      final tasks = newService();
+      final task = await tasks.spawn(
+        task: 'quiet work',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      await until(() => task.isDone);
+      expect(task.status, 'ended_prematurely');
+
+      // The session stays idle (no new turn): several polls past the resume
+      // window — the task must NOT be re-armed.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+
+      expect(task.isDone, isTrue);
+      expect(task.status, 'ended_prematurely');
+      expect(task.resumed, isFalse);
+    });
   });
 
   // The 404-conclusiveness agreement, task-service side (issue #277): the

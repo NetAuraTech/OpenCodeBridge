@@ -32,6 +32,8 @@ class OrbTask {
     this.toolchain,
     this.lastKnown,
     this.lastKnownAt,
+    this.resumed = false,
+    this.resumedAt,
   });
 
   /// The task's technical id (`task_<token>`): what `orb_wait` takes.
@@ -116,6 +118,25 @@ class OrbTask {
   /// container state was observed. `null` with [lastKnown].
   int? lastKnownAt;
 
+  /// Whether this task was **re-armed** after a settle (issue #673's second
+  /// gap): its orb's session went active again after the task had settled
+  /// (a new turn — resumed via `orb_message`, a steer, anything), so the
+  /// record is back to `running` and the watcher re-enters its surface to
+  /// settle the resumed turn through the same push gate. The re-arm is
+  /// **single-shot per resume burst**: once re-armed, the record stays
+  /// running until the resumed turn settles again — the watcher never
+  /// re-arms on every pass while the turn is in flight. `false` on a record
+  /// that never resumed (or written before the field existed).
+  bool resumed;
+
+  /// Epoch millis of the resume that re-armed the task (issue #673): when
+  /// the orb's session was first observed active again after the settle.
+  /// `null` on a record that never resumed. The burst marker: a second
+  /// resume burst (the session goes active again after the re-settle)
+  /// re-arms again — each burst is one re-arm, the marker dates the current
+  /// one.
+  int? resumedAt;
+
   /// `running` until the orb session's turn ends, then the service's
   /// outcome: `succeeded`, `failed`, or `interrupted` — or `push_unverified`
   /// (issue #352, acceptance #2) when a turn that reported `succeeded`
@@ -130,6 +151,19 @@ class OrbTask {
   /// served (or could not be applied) — the task was never dispatched, and
   /// the summary carries the probe's cause and the recovery path
   /// (re-dispatch with a model the orb serves, or wake the orb and retry).
+  ///
+  /// Or, when the turn ended without an outcome (issue #673, the honest
+  /// premature-end shapes): `ended_prematurely` — the session went idle and
+  /// its step completed, but the agent stopped without finishing and no
+  /// outcome was recorded (a genuine success reports an outcome; this shape
+  /// must never read `succeeded`) — or `stalled` — the session's newest
+  /// assistant step stayed incomplete past `settleStalledWindow` with no
+  /// error persisted (an orphaned stream: the work stopped mid-step, no
+  /// outcome ever arrived). Both carry the cause and the positive path
+  /// (re-dispatch) in the summary, so the settle status distinguishes "the
+  /// push failed" (`push_unverified`) from "the task ended prematurely"
+  /// (these two) and from a turn that died with a persisted error (the
+  /// `failed` shape, carrying the real error).
   ///
   /// Or `died` (issue #496): the task's orb container was observed
   /// `exited`/`dead` **before the task settled** and the orb carries no
@@ -255,6 +289,11 @@ class OrbTask {
     // existed) carries neither, and the reader sees `null` for both.
     if (lastKnown != null) 'lastKnown': lastKnown,
     if (lastKnownAt != null) 'lastKnownAt': lastKnownAt,
+    // Only-when-present (issue #673): the resume-re-arm marker. A record
+    // that never resumed (or written before the field existed) carries
+    // neither, and the reader sees `false` / `null` for both.
+    if (resumed) 'resumed': true,
+    if (resumedAt != null) 'resumedAt': resumedAt,
   };
 
   factory OrbTask.fromJson(Object? json) {
@@ -291,6 +330,10 @@ class OrbTask {
       // `null` on a record that never died (or predates the stamp).
       lastKnown: map['lastKnown'] as String?,
       lastKnownAt: (map['lastKnownAt'] as num?)?.toInt(),
+      // The resume re-arm marker (issue #673): read back on reload, `false`
+      // / `null` on a record that never resumed (or predates the field).
+      resumed: map['resumed'] == true,
+      resumedAt: (map['resumedAt'] as num?)?.toInt(),
       // The explicit delivery facts (issue #260); a new record carries them.
       // A record written before they existed carries only the old `notified`
       // fact (issue #212) — or neither (a pre-#212 one): a settled

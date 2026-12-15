@@ -7,7 +7,9 @@ import 'package:crypto/crypto.dart';
 
 import '../../sessions/model/command.dart';
 import '../../orbs/model/orb.dart';
+import '../../sessions/model/message.dart';
 import '../../sessions/model/session_detail.dart';
+import '../../sessions/model/turn_active.dart';
 import '../../notify/deep_link.dart';
 import '../../notify/notify_kind.dart';
 import '../afk/afk_spawn_gate.dart';
@@ -241,6 +243,8 @@ class OrbTaskService {
     this.waitGrace = defaultWaitGrace,
     this.settleIdleWindow = defaultSettleIdleWindow,
     this.settleMissingWindow = defaultSettleMissingWindow,
+    this.settleStalledWindow = defaultSettleStalledWindow,
+    this.settleResumeIdleWindow = defaultSettleResumeIdleWindow,
     this.notifyProvider = _noNotify,
     this.afkGate = _noAfkGate,
     OrbUpstreamSource? upstreams,
@@ -405,6 +409,46 @@ class OrbTaskService {
   /// gone for a full minute of polling can never report a turn outcome.
   static const Duration defaultSettleMissingWindow = Duration(seconds: 60);
 
+  /// How long an **incomplete step** (the newest non-compaction history row
+  /// is an assistant message without a `completed` timestamp — the step is
+  /// mid-stream, or waiting out a scheduled provider retry) must stay
+  /// incomplete before the task settles the distinct `stalled` status
+  /// (issue #673, scenario 3): the in-flight-step check that replaces the
+  /// premature idle settle would otherwise hang the task `running` for the
+  /// life of the bridge when a stream is orphaned (the message never
+  /// completes and no error is ever persisted). The window is comfortably
+  /// past any legitimate long generation — a Qwen-class step with heavy
+  /// reasoning runs for minutes (the observed 12,954-reasoning-token step
+  /// streamed for 218s) — so it fires only on a stream that is genuinely
+  /// dead, and the settle names the orphaned-stream cause.
+  final Duration settleStalledWindow;
+
+  /// [settleStalledWindow]'s default: ten minutes — well past the longest
+  /// observed legitimate generation (a single step streaming for ~4 minutes)
+  /// and past any scheduled provider retry's backoff, still bounded against
+  /// the life of the bridge.
+  static const Duration defaultSettleStalledWindow = Duration(minutes: 10);
+
+  /// How long a **settled** task's orb session must stay active again before
+  /// the re-arm fires (issue #673's second gap): a settled task whose session
+  /// goes active again (a new turn — resumed via `orb_message`, a steer,
+  /// anything) is re-armed back to `running` and re-enters the watcher's
+  /// surface, so the resumed turn settles again through the same push gate
+  /// when the orb genuinely finishes. The window absorbs the read races
+  /// around the settle (a detail read that lands just after the session was
+  /// listed active, a restart that reloads a just-settled record): only a
+  /// session that stays active for the full window is a real new turn. The
+  /// re-arm is **single-shot per resume burst** — once re-armed the record
+  /// stays running (the watcher's surface keeps it), and a second burst
+  /// (active again after the re-settle) re-arms again.
+  final Duration settleResumeIdleWindow;
+
+  /// [settleResumeIdleWindow]'s default: a short window — the resume burst
+  /// is a live signal (the session is active), not a slow one; the window
+  /// only needs to outlast the settle's own read races, which are on the
+  /// order of one or two polls.
+  static const Duration defaultSettleResumeIdleWindow = Duration(seconds: 5);
+
   final Random _random;
 
   /// When each running task's session was first read idle-without-outcome
@@ -413,6 +457,35 @@ class OrbTaskService {
 
   /// When each running task's session was first read missing (404).
   final Map<String, DateTime> _missingSince = {};
+
+  /// When each running task's session was first read **mid-step** (its
+  /// newest non-compaction history row an incomplete assistant message —
+  /// issue #673's stalled valve): the wall time the incomplete step was
+  /// first seen, measured against [settleStalledWindow]. Any other read
+  /// (a completed step, an idle marker, an error) clears the entry, so the
+  /// window only ever measures one continuous incomplete step.
+  final Map<String, DateTime> _stalledSince = {};
+
+  /// When each **settled** task's session was first read active again after
+  /// the settle (issue #673's resume re-arm): the wall time the new turn was
+  /// first seen, measured against [settleResumeIdleWindow]. Any non-active
+  /// read clears the entry, so only a session that stays active for the full
+  /// window re-arms — a read race around the settle (or a restart reloading
+  /// a just-settled record) never does.
+  final Map<String, DateTime> _resumeActiveSince = {};
+
+  /// The settled tasks under **resume watch** (issue #673's second gap): a
+  /// settled task whose orb session may still go active again (a new turn —
+  /// resumed via `orb_message`, a steer, anything). The watcher keeps these
+  /// on its surface ([_owesWork]) and polls them through [_rearmIfResumed],
+  /// so the re-arm fires automatically instead of the host never learning
+  /// the orb resumed and finished. A task leaves the watch when its session
+  /// is confirmed **gone** (a 404 — the orb was deleted or the session
+  /// cleaned up, so no new turn can ever start), or when it is re-armed (the
+  /// record is running again — the ordinary surface takes over). The watch
+  /// is bounded by the session's own life, not by the bridge's: a deleted
+  /// orb's task drops out on the first 404 read.
+  final Set<String> _resumeWatched = {};
 
   /// The retention policy's recency bound (approved behavior change #2,
   /// ticket #449's resolution finding #3, ticket #460): how many **settled**
@@ -1385,9 +1458,21 @@ class OrbTaskService {
   /// the records' persisted facts, so the retry resumes and the once-sent
   /// fallback is never re-sent (issue #260, the policy's **durable**
   /// decision).
+  ///
+  /// A settled task whose orb session went active again after the settle is
+  /// re-armed through [_rearmIfResumed] on the watcher's own pace (issue
+  /// #673's second gap): the restart reloads the settled record, the watcher
+  /// re-enters its surface, and the resume window (fresh after the restart —
+  /// [_resumeActiveSince] is not persisted) measures the new turn from the
+  /// first active read. Every settled task with a session re-enters the
+  /// resume watch here (the watch set is not persisted — it is rebuilt from
+  /// the records), so a restart never loses the re-arm.
   Future<void> _resume() async {
     for (final task in _tasks) {
-      if (task.isDone) planFor(task);
+      if (task.isDone) {
+        planFor(task);
+        if (task.session.isNotEmpty) _resumeWatched.add(task.id);
+      }
     }
     if (_tasks.any(_owesWork)) _startWatching();
   }
@@ -1402,11 +1487,15 @@ class OrbTaskService {
   void close() => _closed = true;
 
   /// Whether the watcher still owes [task] work (issue #212, #260): it is
-  /// running (its completion is not yet detected), or it settled while its
+  /// running (its completion is not yet detected), it settled while its
   /// caller was unreachable and still owes the completion delivery — the
   /// record's explicit **owed** fact ([OrbTask.deliveryOwed], true only for a
-  /// settled task with a reachable-in-principle caller that has not landed).
-  bool _owesWork(OrbTask task) => !task.isDone || task.deliveryOwed;
+  /// settled task with a reachable-in-principle caller that has not landed)
+  /// — or it is a **settled task under resume watch** (issue #673's second
+  /// gap: its orb session may still go active again, so the watcher keeps
+  /// polling it through [_rearmIfResumed] to catch the re-arm).
+  bool _owesWork(OrbTask task) =>
+      !task.isDone || task.deliveryOwed || _resumeWatched.contains(task.id);
 
   /// The tasks the watcher still owes, for the loop's stop condition.
   List<OrbTask> _owed() => _tasks.where(_owesWork).toList();
@@ -1452,11 +1541,13 @@ class OrbTaskService {
   void _pruneTasks() {
     final alive = _knownAliveOrbs;
     // The keep predicate, shared by the keep-set and the window's skip: a
-    // record is kept when it is still owed work (bucket a) or it is the
-    // creating-task edge of an orb the liveness fact says is still alive
-    // (bucket b; unknown liveness keeps every edge).
+    // record is kept when it is still owed work (bucket a — running or
+    // delivery-owed, the **retention** sense of owed: the resume watch is a
+    // watcher concern, not a retention one, so it does not keep the old tail
+    // alive) or it is the creating-task edge of an orb the liveness fact says
+    // is still alive (bucket b; unknown liveness keeps every edge).
     bool keep(OrbTask task) {
-      if (_owesWork(task)) return true;
+      if (!task.isDone || task.deliveryOwed) return true;
       if (!task.createdOrb) return false;
       return alive == null || alive.contains(task.orb);
     }
@@ -1491,6 +1582,13 @@ class OrbTaskService {
           // pass through the delivery plan (the once-sent fallback is never
           // re-sent; the policy owns that, not the retry step).
           if (_owesWork(task)) await _retryDelivery(task);
+          // Issue #673's second gap: a settled task whose orb session goes
+          // active again (a new turn — resumed via orb_message, a steer,
+          // anything) is re-armed back to running and re-settled through the
+          // same push gate. The resume watch runs on the settled task's own
+          // pace (its own window, its own read), independent of the delivery
+          // retry above.
+          await _rearmIfResumed(task);
         } else {
           try {
             await _check(task);
@@ -1666,6 +1764,85 @@ class OrbTaskService {
     }
   }
 
+  /// The resume re-arm (issue #673's second gap): a **settled** task whose
+  /// orb session goes **active again** after the settle (a new turn — resumed
+  /// via `orb_message`, a steer, anything) is re-armed back to `running` and
+  /// re-enters the watcher's surface, so the resumed turn settles again
+  /// through the same push gate when the orb genuinely finishes.
+  ///
+  /// This is the t672 recovery made automatic: the task settled prematurely
+  /// (or stalled, or failed), the operator resumed the orb, the orb finished
+  /// and pushed — and nothing re-notified the host, because a settled task
+  /// left the watcher's surface (`_owesWork` covered only `!isDone ||
+  /// deliveryOwed`). The re-arm closes that: the session going active again
+  /// is the signal that work resumed, and the record comes back.
+  ///
+  /// The re-arm is **single-shot per resume burst**: once re-armed the record
+  /// is `running` again (the watcher's surface keeps it through `_check`), so
+  /// it is never re-armed on every pass while the turn is in flight. A
+  /// **second** burst (the session goes active again after the re-settle)
+  /// re-arms again — each burst is one re-arm, dated by [OrbTask.resumedAt].
+  ///
+  /// The window ([settleResumeIdleWindow]) absorbs the read races around the
+  /// settle (a detail read that lands just after the session was listed
+  /// active, a restart reloading a just-settled record): only a session that
+  /// stays active for the full window re-arms. A session that cannot be read
+  /// (a transient failure, a 404) is "cannot conclude" — the window restarts
+  /// and the next pass retries.
+  Future<void> _rearmIfResumed(OrbTask target) async {
+    if (!target.isDone) return; // Only a settled task can be re-armed.
+    final now = DateTime.now();
+    final SessionDetail detail;
+    try {
+      detail = await sessions.detailWithActive(target.session);
+    } on OpencodeServiceError catch (e) {
+      if (e.statusCode == HttpStatus.notFound) {
+        // The session is gone (the orb was deleted, or the session was
+        // cleaned up): no new turn can ever start — the task leaves the
+        // resume watch. A transient read (a transport failure, a degraded
+        // orb pass) is "cannot conclude": the watch stays, the next pass
+        // retries.
+        _resumeWatched.remove(target.id);
+        _resumeActiveSince.remove(target.id);
+        return;
+      }
+      _resumeActiveSince.remove(target.id);
+      return;
+    }
+    if (!detail.active) {
+      // Not active: no new turn. The window clears — a later burst starts
+      // fresh.
+      _resumeActiveSince.remove(target.id);
+      return;
+    }
+    // Active again: a new turn is in flight (or starting). Single-shot per
+    // burst: the window measures how long the session has stayed active;
+    // only the full window re-arms (absorbing the settle's read races).
+    final since = _resumeActiveSince.putIfAbsent(target.id, () => now);
+    if (now.difference(since) < settleResumeIdleWindow) return;
+    _resumeActiveSince.remove(target.id);
+    // Re-arm: back to running, the resume marker stamped, the watcher's
+    // surface re-entered. The resumed turn then settles through the same
+    // `_check` → `_settle` path (and the same push gate, #352) when the orb
+    // genuinely finishes. The delivery facts are left as they stand: a
+    // re-armed task that still owed its first settle's delivery keeps owing
+    // it (the re-settle's delivery policy re-decides from the record).
+    target.status = 'running';
+    target.summary =
+        'the orb session went active again after the task settled — the '
+        'resumed turn is being watched; the task will settle again through '
+        'the same push gate when the orb finishes.';
+    target.sha = null;
+    target.completed = null;
+    target.resumed = true;
+    target.resumedAt = now.millisecondsSinceEpoch;
+    // The task leaves the resume watch: it is running again, and the
+    // ordinary surface (`!isDone`) keeps it watched.
+    _resumeWatched.remove(target.id);
+    _persist();
+    _startWatching();
+  }
+
   /// One completion check: when the orb session reports a turn outcome, the
   /// task completes — status, summary, PR, persistence, injection.
   ///
@@ -1681,16 +1858,46 @@ class OrbTaskService {
   /// A session that reports **no outcome** can still end its task (issue
   /// #169): opencode persists no `outcome` for a turn whose session was
   /// migrated to the host when its orb stopped, so that session answers 200
-  /// without one forever. [settleIdleWindow] of idle reads (the session not
-  /// in the service's active list either) settle the task as `succeeded` —
-  /// the turn ended, its outcome was simply never recorded. Likewise a
-  /// session the service reports **gone** (404) for [settleMissingWindow]
-  /// can never report an outcome again: its task settles `failed`. The
-  /// windows are wall time, not read counts: the watcher and a concurrent
-  /// waiter poll the same task, so only time separates a settled turn from a
-  /// dispatch whose agent has not started its first step. Any other read
-  /// error is transient (a transport failure, a degraded orb pass) and
-  /// counts for nothing — the next pass retries.
+  /// without one forever. But **idle alone is not done** (issue #673): a
+  /// long reasoning generation produces no messages for minutes, the
+  /// session's active-list membership can drop it mid-thought, and the old
+  /// idle-only window settled the task `succeeded` with a reasoning
+  /// fragment as its summary while the agent was still working. The settle
+  /// now reads the session's **history** first, through the same
+  /// incomplete-step signal the structured view's Active decision uses
+  /// ([turnActive]'s history walk — an assistant row without a `completed`
+  /// timestamp is a mid-step turn):
+  ///
+  /// - **mid-step** (the newest non-compaction row is an incomplete
+  ///   assistant message): the turn is in flight — never settle, whatever
+  ///   the active list or the idle window says (scenario 1, the observed
+  ///   case). The idle window never starts.
+  /// - **persisted error** (the newest row carries a terminal
+  ///   `Session.StructuredError` — opencode persists the exhausted retry's
+  ///   error or an abort on the message row, e.g. `{"type":"aborted",
+  ///   "message":"Step interrupted"}`): the turn died — settle `failed`
+  ///   carrying the **real** error, not a fake `succeeded` + fragment
+  ///   (scenario 2).
+  /// - **orphaned stream** (the incomplete step stays incomplete past
+  ///   [settleStalledWindow], comfortably past any legitimate long
+  ///   generation): the stream is dead but no error was persisted —
+  ///   settle the distinct `stalled` status instead of hanging the task
+  ///   `running` for the life of the bridge (scenario 3).
+  /// - **idle and outcome-less with a complete step** (the #169 path): the
+  ///   turn is genuinely over, its outcome was simply never recorded — the
+  ///   [settleIdleWindow] window settles it, now reporting the honest
+  ///   `ended_prematurely` status (scenario 4: the agent stopped without
+  ///   finishing, which is not a success — the status must tell the truth
+  ///   and name the positive path) rather than `succeeded`.
+  ///
+  /// Likewise a session the service reports **gone** (404) for
+  /// [settleMissingWindow] can never report an outcome again: its task
+  /// settles `failed`. The windows are wall time, not read counts: the
+  /// watcher and a concurrent waiter poll the same task, so only time
+  /// separates a settled turn from a dispatch whose agent has not started
+  /// its first step. Any other read error is transient (a transport
+  /// failure, a degraded orb pass) and counts for nothing — the next pass
+  /// retries.
   ///
   /// The 404 is conclusive only when the task's orb is actually **routable**
   /// (issue #211/#276). The task service does not decide that itself — it
@@ -1727,6 +1934,7 @@ class OrbTaskService {
       detail = await sessions.detailWithActive(target.session);
     } on OpencodeServiceError catch (e) {
       _idleSince.remove(target.id);
+      _stalledSince.remove(target.id);
       if (e.statusCode == HttpStatus.notFound) {
         if (!await _missingReadConclusive(target)) {
           // The orb is not up yet (still booting): the 404 is the composite's
@@ -1754,8 +1962,59 @@ class OrbTaskService {
     if (outcome == null) {
       if (detail.active) {
         _idleSince.remove(target.id);
+        _stalledSince.remove(target.id);
         return;
       }
+      // The in-flight-step check (issue #673): the active list is the
+      // service's word, but it can drop a session mid-generation — the
+      // premature-settle bug. The history's own word holds the task back:
+      // an incomplete assistant row (no `completed` timestamp) is a
+      // mid-step turn, whatever the active list says. Read before any
+      // window starts, so the idle window never counts a mid-step turn.
+      final history = await _readHistory(target);
+      final error = persistedTurnError(history);
+      if (error != null) {
+        // The turn died with a persisted error (scenario 2): opencode
+        // writes the exhausted retry's error or the abort onto the message
+        // row. Settle `failed` carrying the REAL error — never the fake
+        // `succeeded` + reasoning fragment the idle window used to produce.
+        _idleSince.remove(target.id);
+        _stalledSince.remove(target.id);
+        await _settle(target, 'failed', _errorSummary(error));
+        return;
+      }
+      if (stepActiveAt(history)) {
+        // Mid-step (scenario 1): the turn is in flight — do not settle,
+        // do not start the idle window. The stalled valve (scenario 3)
+        // measures how long this one continuous incomplete step has been
+        // incomplete; any other read clears it, so it can never span a
+        // completed step. A step waiting out a **scheduled** provider retry
+        // (issue #155's `retry`, with the next attempt still in the future)
+        // does not count toward the valve: the service is actively working
+        // the step, not orphaned — the valve fires only on a stream that is
+        // genuinely dead (incomplete, no error, no retry pending).
+        final row = newestHistoryRow(history)!;
+        final retryPending =
+            row.retry != null &&
+            row.retry!.at > DateTime.now().millisecondsSinceEpoch;
+        if (retryPending) {
+          _stalledSince.remove(target.id);
+          return;
+        }
+        final since = _stalledSince.putIfAbsent(target.id, () => now);
+        if (now.difference(since) >= settleStalledWindow) {
+          await _settle(
+            target,
+            'stalled',
+            'the orb session\'s latest assistant step has been incomplete '
+                'for over ${settleStalledWindow.inSeconds}s with no error '
+                'persisted — the stream is orphaned: the work stopped mid-step '
+                'and no outcome ever arrived. $_reDispatchRecovery',
+          );
+        }
+        return;
+      }
+      _stalledSince.remove(target.id);
       final since = _idleSince.putIfAbsent(target.id, () => now);
       if (now.difference(since) < settleIdleWindow) return;
       // A session parked on a permission question is not done: the human
@@ -1770,11 +2029,17 @@ class OrbTaskService {
       } on OpencodeServiceError {
         return; // Permissions unknown: the next pass retries the settle.
       }
-      // Idle and outcome-less for a full settle window: the turn is over.
+      // Idle, outcome-less, and the step complete (the #169 path): the
+      // turn ended without an outcome being recorded. That is NOT a
+      // success (issue #673, scenario 4): the agent stopped without
+      // finishing, and the status must tell the truth — the honest
+      // `ended_prematurely` shape, not `succeeded` + a reasoning fragment.
       await _settle(
         target,
-        'succeeded',
-        'the orb session ended its turn (no outcome was reported)',
+        'ended_prematurely',
+        'the orb session ended its turn without reporting an outcome — '
+            'the agent stopped before finishing the work (no failure was '
+            'persisted either). To recover, $_reDispatchRecovery',
       );
       return;
     }
@@ -1815,6 +2080,36 @@ class OrbTaskService {
   Future<bool> _missingReadConclusive(OrbTask target) async =>
       (await upstreams.verdict(target.orb)).missingReadConclusive;
 
+  /// The task's session history for the in-flight-step check (issue #673):
+  /// the newest page, oldest-first as the reads serve it. A history that
+  /// cannot be read (a transient service failure) reads as **empty** —
+  /// "cannot conclude", never "mid-step": the settle path then falls through
+  /// to the windows, which pace themselves on wall time, and the next pass
+  /// retries the read. The empty-history case matters: the in-flight check
+  /// must never turn an unreadable history into a settled task.
+  Future<List<SessionMessage>> _readHistory(OrbTask target) async {
+    try {
+      return await sessions.service.getMessages(target.session);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// The `failed`-family settle summary carrying a persisted turn error's
+  /// REAL cause (issue #673, scenario 2): the error's type and message, the
+  /// HTTP status when it carried one, and the row it rode — the evidence a
+  /// re-dispatch or a report-and-wait decision needs, instead of the fake
+  /// `succeeded` + reasoning fragment the idle window used to produce.
+  String _errorSummary(SessionMessage error) {
+    final cause = error.error!;
+    final buffer = StringBuffer()
+      ..write('the orb session\'s turn died with a persisted error — ')
+      ..write('${cause.type}: ${cause.message}');
+    if (cause.status != null) buffer.write(' (HTTP ${cause.status})');
+    buffer.write('. The work stopped mid-turn and no outcome was reported.');
+    return buffer.toString();
+  }
+
   /// The single settle path (issue #169, decomposed by issue #260): the
   /// terminal fields, a persist, **one named delivery step**, a persist, and
   /// the re-arm. Guarded: a concurrent pass may have settled the task across
@@ -1828,6 +2123,16 @@ class OrbTaskService {
   Future<void> _settle(OrbTask target, String status, String summary) async {
     _idleSince.remove(target.id);
     _missingSince.remove(target.id);
+    _stalledSince.remove(target.id);
+    _resumeActiveSince.remove(target.id);
+    // Issue #673's second gap: a settled task whose orb session may still
+    // go active again (a new turn — resumed via orb_message, a steer,
+    // anything) enters the resume watch, so the watcher keeps polling it
+    // through [_rearmIfResumed] and the re-arm fires automatically instead
+    // of the host never learning the orb resumed and finished. The watch is
+    // bounded by the session's own life: a 404 read (the orb was deleted,
+    // or the session was cleaned up) drops the task out of it.
+    _resumeWatched.add(target.id);
     if (target.isDone) return;
     // (a) The terminal fields: the status, the summary (or the settle's own
     // reason when there is none to report), and the PR.
