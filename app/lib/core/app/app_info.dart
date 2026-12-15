@@ -17,7 +17,7 @@
 /// against the pubspec, so a bump that skips the const fails verification.
 /// The build-number part (`+N`, the Android versionCode) is deliberately not
 /// shown: it is a build counter, not a displayable version.
-const String kDefaultAppVersion = '1.0.0';
+const String kDefaultAppVersion = '1.1.0';
 
 const String kAppVersion = String.fromEnvironment(
   'opencodebridge.app.version',
