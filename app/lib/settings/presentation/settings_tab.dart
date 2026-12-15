@@ -9,7 +9,7 @@ import '../../core/app/app_providers.dart' hide AppMode;
 import '../../notify/firebase_project.dart';
 import '../../notify/model/firebase_service_account.dart';
 import '../../tunnel/model/tunnel_report.dart';
-import '../../tunnel/presentation/tunnel_setup_wizard.dart';
+import '../../tunnel/presentation/tailscale_setup.dart';
 import '../../tunnel/tunnel_providers.dart';
 import '../../tunnel/tunnel_repository.dart';
 import '../settings_providers.dart';
@@ -427,11 +427,12 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
     return result ?? false;
   }
 
-  /// Re-runs the whole install/configure flow (issue #656, server mode):
-  /// the root's [AppActionsBag.onTailscaleReconfigure] hook when #657's
-  /// flow is bound; until then it opens the interim assisted-setup wizard
-  /// (issue #34 — #657 replaces its driving, #659 removes it). On a wizard
-  /// success takes the bridge's fresh report.
+  /// Re-runs the whole install/login/configure flow (issues #656 + #657,
+  /// server mode): the root's [AppActionsBag.onTailscaleReconfigure] hook
+  /// when a flow is bound there; otherwise this tab drives the same flow
+  /// directly (#657's [TailscaleSetupDialog] — the interim wizard the hook
+  /// fell back to until now is gone, #659 removes its file). On a flow
+  /// completion takes the flow's fresh report.
   Future<void> _reconfigure() async {
     if (ref.read(tunnelProvider) == null) return;
     final hook = ref.read(appActionsProvider).onTailscaleReconfigure;
@@ -439,13 +440,18 @@ class _TunnelSectionState extends ConsumerState<_TunnelSection> {
       hook();
       return;
     }
-    final report = await TunnelSetupWizardDialog.show(
+    final outcome = await TailscaleSetupDialog.show(
       context,
-      // The wizard's hostname prefill (the cloudflared ingress hostname);
-      // the Tailscale report carries the MagicDNS name, a different fact —
-      // no prefill from it (the wizard dies in #657/#659).
-      initialHostname: null,
+      flow: TailscaleSetupFlow(
+        seams: const TailscaleSetupSeams(),
+        repository: ref.read(tunnelProvider)!,
+      ),
+      prompt: false,
     );
+    final report =
+        outcome != null && outcome.result == TailscaleSetupResult.completed
+        ? outcome.report
+        : null;
     if (report != null && mounted) {
       setState(() => _report = report);
     }

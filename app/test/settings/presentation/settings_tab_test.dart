@@ -29,11 +29,6 @@ class FakeTunnelClient extends TunnelRepository {
   TunnelReport? daemonReportValue;
   final List<String> actions = [];
 
-  /// The last assisted-setup arguments, recorded by [setup].
-  String? setupTunnel;
-  String? setupHostname;
-  String? setupCredentials;
-
   @override
   Future<TunnelReport> report() async {
     final error = reportError;
@@ -78,21 +73,6 @@ class FakeTunnelClient extends TunnelRepository {
     actions.add('login');
     final error = reportError;
     if (error is Object) throw error;
-  }
-
-  @override
-  Future<TunnelReport> setup(
-    String tunnel,
-    String hostname, [
-    String? credentials,
-  ]) async {
-    actions.add('setup');
-    setupTunnel = tunnel;
-    setupHostname = hostname;
-    setupCredentials = credentials;
-    final error = reportError;
-    if (error is Object) throw error;
-    return reportValue!;
   }
 }
 
@@ -909,8 +889,8 @@ void main() {
       tester,
     ) async {
       // The "Set up the tunnel" wizard entry is gone from the tunnel
-      // section: the re-configure control replaces it (it opens the
-      // wizard until #657 binds its own flow).
+      // section: the re-configure control replaces it (it opens the #657
+      // setup flow).
       SharedPreferences.setMockInitialValues({});
       final tunnel = FakeTunnelClient()..reportValue = _kUpReport;
       await pumpSettings(
@@ -1000,11 +980,14 @@ void main() {
       await tester.pump();
 
       expect(reconfigures, 1);
-      // The bound hook replaces the wizard: no dialog opens.
-      expect(find.byKey(const ValueKey('setup-tunnel-name')), findsNothing);
+      // The bound hook replaces the local flow: no dialog opens.
+      expect(
+        find.byKey(const ValueKey('tailscale-progress-title')),
+        findsNothing,
+      );
     });
 
-    testWidgets('unbound, the control opens the interim wizard', (
+    testWidgets('unbound, the control opens the #657 setup flow', (
       tester,
     ) async {
       SharedPreferences.setMockInitialValues({});
@@ -1023,9 +1006,20 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('tunnel-reconfigure')));
       await tester.pump();
 
-      // The interim wizard (issue #34) — #657 replaces its driving, #659
-      // removes it.
-      expect(find.byKey(const ValueKey('setup-tunnel-name')), findsOneWidget);
+      // The #657 flow's dialog — the interim wizard (#34) is gone, #659
+      // removes its file. The re-triggered path runs the flow straight
+      // away (no first-launch prompt): the default spawner cannot run
+      // `tailscale` in the fake zone, so the login leg fails and the
+      // failure shape answers (the Retry) — settle it to drain the
+      // fake-zone spawn timer.
+      expect(
+        find.byKey(const ValueKey('tailscale-progress-title')),
+        findsOneWidget,
+      );
+      expect(find.text('Install Tailscale?'), findsNothing);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('sign-in did not complete'), findsOneWidget);
+      expect(tunnel.actions, isNot(contains('login')));
     });
 
     testWidgets('client mode has no re-configure control', (tester) async {
@@ -1112,11 +1106,8 @@ void main() {
     });
   });
 
-  group('SettingsTab assisted setup (issue #34)', () {
-    const String kSetupCredentialsJson =
-        '{"TunnelID":"11111111-2222-3333-4444-555555555555","APIKey":"secret"}';
-
-    testWidgets('server mode with a down tunnel offers the assisted setup', (
+  group('SettingsTab Tailscale setup (ADR-0014, #657)', () {
+    testWidgets('server mode with a down tunnel offers the setup flow', (
       tester,
     ) async {
       SharedPreferences.setMockInitialValues({});
@@ -1128,9 +1119,9 @@ void main() {
         tunnelClient: tunnel,
       );
 
-      // The wizard entry moved into the re-configure control (issue #656):
-      // until #657 binds its own flow, Re-configure opens the interim
-      // wizard.
+      // The setup flow is the re-configure control's (issue #656): it opens
+      // #657's TailscaleSetupDialog — the "Set up the tunnel" wizard entry
+      // is gone (the ADR-0003 retirement).
       await scrollSettings(
         tester,
         find.byKey(const ValueKey('tunnel-reconfigure')),
@@ -1139,9 +1130,7 @@ void main() {
       expect(find.text('Set up the tunnel'), findsNothing);
     });
 
-    testWidgets('client mode does not offer the assisted setup', (
-      tester,
-    ) async {
+    testWidgets('client mode does not offer the setup flow', (tester) async {
       SharedPreferences.setMockInitialValues({
         'host.tunnelUrl': 'https://bridge.example.com/',
         'client.tailscaleExplainerDismissed': true,
@@ -1176,7 +1165,8 @@ void main() {
     });
 
     testWidgets(
-      'the wizard collects the three inputs and shows the manual steps',
+      'the re-triggered flow runs straight into the configuration (no '
+      'cloudflared-driving step, no prompt)',
       (tester) async {
         SharedPreferences.setMockInitialValues({});
         final tunnel = FakeTunnelClient()..reportValue = _kDownReport;
@@ -1193,211 +1183,55 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('tunnel-reconfigure')));
         await tester.pump();
 
-        expect(find.byKey(const ValueKey('setup-tunnel-name')), findsOneWidget);
-        expect(find.byKey(const ValueKey('setup-hostname')), findsOneWidget);
-        expect(find.byKey(const ValueKey('setup-credentials')), findsOneWidget);
-        expect(find.byKey(const ValueKey('setup-submit')), findsOneWidget);
-        expect(find.byKey(const ValueKey('setup-cancel')), findsOneWidget);
-
-        // A valid hostname plus credentials reveals the manual steps.
-        await tester.enterText(
-          find.byKey(const ValueKey('setup-hostname')),
-          'bridge.example.com',
-        );
-        await tester.enterText(
-          find.byKey(const ValueKey('setup-credentials')),
-          '{"TunnelID":"11111111-2222-3333-4444-555555555555",'
-          '"APIKey":"secret","OwnerEmail":"user@example.com"}',
-        );
-        await tester.pump();
-
+        // The re-triggered path: no first-launch prompt (the user already
+        // asked from Settings) — the progress shape shows, and the flow
+        // drives the tailscale legs through the host seam. In the widget
+        // test the default spawner cannot run `tailscale`, so the login leg
+        // fails and the flow answers the failure with the explanation (the
+        // Retry shape) — the installed-not-running state, no reinstall.
+        expect(find.text('Install Tailscale?'), findsNothing);
         expect(
-          find.textContaining(
-            'bridge.example.com → 11111111-2222-3333-4444-555555555555.cfargotunnel.com',
-          ),
+          find.byKey(const ValueKey('tailscale-progress-title')),
           findsOneWidget,
         );
-        expect(
-          find.textContaining('Self-hosted app for https://bridge.example.com'),
-          findsOneWidget,
-        );
-      },
-    );
-
-    testWidgets(
-      'without credentials the login offer shows and drives the login',
-      (tester) async {
-        SharedPreferences.setMockInitialValues({});
-        final tunnel = FakeTunnelClient()..reportValue = _kDownReport;
-        await pumpSettings(
-          tester,
-          mode: AppMode.server,
-          localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
-          tunnelClient: tunnel,
-        );
-        await scrollSettings(
-          tester,
-          find.byKey(const ValueKey('tunnel-reconfigure')),
-        );
-        await tester.tap(find.byKey(const ValueKey('tunnel-reconfigure')));
-        await tester.pump();
-
-        // No credentials pasted: the app-driven login offer shows.
-        expect(find.byKey(const ValueKey('setup-login')), findsOneWidget);
-
-        await tester.tap(find.byKey(const ValueKey('setup-login')));
-        await tester.pump();
-
-        expect(tunnel.actions, contains('login'));
-        expect(find.textContaining('Logged in to Cloudflare'), findsOneWidget);
-
-        // Pasting credentials hides the login offer.
-        await tester.enterText(
-          find.byKey(const ValueKey('setup-credentials')),
-          kSetupCredentialsJson,
-        );
-        await tester.pump();
-        expect(find.byKey(const ValueKey('setup-login')), findsNothing);
-      },
-    );
-
-    testWidgets(
-      'an invalid tunnel name shows the app-side error and does not submit',
-      (tester) async {
-        SharedPreferences.setMockInitialValues({});
-        final tunnel = FakeTunnelClient()..reportValue = _kDownReport;
-        await pumpSettings(
-          tester,
-          mode: AppMode.server,
-          localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
-          tunnelClient: tunnel,
-        );
-        await scrollSettings(
-          tester,
-          find.byKey(const ValueKey('tunnel-reconfigure')),
-        );
-        await tester.tap(find.byKey(const ValueKey('tunnel-reconfigure')));
-        await tester.pump();
-
-        await tester.enterText(
-          find.byKey(const ValueKey('setup-tunnel-name')),
-          'has space',
-        );
-        await tester.enterText(
-          find.byKey(const ValueKey('setup-hostname')),
-          'bridge.example.com',
-        );
-        await tester.enterText(
-          find.byKey(const ValueKey('setup-credentials')),
-          kSetupCredentialsJson,
-        );
-        await tester.ensureVisible(find.byKey(const ValueKey('setup-submit')));
-        await tester.tap(find.byKey(const ValueKey('setup-submit')));
-        await tester.pump();
-
-        expect(
-          find.textContaining('the tunnel name is invalid'),
-          findsOneWidget,
-        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('sign-in did not complete'), findsOneWidget);
+        // No cloudflared-driving step: the wizard's setup endpoint was
+        // never called (the ADR-0003 retirement).
         expect(tunnel.actions, isNot(contains('setup')));
+        expect(tunnel.actions, isNot(contains('login')));
       },
     );
 
-    testWidgets('a valid setup submits and the tab adopts the fresh report', (
-      tester,
-    ) async {
-      SharedPreferences.setMockInitialValues({});
-      final tunnel = FakeTunnelClient()..reportValue = _kDownReport;
-      await pumpSettings(
-        tester,
-        mode: AppMode.server,
-        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
-        tunnelClient: tunnel,
-      );
-      await scrollSettings(
-        tester,
-        find.byKey(const ValueKey('tunnel-reconfigure')),
-      );
-      await tester.tap(find.byKey(const ValueKey('tunnel-reconfigure')));
-      await tester.pump();
-
-      tunnel.reportValue = _kUpReport;
-      await tester.enterText(
-        find.byKey(const ValueKey('setup-tunnel-name')),
-        'my-tunnel',
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('setup-hostname')),
-        'bridge.example.com',
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('setup-credentials')),
-        kSetupCredentialsJson,
-      );
-      await tester.ensureVisible(find.byKey(const ValueKey('setup-submit')));
-      await tester.tap(find.byKey(const ValueKey('setup-submit')));
-      await tester.pumpAndSettle();
-
-      expect(tunnel.actions, ['setup']);
-      expect(tunnel.setupTunnel, 'my-tunnel');
-      expect(tunnel.setupHostname, 'bridge.example.com');
-      expect(tunnel.setupCredentials, kSetupCredentialsJson);
-      // The dialog is gone; the tab shows the fresh report.
-      expect(find.byKey(const ValueKey('setup-submit')), findsNothing);
-      // The dialog left the list scrolled to the tunnel section's former
-      // bottom; the fresh "up" report is shorter, so drag back to the top and
-      // scroll down to the status again.
-      for (var i = 0; i < 6; i++) {
-        await tester.drag(find.byType(ListView), const Offset(0, 800));
+    testWidgets(
+      'the flow has no Cloudflare dashboard step and no cloudflared-driving '
+      'step (the wizard is gone from the flow)',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final tunnel = FakeTunnelClient()..reportValue = _kDownReport;
+        await pumpSettings(
+          tester,
+          mode: AppMode.server,
+          localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
+          tunnelClient: tunnel,
+        );
+        await scrollSettings(
+          tester,
+          find.byKey(const ValueKey('tunnel-reconfigure')),
+        );
+        await tester.tap(find.byKey(const ValueKey('tunnel-reconfigure')));
         await tester.pump();
-      }
-      await scrollSettings(tester, find.byKey(const ValueKey('tunnel-status')));
-      expect(find.text('Tunnel up'), findsOneWidget);
-    });
+        await tester.pumpAndSettle();
 
-    testWidgets('a bridge 400 shows the bridge details', (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      final tunnel = FakeTunnelClient()..reportValue = _kDownReport;
-      await pumpSettings(
-        tester,
-        mode: AppMode.server,
-        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
-        tunnelClient: tunnel,
-      );
-      await scrollSettings(
-        tester,
-        find.byKey(const ValueKey('tunnel-reconfigure')),
-      );
-      await tester.tap(find.byKey(const ValueKey('tunnel-reconfigure')));
-      await tester.pump();
-
-      tunnel.reportError = const TunnelRepositoryError(
-        400,
-        '{"error":"invalid_body","details":"the credentials carry no API key or token"}',
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('setup-tunnel-name')),
-        'my-tunnel',
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('setup-hostname')),
-        'bridge.example.com',
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('setup-credentials')),
-        kSetupCredentialsJson,
-      );
-      await tester.ensureVisible(find.byKey(const ValueKey('setup-submit')));
-      await tester.tap(find.byKey(const ValueKey('setup-submit')));
-      await tester.pump();
-
-      expect(
-        find.text('the credentials carry no API key or token'),
-        findsOneWidget,
-      );
-      // The dialog stays open for a retry.
-      expect(find.byKey(const ValueKey('setup-submit')), findsOneWidget);
-    });
+        // No wizard inputs, no dashboard deep links, no Cloudflare
+        // vocabulary anywhere in the flow's shape (the ADR-0003 retirement).
+        expect(find.byKey(const ValueKey('setup-tunnel-name')), findsNothing);
+        expect(find.byKey(const ValueKey('setup-hostname')), findsNothing);
+        expect(find.byKey(const ValueKey('setup-credentials')), findsNothing);
+        expect(find.textContaining('Cloudflare'), findsNothing);
+        expect(find.textContaining('cfargotunnel'), findsNothing);
+      },
+    );
   });
 
   group('SettingsTab AFK agent section (spec #376, T1)', () {

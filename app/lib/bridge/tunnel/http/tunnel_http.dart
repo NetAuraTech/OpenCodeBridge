@@ -27,7 +27,7 @@ import '../../core/http/router.dart';
 import '../tailscale_daemon.dart';
 import '../tailscale_serve.dart';
 import '../tailscale_status.dart';
-import '../tunnel_cli.dart';
+import '../tunnel_cli_contract.dart';
 import '../tunnel_setup.dart';
 import '../tunnel_supervisor.dart';
 
