@@ -681,8 +681,8 @@ void main() {
       expect(find.text('test-host.tailnet-test.ts.net.'), findsOneWidget);
       expect(find.textContaining('connected to the tailnet'), findsOneWidget);
       // An up tunnel needs no recheck or daemon start; it carries the
-      // daemon stop (issue #656) and — server mode — the re-configure
-      // control.
+      // daemon stop (issue #656) and the re-configure control (issue
+      // #670: both modes).
       expect(find.text('Check now'), findsNothing);
       expect(find.text('Start Tailscale'), findsNothing);
       expect(find.byKey(const ValueKey('tunnel-daemon-stop')), findsOneWidget);
@@ -998,12 +998,18 @@ void main() {
       expect(find.textContaining('sign-in did not complete'), findsOneWidget);
     });
 
-    testWidgets('client mode has no re-configure control', (tester) async {
+    testWidgets('client mode has the re-configure control too (issue #670)', (
+      tester,
+    ) async {
       SharedPreferences.setMockInitialValues({});
       final tunnel = FakeTunnelClient()..reportValue = _kDownReport;
       await pumpSettings(tester, mode: AppMode.client, tunnelClient: tunnel);
 
-      expect(find.byKey(const ValueKey('tunnel-reconfigure')), findsNothing);
+      // The re-configure control is mode-agnostic (issue #670): the flow
+      // drives the bridge's endpoints through the seeded repository, so a
+      // client device can re-run it too (the host's tailnet changed, the
+      // serve config broke).
+      expect(find.byKey(const ValueKey('tunnel-reconfigure')), findsOneWidget);
     });
   });
 
@@ -1106,7 +1112,9 @@ void main() {
       expect(find.text('Set up the tunnel'), findsNothing);
     });
 
-    testWidgets('client mode does not offer the setup flow', (tester) async {
+    testWidgets('client mode offers the setup flow too (issue #670)', (
+      tester,
+    ) async {
       SharedPreferences.setMockInitialValues({
         'host.tunnelUrl': 'https://bridge.example.com/',
         'client.tailscaleExplainerDismissed': true,
@@ -1115,13 +1123,15 @@ void main() {
       await pumpSettings(tester, mode: AppMode.client, tunnelClient: tunnel);
 
       // The not-connected lifecycle state, with the daemon start control
-      // (issue #656); no re-configure (the flow runs on the host).
+      // (issue #656) AND the re-configure control (issue #670: the flow is
+      // mode-agnostic — it drives the bridge's endpoints through the seeded
+      // repository).
       expect(
         find.text('Tailscale installed, daemon not running'),
         findsOneWidget,
       );
       expect(find.byKey(const ValueKey('tunnel-daemon-start')), findsOneWidget);
-      expect(find.byKey(const ValueKey('tunnel-reconfigure')), findsNothing);
+      expect(find.byKey(const ValueKey('tunnel-reconfigure')), findsOneWidget);
       expect(find.text('Set up the tunnel'), findsNothing);
     });
 
