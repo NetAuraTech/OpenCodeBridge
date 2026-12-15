@@ -121,6 +121,11 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
               decoration: const InputDecoration(
                 labelText: 'Tailnet URL',
                 hintText: 'https://test-host.tailnet-test.ts.net',
+                // Without helperMaxLines the SDK truncates a helperText
+                // wider than the field with an ellipsis (one line, cropped
+                // on a phone); 4 lines keeps the whole sentence with
+                // text-scale headroom (the push-setup prior art above).
+                helperMaxLines: 4,
                 helperText:
                     'The serve URL of the host on your tailnet '
                     '(https://<host>.<tailnet>.ts.net).',
@@ -994,8 +999,10 @@ class _TailscaleExplainerCard extends StatelessWidget {
             'This app connects to your host computer over your private '
             'tailnet. Tailscale must be installed and signed in on that '
             'computer — the app cannot install it on the host for you. '
-            'Install Tailscale on the host, sign it in to your tailnet, '
-            'then paste its tailnet URL above.',
+            'It must also be installed and signed in on this device to '
+            'reach the tailnet. Install Tailscale on both the host and '
+            'this device, sign them in to your tailnet, then paste its '
+            'tailnet URL above.',
             style: TextStyle(
               fontSize: 12,
               color: Theme.of(context).colorScheme.outline,

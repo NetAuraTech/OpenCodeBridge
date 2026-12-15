@@ -193,6 +193,23 @@ void main() {
       );
     });
 
+    testWidgets('the Tailnet URL helper text wraps (issue #678, bug 3)', (
+      tester,
+    ) async {
+      // The decoration pins helperMaxLines: without it the SDK truncates a
+      // helperText wider than the field with an ellipsis (one line, cropped
+      // on a phone) — the push-setup prior art (issue #656) fixed exactly
+      // this for the Firebase field.
+      SharedPreferences.setMockInitialValues({});
+      await pumpSettings(tester, mode: AppMode.client);
+
+      final field = tester.widget<TextField>(
+        find.byKey(const ValueKey('tunnel-url-field')),
+      );
+      expect(field.decoration?.helperMaxLines, 4);
+      expect(field.decoration?.helperText, isNotNull);
+    });
+
     testWidgets('server mode: shows the local bridge, no url field', (
       tester,
     ) async {
@@ -924,7 +941,12 @@ void main() {
     testWidgets('client mode without a tunnel url has no tunnel section', (
       tester,
     ) async {
-      SharedPreferences.setMockInitialValues({});
+      // The explainer is dismissed: this test is about the tunnel section,
+      // and the (issue #678) taller explainer card would push the section
+      // out of the lazily-built ListView's viewport.
+      SharedPreferences.setMockInitialValues(const {
+        'client.tailscaleExplainerDismissed': true,
+      });
       // No tunnel URL: the app seeds no tunnel repository (the provider is
       // the gate in the ADR-0011 world), so the section is pointed nowhere.
       // The (absent) repository must not be called.
@@ -1001,7 +1023,12 @@ void main() {
     testWidgets('client mode has the re-configure control too (issue #670)', (
       tester,
     ) async {
-      SharedPreferences.setMockInitialValues({});
+      // The explainer is dismissed: this test is about the re-configure
+      // control, and the (issue #678) taller explainer card would push the
+      // tunnel section out of the lazily-built ListView's viewport.
+      SharedPreferences.setMockInitialValues(const {
+        'client.tailscaleExplainerDismissed': true,
+      });
       final tunnel = FakeTunnelClient()..reportValue = _kDownReport;
       await pumpSettings(tester, mode: AppMode.client, tunnelClient: tunnel);
 
@@ -1025,6 +1052,12 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('cannot install it on the host'), findsOne);
+
+      // Issue #678 (bug 2): the explainer names BOTH sides — the host
+      // computer and this device — so the mobile user knows Tailscale must
+      // be installed and signed in on the phone too, not only on the host.
+      expect(find.textContaining('on that computer'), findsOne);
+      expect(find.textContaining('on this device'), findsOne);
 
       await tester.tap(
         find.byKey(const ValueKey('tailscale-explainer-dismiss')),
