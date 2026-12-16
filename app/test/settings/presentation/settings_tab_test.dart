@@ -1,12 +1,13 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/notify/presentation/notify_section.dart';
+import 'package:opencodebridge/afk/presentation/afk_section.dart';
 import 'package:opencodebridge/core/app/app_info.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
 // `hide AppMode`: the providers file carries a notifier class with the enum's
 // name; this file wants the enum only.
 import 'package:opencodebridge/core/app/app_providers.dart' hide AppMode;
+import 'package:opencodebridge/notify/presentation/notify_section.dart';
 import 'package:opencodebridge/tunnel/presentation/tunnel_section.dart';
 import 'package:opencodebridge/tunnel/tunnel_providers.dart';
 import 'package:opencodebridge/tunnel/tunnel_repository.dart';
@@ -52,19 +53,6 @@ class FakeTunnelClient extends TunnelRepository {
   }
 }
 
-/// The [FocusNode] of the field carrying [key]: the node a focus loss must
-/// release before the field can commit on blur.
-///
-/// [key] is a [Key], not a [ValueKey]: `ValueKey.==` compares
-/// `runtimeType`, so a raw `ValueKey` (i.e. `ValueKey<dynamic>`) never
-/// matches the field's const `ValueKey<String>`, and `find.byKey` would
-/// come up empty.
-FocusNode focusNodeOf(WidgetTester tester, Key key) => tester
-    .widget<EditableText>(
-      find.descendant(of: find.byKey(key), matching: find.byType(EditableText)),
-    )
-    .focusNode;
-
 void main() {
   Future<SettingsRepository> pumpSettings(
     WidgetTester tester, {
@@ -76,7 +64,6 @@ void main() {
     VoidCallback? onPushProjectCommitted,
     VoidCallback? onServiceAccountCommitted,
     String? serviceAccountPath,
-    VoidCallback? onAfkChanged,
     VoidCallback? onTailscaleReconfigure,
   }) async {
     final settings = await SettingsRepository.load();
@@ -106,7 +93,6 @@ void main() {
               onNotifyToggled: onNotifyToggled,
               onPushProjectCommitted: onPushProjectCommitted,
               onServiceAccountCommitted: onServiceAccountCommitted,
-              onAfkChanged: onAfkChanged,
               onTailscaleReconfigure: onTailscaleReconfigure,
             ),
           ),
@@ -304,6 +290,26 @@ void main() {
       expect(find.text('No bridge configured.'), findsOneWidget);
     });
 
+    testWidgets('renders the afk section owned by the afk domain '
+        '(issue #711)', (tester) async {
+      // The AFK agent section is the afk domain's presentation
+      // (lib/afk/presentation/afk_section.dart): the settings tab renders
+      // the owning domain's widget under the 'AFK agent' label (server mode
+      // only — the tab's render seam). Its behavior is pinned by the afk
+      // domain's own tests (test/afk/presentation/afk_section_test.dart) —
+      // this test pins the render seam only.
+      SharedPreferences.setMockInitialValues({});
+      await pumpSettings(tester, mode: AppMode.server);
+
+      await scrollSettings(tester, find.text('AFK agent'));
+      expect(find.text('AFK agent'), findsOneWidget);
+      expect(find.byType(AfkSection), findsOneWidget);
+      // The section answers for itself: the moved cap and model fields
+      // render from the app-level settings provider the test seeded.
+      expect(find.byKey(const ValueKey('afk-parallel-orbs')), findsOneWidget);
+      expect(find.byKey(const ValueKey('afk-model')), findsOneWidget);
+    });
+
     testWidgets('renders the notify section owned by the notify domain '
         '(issue #710)', (tester) async {
       // The notifications section is the notify domain's presentation
@@ -405,240 +411,5 @@ void main() {
       expect(find.text('Access login'), findsNothing);
       expect(find.text('Connect'), findsNothing);
     });
-  });
-
-  group('SettingsTab AFK agent section (spec #376, T1)', () {
-    testWidgets(
-      'server mode shows the section with the cap and the model, and no '
-      'global arming toggle (arming is per project, a later ticket)',
-      (tester) async {
-        SharedPreferences.setMockInitialValues({});
-        await pumpSettings(
-          tester,
-          mode: AppMode.server,
-          localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
-        );
-
-        await scrollSettings(
-          tester,
-          find.byKey(const ValueKey('afk-parallel-orbs')),
-        );
-        expect(find.byKey(const ValueKey('afk-parallel-orbs')), findsOneWidget);
-        expect(find.byKey(const ValueKey('afk-model')), findsOneWidget);
-        // The global arming toggle is gone (arming is per repo identity).
-        expect(find.byKey(const ValueKey('afk-enabled')), findsNothing);
-      },
-    );
-
-    testWidgets('client mode shows no AFK section', (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      await pumpSettings(tester, mode: AppMode.client);
-
-      expect(find.byKey(const ValueKey('afk-enabled')), findsNothing);
-      expect(find.byKey(const ValueKey('afk-parallel-orbs')), findsNothing);
-      expect(find.byKey(const ValueKey('afk-model')), findsNothing);
-    });
-
-    testWidgets('the cap commits a valid value and notifies the bridge', (
-      tester,
-    ) async {
-      SharedPreferences.setMockInitialValues({});
-      var changes = 0;
-      final settings = await pumpSettings(
-        tester,
-        mode: AppMode.server,
-        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
-        onAfkChanged: () => changes++,
-      );
-
-      await scrollSettings(
-        tester,
-        find.byKey(const ValueKey('afk-parallel-orbs')),
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('afk-parallel-orbs')),
-        '7',
-      );
-      await tester.testTextInput.receiveAction(TextInputAction.done);
-      await tester.pump();
-
-      expect(settings.afkParallelOrbs, 7);
-      expect(changes, 1);
-      expect((await SettingsRepository.load()).afkParallelOrbs, 7);
-    });
-
-    testWidgets('the cap rejects an out-of-bounds value and saves nothing', (
-      tester,
-    ) async {
-      SharedPreferences.setMockInitialValues({});
-      var changes = 0;
-      final settings = await pumpSettings(
-        tester,
-        mode: AppMode.server,
-        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
-        onAfkChanged: () => changes++,
-      );
-
-      await scrollSettings(
-        tester,
-        find.byKey(const ValueKey('afk-parallel-orbs')),
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('afk-parallel-orbs')),
-        '11',
-      );
-      await tester.testTextInput.receiveAction(TextInputAction.done);
-      await tester.pump();
-
-      // Out of the 1–10 bounds: a problem is shown, nothing is saved.
-      expect(find.textContaining('between 1 and 10'), findsOneWidget);
-      expect(settings.afkParallelOrbs, 5);
-      expect(changes, 0);
-    });
-
-    testWidgets('the model commits a valid value and notifies the bridge', (
-      tester,
-    ) async {
-      SharedPreferences.setMockInitialValues({});
-      var changes = 0;
-      final settings = await pumpSettings(
-        tester,
-        mode: AppMode.server,
-        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
-        onAfkChanged: () => changes++,
-      );
-
-      await scrollSettings(tester, find.byKey(const ValueKey('afk-model')));
-      await tester.enterText(
-        find.byKey(const ValueKey('afk-model')),
-        'zhipu/glm-4.7',
-      );
-      await tester.testTextInput.receiveAction(TextInputAction.done);
-      await tester.pump();
-
-      expect(settings.afkModel, 'zhipu/glm-4.7');
-      expect(changes, 1);
-      expect((await SettingsRepository.load()).afkModel, 'zhipu/glm-4.7');
-    });
-
-    testWidgets('the model rejects a malformed value and saves nothing', (
-      tester,
-    ) async {
-      SharedPreferences.setMockInitialValues({});
-      var changes = 0;
-      final settings = await pumpSettings(
-        tester,
-        mode: AppMode.server,
-        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
-        onAfkChanged: () => changes++,
-      );
-
-      await scrollSettings(tester, find.byKey(const ValueKey('afk-model')));
-      await tester.enterText(
-        find.byKey(const ValueKey('afk-model')),
-        'no-slash-here',
-      );
-      await tester.testTextInput.receiveAction(TextInputAction.done);
-      await tester.pump();
-
-      expect(find.textContaining('"provider/model"'), findsOneWidget);
-      expect(settings.afkModel, '');
-      expect(changes, 0);
-    });
-
-    testWidgets(
-      'the model commits on focus loss (no keypress) and notifies the bridge',
-      (tester) async {
-        SharedPreferences.setMockInitialValues({});
-        var changes = 0;
-        final settings = await pumpSettings(
-          tester,
-          mode: AppMode.server,
-          localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
-          onAfkChanged: () => changes++,
-        );
-
-        await scrollSettings(tester, find.byKey(const ValueKey('afk-model')));
-        await tester.enterText(
-          find.byKey(const ValueKey('afk-model')),
-          'zhipu/glm-4.7',
-        );
-        final modelFocus = focusNodeOf(tester, const ValueKey('afk-model'));
-        expect(modelFocus.hasPrimaryFocus, isTrue);
-
-        // No Enter, no done action: the user moves on to the cap field, and
-        // the focus loss is what must commit the typed model (issue #419).
-        await tester.tap(find.byKey(const ValueKey('afk-parallel-orbs')));
-        await tester.pump();
-        expect(modelFocus.hasPrimaryFocus, isFalse);
-
-        expect(settings.afkModel, 'zhipu/glm-4.7');
-        expect(changes, 1);
-        expect((await SettingsRepository.load()).afkModel, 'zhipu/glm-4.7');
-      },
-    );
-
-    testWidgets('clearing the model and losing focus removes the pinned key', (
-      tester,
-    ) async {
-      SharedPreferences.setMockInitialValues(const {
-        'afk.model': 'zhipu/glm-4.7',
-      });
-      var changes = 0;
-      final settings = await pumpSettings(
-        tester,
-        mode: AppMode.server,
-        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
-        onAfkChanged: () => changes++,
-      );
-      expect(settings.afkModel, 'zhipu/glm-4.7');
-
-      await scrollSettings(tester, find.byKey(const ValueKey('afk-model')));
-      await tester.enterText(find.byKey(const ValueKey('afk-model')), '');
-      await tester.tap(find.byKey(const ValueKey('afk-parallel-orbs')));
-      await tester.pump();
-
-      expect(settings.afkModel, '');
-      expect(changes, 1);
-      expect((await SettingsRepository.load()).afkModel, '');
-    });
-
-    testWidgets(
-      'the cap commits on focus loss (no keypress) and notifies the bridge',
-      (tester) async {
-        SharedPreferences.setMockInitialValues({});
-        var changes = 0;
-        final settings = await pumpSettings(
-          tester,
-          mode: AppMode.server,
-          localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
-          onAfkChanged: () => changes++,
-        );
-
-        await scrollSettings(
-          tester,
-          find.byKey(const ValueKey('afk-parallel-orbs')),
-        );
-        await tester.enterText(
-          find.byKey(const ValueKey('afk-parallel-orbs')),
-          '7',
-        );
-        final capFocus = focusNodeOf(
-          tester,
-          const ValueKey('afk-parallel-orbs'),
-        );
-        expect(capFocus.hasPrimaryFocus, isTrue);
-
-        // The user moves on to the model field: the focus loss must commit
-        // the typed cap, with no keypress in between (issue #419).
-        await tester.tap(find.byKey(const ValueKey('afk-model')));
-        await tester.pump();
-        expect(capFocus.hasPrimaryFocus, isFalse);
-
-        expect(settings.afkParallelOrbs, 7);
-        expect(changes, 1);
-        expect((await SettingsRepository.load()).afkParallelOrbs, 7);
-      },
-    );
   });
 }
