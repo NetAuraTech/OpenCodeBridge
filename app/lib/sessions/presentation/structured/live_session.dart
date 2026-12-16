@@ -33,10 +33,12 @@
 //   - `setState(...)`     → mutate the field(s), then [_notify] (a render
 //     version bump the view watches, the Riverpod analog of the whole-panel
 //     setState);
-//   - the unbounded `_messages` list → the bounded [SlidingWindow] (behavior
-//     change #3); the id→index map, the tool→index map, and the compaction
-//     marker's index are re-derived after every list change (the window's
-//     reseed), so no stale index survives an eviction.
+//   - the unbounded `_messages` list → the bounded [EventWindow] (behavior
+//     change #3): the window itself and the live state the incremental event
+//     updates keep over it (the id→index map, the tool→index map, the
+//     compaction marker's index, the part-boundary buffers) live in
+//     event_window.dart, which owns the reseed, so no stale index survives an
+//     eviction.
 // The class body is split across part files of this same library — one per
 // seam, so no single file is near its former size:
 //   - live_session_events.dart — the event handling (the SSE dispatch and
@@ -49,9 +51,10 @@
 //     and variant toggles) and the pending-form replies;
 //   - live_session_commands.dart — the `/` menu and its commands.
 // This file keeps the state, the lifecycle (build / dispose / the stream
-// re-listen), the window reseed (the _reseedAll vs _reseedMaps flavors —
-// the window itself lives in sliding_window.dart), the scroll, and the
-// view-facing surface; the parts declare no fields of their own.
+// re-listen), the scroll, the flush timer, and the view-facing surface; the
+// parts declare no fields of their own. The bounded window and its live maps
+// live in event_window.dart (issue #712); the bounded list itself in
+// sliding_window.dart.
 //
 // The pure turn-window derivations (row_projection.dart, turn_stats.dart,
 // turn_active.dart) consume the window's `messages` and never know the window
@@ -83,6 +86,7 @@ import '../../../sessions/sessions_repository.dart';
 import '../../../settings/settings_providers.dart';
 import '../../../settings/settings_repository.dart';
 import '../../../core/ui/clipboard_image.dart';
+import 'event_window.dart';
 import 'message_plain_text.dart';
 import 'process_ports.dart';
 import 'prompt_menu.dart';
@@ -220,11 +224,15 @@ class LiveSession extends _$LiveSession {
   /// interrupt route.
   bool get canCancel => _detail?.canCancel ?? true;
 
-  /// The bounded history window (behavior change #3): the newest N parsed
-  /// messages plus what the reader is actively reading; the older tail evicted
-  /// reversibly through the cursor. The derivations and the list read
-  /// [messages]; the window owns the memory bound.
-  late final SlidingWindow _window = SlidingWindow();
+  /// The bounded history window plus the live state the incremental event
+  /// updates keep over it (behavior change #3, issue #712): the window itself
+  /// and its live maps (the id→index map, the tool→index map, the compaction
+  /// marker's index), the part-boundary buffers, the compaction flag, and the
+  /// context gauge. The module owns the reseed, so no stale index survives an
+  /// eviction. The one port it takes is [onChanged]: this notifier's
+  /// [_notify], so an incremental update re-renders the panel exactly where
+  /// the former event-handling code called `_notify`.
+  late final EventWindow _window = EventWindow(onChanged: _notify);
 
   List<SessionMessage> get messages => _window.messages;
 
@@ -253,8 +261,7 @@ class LiveSession extends _$LiveSession {
   bool get promptBusy => _promptBusy;
 
   /// True while the session's context compaction streams.
-  bool _compacting = false;
-  bool get compacting => _compacting;
+  bool get compacting => _window.compacting;
 
   /// The permission request whose reply (endpoint 9) is in flight.
   String? _replyBusyId;
@@ -285,9 +292,9 @@ class LiveSession extends _$LiveSession {
 
   static const Duration _retryPollPeriod = Duration(seconds: 1);
 
-  /// The tokens the last model call sent to the model (issue #122).
-  int? _contextUsed;
-  int? get contextUsed => _contextUsed;
+  /// The tokens the last model call sent to the model (issue #122), moved by
+  /// `session.step.ended` (the module owns the gauge).
+  int? get contextUsed => _window.contextUsed;
 
   /// The session's live model throughput (issues #415, #534): a
   /// [ValueNotifier] the header's speed chip listens to, so a `step.speed`
@@ -300,25 +307,6 @@ class LiveSession extends _$LiveSession {
     estimated: false,
   ));
   ValueNotifier<SpeedState> get speed => _speed;
-
-  /// Assistant message id -> its index in the window's messages (re-derived
-  /// after every list change, see [_reseed]).
-  Map<String, int> _liveMessages = {};
-
-  /// The index of the compaction marker in the window's messages (re-derived
-  /// by [_reseed]).
-  int? _compactionIndex;
-
-  /// In-flight tool part -> its index in its message's tool list (re-derived
-  /// by [_reseed]).
-  Map<ToolRef, int> _liveTools = {};
-
-  /// In-flight message id -> whether the next streamed text part must be
-  /// joined with the part-boundary newline.
-  final Map<String, bool> _needsSep = {};
-
-  /// The same, for streamed reasoning parts.
-  final Map<String, bool> _needsSepReasoning = {};
 
   /// Follow the streaming content to the bottom, until the user scrolls up.
   bool _stick = true;
@@ -338,13 +326,9 @@ class LiveSession extends _$LiveSession {
   StreamSubscription<BridgeEvent>? _eventsSub;
   StreamSubscription<SessionGap>? _gapsSub;
 
-  /// Streamed text deltas waiting for the next coalesced flush, by message id.
-  final Map<String, StringBuffer> _pendingDeltas = {};
-
-  /// The same, for streamed reasoning deltas.
-  final Map<String, StringBuffer> _pendingReasoning = {};
-
-  /// The pending-delta flush in flight, or `null` between flushes.
+  /// The pending-delta flush in flight, or `null` between flushes. The
+  /// buffers it applies live in the [EventWindow]; the timer and the scroll
+  /// compensation stay with the view.
   Timer? _flush;
 
   static const Duration _flushPeriod = Duration(milliseconds: 48);
@@ -490,36 +474,6 @@ class LiveSession extends _$LiveSession {
     }
   }
 
-  // ── The window reseed: the positional invariants eviction breaks ──────────
-  // The window hands back a reseed callback after every mutation; the flavor
-  // is the caller's, and it is the faithful port of the former view's
-  // `_seedLiveMessages`, which ran only on an authoritative read:
-  //   - an AUTHORITATIVE read (a turn install, the initial load, or a
-  //     prepended older page) re-indexes the id→index and tool→index maps,
-  //     re-derives the compaction marker from the list, and clears the
-  //     transient part-boundary buffers (a fresh read re-anchors both);
-  //   - an INCREMENTAL change (an append, an in-place replace, an eviction of
-  //     the oldest pages) re-indexes the maps only — the compaction marker is
-  //     the newest end's state (never re-derived off a fresh read here) and
-  //     the part-boundary buffers are per-message transient, so neither is
-  //     touched. Evicting the oldest shifts every position, so the maps must
-  //     be re-derived or a stale index would point at the wrong message (the
-  //     in-flight tool-card update and the retry poll would corrupt it).
-  void _reseedMaps() {
-    final idx = reindexHistory(_window.messages);
-    _liveMessages = idx.liveMessages;
-    _liveTools = idx.liveTools;
-  }
-
-  void _reseedAll() {
-    final idx = reindexHistory(_window.messages);
-    _liveMessages = idx.liveMessages;
-    _liveTools = idx.liveTools;
-    _compactionIndex = idx.compactionIndex;
-    _needsSep.clear();
-    _needsSepReasoning.clear();
-  }
-
   // ── Scroll ────────────────────────────────────────────────────────────────
   void _onScroll() {
     if (!_scroll.hasClients) return;
@@ -539,7 +493,7 @@ class LiveSession extends _$LiveSession {
     // Behavior change #3: the reader is back at the newest end — evict the
     // loaded older pages down to the window bound (reversible through the
     // cursor; never done while the reader is scrolled up, i.e. not atBottom).
-    if (atBottom) _evictWindow();
+    if (atBottom) _window.evict();
   }
 
   /// After content grows at the newest end (the list's anchor at offset 0),
@@ -591,15 +545,13 @@ class LiveSession extends _$LiveSession {
       // The fetched history is authoritative: drop the streamed leftovers.
       _flush?.cancel();
       _flush = null;
-      _pendingDeltas.clear();
-      _pendingReasoning.clear();
+      _window.dropStreamed();
       _detail = results.first as SessionDetail;
       _installTurn(results[1] as MessagePage);
       _pending = results[2] as List<PermissionRequest>;
       _questions = results[3] as List<QuestionForm>;
       _loading = false;
-      _compacting = false;
-      _seedContextUsed();
+      _window.seedContextUsed();
       _reconcileTurnActive(results.first as SessionDetail);
       _notify();
       // The newest message is the list's anchor (offset 0), so the open lands
@@ -673,9 +625,9 @@ class LiveSession extends _$LiveSession {
   TurnFacts turnFacts() => TurnFacts(
     messages: messages,
     turnActive: turnActive,
-    liveMessageIds: _liveMessages.keys.toSet(),
-    compacting: _compacting,
-    compactionIndex: _compactionIndex,
+    liveMessageIds: _window.liveMessageIds,
+    compacting: _window.compacting,
+    compactionIndex: _window.compactionIndex,
     oldestLoaded: _window.oldestLoaded,
     now: turnActive ? _clock().millisecondsSinceEpoch : null,
   );

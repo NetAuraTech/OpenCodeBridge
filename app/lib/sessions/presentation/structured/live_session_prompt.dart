@@ -46,10 +46,10 @@ extension LiveSessionPrompt on LiveSession {
           ? _scroll.position.maxScrollExtent
           : 0.0;
       final now = DateTime.now().millisecondsSinceEpoch;
-      _messagesAppend(SessionMessage(role: 'user', text: text, created: now));
+      _window.append(SessionMessage(role: 'user', text: text, created: now));
       _notify();
       _compensateGrow(oldScroll, oldMax);
-      if (_atBottom) _evictWindow();
+      if (_atBottom) _window.evict();
     } on SessionsRepositoryError catch (e) {
       if (_alive && token == _sessionLoadToken) {
         _snackBar(
