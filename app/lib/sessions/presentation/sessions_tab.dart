@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/app/app_providers.dart';
+import '../../core/ui/centered_message.dart';
 import '../../fs/fs_providers.dart';
 import '../../fs/fs_repository.dart';
 import '../../settings/settings_providers.dart';
@@ -351,6 +352,7 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
       return ErrorState(
         message: error,
         onRetry: () => unawaited(_controller.load()),
+        retryKey: const ValueKey('sessions-retry'),
       );
     }
     return LayoutBuilder(
