@@ -37,6 +37,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../bridge/tunnel/root_elevation_contract.dart';
 import '../../bridge/tunnel/tunnel_cli_contract.dart';
+import '../../core/net/browser_opener.dart';
 import '../model/tunnel_report.dart';
 import '../tunnel_providers.dart';
 import '../tunnel_repository.dart';
@@ -109,6 +110,7 @@ class TailscaleSetupSeams {
   const TailscaleSetupSeams({
     this.spawner = hostCliSpawn,
     this.elevator,
+    this.browserOpener,
     this.timeout = const Duration(minutes: 5),
   });
 
@@ -122,6 +124,13 @@ class TailscaleSetupSeams {
   /// wiring passes the same instance the bridge's serve controller drives:
   /// the explicit-consent request, never a silent privilege escalation.
   final RootElevator? elevator;
+
+  /// The app-process browser opener (issue #686): `null` falls back to
+  /// [defaultBrowserOpener] — the login flow opens the `tailscale up` URL
+  /// through it when the CLI's own `xdg-open` cannot reach the desktop (the
+  /// bridge child has no desktop-session context). Tests inject a fake that
+  /// records the opened URL.
+  final BrowserOpener? browserOpener;
 
   /// How long one driven CLI invocation may run: generous, because the
   /// login waits for the user's browser consent (the cloudflared login's
@@ -377,6 +386,11 @@ class TailscaleSetupFlow {
   /// direct success changes nothing — no elevation is ever offered when the
   /// host does not gate the login.
   ///
+  /// The login URL is captured from the run's stdout and opened through the
+  /// app's [BrowserOpener] seam (#686): the bridge child's own `xdg-open`
+  /// fails silently (no desktop-session context), so the app — which has the
+  /// desktop context — opens the URL instead. See [_runLoginCli].
+  ///
   /// On the operator-gate denial (the fresh-install "Access denied:
   /// checkprefs access denied" shape) the one-time operator fix is offered:
   /// the on-demand elevation ([RootElevator] — explicit consent, never a
@@ -388,7 +402,7 @@ class TailscaleSetupFlow {
   /// dismissed) or fails, or the retry still fails, the answer is the
   /// failure — the caller's guidance names the one-time fix.
   Future<bool> _login() async {
-    final run = await _runCli(const ['tailscale', 'up']);
+    final run = await _runLoginCli();
     if (run != null && run.success) return true;
     if (run == null || !_isLoginDenied(run)) return false;
 
@@ -410,8 +424,74 @@ class TailscaleSetupFlow {
     // The fix ran under the granted consent: retry the login **without
     // root** — the operator role now lets the user's own `tailscale up`
     // work.
-    final retry = await _runCli(const ['tailscale', 'up']);
+    final retry = await _runLoginCli();
     return retry != null && retry.success;
+  }
+
+  /// The login URL shape (#686, measured on Tailscale 1.106.6): the first
+  /// `https://` URL on the run's stdout — `Log in at:
+  /// https://login.tailscale.com/a/…`, or "To authorize, use this link:"
+  /// followed by the URL on its own line. The trailing `\S+` stops at the
+  /// next whitespace (the URL always ends at a line break or a space).
+  static final RegExp _loginUrlPattern = RegExp(r'https://\S+');
+
+  /// The `tailscale up` run of the login leg, with the browser-open seam
+  /// (#686): `tailscale up` **blocks until the user signs in**, so the
+  /// login URL must be captured **mid-run** — its stdout is read
+  /// streaming, and the first `https://` URL is opened through the app's
+  /// [BrowserOpener] seam the moment it appears (the bridge child's own
+  /// `xdg-open` fails silently there: no desktop-session context — the
+  /// app's opener runs in the Flutter process, which has it). A run that
+  /// prints no URL (an already-signed-in host exits straight away) simply
+  /// never opens; a throwing opener is swallowed (the CLI's own attempt may
+  /// have worked, or the user can open the URL by hand — the failure
+  /// guidance names it). The exit code still awaits under the login
+  /// timeout, so an unsigned-in run fails exactly as before.
+  Future<CliRun?> _runLoginCli() async {
+    try {
+      final child = await seams.spawner(const ['tailscale', 'up']);
+      final stdoutBuffer = StringBuffer();
+      final stderrBuffer = StringBuffer();
+      var opened = false;
+      final stdoutDone = child.stdout
+          .transform(const SystemEncoding().decoder)
+          .listen((chunk) {
+            stdoutBuffer.write(chunk);
+            if (opened) return;
+            final match = _loginUrlPattern.firstMatch(stdoutBuffer.toString());
+            if (match == null) return;
+            opened = true;
+            _openLoginUrlQuietly(
+              seams.browserOpener ?? defaultBrowserOpener(),
+              Uri.parse(match.group(0)!),
+            );
+          }, onError: (_) {})
+          .asFuture<void>();
+      final stderrDone = child.stderr
+          .transform(const SystemEncoding().decoder)
+          .listen(stderrBuffer.write, onError: (_) {})
+          .asFuture<void>();
+      final code = await child.exitCode.timeout(seams.timeout);
+      await stdoutDone;
+      await stderrDone;
+      return CliRun(
+        exitCode: code,
+        stdout: stdoutBuffer.toString(),
+        stderr: stderrBuffer.toString(),
+      );
+    } on TimeoutException {
+      return null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /// Opens [url] fire-and-forget through [opener] (#686), swallowing a
+  /// failure: the browser opens, the user signs in, `tailscale up` exits 0
+  /// — the run's exit code decides the login's fate, never the opener (a
+  /// host with no browser can still reach the URL by hand).
+  void _openLoginUrlQuietly(BrowserOpener opener, Uri url) {
+    unawaited(opener(url).catchError((Object _) {}));
   }
 
   /// The current user's name (the one-time fix's `--operator=` value,
