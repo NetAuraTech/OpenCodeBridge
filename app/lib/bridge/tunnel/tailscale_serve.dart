@@ -23,10 +23,8 @@
 /// clears on the next applied configure or reset.
 library;
 
-import 'dart:async';
-import 'dart:io';
-
 import '../../tunnel/model/tunnel_report.dart';
+import 'cli_run.dart';
 import 'root_elevation.dart';
 import 'tunnel_cli_contract.dart';
 
@@ -91,6 +89,14 @@ class TailscaleServeController {
   /// Spawns the CLI child (tests inject a fake — the same seam as the
   /// detection).
   final CliSpawner spawner;
+
+  /// The run-to-completion module (ADR-0014, #699): the completion half over
+  /// the same [spawner] seam — join stdout/stderr, timeout, kill — producing
+  /// the [CliRun] the controller parses.
+  late final CliRunRunner _runner = CliRunRunner(
+    spawner: spawner,
+    timeout: timeout,
+  );
 
   /// The on-demand root-elevation seam (ADR-0014: elevation at the action
   /// that needs it, behind explicit consent). `null` (the default) skips the
@@ -272,24 +278,10 @@ class TailscaleServeController {
     return 'https://$name';
   }
 
-  /// Runs the CLI with [argv] and returns its captured output and exit code.
-  Future<CliRun> _run(List<String> argv) async {
-    final child = await spawner(argv);
-    final stdout = child.stdout
-        .transform(const SystemEncoding().decoder)
-        .join();
-    final stderr = child.stderr
-        .transform(const SystemEncoding().decoder)
-        .join();
-    int code;
-    try {
-      code = await child.exitCode.timeout(timeout);
-    } on TimeoutException {
-      child.kill();
-      throw const CliError('the tailscale command timed out');
-    }
-    return CliRun(exitCode: code, stdout: await stdout, stderr: await stderr);
-  }
+  /// Runs the CLI with [argv] through the run-to-completion module (#699):
+  /// the module owns the completion half (join stdout/stderr, timeout, kill)
+  /// and returns its captured output and exit code.
+  Future<CliRun> _run(List<String> argv) => _runner.run(argv);
 }
 
 /// The applied/denied outcome of one serve-config run (see
