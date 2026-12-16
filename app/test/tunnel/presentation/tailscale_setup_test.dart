@@ -27,6 +27,7 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:opencodebridge/bridge/tunnel/operator_denial_contract.dart';
 import 'package:opencodebridge/bridge/tunnel/root_elevation_contract.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_cli_contract.dart';
 import 'package:opencodebridge/core/net/browser_opener.dart';
@@ -406,7 +407,7 @@ void main() {
 
       expect(outcome.result, TailscaleSetupResult.failed);
       expect(outcome.message, contains('sign-in did not complete'));
-      expect(outcome.message, contains(r'sudo tailscale set --operator=$USER'));
+      expect(outcome.message, contains(kOperatorFixCommand));
       // The fix ran once (denied) and no retry followed.
       expect(elevator.requests, hasLength(1));
       expect(argvs, [
@@ -443,10 +444,7 @@ void main() {
 
         expect(outcome.result, TailscaleSetupResult.failed);
         expect(outcome.message, contains('sign-in did not complete'));
-        expect(
-          outcome.message,
-          contains(r'sudo tailscale set --operator=$USER'),
-        );
+        expect(outcome.message, contains(kOperatorFixCommand));
         expect(argvs, [
           ['tailscale', 'up'],
         ]);
