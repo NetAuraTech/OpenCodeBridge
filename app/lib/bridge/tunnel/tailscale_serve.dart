@@ -134,11 +134,18 @@ class TailscaleServeController {
     return const TunnelServeView(TunnelServeState.inactive);
   }
 
-  /// Configures the serve edge: `tailscale serve --https=443 --yes 48201`
-  /// (the bridge port is the [bridgePort] field) — the probe's exact command
-  /// shape (the flags select the edge port and scheme, the positional
-  /// argument is the loopback target; a bare `tailscale serve <port>` is
-  /// rejected by the CLI).
+  /// Configures the serve edge: `tailscale serve --bg --https=443 --yes
+  /// 48201` (the bridge port is the [bridgePort] field) — the probe's exact
+  /// command shape (the flags select the edge port and scheme, the
+  /// positional argument is the loopback target; a bare `tailscale serve
+  /// PORT` is rejected by the CLI).
+  ///
+  /// The `--bg` flag is **required**: without it `tailscale serve` runs as
+  /// a **foreground process** that never exits ("Press Ctrl+C to exit" —
+  /// measured on 1.106.6), so the exitCode future never completes and the
+  /// run times out. With `--bg` the serve starts in the background and the
+  /// command exits 0 immediately (measured: "Serve started and running in
+  /// the background").
   ///
   /// On the operator denial the on-demand elevation is offered first
   /// (explicit consent — [RootElevator]); when it is not granted the denial
@@ -149,6 +156,7 @@ class TailscaleServeController {
     final outcome = await _runServeConfig([
       'tailscale',
       'serve',
+      '--bg',
       '--https=443',
       '--yes',
       '$bridgePort',

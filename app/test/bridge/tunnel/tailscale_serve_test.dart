@@ -112,14 +112,14 @@ void main() {
   }
 
   group('configure', () {
-    test('drives `tailscale serve --https=443 --yes <port>` through the '
+    test('drives `tailscale serve --bg --https=443 --yes <port>` through the '
         'spawner seam', () async {
       final state = await controllerWith(
         FakeServeCliProcess(out: kConfiguredOutput),
       ).configure();
 
       expect(argvs, [
-        ['tailscale', 'serve', '--https=443', '--yes', '48201'],
+        ['tailscale', 'serve', '--bg', '--https=443', '--yes', '48201'],
       ]);
       expect(state, TunnelServeState.active);
     });
@@ -191,6 +191,7 @@ void main() {
         expect(elevator.requests.single.argv, [
           'tailscale',
           'serve',
+          '--bg',
           '--https=443',
           '--yes',
           '48201',

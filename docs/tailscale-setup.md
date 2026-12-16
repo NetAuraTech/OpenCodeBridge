@@ -89,12 +89,14 @@ verifies against a public CA, and is what the phone's TLS stack expects.
 
 The bridge stays bound to `127.0.0.1:48201` — serve dials *out* to it. The
 single serve command (the probe's exact shape: the flags select the edge port
-and scheme, the positional argument is the loopback target):
+and scheme, the positional argument is the loopback target; `--bg` runs it in
+the background so the command exits instead of blocking in the foreground):
 
 ```sh
-sudo tailscale serve --https=443 --yes 48201
+sudo tailscale serve --bg --https=443 --yes 48201
 # → Available within your tailnet:
 #     https://<host>.<tailnet>.ts.net/  |-- proxy http://127.0.0.1:48201
+# → Serve started and running in the background.
 ```
 
 **What the app does:** the Re-configure control drives exactly this command
