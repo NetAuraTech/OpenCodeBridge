@@ -42,16 +42,40 @@ class FakeTailscaleCliProcess implements CliProcess {
   }
 }
 
-/// A `tailscale status --json` payload for a connected node (the `Self`
-/// block carries the MagicDNS name and the tailnet IP). The values are
-/// fictional — the real ones live in the probe doc, never in tests.
+/// A `tailscale status --json` payload for a connected node — the shape the
+/// measured CLI (1.106.6) actually emits: the lifecycle signal is the
+/// top-level `BackendState` (`Running`), the node identity lives in `Self`
+/// under the `TailscaleIPs` key (there is no `Addresses` key), and `Self`
+/// stays fully populated even while logged out. The values are fictional —
+/// the real ones live in the probe doc, never in tests.
 String connectedStatusJson() => jsonEncode({
-  'Version': '1.106.5',
+  'Version': '1.106.6',
   'BackendState': 'Running',
+  'HaveNodeKey': true,
   'Self': {
+    'ID': 'testnodeid',
+    'HostName': 'test-host',
     'DNSName': 'test-host.tailnet-test.ts.net.',
-    'Addresses': <String>['100.100.100.100', 'fd00::2'],
     'OS': 'linux',
+    'TailscaleIPs': <String>['100.100.100.100', 'fd00::2'],
+  },
+  'Peer': <String, Object>{},
+});
+
+/// The logged-out shape (measured on 1.106.6): the daemon answers with a
+/// fully populated `Self` — DNS name, IPs, all of it — while
+/// `BackendState` reads `NeedsLogin`. The `Self` block is NOT the
+/// connection signal; only `BackendState` is.
+String loggedOutStatusJson() => jsonEncode({
+  'Version': '1.106.6',
+  'BackendState': 'NeedsLogin',
+  'HaveNodeKey': true,
+  'Self': {
+    'ID': 'testnodeid',
+    'HostName': 'test-host',
+    'DNSName': 'test-host.tailnet-test.ts.net.',
+    'OS': 'linux',
+    'TailscaleIPs': <String>['100.100.100.100', 'fd00::2'],
   },
   'Peer': <String, Object>{},
 });
@@ -114,6 +138,37 @@ void main() {
     expect(report.tailnetIp, '100.100.100.100');
   });
 
+  test('a logged-out node (BackendState NeedsLogin, populated Self) is '
+      'running_not_connected — the Self block is not the signal', () async {
+    // The measured 1.106.6 shape: logged out, the CLI still answers a
+    // fully populated Self (DNS name, IPs) — only BackendState flips.
+    // Reading Self instead of BackendState reported a connected node as
+    // not-connected (and vice versa).
+    final state = await detectorWith(
+      FakeTailscaleCliProcess(out: loggedOutStatusJson()),
+    ).detect();
+
+    expect(state.status, TunnelStatus.runningNotConnected);
+    expect(state.magicDnsName, isNull);
+    expect(state.tailnetIp, isNull);
+  });
+
+  test(
+    'a stopped backend (BackendState Stopped) is installed_not_running',
+    () async {
+      final state = await detectorWith(
+        FakeTailscaleCliProcess(
+          out: jsonEncode({
+            'BackendState': 'Stopped',
+            'Self': <String, Object>{},
+          }),
+        ),
+      ).detect();
+
+      expect(state.status, TunnelStatus.installedNotRunning);
+    },
+  );
+
   test('a spawn failure (no binary on the PATH) is not_installed', () async {
     final detector = TailscaleStatusDetector(
       spawner: (List<String> argv) async {
@@ -146,12 +201,12 @@ void main() {
   );
 
   test(
-    'a running daemon with no Self block is running_not_connected',
+    'a running backend with no Self block is running_not_connected',
     () async {
       final state = await detectorWith(
         FakeTailscaleCliProcess(
           out: jsonEncode({
-            'BackendState': 'NeedsLogin',
+            'BackendState': 'Running',
             'Self': <String, Object>{},
           }),
         ),
@@ -171,7 +226,7 @@ void main() {
           out: jsonEncode({
             'BackendState': 'Running',
             'Self': {
-              'Addresses': <String>['100.100.100.100'],
+              'TailscaleIPs': <String>['100.100.100.100'],
             },
           }),
         ),
@@ -181,7 +236,7 @@ void main() {
     },
   );
 
-  test('a Self block without addresses is running_not_connected', () async {
+  test('a Self block without TailscaleIPs is running_not_connected', () async {
     final state = await detectorWith(
       FakeTailscaleCliProcess(
         out: jsonEncode({

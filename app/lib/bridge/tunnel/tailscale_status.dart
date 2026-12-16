@@ -4,9 +4,9 @@
 ///
 /// The detection rides the existing process-spawn seam (the same
 /// `CliSpawner`/`CliProcess` types the tailscale controller family uses),
-/// driving the tailscale CLI (`tailscale status --json` or equivalent) to
-/// determine: installed (binary present), daemon running, connected,
-/// MagicDNS name, tailnet IP.
+/// driving the tailscale CLI (`tailscale status --json`), to determine:
+/// installed (binary present), daemon running, connected, MagicDNS name,
+/// tailnet IP.
 ///
 /// No direct `Process.start` in the domain logic — the spawner is injected,
 /// so the detection is fakeable in tests through the contract's seam.
@@ -78,11 +78,19 @@ class TailscaleStatusDetector {
   /// - **not installed**: the binary is not on the PATH, or the CLI reports
   ///   an error that indicates no installation.
   /// - **installed but not running**: the binary exists, but the daemon
-  ///   (`tailscaled`) does not run (the CLI cannot reach it).
+  ///   (`tailscaled`) does not run (the CLI cannot reach it, or reports the
+  ///   backend `Stopped`).
   /// - **running but not connected**: the daemon runs, but the node is not
-  ///   connected to the tailnet (no login, or disconnected).
-  /// - **connected**: the node is connected; the report carries the node's
-  ///   MagicDNS name and tailnet IP (the raw material for the serve URL).
+  ///   connected to the tailnet (no login, or disconnected) — the measured
+  ///   backend states `NeedsLogin` / `NoState` / `InUseOtherUser`.
+  /// - **connected**: the backend `Running` — the node is connected; the
+  ///   report carries the node's MagicDNS name and tailnet IP (the raw
+  ///   material for the serve URL).
+  ///
+  /// The lifecycle signal is the top-level `BackendState`, **not** the
+  /// presence of the `Self` block: the measured CLI (1.106.6) keeps `Self`
+  /// fully populated (DNS name, IPs) even while logged out — only
+  /// `BackendState` flips (`Running` vs `Stopped`/`NeedsLogin`).
   Future<TailscaleState> detect() async {
     // Try to run `tailscale status --json`.
     CliRun run;
@@ -93,26 +101,12 @@ class TailscaleStatusDetector {
       return const TailscaleState(status: TunnelStatus.notInstalled);
     }
 
-    // A non-zero exit or malformed output means the daemon is not running
-    // or the node is not connected.
+    // A non-zero exit means the daemon is not running or unreachable.
     if (!run.success) {
-      // When the CLI itself runs but exits non-zero, the binary exists but
-      // the daemon is either down or unreachable. The exact distinction
-      // between "installed-not-running" and "running-not-connected" comes
-      // from the error message:
-      // - "cannot connect to tailscaled" → installed-not-running
-      // - "not logged in" or "Tailscale is stopped" → running-not-connected
-      // For simplicity, a non-zero exit with any output suggests the binary
-      // exists; the absence of output (or a spawn failure) is not-installed.
       final hasOutput = run.firstOutputLine.isNotEmpty;
       if (!hasOutput) {
         return const TailscaleState(status: TunnelStatus.notInstalled);
       }
-      // The CLI ran and reported an error: the binary exists, but the
-      // daemon is not reachable or the node is not connected. Without a
-      // successful `status --json`, we cannot tell which; report the state
-      // as "installed-not-running" (the conservative answer — the user must
-      // check Tailscale's own status).
       return const TailscaleState(status: TunnelStatus.installedNotRunning);
     }
 
@@ -129,16 +123,28 @@ class TailscaleStatusDetector {
       return const TailscaleState(status: TunnelStatus.notInstalled);
     }
 
+    // The backend state is the lifecycle signal. `Stopped` is the daemon
+    // running but tailscaled not up (the conservative installed-not-running
+    // answer); `NeedsLogin` / `NoState` / `InUseOtherUser` are the daemon
+    // up but the node not connected (login required).
+    final backendState = decoded['BackendState'];
+    if (backendState == 'Stopped') {
+      return const TailscaleState(status: TunnelStatus.installedNotRunning);
+    }
+    if (backendState != 'Running') {
+      return const TailscaleState(status: TunnelStatus.runningNotConnected);
+    }
+
     // The `Self` block carries the local node's identity when connected.
-    // A missing `Self` (or an empty one) means the node is not connected.
     final self = decoded['Self'];
     if (self is! Map<String, Object?> || self.isEmpty) {
       return const TailscaleState(status: TunnelStatus.runningNotConnected);
     }
 
-    // Extract the MagicDNS name and tailnet IP.
+    // Extract the MagicDNS name and tailnet IP. The CLI's key is
+    // `TailscaleIPs` (measured on 1.106.6 — there is no `Addresses` key).
     final dnsName = self['DNSName'];
-    final addresses = self['Addresses'];
+    final addresses = self['TailscaleIPs'];
     if (dnsName is! String || dnsName.isEmpty) {
       // No MagicDNS name: the node is running but not fully connected
       // (or MagicDNS is disabled — an edge case; report as not-connected).

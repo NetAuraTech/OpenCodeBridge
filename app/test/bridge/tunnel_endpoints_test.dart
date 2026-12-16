@@ -229,16 +229,22 @@ void main() {
     late TailscaleServeController tailscaleServe;
     late FakeTailscaleCli fakeTailscale;
 
-    /// A `tailscale status --json` payload for a connected node (the `Self`
-    /// block carries the MagicDNS name and the tailnet IP). The values are
-    /// fictional — the real ones live in the probe doc, never in tests.
+    /// A `tailscale status --json` payload for a connected node — the shape
+    /// the measured CLI (1.106.6) actually emits: the lifecycle signal is the
+    /// top-level `BackendState` (`Running`), the node identity lives in
+    /// `Self` under the `TailscaleIPs` key (there is no `Addresses` key).
+    /// The values are fictional — the real ones live in the probe doc, never
+    /// in tests.
     String connectedStatusJson() => jsonEncode({
-      'Version': '1.106.5',
+      'Version': '1.106.6',
       'BackendState': 'Running',
+      'HaveNodeKey': true,
       'Self': {
+        'ID': 'testnodeid',
+        'HostName': 'test-host',
         'DNSName': 'test-host.tailnet-test.ts.net.',
-        'Addresses': <String>['100.100.100.100', 'fd00::2'],
         'OS': 'linux',
+        'TailscaleIPs': <String>['100.100.100.100', 'fd00::2'],
       },
       'Peer': <String, Object>{},
     });
