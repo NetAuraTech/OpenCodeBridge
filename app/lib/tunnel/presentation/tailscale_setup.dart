@@ -386,7 +386,7 @@ class TailscaleSetupFlow {
   /// direct success changes nothing — no elevation is ever offered when the
   /// host does not gate the login.
   ///
-  /// The login URL is captured from the run's stdout and opened through the
+  /// The login URL is captured from the run's output and opened through the
   /// app's [BrowserOpener] seam (#686): the bridge child's own `xdg-open`
   /// fails silently (no desktop-session context), so the app — which has the
   /// desktop context — opens the URL instead. See [_runLoginCli].
@@ -429,19 +429,24 @@ class TailscaleSetupFlow {
   }
 
   /// The login URL shape (#686, measured on Tailscale 1.106.6): the first
-  /// `https://` URL on the run's stdout — `Log in at:
-  /// https://login.tailscale.com/a/…`, or "To authorize, use this link:"
-  /// followed by the URL on its own line. The trailing `\S+` stops at the
-  /// next whitespace (the URL always ends at a line break or a space).
+  /// `https://` URL on the run's output — `Log in at:
+  /// https://login.tailscale.com/a/…`, or "To authenticate, visit:" / "To
+  /// authorize, use this link:" followed by the URL on its own line. The
+  /// trailing `\S+` stops at the next whitespace (the URL always ends at a
+  /// line break or a space).
   static final RegExp _loginUrlPattern = RegExp(r'https://\S+');
 
   /// The `tailscale up` run of the login leg, with the browser-open seam
   /// (#686): `tailscale up` **blocks until the user signs in**, so the
-  /// login URL must be captured **mid-run** — its stdout is read
+  /// login URL must be captured **mid-run** — both output streams are read
   /// streaming, and the first `https://` URL is opened through the app's
-  /// [BrowserOpener] seam the moment it appears (the bridge child's own
-  /// `xdg-open` fails silently there: no desktop-session context — the
-  /// app's opener runs in the Flutter process, which has it). A run that
+  /// [BrowserOpener] seam the moment it appears on either (the CLI's own
+  /// `xdg-open` fails silently in the bridge child's context — no
+  /// desktop-session context; the app's opener runs in the Flutter process,
+  /// which has it). The URL's stream is **measured, not assumed** (1.106.6):
+  /// the interactive login writes it to **stderr** ("To authenticate, visit:
+  /// …" — stdout stays empty), so both must be scanned; one `opened` guard
+  /// keeps the open to a single URL whichever stream carries it. A run that
   /// prints no URL (an already-signed-in host exits straight away) simply
   /// never opens; a throwing opener is swallowed (the CLI's own attempt may
   /// have worked, or the user can open the URL by hand — the failure
@@ -453,23 +458,30 @@ class TailscaleSetupFlow {
       final stdoutBuffer = StringBuffer();
       final stderrBuffer = StringBuffer();
       var opened = false;
+      void scanForLoginUrl(StringBuffer buffer) {
+        if (opened) return;
+        final match = _loginUrlPattern.firstMatch(buffer.toString());
+        if (match == null) return;
+        opened = true;
+        _openLoginUrlQuietly(
+          seams.browserOpener ?? defaultBrowserOpener(),
+          Uri.parse(match.group(0)!),
+        );
+      }
+
       final stdoutDone = child.stdout
           .transform(const SystemEncoding().decoder)
           .listen((chunk) {
             stdoutBuffer.write(chunk);
-            if (opened) return;
-            final match = _loginUrlPattern.firstMatch(stdoutBuffer.toString());
-            if (match == null) return;
-            opened = true;
-            _openLoginUrlQuietly(
-              seams.browserOpener ?? defaultBrowserOpener(),
-              Uri.parse(match.group(0)!),
-            );
+            scanForLoginUrl(stdoutBuffer);
           }, onError: (_) {})
           .asFuture<void>();
       final stderrDone = child.stderr
           .transform(const SystemEncoding().decoder)
-          .listen(stderrBuffer.write, onError: (_) {})
+          .listen((chunk) {
+            stderrBuffer.write(chunk);
+            scanForLoginUrl(stderrBuffer);
+          }, onError: (_) {})
           .asFuture<void>();
       final code = await child.exitCode.timeout(seams.timeout);
       await stdoutDone;
