@@ -23,10 +23,14 @@
 // #149), and by the bridge's gh staging (`gh-auth-failed`, #145). Reads are
 // host-side only — the list is the composite services' hot path and never
 // probes a container (spec §2.2/§2.9).
-
-import 'dart:io';
-
-import '../../core/host/host_path_join.dart';
+//
+// The seam stays pure: this module declares [OrbMarkerStore] and composes
+// states from raw facts, with no `dart:io` and no file I/O of its own — the
+// seam's facts are strings. The host-filesystem implementation (ticket
+// #717's `FileOrbMarkerStore`) lives in the orb domain of the bridge half
+// (`bridge/orb/orb_marker_store.dart`), next to the state dirs it reads —
+// the shared module is imported across the client half, so the file I/O must
+// not ride it.
 
 /// The named states an orb can be in (spec §2.1/§2.2). One per base, the
 /// sub-state detail (the preparing stage word, the cleanup-pending reason)
@@ -335,11 +339,13 @@ class OrbState {
 /// answers `null` — a no-verdict beats a wrong one, and the next list reads
 /// it again.
 abstract class OrbMarkerStore {
-  /// The per-orb state dirs' root (`<stateRoot>/`, spec §2.7).
-  Directory get stateRoot;
+  /// The per-orb state dirs' root (`<stateRoot>/`, spec §2.7), as a path —
+  /// the seam carries strings, never a `dart:io` type (the adapter beside
+  /// the state dirs owns the filesystem shape).
+  String get stateRootPath;
 
-  /// The state dir of [id] (`<stateRoot>/<id>/`).
-  Directory stateDir(String id);
+  /// The state dir of [id] (`<stateRoot>/<id>/`), as a path.
+  String stateDir(String id);
 
   // -- The stop's gate (spec §2.4/§2.5): set at the end of a successful
   // stop, removed at the end of a successful wake. The wake/recover paths
@@ -415,149 +421,4 @@ abstract class OrbMarkerStore {
   /// Clear the gh-auth-failed marker after a successful stage (issue #145:
   /// a marker describes the start that wrote it).
   Future<void> clearGhAuthFailed(String id);
-}
-
-/// The marker store over the real host filesystem (the per-orb state dirs
-/// under [stateRoot]).
-class FileOrbMarkerStore implements OrbMarkerStore {
-  const FileOrbMarkerStore(this.stateRoot);
-
-  @override
-  final Directory stateRoot;
-
-  @override
-  Directory stateDir(String id) => Directory(joinUnderHome(stateRoot.path, id));
-
-  File _marker(String id, String name) =>
-      File(joinUnderHome(stateRoot.path, '$id/$name'));
-
-  // -- The stop's gate.
-
-  @override
-  bool stopped(String id) => _marker(id, 'stopped').existsSync();
-
-  @override
-  Future<void> setStopped(String id) async {
-    final marker = _marker(id, 'stopped');
-    await marker.parent.create(recursive: true);
-    await marker.writeAsString(DateTime.now().toUtc().toIso8601String());
-  }
-
-  @override
-  Future<void> clearStopped(String id) async {
-    final marker = _marker(id, 'stopped');
-    if (marker.existsSync()) {
-      await marker.delete();
-    }
-  }
-
-  // -- The cleanup-pending badge.
-
-  @override
-  String? cleanupPendingReason(String id) {
-    final marker = _marker(id, 'cleanup-pending');
-    if (!marker.existsSync()) return null;
-    try {
-      final reason = marker.readAsStringSync().trim();
-      return reason.isEmpty ? null : reason;
-    } on FileSystemException {
-      // Unreadable for a moment (the pass rewriting it): no verdict beats a
-      // wrong one, and the next list reads it again.
-      return null;
-    }
-  }
-
-  @override
-  Future<void> markCleanupPending(String id, String reason) async {
-    final marker = _marker(id, 'cleanup-pending');
-    await marker.parent.create(recursive: true);
-    await marker.writeAsString(reason);
-  }
-
-  @override
-  Future<void> clearCleanupPending(String id) async {
-    final marker = _marker(id, 'cleanup-pending');
-    if (marker.existsSync()) {
-      await marker.delete();
-    }
-  }
-
-  // -- The push-failed marker.
-
-  @override
-  bool pushFailed(String id) => _marker(id, 'push-failed').existsSync();
-
-  @override
-  DateTime? pushFailedGeneration(String id) {
-    final marker = _marker(id, 'push-failed');
-    if (!marker.existsSync()) return null;
-    try {
-      return marker.lastModifiedSync();
-    } on FileSystemException {
-      return null;
-    }
-  }
-
-  @override
-  Future<void> clearPushFailed(String id) async {
-    final marker = _marker(id, 'push-failed');
-    if (marker.existsSync()) {
-      await marker.delete();
-    }
-  }
-
-  // -- The no-shell marker.
-
-  @override
-  String? shellFailedReason(String id) {
-    final file = _marker(id, 'no-shell');
-    if (!file.existsSync()) return null;
-    try {
-      final reason = file.readAsStringSync().trim();
-      return reason.isEmpty ? 'no usable shell' : reason;
-    } on FileSystemException {
-      // Unreadable for a moment (a boot rewriting it): no verdict beats a
-      // wrong one, and the next list reads it again.
-      return null;
-    }
-  }
-
-  // -- The gh-auth marker.
-
-  @override
-  String? ghAuthFailedReason(String id) {
-    final file = _marker(id, 'gh-auth-failed');
-    if (!file.existsSync()) return null;
-    try {
-      final reason = file.readAsStringSync().trim();
-      return reason.isEmpty ? 'gh could not authenticate' : reason;
-    } on FileSystemException {
-      // Unreadable for a moment (a boot rewriting it): no verdict beats a
-      // wrong one, and the next list reads it again.
-      return null;
-    }
-  }
-
-  @override
-  Future<void> markGhAuthFailed(String id, String reason) async {
-    final marker = _marker(id, 'gh-auth-failed');
-    try {
-      await marker.parent.create(recursive: true);
-      await marker.writeAsString(reason);
-    } on FileSystemException {
-      // No writable state dir: the create's own failures surface first.
-    }
-  }
-
-  @override
-  Future<void> clearGhAuthFailed(String id) async {
-    final marker = _marker(id, 'gh-auth-failed');
-    try {
-      if (marker.existsSync()) {
-        await marker.delete();
-      }
-    } on FileSystemException {
-      // A lingering marker only over-surfaces, never hides.
-    }
-  }
 }

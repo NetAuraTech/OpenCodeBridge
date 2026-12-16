@@ -8,6 +8,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:opencodebridge/bridge/orb/orb_marker_store.dart';
 import 'package:opencodebridge/orbs/model/orb_state_machine.dart';
 
 /// The full state set (spec §2.2): the base states, the two preparing and
@@ -384,7 +385,7 @@ void main() {
       expect(store.pushFailed('a'), isFalse);
       expect(store.pushFailedGeneration('a'), isNull);
       final marker = File('${tmp.path}/a/push-failed');
-      await store.stateDir('a').create(recursive: true);
+      await Directory(store.stateDir('a')).create(recursive: true);
       await marker.writeAsString('push failed');
       expect(store.pushFailed('a'), isTrue);
       final generation = store.pushFailedGeneration('a');
@@ -399,7 +400,8 @@ void main() {
       'the no-shell marker: the cause, and an empty marker names itself',
       () async {
         expect(store.shellFailedReason('a'), isNull);
-        final dir = await store.stateDir('a').create(recursive: true);
+        final dir = await Directory(store.stateDir('a'))
+            .create(recursive: true);
         await File('${dir.path}/no-shell').writeAsString('shell: no login');
         expect(store.shellFailedReason('a'), 'shell: no login');
         await File('${dir.path}/no-shell').writeAsString('');
@@ -422,13 +424,13 @@ void main() {
 
     test('a composed state from the store agrees with the raw facts', () async {
       // A stopped orb the pass has surfaced as guard-blocked.
-      await store.stateDir('a').create(recursive: true);
+      await Directory(store.stateDir('a')).create(recursive: true);
       await store.setStopped('a');
       await store.markCleanupPending('a', 'unpushed work');
       final state = OrbState.compose(
         dockerStatus: 'exited',
         workspaceVolumePresent: true,
-        stateDirPresent: store.stateDir('a').existsSync(),
+        stateDirPresent: Directory(store.stateDir('a')).existsSync(),
         shellFailedReason: store.shellFailedReason('a'),
         cleanupReason: store.cleanupPendingReason('a'),
       );
@@ -559,16 +561,28 @@ void main() {
           reason: '${file.path} builds a marker path off the state root',
         );
       }
-      // ... and the basenames are centralized in the module.
-      final module = File('$libDir/orbs/model/orb_state_machine.dart')
+      // ... and the basenames are centralized in the module's adapter (the
+      // host-filesystem implementation lives in the orb domain, ticket #717).
+      final module = File('$libDir/bridge/orb/orb_marker_store.dart')
           .readAsStringSync();
       for (final name in markerNames) {
         expect(
           module.contains("'$name'"),
           isTrue,
-          reason: 'the module owns the $name marker',
+          reason: 'the adapter owns the $name marker',
         );
       }
+      // The shared model stays pure: no dart:io, no file I/O (the seam is
+      // declared here, the adapter — and its I/O — lives in the orb domain).
+      final model = File('$libDir/orbs/model/orb_state_machine.dart')
+          .readAsStringSync();
+      expect(
+        model.contains("import 'dart:io'"),
+        isFalse,
+        reason: 'the shared model carries no dart:io import',
+      );
+      expect(model.contains('File('), isFalse);
+      expect(model.contains('Directory('), isFalse);
     });
 
     test('a new orb state is a one-module change (the deleted comparison '
