@@ -3,9 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import '../../core/host/host_binary_resolver.dart';
 import '../../core/host/host_path_join.dart';
 import '../../core/host/host_platform_adapter.dart';
-import '../../core/host/host_platform_adapter_selector.dart';
 import '../../orbs/model/orb.dart';
 import '../../sessions/model/session.dart';
 import '../docker/docker_repository_contract.dart';
@@ -62,36 +62,17 @@ typedef GitRunner = Future<GitCliResult> Function(
 });
 
 /// Resolves the git CLI on this host's PATH, or `null` when it is not
-/// found. The lookup goes through the host-platform adapter's `findOnPath`
-/// (issue #537's contract — the per-OS PATH shape), so the domains never
-/// re-implement the host fact inline. [adapter] overrides the ambient
-/// adapter (the composition roots thread their injected instance through);
-/// [path] overrides `PATH` (tests): a non-null [path] keeps the direct scan
-/// (the tests pin the Linux-adapter exec-bit internals and must not depend
-/// on the ambient adapter). Mirrors [findHostDocker].
-Future<String?> findHostGit({
-  String? path,
-  HostPlatformAdapter? adapter,
-}) async {
-  if (path != null) {
-    for (final dir in path.split(':')) {
-      if (dir.isEmpty) continue;
-      try {
-        final candidate = File('$dir/git');
-        final stat = candidate.statSync();
-        if (stat.type != FileSystemEntityType.file) continue;
-        if ((stat.mode & 0x49) == 0) continue; // No exec bit (u/g/o).
-        return candidate.path;
-      } on FileSystemException {
-        // Missing file or broken symlink: not this entry.
-        continue;
-      }
-    }
-    return null;
-  }
-  final host = adapter ?? hostPlatformAdapter();
-  return await host.findOnPath('git') ?? await host.findOnPath('git.exe');
-}
+/// found. The lookup names its binary on the one host-binary resolver
+/// (spec #698 candidate 3, ticket #703): [resolveHostBinary] owns the
+/// exec-bit PATH rule and the host-platform adapter's `findOnPath` branch
+/// (issue #537's contract — the per-OS PATH shape), so this site — like the
+/// gh/docker/opencode ones — names, never re-implements. [adapter] overrides
+/// the ambient adapter (the composition roots thread their injected instance
+/// through); [path] overrides `PATH` (tests): a non-null [path] keeps the
+/// resolver's direct scan (the tests pin the Linux-adapter exec-bit internals
+/// and must not depend on the ambient adapter). Mirrors [findHostDocker].
+Future<String?> findHostGit({String? path, HostPlatformAdapter? adapter}) =>
+    resolveHostBinary('git', path: path, adapter: adapter);
 
 /// The host git CLI's [GitRunner] seam (like [DockerRepository.hostCli] is for
 /// docker): the same host invocation the default [OrbService] uses.
@@ -100,33 +81,16 @@ GitRunner hostGitRunner(String binary) =>
         _hostGitRun(binary, argv, workingDirectory: workingDirectory);
 
 /// Resolves the gh CLI on this host's PATH, or `null` when it is not
-/// found. The lookup goes through the host-platform adapter's `findOnPath`
-/// (issue #537's contract), so the domains never re-implement the host fact
+/// found. The lookup names its binary on the one host-binary resolver
+/// (spec #698 candidate 3, ticket #703 — [resolveHostBinary] owns the
+/// exec-bit PATH rule), so this site never re-implements the host fact
 /// inline. [adapter] overrides the ambient adapter (the composition roots
 /// thread their injected instance through); [path] overrides `PATH` (tests):
-/// a non-null [path] keeps the direct scan (the tests pin the Linux-adapter
-/// exec-bit internals and must not depend on the ambient adapter). Mirrors
-/// [findHostGit].
-Future<String?> findHostGh({String? path, HostPlatformAdapter? adapter}) async {
-  if (path != null) {
-    for (final dir in path.split(':')) {
-      if (dir.isEmpty) continue;
-      try {
-        final candidate = File('$dir/gh');
-        final stat = candidate.statSync();
-        if (stat.type != FileSystemEntityType.file) continue;
-        if ((stat.mode & 0x49) == 0) continue; // No exec bit (u/g/o).
-        return candidate.path;
-      } on FileSystemException {
-        // Missing file or broken symlink: not this entry.
-        continue;
-      }
-    }
-    return null;
-  }
-  final host = adapter ?? hostPlatformAdapter();
-  return await host.findOnPath('gh') ?? await host.findOnPath('gh.exe');
-}
+/// a non-null [path] keeps the resolver's direct scan (the tests pin the
+/// Linux-adapter exec-bit internals and must not depend on the ambient
+/// adapter). Mirrors [findHostGit].
+Future<String?> findHostGh({String? path, HostPlatformAdapter? adapter}) =>
+    resolveHostBinary('gh', path: path, adapter: adapter);
 
 /// The host gh CLI's [GhRunner] seam: the same host invocation the default
 /// [OrbService] uses for the PR-state read.
