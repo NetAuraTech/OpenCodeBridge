@@ -18,6 +18,7 @@ import '../../sessions/model/command.dart';
 import 'orb_container_start.dart';
 import 'orb_gh_credential_staging.dart';
 import 'orb_image_builder.dart';
+import 'orb_marker_store.dart';
 import 'orb_record_composition.dart';
 import 'orb_task_contract.dart';
 import '../../orbs/model/orb_state_machine.dart';

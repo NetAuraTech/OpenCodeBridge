@@ -20,8 +20,8 @@ import 'package:opencodebridge/bridge/events/event_publisher.dart';
 import 'package:opencodebridge/bridge/orb/orb_container_start.dart';
 import 'package:opencodebridge/bridge/orb/orb_gh_credential_staging.dart';
 import 'package:opencodebridge/bridge/orb/orb_move_contract.dart';
+import 'package:opencodebridge/bridge/orb/orb_marker_store.dart';
 import 'package:opencodebridge/core/host/host_path_join.dart';
-import 'package:opencodebridge/orbs/model/orb_state_machine.dart';
 
 /// The `server password` line shape the entrypoint mints at every start
 /// (spec §7.1): the parsers and the boot wait read it off the container log.
