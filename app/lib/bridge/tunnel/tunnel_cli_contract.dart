@@ -107,7 +107,17 @@ class _CliProcessAdapter implements CliProcess {
 /// default fulfillment of [CliSpawner] — the same seam the domain's
 /// detectors, the serve controller, the daemon control, and the install flow
 /// (#657) default to.
+///
+/// The child's **stdin is closed** right after the spawn: `Process.start`
+/// otherwise inherits the parent's stdin (a terminal, when the app runs
+/// from one), and a CLI that reads stdin blocks forever — `tailscale serve`
+/// hangs on the inherited terminal stdin (measured: the command exits only
+/// when stdin is `/dev/null`). The driven commands never read stdin, so
+/// closing it is safe for every consumer of this seam.
 Future<CliProcess> hostCliSpawn(List<String> argv) async {
   final process = await Process.start(argv.first, argv.sublist(1));
+  // Close the child's stdin: an inherited terminal stdin makes stdin-reading
+  // CLIs (tailscale serve, up) hang — the driven commands never read it.
+  await process.stdin.close();
   return _CliProcessAdapter(process);
 }
