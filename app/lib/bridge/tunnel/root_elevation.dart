@@ -29,9 +29,7 @@
 /// contract, never on a platform binary.
 library;
 
-import 'dart:async';
-import 'dart:io';
-
+import 'cli_run_contract.dart';
 import 'root_elevation_contract.dart';
 import 'tunnel_cli_contract.dart';
 
@@ -92,21 +90,17 @@ class PkexecRootElevator implements RootElevator {
     return RootElevationResult(outcome: RootElevationOutcome.granted, run: run);
   }
 
-  Future<CliRun> _run(List<String> argv, Duration timeout) async {
-    final child = await spawner(argv);
-    final stdout = child.stdout
-        .transform(const SystemEncoding().decoder)
-        .join();
-    final stderr = child.stderr
-        .transform(const SystemEncoding().decoder)
-        .join();
-    int code;
-    try {
-      code = await child.exitCode.timeout(timeout);
-    } on TimeoutException {
-      child.kill();
-      throw const CliError('the elevation request timed out');
-    }
-    return CliRun(exitCode: code, stdout: await stdout, stderr: await stderr);
+  /// Runs [argv] under [timeout] through the run-to-completion module
+  /// (#699/#700): the module owns the completion half (join stdout/stderr,
+  /// timeout, kill) and returns its captured output and exit code. The
+  /// elevation timeout gets its own message (the polkit dialog is the wait,
+  /// not the tailscale command).
+  Future<CliRun> _run(List<String> argv, Duration timeout) {
+    final runner = CliRunRunner(
+      spawner: spawner,
+      timeout: timeout,
+      timeoutMessage: 'the elevation request timed out',
+    );
+    return runner.run(argv);
   }
 }

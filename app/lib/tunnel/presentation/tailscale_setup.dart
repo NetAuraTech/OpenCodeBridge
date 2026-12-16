@@ -35,6 +35,7 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../bridge/tunnel/cli_run_contract.dart';
 import '../../bridge/tunnel/operator_denial_contract.dart';
 import '../../bridge/tunnel/root_elevation_contract.dart';
 import '../../bridge/tunnel/tunnel_cli_contract.dart';
@@ -451,9 +452,14 @@ class TailscaleSetupFlow {
   /// have worked, or the user can open the URL by hand — the failure
   /// guidance names it). The exit code still awaits under the login
   /// timeout, so an unsigned-in run fails exactly as before.
+  ///
+  /// The child is **not killed on timeout** (#700): `tailscale up` blocks
+  /// until the user signs in through the browser — killing the child on
+  /// timeout would cancel the sign-in mid-flight. A hung login child
+  /// survives until the user completes the browser consent (or closes the
+  /// window, which exits the CLI non-zero).
   Future<CliRun?> _runLoginCli() async {
     try {
-      final child = await seams.spawner(const ['tailscale', 'up']);
       final stdoutBuffer = StringBuffer();
       final stderrBuffer = StringBuffer();
       var opened = false;
@@ -468,27 +474,26 @@ class TailscaleSetupFlow {
         );
       }
 
-      final stdoutDone = child.stdout
-          .transform(const SystemEncoding().decoder)
-          .listen((chunk) {
-            stdoutBuffer.write(chunk);
-            scanForLoginUrl(stdoutBuffer);
-          }, onError: (_) {})
-          .asFuture<void>();
-      final stderrDone = child.stderr
-          .transform(const SystemEncoding().decoder)
-          .listen((chunk) {
-            stderrBuffer.write(chunk);
-            scanForLoginUrl(stderrBuffer);
-          }, onError: (_) {})
-          .asFuture<void>();
-      final code = await child.exitCode.timeout(seams.timeout);
-      await stdoutDone;
-      await stderrDone;
-      return CliRun(
-        exitCode: code,
-        stdout: stdoutBuffer.toString(),
-        stderr: stderrBuffer.toString(),
+      // The run-to-completion module (#699/#700) with streaming capture
+      // (runStreaming): the callbacks observe the output as it arrives, and
+      // the first `https://` URL opens through the app's opener the moment
+      // it appears. The child is not killed on timeout (killOnTimeout:
+      // false) — the login path waits for the user's browser consent.
+      final runner = CliRunRunner(
+        spawner: seams.spawner,
+        timeout: seams.timeout,
+        killOnTimeout: false,
+      );
+      return await runner.runStreaming(
+        const ['tailscale', 'up'],
+        onStdout: (chunk) {
+          stdoutBuffer.write(chunk);
+          scanForLoginUrl(stdoutBuffer);
+        },
+        onStderr: (chunk) {
+          stderrBuffer.write(chunk);
+          scanForLoginUrl(stderrBuffer);
+        },
       );
     } on TimeoutException {
       return null;
@@ -520,19 +525,20 @@ class TailscaleSetupFlow {
     return null;
   }
 
-  /// Runs the CLI through the seam, answering its run — `null` when the
-  /// spawn failed or it timed out (the CLI could not run at all).
+  /// Runs the CLI through the run-to-completion module (#699/#700),
+  /// answering its run — `null` when the spawn failed or it timed out (the
+  /// CLI could not run at all). The child is **not killed on timeout**
+  /// (killOnTimeout: false): the install flow's timeout is generous (five
+  /// minutes), and a hung install script or probe survives rather than being
+  /// interrupted mid-run.
   Future<CliRun?> _runCli(List<String> argv) async {
     try {
-      final child = await seams.spawner(argv);
-      final stdout = child.stdout
-          .transform(const SystemEncoding().decoder)
-          .join();
-      final stderr = child.stderr
-          .transform(const SystemEncoding().decoder)
-          .join();
-      final code = await child.exitCode.timeout(seams.timeout);
-      return CliRun(exitCode: code, stdout: await stdout, stderr: await stderr);
+      final runner = CliRunRunner(
+        spawner: seams.spawner,
+        timeout: seams.timeout,
+        killOnTimeout: false,
+      );
+      return await runner.run(argv);
     } on TimeoutException {
       return null;
     } catch (e) {

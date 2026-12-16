@@ -12,11 +12,10 @@
 /// so the detection is fakeable in tests through the contract's seam.
 library;
 
-import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import '../../tunnel/model/tunnel_report.dart';
+import 'cli_run_contract.dart';
 import 'tunnel_cli_contract.dart';
 
 /// The detected Tailscale state: the lifecycle position plus the node's
@@ -67,6 +66,14 @@ class TailscaleStatusDetector {
 
   /// Spawns the CLI child (tests inject a fake).
   final CliSpawner spawner;
+
+  /// The run-to-completion module (ADR-0014, #699/#700): the completion half
+  /// over the same [spawner] seam — join stdout/stderr, timeout, kill —
+  /// producing the [CliRun] the detector parses.
+  late final CliRunRunner _runner = CliRunRunner(
+    spawner: spawner,
+    timeout: timeout,
+  );
 
   /// How long one invocation may run.
   final Duration timeout;
@@ -167,22 +174,8 @@ class TailscaleStatusDetector {
     );
   }
 
-  /// Runs the CLI with [argv] and returns its captured output and exit code.
-  Future<CliRun> _run(List<String> argv) async {
-    final child = await spawner(argv);
-    final stdout = child.stdout
-        .transform(const SystemEncoding().decoder)
-        .join();
-    final stderr = child.stderr
-        .transform(const SystemEncoding().decoder)
-        .join();
-    int code;
-    try {
-      code = await child.exitCode.timeout(timeout);
-    } on TimeoutException {
-      child.kill();
-      throw const CliError('the tailscale command timed out');
-    }
-    return CliRun(exitCode: code, stdout: await stdout, stderr: await stderr);
-  }
+  /// Runs the CLI with [argv] through the run-to-completion module (#699/
+  /// #700): the module owns the completion half (join stdout/stderr, timeout,
+  /// kill) and returns its captured output and exit code.
+  Future<CliRun> _run(List<String> argv) => _runner.run(argv);
 }
