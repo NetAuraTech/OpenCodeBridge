@@ -948,15 +948,70 @@ class OpencodeHttpService implements OpencodeService {
     );
   }
 
-  /// The session's transcript (the service's
-  /// `GET /api/experimental/session/{id}/export`), as decoded JSON.
+  /// The JSON-passthrough family (ticket #716): one member carrying the
+  /// service reads with no bridge-side transformation. The per-session
+  /// reads carry [sessionId]; each value's endpoint is documented on its
+  /// [OpencodeRead]. The answers go through [_payloadString] exactly as
+  /// the operations they replace did — the `{location, data}` envelope
+  /// unwrap, a bare payload passing through as-is.
   @override
-  Future<String> exportSession(String id) async {
-    return _payloadString(
-      _base.replace(
-        path: '/api/experimental/session/${Uri.encodeComponent(id)}/export',
-      ),
-    );
+  Future<String> read(OpencodeRead read, {String? sessionId}) async {
+    switch (read) {
+      case OpencodeRead.exportTranscript:
+        return _payloadString(
+          _base.replace(
+            path:
+                '/api/experimental/session/${Uri.encodeComponent(sessionId!)}'
+                '/export',
+          ),
+        );
+      case OpencodeRead.fileDiffs:
+        return _payloadString(
+          _base.replace(
+            path: '/api/session/${Uri.encodeComponent(sessionId!)}/diff',
+          ),
+        );
+      case OpencodeRead.usageStatistics:
+        return _payloadString(
+          _base.replace(
+            path: '/api/experimental/session/stats',
+            queryParameters: {'sessionID': sessionId!},
+          ),
+        );
+      case OpencodeRead.projectWorktrees:
+        // The project id is resolved from the session on the service (the
+        // group's one per-read resolution: the worktree endpoint is keyed
+        // by project, not session).
+        final session = await _sessionData(sessionId!);
+        final projectId = session['projectID'] is String
+            ? session['projectID'] as String
+            : '';
+        if (projectId.isEmpty) return '[]';
+        return _payloadString(
+          _base.replace(
+            path: '/api/worktree',
+            queryParameters: {'projectID': projectId},
+          ),
+        );
+      case OpencodeRead.usageLimits:
+        return _payloadString(
+          _base.replace(path: '/api/experimental/usage/limits'),
+        );
+      case OpencodeRead.mcpServers:
+        return _payloadString(_base.replace(path: '/api/mcp'));
+      case OpencodeRead.integrations:
+        return _payloadString(_base.replace(path: '/api/integration'));
+      case OpencodeRead.serviceInfo:
+        return _payloadString(_base.replace(path: '/api/info'));
+      case OpencodeRead.pairing:
+        final body = await _post(
+          _base.replace(path: '/api/pair'),
+          jsonEncode({}),
+        );
+        return _unwrapData(body);
+      case OpencodeRead.plugins:
+        return _payloadString(_base.replace(path: '/api/plugin'));
+    }
   }
 
   /// Change the session's working directory (the service's
@@ -971,6 +1026,8 @@ class OpencodeHttpService implements OpencodeService {
 
   /// Ask a one-shot side question (the service's
   /// `POST /api/session/{id}/generate`), returning the generated text.
+  /// The operation transforms the answer (the unwrapped `text` field), so
+  /// it stays an individual member — not a JSON-passthrough read.
   @override
   Future<String> generate(String id, String prompt) async {
     final body = await _post(
@@ -984,27 +1041,6 @@ class OpencodeHttpService implements OpencodeService {
         : '';
   }
 
-  /// The session's file diffs (the service's `GET /api/session/{id}/diff`),
-  /// as decoded JSON.
-  @override
-  Future<String> diff(String id) async {
-    return _payloadString(
-      _base.replace(path: '/api/session/${Uri.encodeComponent(id)}/diff'),
-    );
-  }
-
-  /// The session's usage statistics (the service's
-  /// `GET /api/experimental/session/stats`), as decoded JSON.
-  @override
-  Future<String> stats(String id) async {
-    return _payloadString(
-      _base.replace(
-        path: '/api/experimental/session/stats',
-        queryParameters: {'sessionID': id},
-      ),
-    );
-  }
-
   /// The session's data from the service (`GET /api/session/{id}`), the
   /// `{location, data}` envelope unwrapped; `null` fields stay absent.
   Future<Map<String, Object?>> _sessionData(String id) async {
@@ -1016,29 +1052,11 @@ class OpencodeHttpService implements OpencodeService {
     return data is Map<String, Object?> ? data : const <String, Object?>{};
   }
 
-  /// The open session's project's worktrees (the service's
-  /// `GET /api/worktree?projectID=…`), as decoded JSON. The project id is
-  /// resolved from the session on the service.
-  @override
-  Future<String> worktrees(String sessionId) async {
-    final session = await _sessionData(sessionId);
-    final projectId = session['projectID'] is String
-        ? session['projectID'] as String
-        : '';
-    if (projectId.isEmpty) return '[]';
-    return _payloadString(
-      _base.replace(
-        path: '/api/worktree',
-        queryParameters: {'projectID': projectId},
-      ),
-    );
-  }
-
   /// The files the session's working directory offers for the `@` mention
   /// menu (issue #58): the service's `GET /api/fs/find` over the session's
   /// working directory, re-queried per typed token (server-side fuzzy rank,
-  /// the TUI behavior). The working directory is resolved from the session
-  /// on the service, so the app never has to know it.
+  /// the TUI behavior). The operation transforms the answer (the matched
+  /// paths), so it stays an individual member — not a JSON-passthrough read.
   @override
   Future<List<String>> findFiles(String id, String query) async {
     final session = await _sessionData(id);
@@ -1060,29 +1078,10 @@ class OpencodeHttpService implements OpencodeService {
     ];
   }
 
-  /// The account's usage limits (the service's
-  /// `GET /api/experimental/usage/limits`), as decoded JSON.
-  @override
-  Future<String> usage() async {
-    return _payloadString(
-      _base.replace(path: '/api/experimental/usage/limits'),
-    );
-  }
-
-  /// The MCP servers (the service's `GET /api/mcp`), as decoded JSON.
-  @override
-  Future<String> mcps() async {
-    return _payloadString(_base.replace(path: '/api/mcp'));
-  }
-
-  /// The integrations (the service's `GET /api/integration`), as decoded JSON.
-  @override
-  Future<String> integrations() async {
-    return _payloadString(_base.replace(path: '/api/integration'));
-  }
-
   /// Connect an integration via OAuth (the service's
-  /// `POST /api/integration/{id}/connect/oauth`), as decoded JSON.
+  /// `POST /api/integration/{id}/connect/oauth`), as decoded JSON. The
+  /// operation carries a request body (the method id), so it stays an
+  /// individual member — not a JSON-passthrough read.
   @override
   Future<String> connectIntegration(
     String integrationId,
@@ -1099,30 +1098,12 @@ class OpencodeHttpService implements OpencodeService {
     return _unwrapData(body);
   }
 
-  /// The service's info (the service's `GET /api/info`), as decoded JSON.
-  @override
-  Future<String> status() async {
-    return _payloadString(_base.replace(path: '/api/info'));
-  }
-
-  /// Pair a device (the service's `POST /api/pair`), as decoded JSON.
-  @override
-  Future<String> pair() async {
-    final body = await _post(_base.replace(path: '/api/pair'), jsonEncode({}));
-    return _unwrapData(body);
-  }
-
   /// Reload the service's configuration (the service's
-  /// `POST /api/location/reload`).
+  /// `POST /api/location/reload`). The operation answers no JSON (a bare
+  /// `204`), so it stays an individual member — not a JSON-passthrough read.
   @override
   Future<void> reload() async {
     await _post(_base.replace(path: '/api/location/reload'), jsonEncode({}));
-  }
-
-  /// The plugins (the service's `GET /api/plugin`), as decoded JSON.
-  @override
-  Future<String> plugins() async {
-    return _payloadString(_base.replace(path: '/api/plugin'));
   }
 
   /// A GET to [uri] with the service auth, returning the raw body. Non-200 ->

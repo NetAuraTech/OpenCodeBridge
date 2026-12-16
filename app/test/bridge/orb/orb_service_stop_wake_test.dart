@@ -455,12 +455,15 @@ class _FakeOpencode implements OpencodeService {
   }
 
   @override
-  Future<String> exportSession(String id) async {
+  Future<String> read(OpencodeRead read, {String? sessionId}) async {
+    if (read != OpencodeRead.exportTranscript) {
+      throw UnimplementedError('read: $read');
+    }
     final error = exportError;
     if (error != null) throw error;
     final payload = export;
     if (payload == null) {
-      throw OpencodeServiceError(404, 'no export for $id');
+      throw const OpencodeServiceError(404, 'no export for session');
     }
     return payload;
   }

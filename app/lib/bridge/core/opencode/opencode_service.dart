@@ -388,10 +388,6 @@ abstract class OpencodeService {
   /// `title`).
   Future<void> rename(String id, String title);
 
-  /// The session's transcript (the service's
-  /// `GET /api/experimental/session/{id}/export`), as decoded JSON.
-  Future<String> exportSession(String id);
-
   /// Change the session's working directory (the service's
   /// `POST /api/session/{id}/move`).
   Future<void> move(String id, String directory);
@@ -401,19 +397,6 @@ abstract class OpencodeService {
   /// added to the conversation.
   Future<String> generate(String id, String prompt);
 
-  /// The session's file diffs (the service's `GET /api/session/{id}/diff`),
-  /// as decoded JSON.
-  Future<String> diff(String id);
-
-  /// The session's usage statistics (the service's
-  /// `GET /api/experimental/session/stats`), as decoded JSON.
-  Future<String> stats(String id);
-
-  /// The open session's project's worktrees (the service's
-  /// `GET /api/worktree?projectID=…`), as decoded JSON. The project id is
-  /// resolved from the session on the service.
-  Future<String> worktrees(String sessionId);
-
   /// The files the session's working directory offers for the `@` mention
   /// menu (issue #58): the service's `GET /api/fs/find` over the session's
   /// working directory, re-queried per typed token (server-side fuzzy rank,
@@ -421,32 +404,28 @@ abstract class OpencodeService {
   /// session's working directory.
   Future<List<String>> findFiles(String id, String query);
 
+  /// The JSON-passthrough family (ticket #716, spec #698): the service
+  /// reads whose answer is the view's decoded JSON string, with **no
+  /// bridge-side transformation** — one named member instead of one
+  /// interface member per operation, so a new passthrough operation moves
+  /// once. The per-session reads ([OpencodeRead.exportTranscript],
+  /// [OpencodeRead.fileDiffs], [OpencodeRead.usageStatistics],
+  /// [OpencodeRead.projectWorktrees]) carry [sessionId]; the global reads
+  /// ignore it. Each read's endpoint is documented on its [OpencodeRead]
+  /// value.
+  ///
+  /// The operations with a bridge-side transformation stay individual
+  /// members: [generate] (the unwrapped `text` field), [findFiles] (the
+  /// matched paths), [fork] (the new session's id).
+  Future<String> read(OpencodeRead read, {String? sessionId});
+
   // Global (not tied to the open session).
-
-  /// The account's usage limits (the service's
-  /// `GET /api/experimental/usage/limits`), as decoded JSON.
-  Future<String> usage();
-
-  /// The MCP servers (the service's `GET /api/mcp`), as decoded JSON.
-  Future<String> mcps();
-
-  /// The integrations (the service's `GET /api/integration`), as decoded JSON.
-  Future<String> integrations();
 
   /// Connect an integration via OAuth (the service's
   /// `POST /api/integration/{id}/connect/oauth`), as decoded JSON.
   Future<String> connectIntegration(String integrationId, String methodId);
 
-  /// The service's info (the service's `GET /api/info`), as decoded JSON.
-  Future<String> status();
-
-  /// Pair a device (the service's `POST /api/pair`), as decoded JSON.
-  Future<String> pair();
-
   /// Reload the service's configuration (the service's
   /// `POST /api/location/reload`).
   Future<void> reload();
-
-  /// The plugins (the service's `GET /api/plugin`), as decoded JSON.
-  Future<String> plugins();
 }

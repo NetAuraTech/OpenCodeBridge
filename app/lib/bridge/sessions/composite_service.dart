@@ -264,9 +264,16 @@ class CompositeOpencodeService implements OpencodeService {
   Future<void> rename(String id, String title) async =>
       (await _route(id)).rename(id, title);
 
+  /// The JSON-passthrough family (ticket #716): one member instead of the
+  /// ten delegations it replaces. The per-session reads route through the
+  /// `sessionID -> orb` table exactly as the other per-session ops did;
+  /// the global reads go to the host (the registries are identical across
+  /// orbs, spec §7.4).
   @override
-  Future<String> exportSession(String id) async =>
-      (await _route(id)).exportSession(id);
+  Future<String> read(OpencodeRead read, {String? sessionId}) async {
+    if (!read.perSession) return host.read(read);
+    return (await _route(sessionId!)).read(read, sessionId: sessionId);
+  }
 
   @override
   Future<void> move(String id, String directory) async =>
@@ -275,16 +282,6 @@ class CompositeOpencodeService implements OpencodeService {
   @override
   Future<String> generate(String id, String prompt) async =>
       (await _route(id)).generate(id, prompt);
-
-  @override
-  Future<String> diff(String id) async => (await _route(id)).diff(id);
-
-  @override
-  Future<String> stats(String id) async => (await _route(id)).stats(id);
-
-  @override
-  Future<String> worktrees(String sessionId) async =>
-      (await _route(sessionId)).worktrees(sessionId);
 
   @override
   Future<List<String>> findFiles(String id, String query) async =>
@@ -354,29 +351,11 @@ class CompositeOpencodeService implements OpencodeService {
       (await _route(id)).listSkills(id);
 
   @override
-  Future<String> usage() => host.usage();
-
-  @override
-  Future<String> mcps() => host.mcps();
-
-  @override
-  Future<String> integrations() => host.integrations();
-
-  @override
   Future<String> connectIntegration(String integrationId, String methodId) =>
       host.connectIntegration(integrationId, methodId);
 
   @override
-  Future<String> status() => host.status();
-
-  @override
-  Future<String> pair() => host.pair();
-
-  @override
   Future<void> reload() => host.reload();
-
-  @override
-  Future<String> plugins() => host.plugins();
 
   // ------------------------------------------------------------------------
   // The orb set + routing table.

@@ -5,10 +5,11 @@
 // menu-open fetches (the project's custom commands, the session's skills),
 // and the picked row's dispatch: the project custom commands, the service
 // commands (model / agent / variant / compact / undo / redo / fork / rename
-// / cd / skills / btw / export / diff / stats / worktrees / stop / sessions /
-// usage / mcps / connect / status / pair / reload / plugins), and the local
-// commands (clear / timeline / copy / help / settings / themes / debug /
-// exit).
+// / cd / skills / btw / stop / sessions / connect / reload), the JSON-
+// passthrough info rows (export / diff / stats / worktrees / usage / mcps /
+// status / pair / plugins — the catalog row's `read` names the service
+// member, ticket #716), and the local commands (clear / timeline / copy /
+// help / settings / themes / debug / exit).
 //
 // The prompt bar's own operations (send, paste, the mode / variant toggles,
 // the pending-form replies) live in live_session_prompt.dart; the event
@@ -177,6 +178,17 @@ extension LiveSessionCommands on LiveSession {
       case CommandFamily.custom:
         await _runCustom(command, argument);
       case CommandFamily.service:
+        final read = command.read;
+        if (read != null) {
+          // The JSON-passthrough family (ticket #716): the catalog row
+          // names the service read, and the screen dispatches it through
+          // the interface's grouped member — no hand-maintained switch arm.
+          await _payloadDialog(
+            command.readTitle ?? command.title,
+            () => _client!.read(read, sessionId: id),
+          );
+          return;
+        }
         await _runService(command.name, argument);
       case CommandFamily.local:
         await _runLocal(command.name);
@@ -199,7 +211,11 @@ extension LiveSessionCommands on LiveSession {
     }
   }
 
-  /// A service command (issue #46): the bridge's command endpoints.
+  /// A service command (issue #46): the bridge's command endpoints. The
+  /// JSON-passthrough info commands are not here — the catalog row's
+  /// [SlashCommand.read] dispatches them through the interface's grouped
+  /// member ([_dispatchCommand]); the switch carries only the operations
+  /// with bridge-side shape (the pickers, the writes, the flows).
   Future<void> _runService(String name, String argument) async {
     final id = this.id;
     final client = _client;
@@ -319,18 +335,6 @@ extension LiveSessionCommands on LiveSession {
           if (!_alive) return;
           _dialog('Side answer', answer);
           return;
-        case 'export':
-          await _payloadDialog('Export', () => client.exportSession(id));
-          return;
-        case 'diff':
-          await _payloadDialog('Diff', () => client.diff(id));
-          return;
-        case 'stats':
-          await _payloadDialog('Usage statistics', () => client.stats(id));
-          return;
-        case 'worktrees':
-          await _payloadDialog('Worktrees', () => client.worktrees(id));
-          return;
         case 'stop':
           await _runStop();
           return;
@@ -339,28 +343,13 @@ extension LiveSessionCommands on LiveSession {
         case 'open':
           await _goNewSession();
           return;
-        case 'usage':
-          await _payloadDialog('Usage', client.usage);
-          return;
-        case 'mcps':
-          await _payloadDialog('MCP servers', client.mcps);
-          return;
         case 'connect':
           await _connectFlow();
-          return;
-        case 'status':
-          await _payloadDialog('Status', client.status);
-          return;
-        case 'pair':
-          await _payloadDialog('Pairing code', client.pair);
           return;
         case 'reload':
           await client.reload();
           if (!_alive) return;
           _snackBar('Reloaded the configuration.');
-          return;
-        case 'plugins':
-          await _payloadDialog('Plugins', client.plugins);
           return;
       }
     } on SessionsRepositoryError catch (e) {
@@ -387,7 +376,7 @@ extension LiveSessionCommands on LiveSession {
   Future<void> _connectFlow() async {
     final client = _client;
     if (client == null) return;
-    final payload = await client.integrations();
+    final payload = await client.read(OpencodeRead.integrations);
     final decoded = jsonDecode(payload);
     final items = decoded is List<Object?> ? decoded : const <Object?>[];
     final options = <(String, String, String, String)>[];
@@ -514,7 +503,7 @@ extension LiveSessionCommands on LiveSession {
         final client = _client;
         if (client != null) {
           try {
-            final payload = await client.status();
+            final payload = await client.read(OpencodeRead.serviceInfo);
             try {
               final decoded = jsonDecode(payload);
               service =
