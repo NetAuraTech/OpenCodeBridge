@@ -10,7 +10,7 @@ A workflow rule for any agent that dispatches orbs (or merges an orb's work). Th
 
    where `<branch>` is **the one branch the completion report carries** (issue #353, the one branch contract) — the named branch the task gave the orb (`orb_spawn`'s `branch` argument, e.g. `t346-review-fixups`), or the orb's internal default `orb/<id>` when the task named none. That single branch is what the post-commit hook pushed and what the orb's git state lives on.
 
-2. **Remote branch missing ⇒ re-dispatch or an explicit failure, never a merge attempt.** Ask the orb to re-verify its local state and re-push (e.g. `git push origin HEAD:<branch>`). If it still fails, the driver reports the task as failed with the `ls-remote` output as evidence — not a merge attempt on the orb's word.
+2. **Remote branch missing ⇒ resume via `orb_message` or an explicit failure, never a merge attempt.** Resume the orb's session with `orb_message` (it keeps its context and local commits) and ask it to re-verify its local state and re-push (e.g. `git push origin HEAD:<branch>`). If the session is gone or it still fails, the driver reports the task as failed with the `ls-remote` output as evidence — not a merge attempt on the orb's word.
 
 3. **Remote sha mismatch ⇒ failure.** The driver confirms the remote sha matches the sha the orb reported. A stale or divergent push is a failure, not a silent merge.
 
