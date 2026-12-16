@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../bridge/events/bridge_event.dart';
 import '../../core/app/app_providers.dart';
+import '../../core/ui/centered_message.dart';
 import '../../sessions/events_client.dart';
 import '../../sessions/sessions_providers.dart';
 import '../../sessions/sessions_repository.dart';
@@ -256,6 +257,7 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
       return ErrorState(
         message: state.error ?? 'Could not load the orb list.',
         onRetry: () => _controller.load(),
+        retryKey: const ValueKey('orbs-retry'),
       );
     }
     return Scaffold(
