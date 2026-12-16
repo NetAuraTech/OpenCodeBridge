@@ -6,8 +6,7 @@ import '../../core/app/app_info.dart';
 import '../../core/app/app_mode.dart';
 // Hide the `AppMode` notifier class: this file only wants the enum.
 import '../../core/app/app_providers.dart' hide AppMode;
-import '../../notify/firebase_project.dart';
-import '../../notify/model/firebase_service_account.dart';
+import '../../notify/presentation/notify_section.dart';
 import '../../tunnel/presentation/tunnel_section.dart';
 import '../settings_providers.dart';
 import '../settings_repository.dart';
@@ -18,22 +17,26 @@ import '../settings_repository.dart';
 /// the tailnet URL), the tunnel section — the tunnel domain's own
 /// presentation ([TunnelSection], issue #709: the Tailscale lifecycle state,
 /// the `tailscale serve` state, the daemon lifecycle controls, the
-/// re-configure control), the push setup (issue #24: the Firebase project
-/// pasted once, and the per-event toggles), the desktop session-sound toggle
-/// (issue #246), and the app version. The "Connect" login section is gone:
-/// on a tailnet it can never succeed.
+/// re-configure control), the notifications section — the notify domain's
+/// own presentation ([NotifySection], issue #710: the per-event push
+/// toggles, the session-sound toggle, the Firebase project / service-account
+/// setup) — and the app version. The "Connect" login section is gone: on a
+/// tailnet it can never succeed.
 ///
 /// All of its app-level inputs come from the app-level kept-alive providers
 /// (ADR-0011, issue #469) instead of being threaded down the shell's
 /// callback chain: the persisted settings from [appSettingsProvider], the
 /// mode entry (the mode, the local bridge URI) from [appModeProvider], and
 /// the root's imperative actions (the re-configure hook, the push
-/// re-registration) from [appActionsProvider].
+/// re-registration) from [appActionsProvider]. The moved sections' own
+/// seams live in their domains' presentation files.
 class SettingsTab extends ConsumerStatefulWidget {
   const SettingsTab({super.key, this.serviceAccountPath});
 
-  /// Where the service account file lives ([FirebaseServiceAccount.defaultPath]
-  /// by default; tests point it at a temp dir).
+  /// Where the service account file lives, forwarded to the notify domain's
+  /// [NotifySection] (issue #710; the app-owned default path unless given —
+  /// tests point it at a temp dir). Pure pass-through: the seam's behavior
+  /// lives in the notify domain.
   final String? serviceAccountPath;
 
   @override
@@ -152,68 +155,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
         const TunnelSection(),
         const SizedBox(height: 8),
         const _SectionLabel('Notifications'),
-        SwitchListTile(
-          key: const ValueKey('notify-permission-asked'),
-          title: const Text('Permission requested'),
-          value: settings.notifyPermissionAsked,
-          onChanged: (value) {
-            setState(() => settings.notifyPermissionAsked = value);
-            actions.onNotifyToggled?.call();
-          },
-        ),
-        SwitchListTile(
-          key: const ValueKey('notify-turn-ended'),
-          title: const Text('Turn ended'),
-          value: settings.notifyTurnEnded,
-          onChanged: (value) {
-            setState(() => settings.notifyTurnEnded = value);
-            actions.onNotifyToggled?.call();
-          },
-        ),
-        SwitchListTile(
-          key: const ValueKey('notify-docker-container'),
-          title: const Text('Docker container stopped or crashed'),
-          value: settings.notifyDockerContainer,
-          onChanged: (value) {
-            setState(() => settings.notifyDockerContainer = value);
-            actions.onNotifyToggled?.call();
-          },
-        ),
-        // The AFK run's own push toggle (spec #376, T5): its two "look now"
-        // moments (PR opened, terminal failure), high priority. Distinct from
-        // the AFK arming toggle (the AFK agent section) — armed-but-silenced
-        // is a legitimate state.
-        SwitchListTile(
-          key: const ValueKey('notify-afk-run'),
-          title: const Text('AFK run: PR opened or failed'),
-          value: settings.notifyAfkRun,
-          onChanged: (value) {
-            setState(() => settings.notifyAfkRun = value);
-            actions.onNotifyToggled?.call();
-          },
-        ),
-        // The desktop session-sound toggle (issue #246): on by default. It is
-        // in the Notifications family like the push toggles above it, but it
-        // drives the local sounds only — the change needs no push
-        // re-registration (the sound service reads the setting live).
-        SwitchListTile(
-          key: const ValueKey('sound-events'),
-          title: const Text('Sound on session events (desktop)'),
-          value: settings.soundEvents,
-          onChanged: (value) {
-            setState(() => settings.soundEvents = value);
-          },
-        ),
-        if (mode == AppMode.client)
-          _FirebaseProjectSection(
-            settings: settings,
-            onCommitted: actions.onPushProjectCommitted,
-          )
-        else
-          _ServiceAccountSection(
-            onCommitted: actions.onServiceAccountCommitted,
-            path: widget.serviceAccountPath,
-          ),
+        NotifySection(serviceAccountPath: widget.serviceAccountPath),
         const SizedBox(height: 8),
         const _SectionLabel('About'),
         Padding(
@@ -221,229 +163,6 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
           child: Text('OpenCodeBridge v$kAppVersion'),
         ),
       ],
-    );
-  }
-}
-
-/// The push setup step (issue #24): the user pastes the `google-services.json`
-/// of their Firebase project (the Firebase Console downloads it for this
-/// app's Android package). It is parsed at runtime, so one build works with
-/// any project and switching projects is a Settings edit, not a rebuild;
-/// saving calls [onCommitted] so the app re-initializes the push flow with
-/// it.
-class _FirebaseProjectSection extends StatefulWidget {
-  const _FirebaseProjectSection({
-    required this.settings,
-    required this.onCommitted,
-  });
-
-  final SettingsRepository settings;
-  final VoidCallback? onCommitted;
-
-  @override
-  State<_FirebaseProjectSection> createState() =>
-      _FirebaseProjectSectionState();
-}
-
-class _FirebaseProjectSectionState extends State<_FirebaseProjectSection> {
-  late final TextEditingController _controller = TextEditingController(
-    text: widget.settings.firebaseProjectJson,
-  );
-
-  /// The last save's validation problem, when it had one.
-  String? _problem;
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void _commit() {
-    final raw = _controller.text.trim();
-    if (raw.isNotEmpty && FirebaseProject.parse(raw) == null) {
-      setState(() => _problem = 'That is not a valid google-services.json.');
-      return;
-    }
-    widget.settings.firebaseProjectJson = raw;
-    setState(() => _problem = null);
-    widget.onCommitted?.call();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final stored = widget.settings.firebaseProjectJson;
-    final storedProject = stored.isEmpty ? null : FirebaseProject.parse(stored);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            storedProject == null
-                ? (stored.isEmpty
-                      ? 'Firebase project: not configured.'
-                      : 'Firebase project: saved value is not valid.')
-                : 'Firebase project: ${storedProject.options.projectId}.',
-            key: const ValueKey('push-project-status'),
-            style: const TextStyle(fontSize: 12),
-          ),
-          TextField(
-            controller: _controller,
-            key: const ValueKey('push-project-field'),
-            maxLines: 4,
-            decoration: const InputDecoration(
-              labelText: 'google-services.json',
-              // Without helperMaxLines the SDK truncates a helperText wider
-              // than the field with an ellipsis (one line, cropped on a
-              // phone); 4 lines keeps the whole sentence with text-scale
-              // headroom.
-              helperMaxLines: 4,
-              helperText:
-                  'Paste the JSON from the Firebase Console (Android app); '
-                  'it configures push on this device only.',
-            ),
-          ),
-          if (_problem != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                _problem!,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.error,
-                ),
-              ),
-            ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: FilledButton(
-              key: const ValueKey('push-project-save'),
-              onPressed: _commit,
-              child: const Text('Save'),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// The host's push setup step (issue #24, server mode): the user pastes the
-/// Firebase service account JSON (the Firebase Console's
-/// Project settings → Service accounts download), which the app writes to
-/// the file the bridge reads at
-/// `~/.config/opencodebridge/firebase/service-account.json`. Saving calls
-/// [onCommitted] so the app reloads the running bridge's push dispatch
-/// with it (the bridge stays up; no restart).
-class _ServiceAccountSection extends StatefulWidget {
-  const _ServiceAccountSection({required this.onCommitted, this.path});
-
-  final VoidCallback? onCommitted;
-
-  /// Where the service account file lives ([FirebaseServiceAccount.defaultPath]
-  /// by default; tests point it at a temp dir).
-  final String? path;
-
-  @override
-  State<_ServiceAccountSection> createState() => _ServiceAccountSectionState();
-}
-
-class _ServiceAccountSectionState extends State<_ServiceAccountSection> {
-  late final TextEditingController _controller = TextEditingController();
-
-  /// The installed account, read from the file on init and after each save.
-  late FirebaseServiceAccount? _account;
-
-  /// The last save's validation problem, when it had one.
-  String? _problem;
-
-  @override
-  void initState() {
-    super.initState();
-    _account = FirebaseServiceAccount.tryLoad(path: widget.path);
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void _commit() {
-    final raw = _controller.text.trim();
-    if (raw.isEmpty) {
-      setState(() => _problem = 'Paste the service account JSON first.');
-      return;
-    }
-    try {
-      final account = FirebaseServiceAccount.install(raw, path: widget.path);
-      _controller.clear();
-      setState(() {
-        _account = account;
-        _problem = null;
-      });
-      widget.onCommitted?.call();
-    } on ArgumentError {
-      setState(() => _problem = 'That is not a valid service account JSON.');
-    } catch (_) {
-      setState(() => _problem = 'Could not write the service account file.');
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final account = _account;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            account == null
-                ? 'Service account: not configured.'
-                : 'Service account: ${account.email}.',
-            key: const ValueKey('service-account-status'),
-            style: const TextStyle(fontSize: 12),
-          ),
-          TextField(
-            controller: _controller,
-            key: const ValueKey('service-account-field'),
-            maxLines: 4,
-            decoration: const InputDecoration(
-              labelText: 'service-account.json',
-              // Without helperMaxLines the SDK truncates a helperText wider
-              // than the field with an ellipsis (one line, cropped on a
-              // phone); 4 lines keeps the whole sentence with text-scale
-              // headroom.
-              helperMaxLines: 4,
-              helperText:
-                  'Paste the JSON from the Firebase Console (Project settings → '
-                  'Service accounts); it is saved on this host and lets the '
-                  'bridge send push.',
-            ),
-          ),
-          if (_problem != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                _problem!,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.error,
-                ),
-              ),
-            ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: FilledButton(
-              key: const ValueKey('service-account-save'),
-              onPressed: _commit,
-              child: const Text('Save'),
-            ),
-          ),
-        ],
-      ),
     );
   }
 }
