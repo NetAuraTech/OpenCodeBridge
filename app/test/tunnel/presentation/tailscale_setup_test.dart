@@ -548,6 +548,41 @@ void main() {
       expect(outcome.report, kFinishedReport);
     });
 
+    test(
+      'the login URL on tailscale up stderr is opened via the app '
+      'BrowserOpener (the measured 1.106.6 interactive-login shape)',
+      () async {
+        // The measured reality: the interactive login writes the URL to
+        // **stderr** ("To authenticate, visit:" + a tab-indented URL) and
+        // stdout stays empty — scanning only stdout never found a URL, the
+        // browser never opened, and the run timed out. Both streams are
+        // scanned; a URL on either opens through the app's opener.
+        final opener = FakeBrowserOpener();
+        final (flow, _, _) = flowWith(
+          const [
+            TunnelReport(status: TunnelStatus.installedNotRunning),
+            TunnelReport(status: TunnelStatus.installedNotRunning),
+            kConnectedReport,
+            kFinishedReport,
+          ],
+          browserOpener: opener.opener,
+          cli: FakeSetupCliProcess(
+            out: '',
+            err:
+                '\nTo authenticate, visit:\n\n'
+                '\thttps://login.tailscale.com/a/ge84461eb14ed61da\n\n',
+          ),
+        );
+
+        final outcome = await flow.run();
+
+        expect(opener.opened, [
+          Uri.parse('https://login.tailscale.com/a/ge84461eb14ed61da'),
+        ]);
+        expect(outcome.result, TailscaleSetupResult.completed);
+      },
+    );
+
     test('a login run without a URL (already signed in) opens nothing '
         '(#686)', () async {
       // The run exits 0 straight away — no stdout URL: the opener is never
