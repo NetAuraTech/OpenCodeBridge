@@ -35,6 +35,7 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../bridge/tunnel/operator_denial_contract.dart';
 import '../../bridge/tunnel/root_elevation_contract.dart';
 import '../../bridge/tunnel/tunnel_cli_contract.dart';
 import '../../core/net/browser_opener.dart';
@@ -233,15 +234,16 @@ class TailscaleSetupFlow {
         afterInstall.status == TunnelStatus.installedNotRunning) {
       final loggedIn = await _login();
       if (!loggedIn) {
-        // The guidance names the one-time operator fix (#683): the denial
-        // path (the fix denied or failed) lands here, and the same
+        // The guidance names the one-time operator fix (#683, the guidance
+        // and its remedy read from the operator-denial contract, #704): the
+        // denial path (the fix denied or failed) lands here, and the same
         // guidance answers the browser sign-in's own failure — mirroring
         // the serve controller's denial guidance (#655).
-        return const FlowOutcome.failed(
+        return FlowOutcome.failed(
           'The Tailscale sign-in did not complete. Finish it in the browser '
           '(or run `tailscale up` in a terminal), then run the setup again. '
-          r'If the tailscale CLI denies access, run the one-time fix: '
-          r'sudo tailscale set --operator=$USER',
+          'If the tailscale CLI denies access, run the one-time fix: '
+          '$kOperatorFixCommand',
         );
       }
     }
@@ -371,14 +373,10 @@ class TailscaleSetupFlow {
   /// The operator-gate denial shape of `tailscale up` (#683, measured on
   /// Tailscale 1.106.6): "Access denied: checkprefs access denied / Use
   /// `sudo tailscale up`. / To not require root, use `sudo tailscale set
-  /// --operator=$USER` once." Matched case-insensitively on either fragment
-  /// — the same approach as the serve's `_isOperatorDenied` (#655), so a
-  /// CLI rewording that keeps one fragment still detects.
-  static bool _isLoginDenied(CliRun run) {
-    final text = '${run.stdout}\n${run.stderr}'.toLowerCase();
-    return text.contains('checkprefs access denied') ||
-        text.contains('access denied');
-  }
+  /// --operator=$USER` once." The test is the operator-denial contract's
+  /// (#704) — the same fact the serve's denial reads, so a CLI rewording
+  /// cannot drift the two consumers apart.
+  static bool _isLoginDenied(CliRun run) => isOperatorDeniedRun(run);
 
   /// The login half (#683): `tailscale up` **direct** first (the CLI opens
   /// the browser on the SSO consent page and waits for the sign-in; the node
@@ -394,9 +392,10 @@ class TailscaleSetupFlow {
   /// On the operator-gate denial (the fresh-install "Access denied:
   /// checkprefs access denied" shape) the one-time operator fix is offered:
   /// the on-demand elevation ([RootElevator] — explicit consent, never a
-  /// silent privilege escalation) runs `tailscale set --operator=<user>`
-  /// under pkexec (`tailscale set` requires root), and the login is then
-  /// retried **without root** — the operator role lets the user's own
+  /// silent privilege escalation) runs the fix argv ([operatorFixArgv] —
+  /// the contract's one remedy, `tailscale set --operator=<user>`) under
+  /// pkexec (`tailscale set` requires root), and the login is then retried
+  /// **without root** — the operator role lets the user's own
   /// `tailscale up` work (ADR-0014: elevation at the action that needs it,
   /// behind explicit consent). When the fix is denied (the polkit dialog was
   /// dismissed) or fails, or the retry still fails, the answer is the
@@ -414,8 +413,8 @@ class TailscaleSetupFlow {
     if (user == null) return false;
     final fix = await seams.elevator?.request(
       RootElevationRequest(
-        reason: 'set the tailscale operator role (one time)',
-        argv: ['tailscale', 'set', '--operator=$user'],
+        reason: kOperatorFixReason,
+        argv: operatorFixArgv(user),
       ),
     );
     if (fix?.outcome != RootElevationOutcome.granted) return false;

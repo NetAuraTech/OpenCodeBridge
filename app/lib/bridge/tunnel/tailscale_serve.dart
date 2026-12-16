@@ -25,27 +25,11 @@ library;
 
 import '../../tunnel/model/tunnel_report.dart';
 import 'cli_run.dart';
+import 'operator_denial_contract.dart';
 import 'root_elevation.dart';
 import 'tunnel_cli_contract.dart';
 
-/// The one-time operator-elevation fix (ADR-0014, #655): the command the
-/// user runs once after the Linux serve-config denial, after which their own
-/// `tailscale serve …` works without sudo. Shown verbatim as the guidance of
-/// a [TunnelServeState.denied] report.
-const String kServeOperatorGuidance =
-    'Linux gates the tailscale serve config behind the operator role. Run '
-    'the one-time fix, then configure serve again: '
-    r'sudo tailscale set --operator=$USER';
-
-/// The serve-config denial shapes the probe measured (Tailscale 1.106.5,
-/// `docs/research/tailscale-serve-probe.md` §1.1): "Access denied: serve
-/// config denied" plus the "Use `sudo tailscale serve …` or `sudo tailscale
-/// set --operator=$USER` once" hint. Matched case-insensitively on either
-/// fragment, so a CLI rewording that keeps one still detects.
-bool _isOperatorDenied(CliRun run) {
-  final text = '${run.stdout}\n${run.stderr}'.toLowerCase();
-  return text.contains('serve config denied') || text.contains('access denied');
-}
+export 'operator_denial_contract.dart';
 
 /// The serve view of one report read: the state plus the URL (when active)
 /// or the guidance (when denied).
@@ -197,13 +181,13 @@ class TailscaleServeController {
     required String reason,
   }) async {
     final run = await _run(argv);
-    if (_isOperatorDenied(run)) {
+    if (isOperatorDeniedRun(run)) {
       final elevated = await _elevate(argv, reason);
       if (elevated != null) {
         // The elevated command ran under the granted consent: parse its own
         // outcome (a re-denial falls back to the guidance; a plain failure
         // is the error the user gets — the consent was given).
-        if (_isOperatorDenied(elevated)) {
+        if (isOperatorDeniedRun(elevated)) {
           _deniedGuidance = kServeOperatorGuidance;
           return _ServeConfigOutcome.denied;
         }
