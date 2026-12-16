@@ -862,20 +862,18 @@ class _TailscaleSetupDialogState extends ConsumerState<TailscaleSetupDialog> {
 /// fake that counts its calls.
 class TailscaleSetupController extends Notifier<TailscaleSetupState> {
   TailscaleSetupSeams? _seams;
-  TunnelRepository? _repository;
 
   @override
   TailscaleSetupState build() => const TailscaleSetupState();
 
-  /// Builds the controller's seams over the bridge's tunnel repository (the
-  /// app root calls it when it seeds the bridge; `null` repository keeps the
-  /// controller inert — the first-launch check answers "no prompt").
-  void configure({
-    required TailscaleSetupSeams seams,
-    TunnelRepository? repository,
-  }) {
+  /// Configures the controller's host-process seams (issue #681's on-demand
+  /// elevation rides here). The bridge's tunnel repository is **not** held:
+  /// the first-launch check and the re-triggered path both read it through
+  /// the app-level [tunnelProvider] (issue #708 — the root's single re-entry
+  /// seed feeds both paths, no second repository the controller could hold
+  /// stale).
+  void configure({required TailscaleSetupSeams seams}) {
     _seams = seams;
-    _repository = repository;
   }
 
   /// The desktop first-launch check (ADR-0014, #657): when the report says
@@ -885,7 +883,10 @@ class TailscaleSetupController extends Notifier<TailscaleSetupState> {
   /// without prompting (already installed — the flow goes straight to
   /// configuration when invoked — or already answered this launch).
   Future<FlowOutcome?> firstLaunchPrompt(BuildContext context) async {
-    final repository = _repository;
+    // The repository is read through the app-level [tunnelProvider] (issue
+    // #708): the one the root's re-entry seeded (a `null` binding keeps the
+    // controller inert — the first-launch check answers "no prompt").
+    final repository = ref.read(tunnelProvider);
     if (repository == null) return null;
     if (state.answered) return null;
     // The navigator is captured BEFORE the report's await, so the dialog
@@ -914,12 +915,11 @@ class TailscaleSetupController extends Notifier<TailscaleSetupState> {
   /// The re-triggered path (#656's control): the same flow, straight into
   /// the run — no prompt, no first-launch gate (the user asked for it).
   ///
-  /// The repository is the one the root seeded ([configure]); a `null` one
-  /// falls back to the live [tunnelProvider] binding (the same repository the
-  /// tab reads) — the controller stays self-sufficient on this path even when
-  /// no seed happened (a test container, or a re-seed that did not run yet).
+  /// The repository is read through the app-level [tunnelProvider] (issue
+  /// #708) — the same repository the Settings tab reads; a `null` binding
+  /// (no bridge) answers `null` without a flow.
   Future<FlowOutcome?> rerunFromSettings(BuildContext context) {
-    final repository = _repository ?? ref.read(tunnelProvider);
+    final repository = ref.read(tunnelProvider);
     if (repository == null) return Future.value(null);
     return TailscaleSetupDialog.show(
       context,

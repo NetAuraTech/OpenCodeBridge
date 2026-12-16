@@ -7,6 +7,7 @@ import '../../afk/model/repo_identity.dart';
 import '../../core/app/app_mode.dart';
 // Hide the `AppMode` notifier class: this file only wants the enum.
 import '../../core/app/app_providers.dart' hide AppMode;
+import '../../core/net/bridge_base_providers.dart';
 import '../../orbs/model/orb.dart';
 import '../../orbs/model/project.dart';
 import '../../orbs/orbs_providers.dart';
@@ -22,92 +23,66 @@ part 'sessions_providers.g.dart';
 /// The app-level, kept-alive home of the bridge's sessions data layer
 /// (issue #467, ADR-0011): the plain [SessionsRepository] (the home list, the
 /// per-session detail, the create/move/delete/archive/pin actions) lives for
-/// the app's life, **seeded by the app root** once there is a bridge to point
-/// at — the root's imperative boot builds the repository at the current base
-/// URI, and hands it in here.
+/// the app's life, **built here from the shared base** (issue #708): [build]
+/// watches [bridgeBaseProvider] and constructs the repository at the current
+/// base — the domain provider is the only place that knows how the repository
+/// is built and how long it lives (ADR-0011), and the root writes the single
+/// base value per (re-)entry instead of seeding a repository here.
 ///
 /// **Replaces the hand-rolled sessions threading** (ADR-0011): the Sessions
 /// tab's repository is no longer a field passed down the shell's callback
 /// chain; it is the provider's state, and the tab's presentation reads it
-/// through `ref.watch(sessionsProvider)`. `null` until the root seeds it (no
-/// bridge, or the tunnel URL cleared); the `ref.onDispose` drops the reference
-/// when the kept-alive provider goes away (the container tearing down at app
-/// exit) — the [SessionsRepository] holds no resources of its own, so there is
-/// no teardown to perform.
+/// through `ref.watch(sessionsProvider)`. `null` while no base is bound (no
+/// bridge, or the tunnel URL cleared); a re-entry's new base rebuilds the
+/// repository at the fresh base, so a consumer never points at a stale base.
+/// The [SessionsRepository] holds no resources of its own, so there is no
+/// teardown to perform.
 ///
 /// A test's constructor-injection fake maps one-to-one onto an override:
 /// `sessionsProvider.overrideWithValue(fake)`.
 @Riverpod(keepAlive: true)
 class Sessions extends _$Sessions {
-  SessionsRepository? _bound;
-
-  /// The repository, or `null` until the root seeds it.
-  SessionsRepository? get repository => _bound;
-
   @override
   SessionsRepository? build() {
-    // Structural disposal: drop the reference when the kept-alive provider
-    // goes away (the container tears down at app exit).
-    ref.onDispose(() => _bound = null);
-    return null;
-  }
-
-  /// Seeds (or clears) the provider from the repository the app root built at
-  /// the current base URI, or `null` on a re-entry (server mode, or the tunnel
-  /// URL cleared). Replaces the previous binding, so a re-entry never leaves a
-  /// consumer pointing at a stale base.
-  void bind(SessionsRepository? repository) {
-    _bound = repository;
-    state = repository;
+    final base = ref.watch(bridgeBaseProvider);
+    if (base == null) return null;
+    return SessionsRepository(base);
   }
 }
 
 /// The app-level, kept-alive home of the bridge's **one shared SSE event
 /// source** (issue #467, ADR-0011): the single [EventsClient] (spec §8,
-/// endpoint 14) lives for the app's life, **seeded by the app root** once
-/// there is a bridge to point at, and every consumer — the Sessions tab, the
-/// home list, the Docker and Orbs tabs, and the desktop session sounds —
-/// listens to *this* stream: one SSE connection serves the whole app, never a
-/// per-tab connection.
+/// endpoint 14) lives for the app's life, **built here from the shared base**
+/// (issue #708): [build] watches [bridgeBaseProvider] and constructs the
+/// source at the current base — the domain provider is the only place that
+/// knows how the source is built and how long it lives (ADR-0011), and the
+/// root writes the single base value per (re-)entry instead of seeding a
+/// source here.
 ///
-/// The provider owns the connection's lifetime: [bind] connects the source it
-/// is handed ([EventSource.connect] is idempotent) and disconnects the
-/// previous one on a re-entry (a new base), so a re-entry never leaves a
-/// consumer pointed at a stale connection; the `ref.onDispose` disconnects the
-/// bound source when the container tears down at app exit.
+/// The provider owns the connection's lifetime: it connects the source it
+/// built ([EventSource.connect] is idempotent) and disconnects the previous
+/// one on a re-entry (the base moved, so the rebuild replaced it), so a
+/// re-entry never leaves a consumer pointed at a stale connection; the
+/// `ref.onDispose` disconnects the built source when the container tears down
+/// at app exit. `null` while no base is bound (no bridge, or the tunnel URL
+/// cleared). Every consumer — the Sessions tab, the home list, the Docker and
+/// Orbs tabs, and the desktop session sounds — listens to *this* stream: one
+/// SSE connection serves the whole app, never a per-tab connection.
 ///
 /// A test's constructor-injection fake maps one-to-one onto an override:
 /// `eventsSourceProvider.overrideWithValue(fake)`.
 @Riverpod(keepAlive: true)
 class EventsSource extends _$EventsSource {
-  EventSource? _bound;
-
-  /// The source, or `null` until the root seeds it.
-  EventSource? get source => _bound;
-
   @override
   EventSource? build() {
-    // Structural disposal: disconnect the bound source when the kept-alive
+    final base = ref.watch(bridgeBaseProvider);
+    if (base == null) return null;
+    final source = EventsClient(base);
+    // Structural disposal: disconnect the built source when the kept-alive
     // provider goes away (the container tears down at app exit).
-    ref.onDispose(() {
-      unawaited(_bound?.disconnect());
-      _bound = null;
-    });
-    return null;
-  }
-
-  /// Seeds (or clears) the provider from the source the app root built at the
-  /// current base URI, or `null` on a re-entry (server mode, or the tunnel URL
-  /// cleared). Connects the new source and disconnects the previous one, so a
-  /// re-entry never leaves a consumer pointed at a stale connection; a
-  /// re-bind of the identical instance is a no-op.
-  void bind(EventSource? source) {
-    if (_bound == source) return;
-    final previous = _bound;
-    _bound = source;
-    state = source;
-    if (previous != null) unawaited(previous.disconnect());
-    if (source != null) unawaited(source.connect());
+    ref.onDispose(() => unawaited(source.disconnect()));
+    unawaited(source.connect());
+    return source;
   }
 }
 

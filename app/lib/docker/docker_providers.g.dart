@@ -11,18 +11,19 @@ part of 'docker_providers.dart';
 /// The app-level, kept-alive home of the bridge's docker data layer
 /// (issue #21, ADR-0011): the plain [DockerRepository] (the container list,
 /// the start/stop/restart actions, the compose projects, and the live log
-/// stream) lives for the app's life, **seeded by the app root** once there is
-/// a bridge to point at — the root's imperative boot builds the repository at
-/// the current base URI, and hands it in here.
+/// stream) lives for the app's life, **built here from the shared base**
+/// (issue #708): [build] watches [bridgeBaseProvider] and constructs the
+/// repository at the current base — the domain provider is the only place
+/// that knows how the repository is built and how long it lives (ADR-0011),
+/// and the root writes the single base value per (re-)entry instead of
+/// seeding a repository here.
 ///
 /// **Replaces the hand-rolled docker threading** (ADR-0011): the Docker tab's
 /// repository is no longer a field passed down the shell's callback chain; it
 /// is the provider's state, and the tab's presentation reads it through
-/// `ref.watch(dockerProvider)`. `null` until the root seeds it (no bridge, or
-/// the tunnel URL cleared); the `ref.onDispose` drops the reference when the
-/// kept-alive provider goes away (the container tearing down at app exit) —
-/// the [DockerRepository] holds no resources of its own, so there is no
-/// teardown to perform.
+/// `ref.watch(dockerProvider)`. `null` while no base is bound (no bridge, or
+/// the tunnel URL cleared); a re-entry's new base rebuilds the repository at
+/// the fresh base, so a consumer never points at a stale base.
 ///
 /// A test's constructor-injection fake maps one-to-one onto an override:
 /// `dockerProvider.overrideWithValue(fake)`.
@@ -33,18 +34,19 @@ final dockerProvider = DockerProvider._();
 /// The app-level, kept-alive home of the bridge's docker data layer
 /// (issue #21, ADR-0011): the plain [DockerRepository] (the container list,
 /// the start/stop/restart actions, the compose projects, and the live log
-/// stream) lives for the app's life, **seeded by the app root** once there is
-/// a bridge to point at — the root's imperative boot builds the repository at
-/// the current base URI, and hands it in here.
+/// stream) lives for the app's life, **built here from the shared base**
+/// (issue #708): [build] watches [bridgeBaseProvider] and constructs the
+/// repository at the current base — the domain provider is the only place
+/// that knows how the repository is built and how long it lives (ADR-0011),
+/// and the root writes the single base value per (re-)entry instead of
+/// seeding a repository here.
 ///
 /// **Replaces the hand-rolled docker threading** (ADR-0011): the Docker tab's
 /// repository is no longer a field passed down the shell's callback chain; it
 /// is the provider's state, and the tab's presentation reads it through
-/// `ref.watch(dockerProvider)`. `null` until the root seeds it (no bridge, or
-/// the tunnel URL cleared); the `ref.onDispose` drops the reference when the
-/// kept-alive provider goes away (the container tearing down at app exit) —
-/// the [DockerRepository] holds no resources of its own, so there is no
-/// teardown to perform.
+/// `ref.watch(dockerProvider)`. `null` while no base is bound (no bridge, or
+/// the tunnel URL cleared); a re-entry's new base rebuilds the repository at
+/// the fresh base, so a consumer never points at a stale base.
 ///
 /// A test's constructor-injection fake maps one-to-one onto an override:
 /// `dockerProvider.overrideWithValue(fake)`.
@@ -53,18 +55,19 @@ final class DockerProvider
   /// The app-level, kept-alive home of the bridge's docker data layer
   /// (issue #21, ADR-0011): the plain [DockerRepository] (the container list,
   /// the start/stop/restart actions, the compose projects, and the live log
-  /// stream) lives for the app's life, **seeded by the app root** once there is
-  /// a bridge to point at — the root's imperative boot builds the repository at
-  /// the current base URI, and hands it in here.
+  /// stream) lives for the app's life, **built here from the shared base**
+  /// (issue #708): [build] watches [bridgeBaseProvider] and constructs the
+  /// repository at the current base — the domain provider is the only place
+  /// that knows how the repository is built and how long it lives (ADR-0011),
+  /// and the root writes the single base value per (re-)entry instead of
+  /// seeding a repository here.
   ///
   /// **Replaces the hand-rolled docker threading** (ADR-0011): the Docker tab's
   /// repository is no longer a field passed down the shell's callback chain; it
   /// is the provider's state, and the tab's presentation reads it through
-  /// `ref.watch(dockerProvider)`. `null` until the root seeds it (no bridge, or
-  /// the tunnel URL cleared); the `ref.onDispose` drops the reference when the
-  /// kept-alive provider goes away (the container tearing down at app exit) —
-  /// the [DockerRepository] holds no resources of its own, so there is no
-  /// teardown to perform.
+  /// `ref.watch(dockerProvider)`. `null` while no base is bound (no bridge, or
+  /// the tunnel URL cleared); a re-entry's new base rebuilds the repository at
+  /// the fresh base, so a consumer never points at a stale base.
   ///
   /// A test's constructor-injection fake maps one-to-one onto an override:
   /// `dockerProvider.overrideWithValue(fake)`.
@@ -95,23 +98,24 @@ final class DockerProvider
   }
 }
 
-String _$dockerHash() => r'bbc26cdf8922886529d72a7b3152491bcebfd52f';
+String _$dockerHash() => r'2d7dc3e07f5fbd093bb897665b5269886ea63472';
 
 /// The app-level, kept-alive home of the bridge's docker data layer
 /// (issue #21, ADR-0011): the plain [DockerRepository] (the container list,
 /// the start/stop/restart actions, the compose projects, and the live log
-/// stream) lives for the app's life, **seeded by the app root** once there is
-/// a bridge to point at — the root's imperative boot builds the repository at
-/// the current base URI, and hands it in here.
+/// stream) lives for the app's life, **built here from the shared base**
+/// (issue #708): [build] watches [bridgeBaseProvider] and constructs the
+/// repository at the current base — the domain provider is the only place
+/// that knows how the repository is built and how long it lives (ADR-0011),
+/// and the root writes the single base value per (re-)entry instead of
+/// seeding a repository here.
 ///
 /// **Replaces the hand-rolled docker threading** (ADR-0011): the Docker tab's
 /// repository is no longer a field passed down the shell's callback chain; it
 /// is the provider's state, and the tab's presentation reads it through
-/// `ref.watch(dockerProvider)`. `null` until the root seeds it (no bridge, or
-/// the tunnel URL cleared); the `ref.onDispose` drops the reference when the
-/// kept-alive provider goes away (the container tearing down at app exit) —
-/// the [DockerRepository] holds no resources of its own, so there is no
-/// teardown to perform.
+/// `ref.watch(dockerProvider)`. `null` while no base is bound (no bridge, or
+/// the tunnel URL cleared); a re-entry's new base rebuilds the repository at
+/// the fresh base, so a consumer never points at a stale base.
 ///
 /// A test's constructor-injection fake maps one-to-one onto an override:
 /// `dockerProvider.overrideWithValue(fake)`.
@@ -204,7 +208,7 @@ final class DockerTabControllerProvider
 }
 
 String _$dockerTabControllerHash() =>
-    r'91fd6734580ef9469d3b0f42de3bfb7430487073';
+    r'1965846305bbbd533510152d9c533e062b7c5096';
 
 /// The Docker tab's per-tab state (ADR-0011, tab scope): the fetched container
 /// rows and the compose projects — the data the list and the compose section
