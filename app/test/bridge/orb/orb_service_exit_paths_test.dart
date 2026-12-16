@@ -226,7 +226,7 @@ class _FakeDocker {
         // start, and the line lands in the log only once the service
         // is up — after the start returns, so the boot wait's first
         // poll can race it (the stale-line trap).
-        final bootNumber = OrbService.countServerPasswords(row.log) + 1;
+        final bootNumber = OrbContainerStart.countServerPasswords(row.log) + 1;
         final minted = bootNumber == 1
             ? row.password
             : '${row.password}-$bootNumber';

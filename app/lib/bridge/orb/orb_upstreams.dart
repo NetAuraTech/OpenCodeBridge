@@ -63,13 +63,14 @@ import 'orb_service.dart';
 /// container log — the last `server password` line, parsed by the orb
 /// service's own pure parser.
 ///
-/// The password path reuses [OrbService.lastPassword] (and, behind it, the
-/// pure [OrbService.lastServerPassword] static): no parser duplication, no
-/// caller change — the boot/wake logic keeps reading the same statics off
-/// [OrbService]. That method already owns the `docker logs` read and the
-/// docker-down → `null` translation, so a single unreadable log is a
-/// legitimate gate input (still booting, or docker down for this one
-/// read), never an error.
+/// The password path reuses [OrbService.lastPassword] (which delegates to
+/// the start-path module's [OrbContainerStart.lastPassword], and behind it
+/// the pure [OrbContainerStart.lastServerPassword] static): no parser
+/// duplication, no caller change — the boot/wake logic keeps reading the
+/// same statics off the domain. The module method already owns the
+/// `docker logs` read and the docker-down → `null` translation, so a single
+/// unreadable log is a legitimate gate input (still booting, or docker down
+/// for this one read), never an error.
 ///
 /// The list and password are injectable seams — the same two facts the
 /// host derives from [orbService] — so the module is unit-testable without

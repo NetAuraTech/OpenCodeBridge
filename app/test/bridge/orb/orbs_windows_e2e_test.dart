@@ -577,7 +577,7 @@ class _FakeDocker {
         // (spec §7.1): the log keeps every boot's lines. The global `logs`
         // seeds the first-boot line (the create's boot wait reads it back).
         if (row.log.isEmpty && logs.isNotEmpty) row.log = logs;
-        final bootNumber = OrbService.countServerPasswords(row.log) + 1;
+        final bootNumber = OrbContainerStart.countServerPasswords(row.log) + 1;
         final minted = bootNumber == 1 ? 'pw-orb-1' : 'pw-orb-1-$bootNumber';
         unawaited(
           Future<void>.delayed(const Duration(milliseconds: 1), () {
