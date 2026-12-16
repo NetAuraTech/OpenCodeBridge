@@ -24,23 +24,16 @@ import 'dart:io';
 
 /// The process listening on a port, as resolved on the host.
 class PortHolder {
-  const PortHolder({required this.pid, required this.isCloudflared});
+  const PortHolder({required this.pid});
 
   /// The pid of the listening process.
   final int pid;
-
-  /// Whether the listener is a cloudflared process (an orphaned tunnel).
-  final bool isCloudflared;
 }
 
 /// The process identities the host facts classify by (issue #537): the
 /// app-managed long-lived children the bridge supervises and never signals
 /// blindly.
 enum HostProcessIdentity {
-  /// A cloudflared process (argv[0] named `cloudflared`, app-managed or
-  /// installed) — an orphaned tunnel.
-  cloudflared,
-
   /// An opencode process (argv[0] named `opencode`, a host install or the
   /// app-managed binary) — the host opencode service.
   opencode,
@@ -49,10 +42,10 @@ enum HostProcessIdentity {
   other,
 }
 
-/// The CPU architecture a release asset names it. The two asset vocabularies
-/// differ only in the x86_64 name (cloudflared's `amd64`, opencode's `x64`),
-/// so the host facts report the [amd64] spelling and each resolver maps it to
-/// its own asset vocabulary — one fact, two spellings, no duplication.
+/// The CPU architecture a release asset names it. The asset vocabularies
+/// differ in the x86_64 name (opencode's is `x64`), so the host facts report
+/// the [amd64] spelling and each resolver maps it to its own asset
+/// vocabulary — one fact, one spelling per resolver, no duplication.
 enum HostArchitecture {
   /// The common x86_64 desktop/server architecture.
   amd64,
@@ -95,7 +88,7 @@ abstract interface class HostPlatformAdapter {
   /// The host CPU architecture (issue #621), as the release assets name it:
   /// the Linux adapter resolves `uname -m`, the Windows adapter reads
   /// `%PROCESSOR_ARCHITECTURE%`. The resolver maps the [HostArchitecture] to
-  /// its own asset vocabulary (`amd64` for cloudflared, `x64` for opencode).
+  /// its own asset vocabulary (opencode's x86_64 asset names it `x64`).
   HostArchitecture get architecture;
 
   /// Sends the graceful termination to the pid (the first step of the
@@ -112,11 +105,11 @@ abstract interface class HostPlatformAdapter {
 
   /// Whether the process [pid] runs the [identity]'s binary (argv[0]
   /// classification): the identity check the port-holder stop and the
-  /// orphan-handling paths make before they signal anything.
+  /// orphan-handling paths make before they signal anything. One classifier
+  /// owns the process read — the port-holder resolution carries only the pid
+  /// (issue #706: the standalone cloudflared `/proc` classifier and the dead
+  /// cloudflared identity are pruned with the pivot, ADR-0014).
   bool processHasIdentity(int pid, HostProcessIdentity identity);
-
-  /// Whether the process [pid] is a cloudflared process.
-  bool isCloudflaredProcess(int pid);
 
   /// Resolves who listens on [port], or `null` when nothing does.
   Future<PortHolder?> resolvePortHolder(int port);

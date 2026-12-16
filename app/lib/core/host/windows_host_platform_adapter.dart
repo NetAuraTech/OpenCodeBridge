@@ -174,8 +174,6 @@ class WindowsHostPlatformAdapter implements HostPlatformAdapter {
       if (image == null) return false;
       final base = image.replaceAll('.exe', '').toLowerCase();
       return switch (identity) {
-        HostProcessIdentity.cloudflared =>
-          base == 'cloudflared' || base.startsWith('cloudflared-'),
         HostProcessIdentity.opencode =>
           base == 'opencode' || base.startsWith('opencode-'),
         HostProcessIdentity.other => false,
@@ -203,14 +201,11 @@ class WindowsHostPlatformAdapter implements HostPlatformAdapter {
   }
 
   @override
-  bool isCloudflaredProcess(int pid) =>
-      processHasIdentity(pid, HostProcessIdentity.cloudflared);
-
-  @override
   Future<PortHolder?> resolvePortHolder(int port) async {
     // The basic Windows resolution (ticket #543 owns the full
     // `Get-NetTCPConnection` surface on the Windows CI job): the listening
-    // pid through the OS, classified through [processHasIdentity].
+    // pid through the OS. The identity is not folded in here — one
+    // classifier owns the process read ([processHasIdentity], issue #706).
     try {
       final result = await Process.run('powershell', [
         '-NoProfile',
@@ -223,10 +218,7 @@ class WindowsHostPlatformAdapter implements HostPlatformAdapter {
       if (result.exitCode != 0) return null;
       final pid = int.tryParse(result.stdout.toString().trim());
       if (pid == null || pid <= 0) return null;
-      return PortHolder(
-        pid: pid,
-        isCloudflared: processHasIdentity(pid, HostProcessIdentity.cloudflared),
-      );
+      return PortHolder(pid: pid);
     } catch (_) {
       return null;
     }

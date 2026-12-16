@@ -23,14 +23,9 @@ void main() {
       expect(adapter.dataDirectory, '/home/tester/.local/share');
       expect(adapter.architecture, HostArchitecture.amd64);
       expect(
-        adapter.processHasIdentity(42, HostProcessIdentity.cloudflared),
-        isFalse,
-      );
-      expect(
         adapter.processHasIdentity(42, HostProcessIdentity.opencode),
         isFalse,
       );
-      expect(adapter.isCloudflaredProcess(42), isFalse);
     });
   });
 }
@@ -60,9 +55,6 @@ class _ContractProbe implements HostPlatformAdapter {
 
   @override
   bool processHasIdentity(int pid, HostProcessIdentity identity) => false;
-
-  @override
-  bool isCloudflaredProcess(int pid) => false;
 
   @override
   Future<PortHolder?> resolvePortHolder(int port) async => null;

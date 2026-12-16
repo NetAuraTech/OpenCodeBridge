@@ -24,7 +24,7 @@ void main() {
       expect(await portHolderProbe(port), isNull);
     });
 
-    test('a live listener resolves to its pid, not cloudflared', () async {
+    test('a live listener resolves to its pid', () async {
       final server = await HttpServer.bind('127.0.0.1', 0);
       addTearDown(() => server.close(force: true));
       // Give the listener a moment to be visible in /proc/net/tcp.
@@ -34,15 +34,6 @@ void main() {
 
       expect(holder, isNotNull);
       expect(holder!.pid, selfPid);
-      expect(holder.isCloudflared, isFalse);
-    });
-
-    test('isCloudflaredProcess is false for the test runner itself', () {
-      expect(isCloudflaredProcess(selfPid), isFalse);
-    });
-
-    test('isCloudflaredProcess is false for a dead pid', () {
-      expect(isCloudflaredProcess(-1), isFalse);
     });
   });
 }

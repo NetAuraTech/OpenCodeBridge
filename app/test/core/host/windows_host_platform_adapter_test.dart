@@ -81,7 +81,7 @@ void main() {
         final adapter = WindowsHostPlatformAdapter();
         // No throw, no side effect: the no-op is the Windows mapping of the
         // executable-bit setter (the ticket's "no-op chmod").
-        await adapter.makeExecutable(r'C:\tools\cloudflared.exe');
+        await adapter.makeExecutable(r'C:\tools\opencode.exe');
       },
     );
 

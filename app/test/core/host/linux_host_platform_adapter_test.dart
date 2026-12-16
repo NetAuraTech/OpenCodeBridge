@@ -86,34 +86,25 @@ void main() {
 
       test('processHasIdentity is false for the test runner itself', () {
         // The behavior-preserving invariant: an unreadable or foreign pid
-        // classifies as no identity (today's `isCloudflaredProcess` /
-        // `isOpencodeProcess` return false the same way).
-        expect(
-          adapter.processHasIdentity(selfPid, HostProcessIdentity.cloudflared),
-          isFalse,
-        );
+        // classifies as no identity (the opencode classification returns
+        // false the same way).
         expect(
           adapter.processHasIdentity(selfPid, HostProcessIdentity.opencode),
           isFalse,
         );
-        expect(adapter.isCloudflaredProcess(selfPid), isFalse);
       });
 
-      test(
-        'resolvePortHolder finds the live listener, not cloudflared',
-        () async {
-          final server = await HttpServer.bind('127.0.0.1', 0);
-          addTearDown(() => server.close(force: true));
-          // Give the listener a moment to be visible in /proc/net/tcp.
-          await Future<void>.delayed(const Duration(milliseconds: 50));
+      test('resolvePortHolder finds the live listener', () async {
+        final server = await HttpServer.bind('127.0.0.1', 0);
+        addTearDown(() => server.close(force: true));
+        // Give the listener a moment to be visible in /proc/net/tcp.
+        await Future<void>.delayed(const Duration(milliseconds: 50));
 
-          final holder = await adapter.resolvePortHolder(server.port);
+        final holder = await adapter.resolvePortHolder(server.port);
 
-          expect(holder, isNotNull);
-          expect(holder!.pid, selfPid);
-          expect(holder.isCloudflared, isFalse);
-        },
-      );
+        expect(holder, isNotNull);
+        expect(holder!.pid, selfPid);
+      });
 
       test('resolvePortHolder resolves null for a quiet port', () async {
         final server = await HttpServer.bind('127.0.0.1', 0);

@@ -118,10 +118,6 @@ class FakeHostPlatformAdapter implements HostPlatformAdapter {
       identities[pid] == identity;
 
   @override
-  bool isCloudflaredProcess(int pid) =>
-      processHasIdentity(pid, HostProcessIdentity.cloudflared);
-
-  @override
   Future<PortHolder?> resolvePortHolder(int port) async => portHolders[port];
 
   @override
