@@ -20,21 +20,12 @@ typedef HealthProbe = Future<bool> Function(Uri healthUri);
 /// mode points it at the embedded bridge on loopback, client mode at the
 /// tunnel URL from Settings.
 class ConnectionMonitor extends ChangeNotifier {
-  ConnectionMonitor({
-    this.interval = const Duration(seconds: 5),
-    this._probe,
-    this._auth,
-  });
+  ConnectionMonitor({this.interval = const Duration(seconds: 5), this._probe});
 
   /// How often the health endpoint is polled.
   final Duration interval;
 
   final HealthProbe? _probe;
-  AuthHeaderProvider? _auth;
-
-  /// (Re)sets the Access header provider (issue #23): the default probe
-  /// reads it on every tick.
-  void setAuth(AuthHeaderProvider? auth) => _auth = auth;
   Timer? _timer;
   Uri Function()? _target;
   LinkState _state = LinkState.connecting;
@@ -81,7 +72,7 @@ class ConnectionMonitor extends ChangeNotifier {
       // (the bridge's healthUri getter after its server closed) reads as
       // unreachable, exactly as a failed probe does.
       target = targetProvider();
-      final probe = _probe ?? (Uri uri) => _defaultProbe(uri, _auth);
+      final probe = _probe ?? _defaultProbe;
       reachable = await probe(target);
     } catch (_) {
       reachable = false;
@@ -98,19 +89,14 @@ class ConnectionMonitor extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The default probe: a `GET` on the health URI (issue #23: with [auth],
-  /// carrying the `Authorization: Bearer` header and refreshing on `401`).
-  static Future<bool> _defaultProbe(
-    Uri healthUri,
-    AuthHeaderProvider? auth,
-  ) async {
+  /// The default probe: a `GET` on the health URI.
+  static Future<bool> _defaultProbe(Uri healthUri) async {
     final client = sharedClientPool.forBase(healthUri);
     try {
       final response = await bridgeRequest(
         client,
         'GET',
         healthUri,
-        auth: auth,
       ).timeout(const Duration(seconds: 3));
       await response.drain<void>();
       return response.statusCode == HttpStatus.ok;

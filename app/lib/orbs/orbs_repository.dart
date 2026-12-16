@@ -10,31 +10,21 @@ import 'package:opencodebridge/sessions/model/session.dart';
 /// the orb list (with the optional PR state), the creation (which blocks
 /// for the whole boot), the shared-base-image rebuild, and the explicit
 /// orphan cleanup. The app talks only to the bridge (ADR-0001): in server
-/// mode that is loopback, in client mode the same API behind the tunnel
-/// (issue #23: every request carries `Authorization: Bearer` from [auth],
-/// refreshed on `401` — see [bridgeRequest]).
+/// mode that is loopback, in client mode the same API behind the tunnel.
 ///
 /// The plain data layer behind the [orbsProvider] (ADR-0011): it knows how
 /// to talk to the bridge, nothing about how it is provided or how long it
 /// lives. The Orbs tab's presentation reads it through the provider.
 class OrbsRepository {
-  OrbsRepository(this._base, {this._auth});
+  OrbsRepository(this._base);
 
   /// The bridge's base URI, e.g. `http://127.0.0.1:48201/`.
   final Uri _base;
-
-  /// The Access login's header provider (issue #23); `null` in server mode.
-  final AuthHeaderProvider? _auth;
 
   /// The base URI the repository points at. Exposed so the orbs tab can
   /// build (and re-point) its own sessions and event-stream clients at the
   /// same bridge the repository talks to.
   Uri get base => _base;
-
-  /// The Access header provider, or `null` in server mode. Exposed so the
-  /// orbs tab can build its sessions and event-stream clients with the same
-  /// header (issue #23) the repository's requests carry.
-  AuthHeaderProvider? get auth => _auth;
 
   /// Every orb (spec §2.2): the labeled containers — running with their
   /// ephemeral URL, stopped/broken, or `preparing` while their boot is in
@@ -49,7 +39,6 @@ class OrbsRepository {
         sharedClientPool.forBase(_base),
         'GET',
         _base.replace(path: 'api/orbs', query: includePr ? 'pr=1' : null),
-        auth: _auth,
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.ok) {
@@ -79,7 +68,6 @@ class OrbsRepository {
         _base.replace(path: 'api/orbs'),
         body: jsonEncode({'project': projectId, 'name': name}),
         contentType: ContentType.json,
-        auth: _auth,
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode == HttpStatus.created) {
@@ -104,7 +92,6 @@ class OrbsRepository {
         sharedClientPool.forBase(_base),
         'POST',
         _base.replace(path: 'api/orb/image/rebuild'),
-        auth: _auth,
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.ok) {
@@ -130,7 +117,6 @@ class OrbsRepository {
         sharedClientPool.forBase(_base),
         'DELETE',
         _base.replace(path: 'api/orbs/$id'),
-        auth: _auth,
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.noContent) {
@@ -158,7 +144,6 @@ class OrbsRepository {
         _base.replace(path: 'api/orbs/$id'),
         body: force ? jsonEncode({'force': true}) : null,
         contentType: force ? ContentType.json : null,
-        auth: _auth,
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.noContent) {
@@ -185,7 +170,6 @@ class OrbsRepository {
         sharedClientPool.forBase(_base),
         'POST',
         _base.replace(path: 'api/orbs/$id/update'),
-        auth: _auth,
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode == HttpStatus.ok) {
@@ -212,7 +196,6 @@ class OrbsRepository {
         sharedClientPool.forBase(_base),
         'POST',
         _base.replace(path: 'api/orbs/$id/export'),
-        auth: _auth,
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode == HttpStatus.ok) {
@@ -246,7 +229,6 @@ class OrbsRepository {
         sharedClientPool.forBase(_base),
         'POST',
         _base.replace(path: 'api/orbs/$id/stop'),
-        auth: _auth,
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.noContent) {
@@ -272,7 +254,6 @@ class OrbsRepository {
         sharedClientPool.forBase(_base),
         'POST',
         _base.replace(path: 'api/orbs/$id/wake'),
-        auth: _auth,
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode == HttpStatus.ok) {
@@ -299,7 +280,6 @@ class OrbsRepository {
         sharedClientPool.forBase(_base),
         'POST',
         _base.replace(path: 'api/orbs/$id/sessions'),
-        auth: _auth,
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode == HttpStatus.created) {
@@ -327,7 +307,6 @@ class OrbsRepository {
         sharedClientPool.forBase(_base),
         'POST',
         _base.replace(path: 'api/orbs/$id/fresh-state'),
-        auth: _auth,
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode == HttpStatus.ok) {

@@ -7,15 +7,12 @@ import 'package:opencodebridge/notify/notify_kind.dart';
 
 /// The app-side client of the bridge's push registration (issue #24):
 /// the FCM device token plus the events the Settings toggles have enabled.
-/// In server mode the bridge is loopback (ADR-0001); `auth` is `null` then.
+/// In server mode the bridge is loopback (ADR-0001).
 class NotifyClient {
-  NotifyClient(this._base, {this._auth});
+  NotifyClient(this._base);
 
   /// The bridge's base URI, e.g. `http://127.0.0.1:48201/`.
   final Uri _base;
-
-  /// The Access login's header provider (issue #23); `null` in server mode.
-  final AuthHeaderProvider? _auth;
 
   /// Registers (or re-registers) the device's FCM [token] with exactly the
   /// enabled [events]; the bridge's latest call wins.
@@ -30,7 +27,6 @@ class NotifyClient {
           'events': [for (final kind in events) kind.wire],
         }),
         contentType: ContentType.json,
-        auth: _auth,
       );
       await response.drain<void>();
       if (response.statusCode != HttpStatus.ok) {
@@ -58,7 +54,6 @@ class NotifyClient {
         sharedClientPool.forBase(_base),
         'POST',
         _base.replace(path: 'api/notify/reload'),
-        auth: _auth,
       );
       await response.drain<void>();
       if (response.statusCode != HttpStatus.ok) {

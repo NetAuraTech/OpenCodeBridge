@@ -131,7 +131,7 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
   void _bindSessions(OrbsRepository? repo) {
     _sessions =
         ref.read(sessionsProvider) ??
-        (repo == null ? null : SessionsRepository(repo.base, auth: repo.auth));
+        (repo == null ? null : SessionsRepository(repo.base));
     _controller.bindSessions(_sessions);
   }
 
