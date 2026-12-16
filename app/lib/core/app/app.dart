@@ -13,22 +13,17 @@ import '../../afk/model/afk_settings.dart';
 import 'bridge_launcher.dart';
 import '../../bridge/core/http/health_http.dart';
 import '../../bridge/tunnel/root_elevation.dart';
+import '../net/bridge_base_providers.dart';
 import '../net/connection_monitor.dart';
 import '../net/net_providers.dart';
 import '../../notify/deep_link.dart';
 import '../../notify/notify_client.dart';
 import '../../notify/notification_service.dart';
 import '../../docker/docker_providers.dart';
-import '../../docker/docker_repository.dart';
 import '../../fs/fs_providers.dart';
-import '../../fs/fs_repository.dart';
 import '../../orbs/orbs_providers.dart';
-import '../../orbs/orbs_repository.dart';
-import '../../sessions/events_client.dart';
 import '../../sessions/sessions_providers.dart';
-import '../../sessions/sessions_repository.dart';
 import '../../tunnel/tunnel_providers.dart';
-import '../../tunnel/tunnel_repository.dart';
 import '../../tunnel/presentation/tailscale_setup.dart';
 import '../../settings/settings_providers.dart';
 import '../../settings/settings_repository.dart';
@@ -151,41 +146,24 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     return null;
   }
 
-  /// (Re)seeds the app-level bridge data-layer providers from the
-  /// repositories the root builds at the current bridge base (ADR-0011): the
-  /// filesystem (issue #54's "New project" picker), the sessions (issue
-  /// #467's home list / detail / actions), the tunnel (issue #22's status /
-  /// recheck / daemon controls), docker (issue #21's container list /
-  /// actions / logs / compose), and orbs (issue #93/#96's orb list / create /
-  /// lifecycle) are read through their providers, not threaded down the
-  /// shell's callback chain; the **one shared SSE source** (issue #467) is
-  /// bound the same way, the [eventsSourceProvider] owning the connection's
-  /// lifetime, and the desktop session sounds are re-aimed at it. `null` base
-  /// (no bridge, or the tunnel URL cleared) clears each binding so no consumer
-  /// points at a stale base.
+  /// Writes the (re-)entry's bridge base to the shared [bridgeBaseProvider]
+  /// (issue #708): the root no longer knows the construction shape of the
+  /// app-level repositories — each domain provider builds its repository
+  /// from the base on demand ([dockerProvider], [fsProvider],
+  /// [sessionsProvider], [eventsSourceProvider], [tunnelProvider],
+  /// [orbsProvider] all watch [bridgeBaseProvider]), so a re-entry writes a
+  /// **single value** and every repository rebuilds at the fresh base. A
+  /// `null` base (no bridge, or the tunnel URL cleared) rebuilds them all to
+  /// `null`, so no consumer points at a stale base.
   void _seedBridgeProviders() {
-    final base = _bridgeBase;
-    if (base != null) {
-      _container.read(dockerProvider.notifier).bind(DockerRepository(base));
-      _container.read(fsProvider.notifier).bind(FsRepository(base));
-      _container.read(sessionsProvider.notifier).bind(SessionsRepository(base));
-      _container.read(eventsSourceProvider.notifier).bind(EventsClient(base));
-      _container.read(tunnelProvider.notifier).bind(TunnelRepository(base));
-      _container.read(orbsProvider.notifier).bind(OrbsRepository(base));
-    } else {
-      _container.read(dockerProvider.notifier).bind(null);
-      _container.read(fsProvider.notifier).bind(null);
-      _container.read(sessionsProvider.notifier).bind(null);
-      _container.read(eventsSourceProvider.notifier).bind(null);
-      _container.read(tunnelProvider.notifier).bind(null);
-      _container.read(orbsProvider.notifier).bind(null);
-    }
+    _container.read(bridgeBaseProvider.notifier).bind(_bridgeBase);
     // The Tailscale setup controller's seams (issue #670, #657's controller):
-    // seeded on every (re)seed over the same repository the tunnel provider
-    // just got — a `null` repository keeps the controller inert (the
-    // first-launch check answers "no prompt"). The controller itself is the
-    // app-level kept-alive provider the first-launch prompt and Settings'
-    // re-configure both read.
+    // configured on every (re)seed. The controller itself is the app-level
+    // kept-alive provider the first-launch prompt and Settings' re-configure
+    // both read; it reads the tunnel repository through the app-level
+    // [tunnelProvider] (issue #708 — the base seeded above feeds it, no
+    // second repository is built here). A `null` binding keeps the controller
+    // inert (the first-launch check answers "no prompt").
     //
     // The install's on-demand elevation seam (#681): on Linux the install
     // action requests root through `pkexec` (the polkit consent — the
@@ -203,7 +181,6 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
                 ? PkexecRootElevator()
                 : null,
           ),
-          repository: base != null ? TunnelRepository(base) : null,
         );
     // The desktop session sounds (issue #246): re-aimed at the shared source
     // — `null` (no bridge) is silence; the attach is idempotent per source.

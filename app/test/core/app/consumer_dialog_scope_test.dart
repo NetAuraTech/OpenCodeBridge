@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/core/app/app.dart';
 import 'package:opencodebridge/core/app/bridge_launcher.dart';
+import 'package:opencodebridge/core/net/bridge_base_providers.dart';
 import 'package:opencodebridge/core/net/client_pool.dart';
 import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/sessions/sessions_providers.dart';
@@ -200,14 +201,37 @@ Future<void> _tearDownApp(WidgetTester tester, _StandInBridge standIn) async {
   });
 }
 
-/// An [EventsSource] override that records nothing and connects nowhere (the
-/// app_test `_RecordingEventsSource` pattern): the real SSE client against the
-/// plain stand-in would keep a reconnect loop pending.
+/// A non-connecting [EventSource] override (the app_test `_RecordingEventsSource`
+/// pattern): the real SSE client against the plain stand-in would keep a
+/// reconnect loop pending. The fake overrides the whole notifier (issue #708:
+/// the provider builds the source itself from the shared base), answering
+/// inert streams for every base it is asked for.
 class _NoopEventsSource extends EventsSource {
   @override
-  void bind(EventSource? source) {
-    state = source;
-  }
+  EventSource? build() => _NoopEventSource(ref.watch(bridgeBaseProvider));
+}
+
+/// The inert [EventSource] over a base (the real SSE client would keep a
+/// reconnect loop pending against the plain stand-in).
+class _NoopEventSource implements EventSource {
+  _NoopEventSource(this.base);
+
+  final Uri? base;
+
+  @override
+  Stream<BridgeEvent> get events => const Stream<BridgeEvent>.empty();
+
+  @override
+  Stream<SessionGap> get gaps => const Stream<SessionGap>.empty();
+
+  @override
+  Future<void> connect() async {}
+
+  @override
+  Future<void> disconnect() async {}
+
+  @override
+  Future<void> reconnect() async {}
 }
 
 /// The [BridgeLauncher] fake (the app_test pattern): announces the stand-in's

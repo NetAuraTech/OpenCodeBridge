@@ -1,5 +1,6 @@
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import '../core/net/bridge_base_providers.dart';
 import 'docker_repository.dart';
 import 'model/compose_project.dart';
 import 'model/container.dart';
@@ -9,43 +10,29 @@ part 'docker_providers.g.dart';
 /// The app-level, kept-alive home of the bridge's docker data layer
 /// (issue #21, ADR-0011): the plain [DockerRepository] (the container list,
 /// the start/stop/restart actions, the compose projects, and the live log
-/// stream) lives for the app's life, **seeded by the app root** once there is
-/// a bridge to point at — the root's imperative boot builds the repository at
-/// the current base URI, and hands it in here.
+/// stream) lives for the app's life, **built here from the shared base**
+/// (issue #708): [build] watches [bridgeBaseProvider] and constructs the
+/// repository at the current base — the domain provider is the only place
+/// that knows how the repository is built and how long it lives (ADR-0011),
+/// and the root writes the single base value per (re-)entry instead of
+/// seeding a repository here.
 ///
 /// **Replaces the hand-rolled docker threading** (ADR-0011): the Docker tab's
 /// repository is no longer a field passed down the shell's callback chain; it
 /// is the provider's state, and the tab's presentation reads it through
-/// `ref.watch(dockerProvider)`. `null` until the root seeds it (no bridge, or
-/// the tunnel URL cleared); the `ref.onDispose` drops the reference when the
-/// kept-alive provider goes away (the container tearing down at app exit) —
-/// the [DockerRepository] holds no resources of its own, so there is no
-/// teardown to perform.
+/// `ref.watch(dockerProvider)`. `null` while no base is bound (no bridge, or
+/// the tunnel URL cleared); a re-entry's new base rebuilds the repository at
+/// the fresh base, so a consumer never points at a stale base.
 ///
 /// A test's constructor-injection fake maps one-to-one onto an override:
 /// `dockerProvider.overrideWithValue(fake)`.
 @Riverpod(keepAlive: true)
 class Docker extends _$Docker {
-  DockerRepository? _bound;
-
-  /// The repository, or `null` until the root seeds it.
-  DockerRepository? get repository => _bound;
-
   @override
   DockerRepository? build() {
-    // Structural disposal: drop the reference when the kept-alive provider
-    // goes away (the container tears down at app exit).
-    ref.onDispose(() => _bound = null);
-    return null;
-  }
-
-  /// Seeds (or clears) the provider from the repository the app root built at
-  /// the current base URI, or `null` on a re-entry (server mode, or the tunnel
-  /// URL cleared). Replaces the previous binding, so a re-entry never leaves a
-  /// consumer pointing at a stale base.
-  void bind(DockerRepository? repository) {
-    _bound = repository;
-    state = repository;
+    final base = ref.watch(bridgeBaseProvider);
+    if (base == null) return null;
+    return DockerRepository(base);
   }
 }
 
@@ -158,7 +145,7 @@ class DockerTabController extends _$DockerTabController {
       if (!_alive) return;
       _update(
         (s) => s.copyWith(
-          composeError: 'Could not load the compose projects.',
+          error: 'Could not load the compose projects.',
           composeLoading: false,
         ),
       );
