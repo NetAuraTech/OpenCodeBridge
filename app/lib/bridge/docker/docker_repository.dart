@@ -2,9 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../../core/host/host_binary_resolver.dart';
 import '../../core/host/host_path_join.dart';
 import '../../core/host/host_platform_adapter.dart';
-import '../../core/host/host_platform_adapter_selector.dart';
 import '../../docker/model/compose_project.dart';
 import '../../docker/model/container.dart';
 import '../events/bridge_event.dart';
@@ -431,37 +431,18 @@ DockerContainer _parseContainerLine(Map<String, Object?> row) {
 }
 
 /// Resolves the docker CLI on this host's PATH, or `null` when it is not
-/// found. The lookup goes through the host-platform adapter's `findOnPath`
+/// found. The lookup names its binary on the one host-binary resolver
+/// (spec #698 candidate 3, ticket #703): [resolveHostBinary] owns the
+/// exec-bit PATH rule and the host-platform adapter's `findOnPath` branch
 /// (issue #537's contract — the per-OS PATH shape: `:`-joined POSIX PATH vs
-/// Windows `;`, the `.exe` suffix, the exec-bit rule), so the domains never
-/// re-implement the host fact inline. [adapter] overrides the ambient
-/// adapter (the composition roots thread their injected instance through);
-/// [path] overrides `PATH` (tests): a non-null [path] keeps the direct scan
-/// (the tests pin the Linux-adapter exec-bit internals and must not depend
-/// on the ambient adapter).
-Future<String?> findHostDocker({
-  String? path,
-  HostPlatformAdapter? adapter,
-}) async {
-  if (path != null) {
-    for (final dir in path.split(':')) {
-      if (dir.isEmpty) continue;
-      try {
-        final candidate = File('$dir/docker');
-        final stat = candidate.statSync();
-        if (stat.type != FileSystemEntityType.file) continue;
-        if ((stat.mode & 0x49) == 0) continue; // No exec bit (u/g/o).
-        return candidate.path;
-      } on FileSystemException {
-        // Missing file or broken symlink: not this entry.
-        continue;
-      }
-    }
-    return null;
-  }
-  final host = adapter ?? hostPlatformAdapter();
-  return await host.findOnPath('docker') ?? await host.findOnPath('docker.exe');
-}
+/// Windows `;`, the `.exe` suffix, the exec-bit rule), so this site — like
+/// the git/gh/opencode ones — names, never re-implements. [adapter] overrides
+/// the ambient adapter (the composition roots thread their injected instance
+/// through); [path] overrides `PATH` (tests): a non-null [path] keeps the
+/// resolver's direct scan (the tests pin the Linux-adapter exec-bit internals
+/// and must not depend on the ambient adapter).
+Future<String?> findHostDocker({String? path, HostPlatformAdapter? adapter}) =>
+    resolveHostBinary('docker', path: path, adapter: adapter);
 
 Future<DockerCliResult> _hostRun(
   String binary,
