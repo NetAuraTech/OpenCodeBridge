@@ -461,18 +461,6 @@ class SessionsRepository {
     return code ?? body;
   }
 
-  /// The session's transcript (the `/` menu's `/export`): the service's
-  /// `GET /api/experimental/session/{id}/export`, as its decoded JSON.
-  Future<String> exportSession(String id) => _payload(id, 'export');
-
-  /// The session's file diffs (the `/` menu's `/diff`): the service's
-  /// `GET /api/session/{id}/diff`, as its decoded JSON.
-  Future<String> diff(String id) => _payload(id, 'diff');
-
-  /// The session's usage statistics (the `/` menu's `/stats`): the
-  /// service's `GET /api/experimental/session/stats`, as its decoded JSON.
-  Future<String> stats(String id) => _payload(id, 'stats');
-
   /// Fork the session (the `/` menu's `/fork`), returning the new session's
   /// id.
   Future<String> fork(String id) async => (await _request(
@@ -493,25 +481,55 @@ class SessionsRepository {
 
   // The `/` menu's global commands (not tied to the open session).
 
-  /// The account's usage limits (the `/` menu's `/usage`): the service's
-  /// `GET /api/experimental/usage/limits`, as its decoded JSON.
-  Future<String> usage() => _globalPayload('api/usage');
-
-  /// The MCP servers (the `/` menu's `/mcps`): the service's
-  /// `GET /api/mcp`, as its decoded JSON.
-  Future<String> mcps() => _globalPayload('api/mcp');
-
-  /// The plugins (the `/` menu's `/plugins`): the service's
-  /// `GET /api/plugin`, as its decoded JSON.
-  Future<String> plugins() => _globalPayload('api/plugins');
-
-  /// The integrations (the `/` menu's `/connect` picker): the service's
-  /// `GET /api/integration`, as its decoded JSON.
-  Future<String> integrations() => _globalPayload('api/integrations');
+  /// The JSON-passthrough family (ticket #716): the service reads whose
+  /// answer is the view's decoded JSON string, with no bridge-side
+  /// transformation. One member instead of the nine endpoint methods it
+  /// replaces — the menu's info rows name their [OpencodeRead] on the
+  /// catalog entry and the bridge dispatches it to the grouped service
+  /// member. The per-session reads carry [sessionId]; the global reads
+  /// ignore it. Each read's endpoint is documented on its [OpencodeRead].
+  Future<String> read(OpencodeRead read, {String? sessionId}) async {
+    final (method, path, query) = switch (read) {
+      OpencodeRead.exportTranscript => (
+        'GET',
+        'api/sessions/${Uri.encodeComponent(sessionId!)}/export',
+        null,
+      ),
+      OpencodeRead.fileDiffs => (
+        'GET',
+        'api/sessions/${Uri.encodeComponent(sessionId!)}/diff',
+        null,
+      ),
+      OpencodeRead.usageStatistics => (
+        'GET',
+        'api/sessions/${Uri.encodeComponent(sessionId!)}/stats',
+        null,
+      ),
+      OpencodeRead.projectWorktrees => (
+        'GET',
+        'api/worktrees',
+        {'sessionID': sessionId!},
+      ),
+      OpencodeRead.usageLimits => ('GET', 'api/usage', null),
+      OpencodeRead.mcpServers => ('GET', 'api/mcp', null),
+      OpencodeRead.integrations => ('GET', 'api/integrations', null),
+      OpencodeRead.serviceInfo => ('GET', 'api/status', null),
+      OpencodeRead.pairing => ('POST', 'api/pair', null),
+      OpencodeRead.plugins => ('GET', 'api/plugins', null),
+    };
+    return (await _request(
+      method,
+      path,
+      query: query,
+      decode: (json) => decodePayload(read.name, json),
+    ))!;
+  }
 
   /// Start an integration's OAuth flow (the `/` menu's `/connect` pick): the
   /// service's `POST /api/integration/{id}/connect/oauth`, as its decoded
-  /// JSON (the flow's URL, when the service hands one out).
+  /// JSON (the flow's URL, when the service hands one out). The operation
+  /// carries a request body (the method id), so it stays an individual
+  /// member — not a JSON-passthrough read.
   Future<String> connectIntegration(
     String integrationId,
     String methodId,
@@ -522,19 +540,9 @@ class SessionsRepository {
     decode: (json) => decodePayload('connect', json),
   ))!;
 
-  /// The service's info (the `/` menu's `/status`): the service's
-  /// `GET /api/info`, as its decoded JSON.
-  Future<String> status() => _globalPayload('api/status');
-
-  /// Pair a device (the `/` menu's `/pair`): the service's
-  /// `POST /api/pair`, as its decoded JSON.
-  Future<String> pair() async => (await _request(
-    'POST',
-    'api/pair',
-    decode: (json) => decodePayload('pair', json),
-  ))!;
-
-  /// Reload the service's configuration (the `/` menu's `/reload`).
+  /// Reload the service's configuration (the `/` menu's `/reload`). The
+  /// operation answers no JSON (a bare `204`), so it stays an individual
+  /// member — not a JSON-passthrough read.
   Future<void> reload() async {
     await _request<void>(
       'POST',
@@ -542,16 +550,6 @@ class SessionsRepository {
       expect: const [HttpStatus.noContent],
     );
   }
-
-  /// The open session's project's worktrees (the `/` menu's
-  /// `/worktrees`): the service's `GET /api/worktree?projectID=…` (the
-  /// project resolved from [sessionId] on the service), as its decoded JSON.
-  Future<String> worktrees(String sessionId) async => (await _request(
-    'GET',
-    'api/worktrees',
-    query: {'sessionID': sessionId},
-    decode: (json) => decodePayload('worktrees', json),
-  ))!;
 
   /// A body-less `POST` to the session's [sub] command endpoint expecting a
   /// 204 (the `/` menu's no-argument session commands).
@@ -570,21 +568,6 @@ class SessionsRepository {
         body: {field: value},
         expect: const [HttpStatus.noContent],
       );
-
-  /// A `GET` of the session's [sub] payload endpoint, returning the
-  /// service's decoded JSON as a string (the `/` menu's session "info"
-  /// commands).
-  Future<String> _payload(String id, String sub) async => (await _request(
-    'GET',
-    'api/sessions/${Uri.encodeComponent(id)}/$sub',
-    decode: (json) => decodePayload(sub, json),
-  ))!;
-
-  /// A `GET` of the bridge's global [path] payload endpoint, returning the
-  /// service's decoded JSON as a string (the `/` menu's global "info"
-  /// commands).
-  Future<String> _globalPayload(String path) async =>
-      (await _request('GET', path, decode: decodeGlobalPayload))!;
 }
 
 /// The home list's decode (spec section 5, endpoint 1): the bridge's session
@@ -714,13 +697,6 @@ String decodeBtwText(Object? json) {
 String decodePayload(String sub, Object? json) {
   if (json is String) return json;
   throw SessionsRepositoryError(0, '$sub returned no payload');
-}
-
-/// The global "info" payload decode: the bridge's global endpoints wrap the
-/// service's payload in a JSON string, so the decoded JSON must be a string.
-String decodeGlobalPayload(Object? json) {
-  if (json is String) return json;
-  throw const SessionsRepositoryError(0, 'payload returned no string');
 }
 
 /// A failure of a bridge sessions endpoint, carrying the bridge's status

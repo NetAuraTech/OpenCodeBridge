@@ -328,23 +328,25 @@ class _FakeClient extends SessionsRepository {
   }
 
   @override
-  Future<String> mcps() async {
-    mcpsCalls++;
-    return '{"servers":[]}';
+  Future<String> read(OpencodeRead read, {String? sessionId}) async {
+    if (read == OpencodeRead.mcpServers) {
+      mcpsCalls++;
+      return '{"servers":[]}';
+    }
+    if (read == OpencodeRead.serviceInfo) {
+      final error = statusError;
+      if (error is Object) throw error;
+      return statusPayload;
+    }
+    return '{}';
   }
 
   /// The service's status payload (the `/debug` command's Service section).
   final String statusPayload = '{"ok":true}';
 
-  /// Thrown from `status` when set (the unreachable/unavailable cases).
+  /// Thrown from `read(serviceInfo)` when set (the unreachable/unavailable
+  /// cases).
   Object? statusError;
-
-  @override
-  Future<String> status() async {
-    final error = statusError;
-    if (error is Object) throw error;
-    return statusPayload;
-  }
 
   @override
   Future<List<ModelOption>> listModels(String id) async => models;

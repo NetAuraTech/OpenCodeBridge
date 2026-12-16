@@ -55,6 +55,8 @@ class SlashCommand {
     this.takesArg = false,
     this.argHint,
     this.description,
+    this.read,
+    this.readTitle,
   });
 
   /// The canonical command name (without the leading slash), e.g. `models`.
@@ -85,6 +87,18 @@ class SlashCommand {
   /// `null` for the built-in commands.
   final String? description;
 
+  /// The service read the command displays (the JSON-passthrough family,
+  /// ticket #716): the catalog row **is** the operation's menu entry — the
+  /// screen dispatches the row through the interface's `read` member
+  /// instead of a hand-maintained switch. `null` for every command that is
+  /// not a passthrough display (the pickers, the writes, the local rows).
+  final OpencodeRead? read;
+
+  /// The payload dialog's title for a [read]-carrying row (the dialog's
+  /// human label — kept distinct from [title], the menu row's subtitle, as
+  /// it was before the family was grouped into the interface).
+  final String? readTitle;
+
   /// The subtitle the menu shows for this row: the description when carried,
   /// else the title.
   String get subtitle =>
@@ -110,7 +124,9 @@ class SlashCommand {
       _same(other.aliases, aliases) &&
       other.takesArg == takesArg &&
       other.argHint == argHint &&
-      other.description == description;
+      other.description == description &&
+      other.read == read &&
+      other.readTitle == readTitle;
 
   @override
   int get hashCode => Object.hash(
@@ -122,6 +138,8 @@ class SlashCommand {
     takesArg,
     argHint,
     description,
+    read,
+    readTitle,
   );
 
   @override
@@ -139,6 +157,13 @@ bool _same(List<String> a, List<String> b) {
 /// The static catalog: every service command (the issue's tables) plus the
 /// local in-app commands. Custom commands are merged in at runtime (they
 /// depend on the project), so they are not here.
+///
+/// The JSON-passthrough info commands (export / diff / stats / worktrees /
+/// usage / mcps / status / pair / plugins, ticket #716) carry their
+/// [OpencodeRead] on the row: the menu reads its items from the interface —
+/// the screen dispatches a `read`-carrying row through the service's
+/// grouped `read` member, so adding one to the family is a catalog entry
+/// plus an endpoint, not a hand-maintained switch arm.
 class SlashCommands {
   const SlashCommands._();
 
@@ -202,6 +227,8 @@ class SlashCommands {
       title: 'Export session transcript',
       family: CommandFamily.service,
       scope: CommandScope.session,
+      read: OpencodeRead.exportTranscript,
+      readTitle: 'Export',
     ),
     SlashCommand(
       name: 'cd',
@@ -230,18 +257,24 @@ class SlashCommands {
       title: 'Open diff viewer',
       family: CommandFamily.service,
       scope: CommandScope.session,
+      read: OpencodeRead.fileDiffs,
+      readTitle: 'Diff',
     ),
     SlashCommand(
       name: 'stats',
       title: 'Usage statistics',
       family: CommandFamily.service,
       scope: CommandScope.session,
+      read: OpencodeRead.usageStatistics,
+      readTitle: 'Usage statistics',
     ),
     SlashCommand(
       name: 'worktrees',
       title: 'Manage workspaces',
       family: CommandFamily.service,
       scope: CommandScope.session,
+      read: OpencodeRead.projectWorktrees,
+      readTitle: 'Worktrees',
     ),
     SlashCommand(
       name: 'stop',
@@ -275,12 +308,16 @@ class SlashCommands {
       title: 'View usage',
       family: CommandFamily.service,
       scope: CommandScope.global,
+      read: OpencodeRead.usageLimits,
+      readTitle: 'Usage',
     ),
     SlashCommand(
       name: 'mcps',
       title: 'MCP servers',
       family: CommandFamily.service,
       scope: CommandScope.global,
+      read: OpencodeRead.mcpServers,
+      readTitle: 'MCP servers',
     ),
     SlashCommand(
       name: 'connect',
@@ -293,6 +330,8 @@ class SlashCommands {
       title: 'View status',
       family: CommandFamily.service,
       scope: CommandScope.global,
+      read: OpencodeRead.serviceInfo,
+      readTitle: 'Status',
     ),
     SlashCommand(
       name: 'pair',
@@ -300,6 +339,8 @@ class SlashCommands {
       aliases: ['web'],
       family: CommandFamily.service,
       scope: CommandScope.global,
+      read: OpencodeRead.pairing,
+      readTitle: 'Pairing code',
     ),
     SlashCommand(
       name: 'reload',
@@ -312,6 +353,8 @@ class SlashCommands {
       title: 'Plugins',
       family: CommandFamily.service,
       scope: CommandScope.global,
+      read: OpencodeRead.plugins,
+      readTitle: 'Plugins',
     ),
     // Local — the in-app equivalents (no shared-service state).
     SlashCommand(

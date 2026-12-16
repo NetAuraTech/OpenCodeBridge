@@ -1433,7 +1433,9 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     Object? httpFailure;
     if (documents == null) {
       try {
-        documents = _exportDocuments(await source.exportSession(session));
+        documents = _exportDocuments(
+          await source.read(OpencodeRead.exportTranscript, sessionId: session),
+        );
         if (documents == null) {
           httpFailure = 'answered without a readable document';
         }

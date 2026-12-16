@@ -1218,10 +1218,19 @@ void main() {
       ]);
     });
 
-    test('the info payloads are returned as their JSON strings', () async {
-      expect(await client.exportSession('ses_1'), '{"info":"export"}');
-      expect(await client.diff('ses_1'), '{"diff":true}');
-      expect(await client.stats('ses_1'), '{"stats":true}');
+    test('the per-session reads are returned as their JSON strings', () async {
+      expect(
+        await client.read(OpencodeRead.exportTranscript, sessionId: 'ses_1'),
+        '{"info":"export"}',
+      );
+      expect(
+        await client.read(OpencodeRead.fileDiffs, sessionId: 'ses_1'),
+        '{"diff":true}',
+      );
+      expect(
+        await client.read(OpencodeRead.usageStatistics, sessionId: 'ses_1'),
+        '{"stats":true}',
+      );
     });
 
     test('btw posts the prompt and returns the side answer', () async {
@@ -1231,16 +1240,16 @@ void main() {
       ]);
     });
 
-    test('the global payloads are returned as their JSON strings', () async {
-      expect(await client.usage(), '{"usage":true}');
-      expect(await client.mcps(), '{"mcps":true}');
-      expect(await client.plugins(), '{"plugins":true}');
-      expect(await client.status(), '{"status":true}');
-      expect(await client.pair(), '{"pair":true}');
+    test('the global reads are returned as their JSON strings', () async {
+      expect(await client.read(OpencodeRead.usageLimits), '{"usage":true}');
+      expect(await client.read(OpencodeRead.mcpServers), '{"mcps":true}');
+      expect(await client.read(OpencodeRead.plugins), '{"plugins":true}');
+      expect(await client.read(OpencodeRead.serviceInfo), '{"status":true}');
+      expect(await client.read(OpencodeRead.pairing), '{"pair":true}');
     });
 
-    test('integrations returns the payload string', () async {
-      final payload = await client.integrations();
+    test('read(integrations) returns the payload string', () async {
+      final payload = await client.read(OpencodeRead.integrations);
       expect(jsonDecode(payload), [
         {
           'id': 'gitlab',
@@ -1267,13 +1276,13 @@ void main() {
       await client.reload();
     });
 
-    test(
-      'worktrees sends the session id query and returns the payload',
-      () async {
-        expect(await client.worktrees('ses_1'), '{"worktrees":true}');
-        expect(worktreesQueries, ['ses_1']);
-      },
-    );
+    test('read(projectWorktrees) sends the session id query and returns the payload', () async {
+      expect(
+        await client.read(OpencodeRead.projectWorktrees, sessionId: 'ses_1'),
+        '{"worktrees":true}',
+      );
+      expect(worktreesQueries, ['ses_1']);
+    });
   });
 
   group('session order (issue #238)', () {
