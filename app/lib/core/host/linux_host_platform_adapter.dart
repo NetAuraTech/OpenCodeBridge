@@ -79,13 +79,9 @@ class LinuxHostPlatformAdapter implements HostPlatformAdapter {
   @override
   bool processHasIdentity(int pid, HostProcessIdentity identity) =>
       switch (identity) {
-        HostProcessIdentity.cloudflared => _argv0Matches(pid, 'cloudflared'),
         HostProcessIdentity.opencode => _argv0Matches(pid, 'opencode'),
         HostProcessIdentity.other => false,
       };
-
-  @override
-  bool isCloudflaredProcess(int pid) => _argv0Matches(pid, 'cloudflared');
 
   @override
   Future<PortHolder?> resolvePortHolder(int port) async {
@@ -93,7 +89,7 @@ class LinuxHostPlatformAdapter implements HostPlatformAdapter {
     if (inodes.isEmpty) return null;
     for (final pid in _processPids()) {
       if (_pidHoldsSocket(pid, inodes)) {
-        return PortHolder(pid: pid, isCloudflared: isCloudflaredProcess(pid));
+        return PortHolder(pid: pid);
       }
     }
     return null;

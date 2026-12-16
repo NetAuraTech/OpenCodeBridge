@@ -49,46 +49,31 @@ void main() {
 
     test('classifies process identities as scripted', () {
       final adapter = FakeHostPlatformAdapter()
-        ..identities[100] = HostProcessIdentity.cloudflared
         ..identities[200] = HostProcessIdentity.opencode;
 
-      expect(
-        adapter.processHasIdentity(100, HostProcessIdentity.cloudflared),
-        isTrue,
-      );
-      expect(
-        adapter.processHasIdentity(100, HostProcessIdentity.opencode),
-        isFalse,
-      );
       expect(
         adapter.processHasIdentity(200, HostProcessIdentity.opencode),
         isTrue,
       );
-      expect(adapter.isCloudflaredProcess(100), isTrue);
-      expect(adapter.isCloudflaredProcess(200), isFalse);
       // An unscripted pid has no identity.
       expect(
-        adapter.processHasIdentity(300, HostProcessIdentity.cloudflared),
+        adapter.processHasIdentity(300, HostProcessIdentity.opencode),
         isFalse,
       );
     });
 
     test('resolves port holders and PATH lookups as scripted', () async {
       final adapter = FakeHostPlatformAdapter()
-        ..portHolders[20241] = const PortHolder(pid: 999, isCloudflared: true)
-        ..pathHits['cloudflared'] = r'C:\tools\cloudflared.exe'
+        ..portHolders[20241] = const PortHolder(pid: 999)
+        ..pathHits['opencode'] = r'C:\tools\opencode.exe'
         ..pathHits['missing'] = null;
 
       final holder = await adapter.resolvePortHolder(20241);
       expect(holder, isNotNull);
       expect(holder!.pid, 999);
-      expect(holder.isCloudflared, isTrue);
       expect(await adapter.resolvePortHolder(20242), isNull);
 
-      expect(
-        await adapter.findOnPath('cloudflared'),
-        r'C:\tools\cloudflared.exe',
-      );
+      expect(await adapter.findOnPath('opencode'), r'C:\tools\opencode.exe');
       expect(await adapter.findOnPath('missing'), isNull);
       expect(await adapter.findOnPath('unknown'), isNull);
     });
@@ -97,11 +82,11 @@ void main() {
       final adapter = FakeHostPlatformAdapter();
       final target = File('/tmp/x');
 
-      await adapter.makeExecutable(r'C:\tools\cloudflared.exe');
+      await adapter.makeExecutable(r'C:\tools\opencode.exe');
       await adapter.extractArchiveMember('a.tar.gz', 'opencode', target);
       await adapter.openBrowser(Uri.parse('https://example.com/login'));
 
-      expect(adapter.madeExecutable, [r'C:\tools\cloudflared.exe']);
+      expect(adapter.madeExecutable, [r'C:\tools\opencode.exe']);
       expect(adapter.extractions, [('a.tar.gz', 'opencode', target.path)]);
       expect(adapter.opened, [Uri.parse('https://example.com/login')]);
     });
