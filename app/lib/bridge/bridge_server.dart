@@ -53,6 +53,7 @@ import 'orb/orb_image_builder.dart';
 import 'orb/orb_project_resolver.dart';
 import 'orb/orb_question_route.dart';
 import 'orb/orb_service.dart';
+import 'orb/orb_task_armer.dart';
 import 'orb/http/orb_http.dart';
 import 'orb/orb_task_service.dart';
 import 'orb/orb_upstreams.dart';
@@ -96,12 +97,7 @@ class BridgeServer {
     this._lifecycle,
     this._opencodeBoot,
     this._afk,
-    this._host,
   );
-
-  /// The host-platform adapter (issue #537): the host facts the instance's
-  /// defaults (the task service's re-arm path, the orb home) read.
-  final HostPlatformAdapter _host;
 
   /// The fixed port the bridge listens on. It is pinned so the tunnel
   /// configuration (spec section 9) can point the serve edge at it.
@@ -168,14 +164,11 @@ class BridgeServer {
   /// `running` task is re-watched and its completion is not lost).
   OrbTaskService? _tasks;
 
-  /// Whether [stop] has begun: the task-service re-arm (issue #211) checks
-  /// it so it never builds a task service for a bridge that is going away.
-  bool _closed = false;
-
-  /// The re-arm timer for the task service (issue #211); `null` when the
-  /// backend resolved at start (no re-arm needed) or the re-arm has fired /
-  /// been cancelled. Cancelled in [stop].
-  Timer? _tasksArmTimer;
+  /// The deferred task-service re-arm (issue #211, the orb domain's module
+  /// — ticket #705): built in [start] when the backend did not resolve at
+  /// start, armed through [OrbTaskArmer.armWhenBackendResolves], stopped by
+  /// [stop]. `null` when the backend resolved at start (no re-arm needed).
+  OrbTaskArmer? _taskArmer;
 
   /// The Tailscale state detection (ADR-0014, ticket #654): the bridge
   /// answers the tunnel endpoints with the tailnet lifecycle state; `null`
@@ -741,7 +734,6 @@ class BridgeServer {
       lifecycle,
       bootstrapOpencode,
       afkComponent,
-      hostAdapter,
     );
     bridge._afkPoller = afkPoller;
     bridge._afkRuns = afkRuns;
@@ -753,8 +745,8 @@ class BridgeServer {
     // instance (its handler closures capture the bridge's components), so it
     // runs after the bridge exists and before the port is listened on.
     bridge._routes = bridge._buildRoutes();
-    // The spawn surface's task service (issue #99): the host default wires the
-    // orb lifecycle service, the composite sessions repository, and — the
+    // The spawn surface's task service (issue #99): the host default wires
+    // the orb lifecycle service, the composite sessions repository, and — the
     // bridge's **live** notify, read at push time — the push service the
     // completion fallback pushes through (issue #212, #260). The task service
     // holds no mutable notify field (issue #260, acceptance #3): its fallback
@@ -765,34 +757,22 @@ class BridgeServer {
     // task can settle (the route entries read [_tasks] live per request, so
     // the table built above picks it up). Both the orbs and the backend are
     // required, and both are only built by the bridge itself (a test faking
-    // either one injects [tasks], or the spawn endpoints answer 503).
+    // either one injects [tasks], or the spawn endpoints answer 503). The
+    // construction itself is the orb domain's one copy ([OrbTaskArmer.
+    // buildTaskService], ticket #705) — the deferred re-arm builds through
+    // the same function, so the argument list exists once.
     if (taskService == null &&
         orbService != null &&
         backend != null &&
         orbs == null &&
         sessions == null) {
-      taskService = OrbTaskService(
+      taskService = OrbTaskArmer.buildTaskService(
         orbs: orbService,
         sessions: backend,
-        file: File(
-          '${hostAdapter.homeDirectory}/.config/opencodebridge/tasks.json',
-        ),
-        notifyProvider: () => bridge._notify,
-        upstreams: orbUpstreams,
-        // The per-orb model client the spawn-settle probe and the model
-        // availability endpoint build (ticket #495): the same HTTP client the
-        // composites use, pointed at the orb's own ephemeral url with its
-        // derived password (spec §7.1) — the orb's registry, never the
-        // host-only one.
-        modelService: (url, password) =>
-            OpencodeHttpService(baseUrl: url, password: password),
-        // The AFK parallel-orbs cap (issue #379, reshaped by spec #407 T5):
-        // the spawn boundary reads the AFK attribution live — the set of
-        // AFK session ids (every armed repo's stored session — the bridge's
-        // own persisted facts) and the current cap — so a Settings change is
-        // effective from the next spawn, and a spawn is AFK-attributed when
-        // its caller session is any armed repo's AFK session.
+        notify: () => bridge._notify,
         afkGate: () => afkComponent.spawnGate(),
+        upstreams: orbUpstreams,
+        host: hostAdapter,
       );
     }
     bridge._tasks = taskService;
@@ -802,8 +782,8 @@ class BridgeServer {
     // injected message — the same shape as the completion notify). It reads
     // the task service through a lazy closure: this bridge may not have built
     // one yet (no host service descriptor at start), and the re-arm
-    // ([_armTasksWhenBackendResolves], issue #211) builds it later — a direct
-    // reference would miss the re-armed instance.
+    // ([OrbTaskArmer], issue #211) builds it later — a direct reference
+    // would miss the re-armed instance.
     if (eventHub != null) {
       eventHub.add(OrbQuestionRoute(() => bridge._tasks));
     }
@@ -840,18 +820,37 @@ class BridgeServer {
     // task would not be watched — the orb auto-wakes and finishes its turn
     // with no one to detect the completion. The backend (the host service)
     // may come up after the bridge does: a failed boot a later `opencode
-    // serve` replaces, a slow service, a pre-boot-order relaunch. Re-probe
-    // the descriptor on a pace and build the task service — which loads the
-    // persisted tasks, re-watches the still-running ones, and arms the
-    // completion watcher — the moment it resolves; until then the spawn
-    // surface answers `opencode_unavailable` (the 503 window the
-    // reproduction locks).
+    // serve` replaces, a slow service, a pre-boot-order relaunch. The orb
+    // domain owns the re-arm ([OrbTaskArmer], ticket #705): the root keeps
+    // only the live reference (the #597 `OrbQuestionRoute` shape) and the
+    // armer's handle for [stop]; the poll loop and the construction are the
+    // domain's.
     if (taskService == null &&
         orbService != null &&
         backend == null &&
         orbs == null &&
         sessions == null) {
-      bridge._armTasksWhenBackendResolves(orbUpstreams);
+      bridge._taskArmer = OrbTaskArmer(
+        orbs: orbService,
+        upstreams: orbUpstreams,
+        orbsOf: () => bridge._orbs,
+        tasksOf: () => bridge._tasks,
+        notify: () => bridge._notify,
+        afkGate: () => bridge._afk?.spawnGate(),
+        host: hostAdapter,
+        // The backend resolution is the root's own default (its
+        // `_defaultSessions` shape — the sessions composition is concrete
+        // cross-domain construction, ADR-0010's "the root is the only
+        // concrete-injection site"): the re-arm's own pass, on the same
+        // pace, with the same app-owned order store the default builds.
+        resolveBackend: () => BridgeServer._defaultSessions(
+          orbUpstreams,
+          SessionOrderStore(),
+          hostAdapter,
+        ),
+      );
+      bridge._taskArmer!.install = (service) => bridge._tasks = service;
+      bridge._taskArmer!.armWhenBackendResolves();
     }
     return bridge;
   }
@@ -992,9 +991,8 @@ class BridgeServer {
   Uri get healthUri => baseUri.replace(path: healthPath);
 
   Future<void> stop() async {
-    _closed = true;
-    _tasksArmTimer?.cancel();
-    _tasksArmTimer = null;
+    _taskArmer?.stop();
+    _taskArmer = null;
     _orbs?.stopLifecyclePass();
     _afkPoller?.stop();
     _afkRuns?.stop();
@@ -1009,79 +1007,6 @@ class BridgeServer {
     // attached to that the app does not own (the user's / a TUI's) is never
     // touched.
     await _opencodeBoot?.stop();
-  }
-
-  /// The completion watcher's re-arm (issue #211, defect #1): when the host
-  /// sessions repository did not resolve at start (no readable opencode
-  /// descriptor), the task service was not built and a persisted `running`
-  /// task would not be watched — the orb auto-wakes and finishes its turn
-  /// with no one to detect the completion. The backend (the host service)
-  /// may come up after the bridge does: a failed boot a later `opencode
-  /// serve` replaces, a slow service, a pre-boot-order relaunch. Re-probe
-  /// the descriptor on a pace and build the task service — which loads the
-  /// persisted tasks, re-watches the still-running ones, and arms the
-  /// completion watcher — the moment it resolves; until then the spawn
-  /// surface answers `opencode_unavailable` (the 503 window the
-  /// reproduction locks).
-  void _armTasksWhenBackendResolves(OrbUpstreamSource upstreams) {
-    const pace = Duration(seconds: 2);
-    void probe() {
-      if (_closed || _tasks != null) return;
-      // The re-armed backend is the bridge's own default (the caller did not
-      // provide one, or it would not have re-armed), so it gets the app-owned
-      // store at construction (issue #271: the backend is complete at
-      // construction, never re-pointed after). A fresh [SessionOrderStore] is
-      // the same app-owned file the default builds, so the read/write home is
-      // unchanged.
-      unawaited(
-        BridgeServer._defaultSessions(
-          upstreams,
-          SessionOrderStore(),
-          _host,
-        ).then(
-          (resolved) {
-            if (_closed || _tasks != null) return;
-            if (resolved == null) {
-              // Not yet: the host service is not up (or the descriptor is
-              // still being written). Retry on the next pass.
-              _tasksArmTimer = Timer(pace, probe);
-              return;
-            }
-            _tasks = OrbTaskService(
-              orbs: _orbs!,
-              sessions: resolved,
-              file: File(
-                '${_host.homeDirectory}/.config/opencodebridge/tasks.json',
-              ),
-              // The push fallback (issue #212, #260): the bridge's live notify
-              // as of push time (the closure reads [_notify]), so a settle
-              // after a [reloadNotify] pushes through the current sender —
-              // the task service holds no mutable notify field to re-point.
-              notifyProvider: () => _notify,
-              // The shared live-upstream module (issue #278): the re-arm's
-              // task service asks the same module the composites read.
-              upstreams: upstreams,
-              // The per-orb model client (ticket #495): the same HTTP client
-              // the composites use, pointed at the orb's own ephemeral url
-              // with its derived password (spec §7.1) — the re-arm's task
-              // service probes the orb's registry, never the host-only one.
-              modelService: (url, password) =>
-                  OpencodeHttpService(baseUrl: url, password: password),
-              // The AFK parallel-orbs cap (issue #379, spec #376 T4): read
-              // live at each spawn, like the push fallback reads [_notify].
-              afkGate: () => _afk?.spawnGate(),
-            );
-          },
-          onError: (Object _) {
-            // A degraded read (a torn descriptor): the next pass retries.
-            if (_closed || _tasks != null) return;
-            _tasksArmTimer = Timer(pace, probe);
-          },
-        ),
-      );
-    }
-
-    _tasksArmTimer = Timer(pace, probe);
   }
 
   /// The default sessions repository: the aggregate [CompositeOpencodeService]
