@@ -9,7 +9,6 @@ import '../../sessions/model/command.dart';
 import '../../orbs/model/orb.dart';
 import '../../sessions/model/message.dart';
 import '../../sessions/model/session_detail.dart';
-import '../../sessions/model/turn_active.dart';
 import '../../notify/deep_link.dart';
 import '../../notify/notify_kind.dart';
 import '../afk/afk_spawn_gate.dart';
@@ -21,6 +20,7 @@ import 'orb_embedded.dart';
 import 'orb_model_availability.dart';
 import 'orb_project_resolver.dart';
 import 'orb_service.dart';
+import 'orb_settle_table.dart';
 import '../../orbs/model/orb_state_machine.dart';
 import '../events/orb_upstream_source.dart';
 import 'orb_task.dart';
@@ -450,6 +450,14 @@ class OrbTaskService {
   static const Duration defaultSettleResumeIdleWindow = Duration(seconds: 5);
 
   final Random _random;
+
+  /// The settle verdict decision table (issue #715, spec #698 candidate 12):
+  /// the six-path settle decision — facts in, verdict + settle + window
+  /// bookkeeping out — the watcher's [_check] is the thin driver of. The
+  /// module owns the precedence, the window arithmetic, and the summaries;
+  /// the service owns the reads that build the facts and the settle's
+  /// effects. Stateless by construction (one const instance is enough).
+  final OrbSettleTable _settleTable = const OrbSettleTable();
 
   /// When each running task's session was first read idle-without-outcome
   /// (issue #169's settle window); any other read clears the entry.
@@ -1708,46 +1716,204 @@ class OrbTaskService {
     return 'running';
   }
 
-  /// The dead-before-completion settle (issue #496), the gate that runs first
-  /// in [_check]: settles [target] `died` when its orb's container is gone
-  /// (the raw status `exited`/`dead`) **and** the orb carries no clean-stop
-  /// marker — a crash, whose in-orb session (and any uncommitted, unpushed
-  /// work) is gone, so no turn outcome can ever arrive.
+  /// The completion check (issue #169/#211/#496/#673, decomposed by issue
+  /// #260 and the settle verdict table of issue #715): the **thin driver**
+  /// of the settle verdict decision table (`orb_settle_table.dart` — the
+  /// six-path decision lives there, tested as a table).
   ///
-  /// Returns whether the task settled on this path. It is **conclusive** —
-  /// a gone container settles at once, with no missing window — unlike the
-  /// session-404 window [_check] then runs, which absorbs transient 404s and
-  /// the two paths are never conflated: a gone container is a death, a 404 is
-  /// (at most) a lost session the window paces. A clean stop (the marker set)
-  /// is **not** a death — the work moved to the host and the task keeps
-  /// running — so a marked orb passes. A container that is up, or whose state
-  /// cannot be read (docker down, an orphan), passes too: a degraded read must
-  /// never claim the orb is dead.
+  /// The driver's whole job is the fact loop and the settle's effects:
   ///
-  /// The settle keys on the **container status and `completed == null`** (the
-  /// trap), not on the composed orb state alone: `OrbState.compose` collapses
-  /// `exited`/`dead` to `stopped`, which is exactly what a *clean* stop also
-  /// composes — the raw status plus the marker is what separates the two.
-  Future<bool> _settleIfDead(OrbTask target) async {
-    if (target.isDone) return false;
-    final state = await _containerStateForDeath(target);
-    if (state != 'exited' && state != 'dead') return false;
-    // A clean stop (the marker set) is not a death: the work moved to the
-    // host, so the task keeps running.
-    if (orbs.stoppedMarker(target.orb)) {
-      return false;
+  /// 1. Resolve the [SettleFacts] the table asks for, through the service's
+  ///    existing seams — the container state and the clean-stop marker
+  ///    ([OrbTaskContract.containerState] / `.stoppedMarker`, issue #496),
+  ///    the session detail folded with its live Active fact
+  ///    ([SessionsRepositoryContract.detailWithActive]), the session history
+  ///    (the in-flight-step check's source, issue #673), the pending
+  ///    permissions (the idle settle's gate, issue #169), the per-orb 404
+  ///    conclusiveness verdict (the live-upstream module, issue #274/#276),
+  ///    and the three windows' elapsed wall times (the driver's own stamp
+  ///    maps).
+  /// 2. Ask the table ([OrbSettleTable.decide]) — one pass, the six-path
+  ///    precedence, the window arithmetic, the window bookkeeping, the
+  ///    summaries.
+  /// 3. Apply the [SettleDecision]: the window stamps (start = create if
+  ///    absent, clear = remove), the `died` record stamp, and — when the
+  ///    verdict settles — the task's terminal fields through [_settle] (the
+  ///    push gate #352, the persistence, the delivery, the re-arm).
+  ///
+  /// A detail read that fails with a non-[OpencodeServiceError] (a
+  /// programming error, a torn fake) **propagates**, exactly as the original
+  /// did: the watcher's and the bounded wait's `catch (_)` treat it as a
+  /// transient failure and retry on the next pass. The service failures the
+  /// table *models* (the 404, the transient transport error) are facts
+  /// handed to it, never escapes — the original's rethrow was only ever
+  /// caught by those same `catch (_)` arms.
+  Future<void> _check(OrbTask target) async {
+    if (target.isDone) return;
+    final now = DateTime.now();
+    // The container state and the clean-stop marker (issue #496's death
+    // gate): a degraded read (docker down, an orphan) is "cannot conclude",
+    // never "dead" — the table's dead-container path only fires on a raw
+    // `exited`/`dead` status without the marker.
+    final containerState = await _containerStateForDeath(target);
+    final cleanStop = orbs.stoppedMarker(target.orb);
+
+    // The session detail read, folded with the service's live Active fact
+    // (issues #124/#169): the 404 (a missing session) and every other
+    // service failure are facts the table reads; anything else rethrows.
+    SessionDetail? detail;
+    OpencodeServiceError? detailError;
+    try {
+      detail = await sessions.detailWithActive(target.session);
+    } on OpencodeServiceError catch (e) {
+      detailError = e;
     }
-    target.lastKnown = state;
-    target.lastKnownAt = DateTime.now().millisecondsSinceEpoch;
+
+    // The history (issue #673's in-flight-step check) and the pending
+    // permissions (issue #169's idle-settle gate) are read only when the
+    // detail answered and the turn reports no outcome — the reads the table
+    // would use. A failed history read reads as **empty** ("cannot
+    // conclude", never "mid-step"); a failed permissions read is
+    // "permissions unknown" (the idle settle waits for the next pass).
+    var history = const <SessionMessage>[];
+    var permissionsRead = false;
+    var pendingPermissions = 0;
+    if (detail != null && detail.outcome == null && !detail.active) {
+      history = await _readHistory(target);
+      try {
+        pendingPermissions = (await sessions.service.pendingPermissions(
+          target.session,
+        )).length;
+        permissionsRead = true;
+      } on OpencodeServiceError {
+        // Permissions unknown: the next pass retries the settle.
+      }
+    }
+
+    // The 404's conclusiveness (issues #211/#276): asked of the
+    // live-upstream module (issue #274) only when the read 404'd — the
+    // verdict is the table's fact, never re-derived here.
+    var missingReadConclusive = false;
+    if (detailError != null && detailError.statusCode == HttpStatus.notFound) {
+      missingReadConclusive = await _missingReadConclusive(target);
+    }
+
+    // The table's one pass over the resolved facts.
+    final decision = _settleTable.decide(
+      SettleFacts(
+        orbName: target.orbName,
+        containerState: containerState,
+        cleanStop: cleanStop,
+        detailReadError: detailError,
+        missingReadConclusive: missingReadConclusive,
+        detail: detail,
+        history: history,
+        pendingPermissionsRead: permissionsRead,
+        pendingPermissions: pendingPermissions,
+        idleElapsed: _elapsedSince(_idleSince, target.id, now),
+        missingElapsed: _elapsedSince(_missingSince, target.id, now),
+        stalledElapsed: _elapsedSince(_stalledSince, target.id, now),
+        idleWindow: settleIdleWindow,
+        missingWindow: settleMissingWindow,
+        stalledWindow: settleStalledWindow,
+      ),
+    );
+
+    // The window bookkeeping: start = create the stamp if absent, clear =
+    // remove it (the table owns which window a verdict touches; the clock
+    // is the driver's).
+    if (decision.startMissing) {
+      _missingSince.putIfAbsent(target.id, () => now);
+    }
+    if (decision.startStalled) {
+      _stalledSince.putIfAbsent(target.id, () => now);
+    }
+    if (decision.startIdle) {
+      _idleSince.putIfAbsent(target.id, () => now);
+    }
+    if (decision.clearMissing) _missingSince.remove(target.id);
+    if (decision.clearStalled) _stalledSince.remove(target.id);
+    if (decision.clearIdle) _idleSince.remove(target.id);
+
+    // The settle the verdict answers with (the task still open — the reads
+    // above crossed the event loop, and a concurrent settler may have
+    // completed it in the meantime).
+    final settle = decision.settle;
+    if (settle == null || target.isDone) return;
+    if (decision.stampDied) {
+      // The `died` settle's record stamp (issue #496): the last-known
+      // container state and when it was read — only a `died` settle stamps
+      // it, and the summary already carries the state.
+      target.lastKnown = containerState;
+      target.lastKnownAt = now.millisecondsSinceEpoch;
+    }
     await _settle(
       target,
-      'died',
-      'the orb ${target.orbName} died (container ${target.lastKnown}) before '
-          'the task settled — its session and any uncommitted, unpushed work '
-          'are lost. Re-dispatch the same task to redeliver it, or report the '
-          'lost work; nothing else will settle it.',
+      settle.status,
+      settle.summary ?? await _outcomeSummary(target),
     );
-    return true;
+  }
+
+  /// The wall time [target]'s window stamp has been running (the driver's
+  /// stamp map read for the table's elapsed facts), or `null` when the
+  /// window is not open.
+  Duration? _elapsedSince(
+    Map<String, DateTime> stamps,
+    String id,
+    DateTime now,
+  ) {
+    final since = stamps[id];
+    return since == null ? null : now.difference(since);
+  }
+
+  /// The outcome-present settle's summary (issue #169's completion
+  /// evidence): the agent's final message — the newest assistant message
+  /// carrying text, read newest-first. A history that cannot be read is a
+  /// fine degraded completion (an empty summary), never a settle failure.
+  Future<String> _outcomeSummary(OrbTask target) async {
+    try {
+      final messages = await sessions.service.getMessages(target.session);
+      for (final message in messages.reversed) {
+        if (message.role == 'assistant' && (message.text ?? '').isNotEmpty) {
+          return message.text!;
+        }
+      }
+    } catch (_) {
+      // No summary is a fine degraded completion.
+    }
+    return '';
+  }
+
+  /// Whether [target]'s missing-session 404 is conclusive (issue #211/#276):
+  /// whether the session is actually gone, or merely unreadable for now.
+  ///
+  /// The task service does **not** re-derive anything — it *asks* the
+  /// live-upstream module (issue #274) for the per-orb verdict and reads the
+  /// answer off the module's own derivation,
+  /// [UpstreamVerdictAgreement.missingReadConclusive] (issue #277): the same
+  /// single reachability predicate (`OrbUpstream.reachable`) the composites
+  /// read, so a change to it moves every consumer's answer together, not
+  /// independently, and the structural contract
+  /// (`test/bridge/orb/orb_upstream_contract.dart`) pins that this service
+  /// reads it. The per-verdict semantics (which verdicts settle, which hold
+  /// the window open) are documented with the derivation itself — this
+  /// method is the read, nothing else.
+  Future<bool> _missingReadConclusive(OrbTask target) async =>
+      (await upstreams.verdict(target.orb)).missingReadConclusive;
+
+  /// The task's session history for the in-flight-step check (issue #673):
+  /// the newest page, oldest-first as the reads serve it. A history that
+  /// cannot be read (a transient service failure) reads as **empty** —
+  /// "cannot conclude", never "mid-step": the settle path then falls through
+  /// to the windows, which pace themselves on wall time, and the next pass
+  /// retries the read. The empty-history case matters: the in-flight check
+  /// must never turn an unreadable history into a settled task.
+  Future<List<SessionMessage>> _readHistory(OrbTask target) async {
+    try {
+      return await sessions.service.getMessages(target.session);
+    } catch (_) {
+      return const [];
+    }
   }
 
   /// The raw container status of [target]'s orb for the death gate, or `null`
@@ -1841,273 +2007,6 @@ class OrbTaskService {
     _resumeWatched.remove(target.id);
     _persist();
     _startWatching();
-  }
-
-  /// One completion check: when the orb session reports a turn outcome, the
-  /// task completes — status, summary, PR, persistence, injection.
-  ///
-  /// The first, conclusive step is the dead-before-completion gate (issue
-  /// #496, [_settleIfDead]): a task whose orb's container is gone
-  /// (`exited`/`dead`, no clean-stop marker) settles `died` at once — before
-  /// any session read, because a gone container's session can never report an
-  /// outcome and the 404 it would produce is the host fallback (the orb is
-  /// no longer routable), which the window below would never count. The two
-  /// paths are distinct: a gone **container** settles `died` immediately; a
-  /// gone **session** (404) settles `failed` only after the missing window.
-  ///
-  /// A session that reports **no outcome** can still end its task (issue
-  /// #169): opencode persists no `outcome` for a turn whose session was
-  /// migrated to the host when its orb stopped, so that session answers 200
-  /// without one forever. But **idle alone is not done** (issue #673): a
-  /// long reasoning generation produces no messages for minutes, the
-  /// session's active-list membership can drop it mid-thought, and the old
-  /// idle-only window settled the task `succeeded` with a reasoning
-  /// fragment as its summary while the agent was still working. The settle
-  /// now reads the session's **history** first, through the same
-  /// incomplete-step signal the structured view's Active decision uses
-  /// ([turnActive]'s history walk — an assistant row without a `completed`
-  /// timestamp is a mid-step turn):
-  ///
-  /// - **mid-step** (the newest non-compaction row is an incomplete
-  ///   assistant message): the turn is in flight — never settle, whatever
-  ///   the active list or the idle window says (scenario 1, the observed
-  ///   case). The idle window never starts.
-  /// - **persisted error** (the newest row carries a terminal
-  ///   `Session.StructuredError` — opencode persists the exhausted retry's
-  ///   error or an abort on the message row, e.g. `{"type":"aborted",
-  ///   "message":"Step interrupted"}`): the turn died — settle `failed`
-  ///   carrying the **real** error, not a fake `succeeded` + fragment
-  ///   (scenario 2).
-  /// - **orphaned stream** (the incomplete step stays incomplete past
-  ///   [settleStalledWindow], comfortably past any legitimate long
-  ///   generation): the stream is dead but no error was persisted —
-  ///   settle the distinct `stalled` status instead of hanging the task
-  ///   `running` for the life of the bridge (scenario 3).
-  /// - **idle and outcome-less with a complete step** (the #169 path): the
-  ///   turn is genuinely over, its outcome was simply never recorded — the
-  ///   [settleIdleWindow] window settles it, now reporting the honest
-  ///   `ended_prematurely` status (scenario 4: the agent stopped without
-  ///   finishing, which is not a success — the status must tell the truth
-  ///   and name the positive path) rather than `succeeded`.
-  ///
-  /// Likewise a session the service reports **gone** (404) for
-  /// [settleMissingWindow] can never report an outcome again: its task
-  /// settles `failed`. The windows are wall time, not read counts: the
-  /// watcher and a concurrent waiter poll the same task, so only time
-  /// separates a settled turn from a dispatch whose agent has not started
-  /// its first step. Any other read error is transient (a transport
-  /// failure, a degraded orb pass) and counts for nothing — the next pass
-  /// retries.
-  ///
-  /// The 404 is conclusive only when the task's orb is actually **routable**
-  /// (issue #211/#276). The task service does not decide that itself — it
-  /// *asks* the live-upstream module (issue #274) for the per-orb verdict,
-  /// and settles `failed` only on [UpstreamVerdict.reachable] (the composite
-  /// has an upstream, so a session it 404s is a gone one) or
-  /// [UpstreamVerdict.gone] (the orb was deleted out from under the task).
-  /// On [UpstreamVerdict.unroutable] (the orb is in a readable list but has
-  /// no upstream — still booting, stopped, broken) or [UpstreamVerdict.unknown]
-  /// (docker down — the list cannot be read, and the composite degrades
-  /// host-only), the 404 is the host fallback, not proof the session is gone,
-  /// so it is inconclusive and the window restarts once the orb is routable
-  /// again. Counting it would settle a mid-flight task `failed` while the
-  /// work still runs: the task stays `running` until the orb is routable and
-  /// the turn ends for real (or the session is genuinely lost, which the
-  /// routable-orb window then settles).
-  Future<void> _check(OrbTask target) async {
-    if (target.isDone) return;
-    // The dead-before-completion gate (issue #496), first and conclusive: a
-    // gone container (the raw status `exited`/`dead`, read from the
-    // container — not the composed orb state, which collapses both to
-    // `stopped`) means the in-orb session and any uncommitted, unpushed work
-    // are gone, and no turn outcome can ever arrive. That is conclusive at
-    // once — it settles `died` immediately, with no missing window — unlike
-    // a session 404, which the window below still absorbs. A clean stop is
-    // not a death (its work moved to the host, and the task keeps running),
-    // so the gate skips a marked orb. A container that is up — or whose
-    // state cannot be read (docker down, an orphan) — passes straight to the
-    // session checks, which then decide as they did before this path existed.
-    if (await _settleIfDead(target)) return;
-    final now = DateTime.now();
-    final SessionDetail detail;
-    try {
-      detail = await sessions.detailWithActive(target.session);
-    } on OpencodeServiceError catch (e) {
-      _idleSince.remove(target.id);
-      _stalledSince.remove(target.id);
-      if (e.statusCode == HttpStatus.notFound) {
-        if (!await _missingReadConclusive(target)) {
-          // The orb is not up yet (still booting): the 404 is the composite's
-          // fallback to a host that cannot know the orb session, not proof
-          // the session is gone (issue #211). The window restarts once the
-          // orb is running again.
-          _missingSince.remove(target.id);
-          return;
-        }
-        final since = _missingSince.putIfAbsent(target.id, () => now);
-        if (now.difference(since) >= settleMissingWindow) {
-          // The session itself is gone: no turn outcome can ever arrive.
-          await _settle(
-            target,
-            'failed',
-            'the orb session no longer exists — its result was lost with it',
-          );
-        }
-        return;
-      }
-      rethrow;
-    }
-    _missingSince.remove(target.id);
-    final outcome = detail.outcome;
-    if (outcome == null) {
-      if (detail.active) {
-        _idleSince.remove(target.id);
-        _stalledSince.remove(target.id);
-        return;
-      }
-      // The in-flight-step check (issue #673): the active list is the
-      // service's word, but it can drop a session mid-generation — the
-      // premature-settle bug. The history's own word holds the task back:
-      // an incomplete assistant row (no `completed` timestamp) is a
-      // mid-step turn, whatever the active list says. Read before any
-      // window starts, so the idle window never counts a mid-step turn.
-      final history = await _readHistory(target);
-      final error = persistedTurnError(history);
-      if (error != null) {
-        // The turn died with a persisted error (scenario 2): opencode
-        // writes the exhausted retry's error or the abort onto the message
-        // row. Settle `failed` carrying the REAL error — never the fake
-        // `succeeded` + reasoning fragment the idle window used to produce.
-        _idleSince.remove(target.id);
-        _stalledSince.remove(target.id);
-        await _settle(target, 'failed', _errorSummary(error));
-        return;
-      }
-      if (stepActiveAt(history)) {
-        // Mid-step (scenario 1): the turn is in flight — do not settle,
-        // do not start the idle window. The stalled valve (scenario 3)
-        // measures how long this one continuous incomplete step has been
-        // incomplete; any other read clears it, so it can never span a
-        // completed step. A step waiting out a **scheduled** provider retry
-        // (issue #155's `retry`, with the next attempt still in the future)
-        // does not count toward the valve: the service is actively working
-        // the step, not orphaned — the valve fires only on a stream that is
-        // genuinely dead (incomplete, no error, no retry pending).
-        final row = newestHistoryRow(history)!;
-        final retryPending =
-            row.retry != null &&
-            row.retry!.at > DateTime.now().millisecondsSinceEpoch;
-        if (retryPending) {
-          _stalledSince.remove(target.id);
-          return;
-        }
-        final since = _stalledSince.putIfAbsent(target.id, () => now);
-        if (now.difference(since) >= settleStalledWindow) {
-          await _settle(
-            target,
-            'stalled',
-            'the orb session\'s latest assistant step has been incomplete '
-                'for over ${settleStalledWindow.inSeconds}s with no error '
-                'persisted — the stream is orphaned: the work stopped mid-step '
-                'and no outcome ever arrived. $_reDispatchRecovery',
-          );
-        }
-        return;
-      }
-      _stalledSince.remove(target.id);
-      final since = _idleSince.putIfAbsent(target.id, () => now);
-      if (now.difference(since) < settleIdleWindow) return;
-      // A session parked on a permission question is not done: the human
-      // answering later resumes the turn, and settling now would announce a
-      // completion that never happened.
-      try {
-        if ((await sessions.service.pendingPermissions(target.session))
-            .isNotEmpty) {
-          _idleSince.remove(target.id);
-          return;
-        }
-      } on OpencodeServiceError {
-        return; // Permissions unknown: the next pass retries the settle.
-      }
-      // Idle, outcome-less, and the step complete (the #169 path): the
-      // turn ended without an outcome being recorded. That is NOT a
-      // success (issue #673, scenario 4): the agent stopped without
-      // finishing, and the status must tell the truth — the honest
-      // `ended_prematurely` shape, not `succeeded` + a reasoning fragment.
-      await _settle(
-        target,
-        'ended_prematurely',
-        'the orb session ended its turn without reporting an outcome — '
-            'the agent stopped before finishing the work (no failure was '
-            'persisted either). To recover, $_reDispatchRecovery',
-      );
-      return;
-    }
-    _idleSince.remove(target.id);
-    // The reads below cross the event loop, so a concurrent waiter (the
-    // `wait: true` path polls too) may have completed the task in the
-    // meantime: the settle below is guarded on the task still being open.
-    if (target.isDone) return;
-    String summary = '';
-    try {
-      final messages = await sessions.service.getMessages(target.session);
-      for (final message in messages.reversed) {
-        if (message.role == 'assistant' && (message.text ?? '').isNotEmpty) {
-          summary = message.text!;
-          break;
-        }
-      }
-    } catch (_) {
-      // No summary is a fine degraded completion.
-    }
-    await _settle(target, outcome, summary);
-  }
-
-  /// Whether [target]'s missing-session 404 is conclusive (issue #211/#276):
-  /// whether the session is actually gone, or merely unreadable for now.
-  ///
-  /// The task service does **not** re-derive anything — it *asks* the
-  /// live-upstream module (issue #274) for the per-orb verdict and reads the
-  /// answer off the module's own derivation,
-  /// [UpstreamVerdictAgreement.missingReadConclusive] (issue #277): the same
-  /// single reachability predicate (`OrbUpstream.reachable`) the composites
-  /// read, so a change to it moves every consumer's answer together, not
-  /// independently, and the structural contract
-  /// (`test/bridge/orb/orb_upstream_contract.dart`) pins that this service
-  /// reads it. The per-verdict semantics (which verdicts settle, which hold
-  /// the window open) are documented with the derivation itself — this
-  /// method is the read, nothing else.
-  Future<bool> _missingReadConclusive(OrbTask target) async =>
-      (await upstreams.verdict(target.orb)).missingReadConclusive;
-
-  /// The task's session history for the in-flight-step check (issue #673):
-  /// the newest page, oldest-first as the reads serve it. A history that
-  /// cannot be read (a transient service failure) reads as **empty** —
-  /// "cannot conclude", never "mid-step": the settle path then falls through
-  /// to the windows, which pace themselves on wall time, and the next pass
-  /// retries the read. The empty-history case matters: the in-flight check
-  /// must never turn an unreadable history into a settled task.
-  Future<List<SessionMessage>> _readHistory(OrbTask target) async {
-    try {
-      return await sessions.service.getMessages(target.session);
-    } catch (_) {
-      return const [];
-    }
-  }
-
-  /// The `failed`-family settle summary carrying a persisted turn error's
-  /// REAL cause (issue #673, scenario 2): the error's type and message, the
-  /// HTTP status when it carried one, and the row it rode — the evidence a
-  /// re-dispatch or a report-and-wait decision needs, instead of the fake
-  /// `succeeded` + reasoning fragment the idle window used to produce.
-  String _errorSummary(SessionMessage error) {
-    final cause = error.error!;
-    final buffer = StringBuffer()
-      ..write('the orb session\'s turn died with a persisted error — ')
-      ..write('${cause.type}: ${cause.message}');
-    if (cause.status != null) buffer.write(' (HTTP ${cause.status})');
-    buffer.write('. The work stopped mid-turn and no outcome was reported.');
-    return buffer.toString();
   }
 
   /// The single settle path (issue #169, decomposed by issue #260): the
@@ -2210,12 +2109,12 @@ class OrbTaskService {
   /// observation: the agent reported "pushed", the remote has no branch — and
   /// a probe that cannot answer at all (no GitHub origin, the CLI failing)
   /// are all failures: the verification never upgrades to `succeeded`.
-  /// The recovery path every unverified-push note names (issue #352): the
-  /// caller re-dispatches the very same task (the idempotent retry returns it
-  /// if still running) so the push is re-verified and re-pushed.
-  static const String _reDispatchRecovery =
-      're-dispatch the same task to re-verify and re-push.';
-
+  ///
+  /// The recovery path every unverified-push note names (issue #352 —
+  /// [kReDispatchRecovery], owned by the settle verdict table, which the
+  /// premature-end and stalled summaries share): the caller re-dispatches
+  /// the very same task (the idempotent retry returns it if still running)
+  /// so the push is re-verified and re-pushed.
   Future<_PushVerdict> _verifyPush(OrbTask target) async {
     final row = await _orbRow(target);
     final pushFailing = row?.pushFailing ?? false;
@@ -2235,7 +2134,7 @@ class OrbTaskService {
         note:
             'the push could not be verified — the remote probe failed '
             '(the project checkout or its origin is unavailable). '
-            'To recover, $_reDispatchRecovery',
+            'To recover, $kReDispatchRecovery',
       );
     }
     if (sha == null) {
@@ -2244,7 +2143,7 @@ class OrbTaskService {
         note:
             'the push was not verified — branch ${target.branch} is not on '
             'the remote (git ls-remote found no such branch). '
-            'To recover, $_reDispatchRecovery',
+            'To recover, $kReDispatchRecovery',
       );
     }
     if (pushFailing) {
@@ -2254,7 +2153,7 @@ class OrbTaskService {
             'the push was not verified — the orb\'s post-commit hook '
             'reported its push to the remote failed (push-failed marker), so '
             'the remote tip is not the work this turn ended with. '
-            'To recover, $_reDispatchRecovery',
+            'To recover, $kReDispatchRecovery',
       );
     }
     return _PushVerdict(ok: true, sha: sha);
