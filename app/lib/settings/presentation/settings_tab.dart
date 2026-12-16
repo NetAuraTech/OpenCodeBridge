@@ -1,7 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../afk/model/afk_settings.dart';
+import '../../afk/presentation/afk_section.dart';
 import '../../core/app/app_info.dart';
 import '../../core/app/app_mode.dart';
 // Hide the `AppMode` notifier class: this file only wants the enum.
@@ -14,14 +14,18 @@ import '../settings_repository.dart';
 /// The Settings tab (spec: section 13, reshaped for the Tailscale pivot —
 /// ADR-0014, issue #656), now the settings domain's presentation: the theme
 /// choice (issue #49: Light, Dark, or System), host connection (client mode:
-/// the tailnet URL), the tunnel section — the tunnel domain's own
+/// the tailnet URL), the AFK agent section — the afk domain's own
+/// presentation ([AfkSection], issue #711: the parallel-orbs cap and the
+/// model, server mode only), the tunnel section — the tunnel domain's own
 /// presentation ([TunnelSection], issue #709: the Tailscale lifecycle state,
 /// the `tailscale serve` state, the daemon lifecycle controls, the
 /// re-configure control), the notifications section — the notify domain's
 /// own presentation ([NotifySection], issue #710: the per-event push
 /// toggles, the session-sound toggle, the Firebase project / service-account
 /// setup) — and the app version. The "Connect" login section is gone: on a
-/// tailnet it can never succeed.
+/// tailnet it can never succeed. After issue #711 the tab holds no domain
+/// UI left: every section except the app's own (the theme, the host
+/// connection, the About) is rendered from its owning domain.
 ///
 /// All of its app-level inputs come from the app-level kept-alive providers
 /// (ADR-0011, issue #469) instead of being threaded down the shell's
@@ -145,10 +149,13 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
         // system runs on the host that owns the bridge; client mode has no
         // bridge to arm it on). It sits after "Host connection" and holds the
         // arming toggle (default off), the parallel-orbs cap (1–10, default 5),
-        // and the model (free text; empty = inherit the service's default).
+        // and the model (free text; empty = inherit the service's default) —
+        // the afk domain's own presentation ([AfkSection], issue #711); the
+        // server-mode branch below is the tab's render seam, the section's
+        // behavior lives in the afk domain.
         if (mode == AppMode.server) ...[
           const _SectionLabel('AFK agent'),
-          _AfkSection(settings: settings, onChanged: actions.onAfkChanged),
+          const AfkSection(),
           const SizedBox(height: 8),
         ],
         const _SectionLabel('Tunnel'),
@@ -274,211 +281,5 @@ class _TailscaleExplainerCard extends StatelessWidget {
         ],
       ),
     ),
-  );
-}
-
-/// The AFK agent section (spec #407, T1): the parallel-orbs cap (numeric,
-/// 1–10, default 5) and the model (free text `provider/model[#variant]`;
-/// empty = no pin = the service's default). Server mode only — the AFK system
-/// runs on the host that owns the bridge. Every change persists to
-/// [SettingsRepository] and calls [onChanged] so the app hands the updated values to
-/// the in-process bridge (the next spawn reads the new cap; the next session
-/// creation the new model).
-///
-/// The global arming toggle is gone (spec #407): arming is now **per repo
-/// identity** — a project arms from its own row (a later ticket, T6), and the
-/// shared settings keep only the host-wide cap and the model. The push
-/// toggle for the AFK run lives in the Notifications group (unchanged).
-class _AfkSection extends StatefulWidget {
-  const _AfkSection({required this.settings, this.onChanged});
-
-  final SettingsRepository settings;
-
-  /// Called on every AFK setting change so the app can notify the in-process
-  /// bridge; `null` in client mode.
-  final VoidCallback? onChanged;
-
-  @override
-  State<_AfkSection> createState() => _AfkSectionState();
-}
-
-class _AfkSectionState extends State<_AfkSection> {
-  late final TextEditingController _capController = TextEditingController(
-    text: '${widget.settings.afkParallelOrbs}',
-  );
-  late final TextEditingController _modelController = TextEditingController(
-    text: widget.settings.afkModel,
-  );
-
-  // One focus node per field: a focus loss commits the typed value, so a
-  // value entered and blurred without Enter still persists (issue #419).
-  late final FocusNode _capFocusNode = FocusNode();
-  late final FocusNode _modelFocusNode = FocusNode();
-
-  /// The cap's last commit problem (an out-of-bounds / non-numeric value).
-  String? _capProblem;
-
-  /// The model's last commit problem (a malformed `provider/model`).
-  String? _modelProblem;
-
-  // Guards a commit fired by a focus change reported while a node tears
-  // down: a dead state must not persist a value after dispose.
-  bool _disposed = false;
-
-  @override
-  void initState() {
-    super.initState();
-    // A [FocusNode] reports focus changes to its listeners; commit on blur.
-    _capFocusNode.addListener(_onCapFocusChanged);
-    _modelFocusNode.addListener(_onModelFocusChanged);
-  }
-
-  @override
-  void dispose() {
-    _disposed = true;
-    _capFocusNode.removeListener(_onCapFocusChanged);
-    _modelFocusNode.removeListener(_onModelFocusChanged);
-    _capFocusNode.dispose();
-    _modelFocusNode.dispose();
-    _capController.dispose();
-    _modelController.dispose();
-    super.dispose();
-  }
-
-  @override
-  void deactivate() {
-    super.deactivate();
-    // The settings tab's section is leaving the tree. Release the fields'
-    // focus now, while the element is still active, instead of letting
-    // `FocusNode.dispose` fire the unfocus from `detach` later, deep in the
-    // unmount sweep: the change is marked only and lands in a microtask
-    // after the frame, when the focus scope's dependent bookkeeping is
-    // already consistent (issue #429 — the
-    // `InheritedElement.notifyClients` "descendant" assert, the
-    // focus/notification overlap). A no-op when a field holds no focus and
-    // no request is pending.
-    _capFocusNode.unfocus(
-      disposition: UnfocusDisposition.previouslyFocusedChild,
-    );
-    _modelFocusNode.unfocus(
-      disposition: UnfocusDisposition.previouslyFocusedChild,
-    );
-  }
-
-  void _onCapFocusChanged() {
-    if (!_capFocusNode.hasFocus && !_disposed) _commitCap();
-  }
-
-  void _onModelFocusChanged() {
-    if (!_modelFocusNode.hasFocus && !_disposed) _commitModel();
-  }
-
-  void _commitCap() {
-    final raw = _capController.text.trim();
-    final value = int.tryParse(raw);
-    if (value == null) {
-      setState(() => _capProblem = 'The cap is a whole number, 1 to 10.');
-      return;
-    }
-    if (value < AfkSettings.minParallelOrbs ||
-        value > AfkSettings.maxParallelOrbs) {
-      setState(
-        () => _capProblem =
-            'The cap is between ${AfkSettings.minParallelOrbs} '
-            'and ${AfkSettings.maxParallelOrbs}.',
-      );
-      return;
-    }
-    final changed = widget.settings.afkParallelOrbs != value;
-    widget.settings.afkParallelOrbs = value;
-    setState(() => _capProblem = null);
-    if (changed) widget.onChanged?.call();
-  }
-
-  void _commitModel() {
-    final raw = _modelController.text.trim();
-    if (!isValidAfkModel(raw)) {
-      setState(
-        () => _modelProblem =
-            'A model is "provider/model" (optionally with "#variant"), '
-            'or empty to inherit the default.',
-      );
-      return;
-    }
-    final changed = widget.settings.afkModel != raw;
-    widget.settings.afkModel = raw;
-    setState(() => _modelProblem = null);
-    if (changed) widget.onChanged?.call();
-  }
-
-  @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Parallel orbs',
-                style: const TextStyle(fontSize: 14),
-              ),
-            ),
-            SizedBox(
-              width: 96,
-              child: TextField(
-                key: const ValueKey('afk-parallel-orbs'),
-                controller: _capController,
-                focusNode: _capFocusNode,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  isDense: true,
-                  labelText: '1–10',
-                ),
-                onSubmitted: (_) => _commitCap(),
-                onEditingComplete: _commitCap,
-              ),
-            ),
-          ],
-        ),
-      ),
-      if (_capProblem != null)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-          child: Text(
-            _capProblem!,
-            style: TextStyle(
-              fontSize: 12,
-              color: Theme.of(context).colorScheme.error,
-            ),
-          ),
-        ),
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        child: TextField(
-          key: const ValueKey('afk-model'),
-          controller: _modelController,
-          focusNode: _modelFocusNode,
-          decoration: const InputDecoration(
-            labelText: 'Model',
-            hintText: 'provider/model[#variant] (empty = inherit)',
-            helperText: 'Empty leaves the service default in place.',
-          ),
-          onSubmitted: (_) => _commitModel(),
-          onEditingComplete: _commitModel,
-        ),
-      ),
-      if (_modelProblem != null)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-          child: Text(
-            _modelProblem!,
-            style: TextStyle(
-              fontSize: 12,
-              color: Theme.of(context).colorScheme.error,
-            ),
-          ),
-        ),
-    ],
   );
 }
