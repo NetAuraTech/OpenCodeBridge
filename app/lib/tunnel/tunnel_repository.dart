@@ -67,10 +67,10 @@ class TunnelRepository {
 
   /// Configures the `tailscale serve` edge for the bridge's loopback port
   /// (ADR-0014, ticket #655): the bridge runs
-  /// `tailscale serve --https=443 --yes <port>` through its serve controller
-  /// (the on-demand elevation offer runs first on the Linux operator
-  /// denial) and answers with the fresh report carrying the serve state.
-  /// [TunnelRepositoryError] when the bridge's serve endpoint fails.
+  /// `tailscale serve --bg --https=443 --yes <port>` through its serve
+  /// controller (the on-demand elevation offer runs first on the Linux
+  /// operator denial) and answers with the fresh report carrying the serve
+  /// state. [TunnelRepositoryError] when the bridge's serve endpoint fails.
   Future<TunnelReport> configureServe() async {
     final body = await TunnelRepository._post(
       _base,

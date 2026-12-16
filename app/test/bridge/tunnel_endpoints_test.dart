@@ -378,7 +378,7 @@ void main() {
         expect(
           fakeTailscale.argvs,
           containsAll(<List<String>>[
-            ['tailscale', 'serve', '--https=443', '--yes', '48201'],
+            ['tailscale', 'serve', '--bg', '--https=443', '--yes', '48201'],
           ]),
         );
         // The config is tailnet state: a later GET reports it active too
@@ -457,7 +457,15 @@ void main() {
           expect(
             fakeTailscale.argvs,
             containsAll(<List<String>>[
-              ['pkexec', 'tailscale', 'serve', '--https=443', '--yes', '48201'],
+              [
+                'pkexec',
+                'tailscale',
+                'serve',
+                '--bg',
+                '--https=443',
+                '--yes',
+                '48201',
+              ],
             ]),
           );
         },
@@ -496,6 +504,7 @@ void main() {
         expect(elevator.requests.single.argv, [
           'tailscale',
           'serve',
+          '--bg',
           '--https=443',
           '--yes',
           '48201',

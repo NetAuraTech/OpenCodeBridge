@@ -42,7 +42,7 @@ class RootElevationRequest {
 
   /// The command to run elevated, **without** the elevation wrapper (the
   /// fulfillment prepends its own: `pkexec` on Linux). E.g.
-  /// `['tailscale', 'serve', '--https=443', '--yes', '48201']`.
+  /// `['tailscale', 'serve', '--bg', '--https=443', '--yes', '48201']`.
   final List<String> argv;
 
   /// How long **this** elevated action may run, or `null` to let the

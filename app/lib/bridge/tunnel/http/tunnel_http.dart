@@ -34,7 +34,7 @@ const String tunnelPath = '/api/tunnel';
 
 /// The `tailscale serve` configuration (ADR-0014, ticket #655): the bridge
 /// configures the serve edge for the bridge's loopback port
-/// (`tailscale serve --https=443 --yes <port>`), answers with the fresh
+/// (`tailscale serve --bg --https=443 --yes <port>`), answers with the fresh
 /// report carrying the serve state, and on the Linux operator denial surfaces
 /// the one-time-fix guidance (with the on-demand elevation offer first)
 /// instead of a raw error.
