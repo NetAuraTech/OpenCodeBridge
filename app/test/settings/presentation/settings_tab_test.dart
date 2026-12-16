@@ -1,9 +1,7 @@
-import 'dart:io';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/notify/model/firebase_service_account.dart';
+import 'package:opencodebridge/notify/presentation/notify_section.dart';
 import 'package:opencodebridge/core/app/app_info.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
 // `hide AppMode`: the providers file carries a notifier class with the enum's
@@ -96,9 +94,10 @@ void main() {
           tunnelProvider.overrideWithValue(tunnelClient),
           // The mode entry (the mode, the local bridge URI) and the root's
           // imperative actions are the app-level kept-alive providers the tab
-          // reads in its build (issue #469): the constructor-injection fakes
-          // map one-to-one onto these overrides; `null` callbacks are no-ops,
-          // as the bag's null tolerance matches the old null params.
+          // and its sections read in their builds (issue #469): the
+          // constructor-injection fakes map one-to-one onto these overrides;
+          // `null` callbacks are no-ops, as the bag's null tolerance matches
+          // the old null params.
           appModeProvider.overrideWithValue(
             AppModeEntry(mode: mode, localBridgeUri: localBridgeUri),
           ),
@@ -304,366 +303,26 @@ void main() {
       // the moved section, and the section answers for itself.
       expect(find.text('No bridge configured.'), findsOneWidget);
     });
-  });
 
-  group('SettingsTab push (issue #24)', () {
-    const String kGoodProjectJson = '''
-        {
-          "project_info": {
-            "project_number": "123456789012",
-            "project_id": "opencodebridge-test",
-            "storage_bucket": "opencodebridge-test.appspot.com"
-          },
-          "client": [
-            {
-              "client_info": {
-                "mobilesdk_app_id": "1:123456789012:android:abcdef123456",
-                "android_client_info": {
-                  "package_name": "com.example.opencodebridge"
-                }
-              },
-              "oauth_client": [
-                {
-                  "client_id": "123456789012-xyz.apps.googleusercontent.com",
-                  "client_type": 3
-                }
-              ],
-              "api_key": [
-                {
-                  "current_key": "AIzaSyA-test-key"
-                }
-              ]
-            }
-          ]
-        }
-        ''';
-
-    testWidgets('a toggle change re-registers (onNotifyToggled)', (
-      tester,
-    ) async {
+    testWidgets('renders the notify section owned by the notify domain '
+        '(issue #710)', (tester) async {
+      // The notifications section is the notify domain's presentation
+      // (lib/notify/presentation/notify_section.dart): the settings tab
+      // renders the owning domain's widget under the 'Notifications' label.
+      // Its behavior is pinned by the notify domain's own tests
+      // (test/notify/presentation/notify_section_test.dart) — this test
+      // pins the render seam only.
       SharedPreferences.setMockInitialValues({});
-      var toggles = 0;
-      final settings = await pumpSettings(
-        tester,
-        onNotifyToggled: () => toggles++,
-      );
+      await pumpSettings(tester, mode: AppMode.server);
 
-      await scrollSettings(
-        tester,
-        find.byKey(const ValueKey('notify-turn-ended')),
-      );
-      await tester.tap(find.byKey(const ValueKey('notify-turn-ended')));
-      await tester.pump();
-
-      expect(settings.notifyTurnEnded, isTrue);
-      expect(toggles, 1);
-    });
-
-    testWidgets(
-      'the AFK run push toggle defaults off, persists, and re-registers '
-      '(spec #376, T5), independent of the arming toggle',
-      (tester) async {
-        SharedPreferences.setMockInitialValues({});
-        var toggles = 0;
-        final settings = await pumpSettings(
-          tester,
-          onNotifyToggled: () => toggles++,
-        );
-        expect(settings.notifyAfkRun, isFalse); // Off by default.
-
-        // The AFK run's switch sits with the push toggles (above the sound
-        // one). The generic scroll helper stops as soon as the tile is *any*
-        // amount in view, which leaves its centre (the tap target) below the
-        // viewport: drag a few more steps until the centre is comfortably on
-        // screen (the sound-events test's pattern).
-        await scrollSettings(
-          tester,
-          find.byKey(const ValueKey('notify-afk-run')),
-        );
-        final switchFinder = find.byKey(const ValueKey('notify-afk-run'));
-        for (var i = 0; i < 10; i++) {
-          final center = tester.getCenter(switchFinder, warnIfMissed: false);
-          if (center.dy > 80 && center.dy < 520) break;
-          await tester.drag(find.byType(ListView), const Offset(0, -200));
-          await tester.pump();
-        }
-        await tester.tap(switchFinder);
-        await tester.pump();
-        expect(settings.notifyAfkRun, isTrue);
-        expect(toggles, 1); // Re-registers the device's push.
-        expect(
-          (await SettingsRepository.load()).notifyAfkRun,
-          isTrue,
-        ); // Persisted.
-
-        // Armed-but-silenced is legitimate: the AFK arming (the per-repo
-        // set) is a separate setting; toggling the push does not touch it.
-        expect(settings.afkArmedRepos, isEmpty);
-      },
-    );
-
-    testWidgets('an invalid paste shows the problem and saves nothing', (
-      tester,
-    ) async {
-      SharedPreferences.setMockInitialValues({});
-      var commits = 0;
-      final settings = await pumpSettings(
-        tester,
-        onPushProjectCommitted: () => commits++,
-      );
-
-      await scrollSettings(
-        tester,
-        find.byKey(const ValueKey('push-project-field')),
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('push-project-field')),
-        'not a json',
-      );
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('push-project-save')),
-      );
-      await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('push-project-save')));
-      await tester.pump();
-
-      expect(
-        find.text('That is not a valid google-services.json.'),
-        findsOneWidget,
-      );
-      expect(settings.firebaseProjectJson, '');
-      expect(commits, 0);
-    });
-
-    testWidgets('the push setup helper text wraps on a phone screen', (
-      tester,
-    ) async {
-      // A phone (1080x2340 @ 3.0): the helper line is wider than the field,
-      // so it must wrap on several lines rather than be truncated with an
-      // ellipsis (the SDK's default for a helperText wider than the field).
-      tester.view.physicalSize = const Size(1080, 2340);
-      tester.view.devicePixelRatio = 3.0;
-      addTearDown(tester.view.reset);
-      SharedPreferences.setMockInitialValues({});
-      await pumpSettings(tester);
-
-      await scrollSettings(
-        tester,
-        find.byKey(const ValueKey('push-project-save')),
-      );
-      await tester.pump();
-
-      const helper =
-          'Paste the JSON from the Firebase Console (Android app); '
-          'it configures push on this device only.';
-      final oneLine = tester
-          .getSize(find.text('Firebase project: not configured.'))
-          .height;
-      expect(tester.getSize(find.text(helper)).height, greaterThan(oneLine));
-    });
-
-    testWidgets('a valid paste saves the project and commits', (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      var commits = 0;
-      final settings = await pumpSettings(
-        tester,
-        onPushProjectCommitted: () => commits++,
-      );
-
-      await scrollSettings(
-        tester,
-        find.byKey(const ValueKey('push-project-field')),
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('push-project-field')),
-        kGoodProjectJson,
-      );
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('push-project-save')),
-      );
-      await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('push-project-save')));
-      await tester.pump();
-
-      expect(settings.firebaseProjectJson, kGoodProjectJson.trim());
-      expect(commits, 1);
-      expect(
-        find.text('Firebase project: opencodebridge-test.'),
-        findsOneWidget,
-      );
-    });
-
-    testWidgets('a saved project shows its project id on load', (tester) async {
-      SharedPreferences.setMockInitialValues({
-        'notify.firebaseProject': kGoodProjectJson,
-      });
-      await pumpSettings(tester);
-
-      await scrollSettings(
-        tester,
-        find.text('Firebase project: opencodebridge-test.'),
-      );
-      expect(
-        find.text('Firebase project: opencodebridge-test.'),
-        findsOneWidget,
-      );
-    });
-  });
-
-  group('SettingsTab service account (issue #24, server mode)', () {
-    const String kAccountJson = '''
-        {
-          "type": "service_account",
-          "project_id": "opencodebridge-test",
-          "private_key": "-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----\\n",
-          "client_email": "svc@opencodebridge-test.iam.gserviceaccount.com",
-          "client_id": "123"
-        }
-        ''';
-
-    late Directory home;
-    late String accountPath;
-
-    setUp(() async {
-      // The section reads and writes the app-owned file; point it at a temp
-      // file (the tab's `serviceAccountPath` seam) instead of the real
-      // `~/.config/opencodebridge/firebase/service-account.json`.
-      home = await Directory.systemTemp.createTemp('opencodebridge-sa-ui');
-      accountPath = '${home.path}/service-account.json';
-    });
-
-    tearDown(() async {
-      await home.delete(recursive: true);
-    });
-
-    testWidgets('an unconfigured host shows not configured', (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      await pumpSettings(
-        tester,
-        mode: AppMode.server,
-        serviceAccountPath: accountPath,
-      );
-
-      await scrollSettings(
-        tester,
-        find.text('Service account: not configured.'),
-      );
-      expect(find.text('Service account: not configured.'), findsOneWidget);
-    });
-
-    testWidgets('a valid paste installs the file and commits', (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      var commits = 0;
-      await pumpSettings(
-        tester,
-        mode: AppMode.server,
-        onServiceAccountCommitted: () => commits++,
-        serviceAccountPath: accountPath,
-      );
-
-      await scrollSettings(
-        tester,
-        find.byKey(const ValueKey('service-account-field')),
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('service-account-field')),
-        kAccountJson,
-      );
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('service-account-save')),
-      );
-      await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('service-account-save')));
-      await tester.pump();
-
-      final file = File(accountPath);
-      expect(file.existsSync(), isTrue);
-      expect(file.readAsStringSync(), '${kAccountJson.trim()}\n');
-      expect(commits, 1);
-      expect(
-        find.text(
-          'Service account: svc@opencodebridge-test.iam.gserviceaccount.com.',
-        ),
-        findsOneWidget,
-      );
-      // The field clears after a save (the key stays in the file).
-      expect(
-        (tester.widget(
-          find.byKey(const ValueKey('service-account-field')),
-        ) as TextField).controller?.text,
-        '',
-      );
-    });
-
-    testWidgets('an invalid paste shows the problem and saves nothing', (
-      tester,
-    ) async {
-      SharedPreferences.setMockInitialValues({});
-      var commits = 0;
-      await pumpSettings(
-        tester,
-        mode: AppMode.server,
-        onServiceAccountCommitted: () => commits++,
-        serviceAccountPath: accountPath,
-      );
-
-      await scrollSettings(
-        tester,
-        find.byKey(const ValueKey('service-account-field')),
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('service-account-field')),
-        'not a json',
-      );
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('service-account-save')),
-      );
-      await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('service-account-save')));
-      await tester.pump();
-
-      expect(
-        find.text('That is not a valid service account JSON.'),
-        findsOneWidget,
-      );
-      expect(File(accountPath).existsSync(), isFalse);
-      expect(commits, 0);
-    });
-
-    testWidgets('an installed account shows its email on load', (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      FirebaseServiceAccount.install(kAccountJson, path: accountPath);
-      await pumpSettings(
-        tester,
-        mode: AppMode.server,
-        serviceAccountPath: accountPath,
-      );
-
-      await scrollSettings(
-        tester,
-        find.text(
-          'Service account: svc@opencodebridge-test.iam.gserviceaccount.com.',
-        ),
-      );
-      expect(
-        find.text(
-          'Service account: svc@opencodebridge-test.iam.gserviceaccount.com.',
-        ),
-        findsOneWidget,
-      );
-    });
-
-    testWidgets('client mode shows no service account section', (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      await pumpSettings(tester, mode: AppMode.client);
-
-      await scrollSettings(
-        tester,
-        find.byKey(const ValueKey('push-project-field')),
-      );
-      expect(find.byKey(const ValueKey('service-account-field')), findsNothing);
-      // The client side keeps the google-services.json field.
-      expect(find.byKey(const ValueKey('push-project-field')), findsOneWidget);
+      // The Notifications section sits below the fold (the AFK section grew
+      // the tab in server mode): scroll to it before pinning the render seam.
+      await scrollSettings(tester, find.text('Notifications'));
+      expect(find.text('Notifications'), findsOneWidget);
+      expect(find.byType(NotifySection), findsOneWidget);
+      // The section answers for itself: the moved push toggles render from
+      // the app-level settings provider the test seeded.
+      expect(find.byKey(const ValueKey('notify-turn-ended')), findsOneWidget);
     });
   });
 
