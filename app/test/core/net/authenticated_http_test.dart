@@ -20,88 +20,30 @@ void main() {
       await server.close(force: true);
     });
 
-    test('attaches the authorization header from the provider', () async {
-      final forced = <bool>[];
-      server.listen((req) async {
-        seenAuthHeaders.add(req.headers.value('Authorization') ?? '<none>');
-        req.response.statusCode = HttpStatus.ok;
-        await req.response.close();
-      });
-      final client = HttpClient();
-      try {
-        final response = await bridgeRequest(
-          client,
-          'GET',
-          uri,
-          auth: ({forceRefresh = false}) =>
-              _header('Bearer a', 'Bearer b', forceRefresh, forced),
-        );
-        expect(response.statusCode, HttpStatus.ok);
-        await response.drain<void>();
-      } finally {
-        client.close(force: true);
-      }
-      expect(seenAuthHeaders, ['Bearer a']);
-      expect(forced, [false]);
-    });
-
-    test('on 401 refreshes the token and retries once', () async {
-      final forced = <bool>[];
-      server.listen((req) async {
-        final auth = req.headers.value('Authorization') ?? '<none>';
-        seenAuthHeaders.add(auth);
-        final response = req.response;
-        if (auth == 'Bearer stale') {
-          response.statusCode = HttpStatus.unauthorized;
-        } else {
-          response.statusCode = HttpStatus.ok;
+    test(
+      'sends no Authorization header (the Access seam is deleted)',
+      () async {
+        server.listen((req) async {
+          seenAuthHeaders.add(req.headers.value('Authorization') ?? '<none>');
+          req.response.statusCode = HttpStatus.ok;
+          await req.response.close();
+        });
+        final client = HttpClient();
+        try {
+          final response = await bridgeRequest(client, 'GET', uri);
+          expect(response.statusCode, HttpStatus.ok);
+          await response.drain<void>();
+        } finally {
+          client.close(force: true);
         }
-        await response.close();
-      });
-      final client = HttpClient();
-      try {
-        final response = await bridgeRequest(
-          client,
-          'GET',
-          uri,
-          auth: ({forceRefresh = false}) =>
-              _header('Bearer stale', 'Bearer fresh', forceRefresh, forced),
-        );
-        expect(response.statusCode, HttpStatus.ok);
-        await response.drain<void>();
-      } finally {
-        client.close(force: true);
-      }
-      expect(seenAuthHeaders, ['Bearer stale', 'Bearer fresh']);
-      expect(forced, [false, true]);
-    });
+        expect(seenAuthHeaders, ['<none>']);
+      },
+    );
 
-    test('a second 401 is returned, not retried again', () async {
-      final forced = <bool>[];
+    test('a 401 is returned as-is — no refresh, no retry', () async {
+      var requests = 0;
       server.listen((req) async {
-        seenAuthHeaders.add(req.headers.value('Authorization') ?? '<none>');
-        req.response.statusCode = HttpStatus.unauthorized;
-        await req.response.close();
-      });
-      final client = HttpClient();
-      try {
-        final response = await bridgeRequest(
-          client,
-          'GET',
-          uri,
-          auth: ({forceRefresh = false}) =>
-              _header('Bearer stale', 'Bearer fresh', forceRefresh, forced),
-        );
-        expect(response.statusCode, HttpStatus.unauthorized);
-        await response.drain<void>();
-      } finally {
-        client.close(force: true);
-      }
-      expect(seenAuthHeaders, ['Bearer stale', 'Bearer fresh']);
-    });
-
-    test('without a provider no header is sent and no retry happens', () async {
-      server.listen((req) async {
+        requests++;
         seenAuthHeaders.add(req.headers.value('Authorization') ?? '<none>');
         req.response.statusCode = HttpStatus.unauthorized;
         await req.response.close();
@@ -114,45 +56,16 @@ void main() {
       } finally {
         client.close(force: true);
       }
-      expect(seenAuthHeaders, ['<none>']);
+      expect(requests, 1, reason: 'the retry branch is gone: one request only');
     });
 
-    test(
-      'a null header from the provider sends no Authorization at all',
-      () async {
-        server.listen((req) async {
-          seenAuthHeaders.add(req.headers.value('Authorization') ?? '<none>');
-          req.response.statusCode = HttpStatus.ok;
-          await req.response.close();
-        });
-        final client = HttpClient();
-        try {
-          final response = await bridgeRequest(
-            client,
-            'GET',
-            uri,
-            auth: ({forceRefresh = false}) async => null,
-          );
-          expect(response.statusCode, HttpStatus.ok);
-          await response.drain<void>();
-        } finally {
-          client.close(force: true);
-        }
-        expect(seenAuthHeaders, ['<none>']);
-      },
-    );
-
-    test('posts the body and content type on both attempts', () async {
-      var attempts = 0;
+    test('posts the body and content type on the request', () async {
       server.listen((req) async {
-        attempts++;
         final body = await _read(req);
         seenAuthHeaders.add(req.headers.value('Authorization') ?? '<none>');
         expect(req.headers.contentType?.mimeType, 'application/json');
         expect(body, '"{}"');
-        req.response.statusCode = attempts == 1
-            ? HttpStatus.unauthorized
-            : HttpStatus.ok;
+        req.response.statusCode = HttpStatus.ok;
         await req.response.close();
       });
       final client = HttpClient();
@@ -163,15 +76,12 @@ void main() {
           uri,
           body: '"{}"',
           contentType: ContentType.json,
-          auth: ({forceRefresh = false}) async =>
-              forceRefresh ? 'Bearer fresh' : 'Bearer stale',
         );
         expect(response.statusCode, HttpStatus.ok);
         await response.drain<void>();
       } finally {
         client.close(force: true);
       }
-      expect(attempts, 2);
     });
   });
 }
@@ -182,14 +92,4 @@ Future<String> _read(HttpRequest request) async {
     bytes.addAll(chunk);
   }
   return const Utf8Decoder().convert(bytes);
-}
-
-Future<String?> _header(
-  String first,
-  String refreshed,
-  bool forceRefresh,
-  List<bool> forced,
-) async {
-  forced.add(forceRefresh);
-  return forceRefresh ? refreshed : first;
 }

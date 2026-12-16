@@ -9,30 +9,20 @@ import 'package:opencodebridge/core/net/sse.dart';
 
 /// The app-side data layer of the bridge's docker endpoints (issue #21). The
 /// app talks only to the bridge (ADR-0001): in server mode that is
-/// loopback, in client mode the same API behind the tunnel (issue #23:
-/// every request carries `Authorization: Bearer` from [auth], refreshed
-/// on `401` — see [bridgeRequest]).
+/// loopback, in client mode the same API behind the tunnel.
 ///
 /// The plain data layer behind the [dockerProvider] (ADR-0011): it knows how
 /// to talk to the bridge, nothing about how it is provided or how long it
 /// lives. The Docker tab's presentation reads it through the provider.
 class DockerRepository {
-  DockerRepository(this._base, {this._auth});
+  DockerRepository(this._base);
 
   /// The bridge's base URI, e.g. `http://127.0.0.1:48201/`.
   final Uri _base;
 
-  /// The Access login's header provider (issue #23); `null` in server mode.
-  final AuthHeaderProvider? _auth;
-
   /// The base URI the repository points at. Exposed so the docker tab can
   /// build (and re-point) its own event stream when the base moves.
   Uri get base => _base;
-
-  /// The Access header provider, or `null` in server mode. Exposed so the
-  /// docker tab can build its own event stream with the same header (issue
-  /// #23) the repository's requests carry.
-  AuthHeaderProvider? get auth => _auth;
 
   /// Every container on the host: name, image, state, uptime (issue #21).
   Future<List<DockerContainer>> list() async {
@@ -41,7 +31,6 @@ class DockerRepository {
         sharedClientPool.forBase(_base),
         'GET',
         _base.replace(path: 'api/docker/containers'),
-        auth: _auth,
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.ok) {
@@ -66,7 +55,6 @@ class DockerRepository {
         sharedClientPool.forBase(_base),
         'GET',
         _base.replace(path: 'api/docker/compose'),
-        auth: _auth,
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.ok) {
@@ -98,7 +86,6 @@ class DockerRepository {
         _base.replace(path: 'api/docker/compose/$id/action'),
         body: jsonEncode({'action': action.wire, 'service': ?service}),
         contentType: ContentType.json,
-        auth: _auth,
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.ok) {
@@ -123,7 +110,6 @@ class DockerRepository {
         ),
         body: jsonEncode({'action': action.wire}),
         contentType: ContentType.json,
-        auth: _auth,
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.ok) {
@@ -151,7 +137,6 @@ class DockerRepository {
           path: 'api/docker/containers/${Uri.encodeComponent(name)}/logs',
           query: follow ? 'follow=1' : null,
         ),
-        auth: _auth,
       );
       if (response.statusCode != HttpStatus.ok) {
         final body = await response.transform(const Utf8Decoder()).join();

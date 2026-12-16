@@ -402,15 +402,12 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
         // The monitor reads the tunnel URL live: the Settings field writes
         // it on every keystroke, so the health probe follows the URL before
         // it is committed.
-        _monitor.setAuth(null);
         _monitor.connect(
           () => parseTunnelUrl(settings.tunnelUrl).replace(path: healthPath),
         );
         // Push (issue #24): this device registers its FCM token with the
-        // bridge behind the tunnel (the registration rides the same
-        // `Authorization` header as every other client request). The flow
-        // is a no-op off Android (no FCM) and until the Firebase project
-        // is pasted in Settings.
+        // bridge behind the tunnel. The flow is a no-op off Android (no FCM)
+        // and until the Firebase project is pasted in Settings.
         _startNotifications(settings);
       }
     }

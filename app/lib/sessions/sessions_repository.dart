@@ -13,31 +13,26 @@ import 'package:opencodebridge/sessions/model/session_detail.dart';
 
 /// The app-side repository of the bridge's sessions endpoints (spec section 5).
 /// The app talks only to the bridge (ADR-0001): in server mode that is
-/// loopback, in client mode the same API behind the tunnel (issue #23:
-/// every request carries `Authorization: Bearer` from [auth], refreshed
-/// on `401` — see [bridgeRequest]).
+/// loopback, in client mode the same API behind the tunnel.
 ///
 /// The repository is the transport and the wire contract, exercised endpoint by
 /// endpoint against a real `HttpServer` in
 /// `test/sessions/sessions_repository_test.dart`. Every endpoint runs through the
-/// one private frame, [_request]: open an `HttpClient`, [bridgeRequest] (which
-/// owns the 401 refresh), status-check against the endpoint's accepted codes,
-/// decode with the endpoint's decode (the `decode*` top-level functions below
+/// one private frame, [_request]: open an `HttpClient`, [bridgeRequest],
+/// status-check against the endpoint's accepted codes, decode with the endpoint's
+/// decode (the `decode*` top-level functions below
 /// — the same decode the tests exercise), close the client, and wrap any
 /// non-[SessionsRepositoryError] failure as one with status 0. The class stays
 /// concrete (the fakes subclass it); it absorbs no row-state logic.
 class SessionsRepository {
-  SessionsRepository(this._base, {this._auth});
+  SessionsRepository(this._base);
 
   /// The bridge's base URI, e.g. `http://127.0.0.1:48201/`.
   final Uri _base;
 
-  /// The Access login's header provider (issue #23); `null` in server mode.
-  final AuthHeaderProvider? _auth;
-
   /// The frame every endpoint runs through (the request the module used to
-  /// hand-roll per endpoint): open the client, [bridgeRequest] (which owns
-  /// the 401 refresh), then either a body-less action — status-check only —
+  /// hand-roll per endpoint): open the client, [bridgeRequest], then either
+  /// a body-less action — status-check only —
   /// or the decode: [decode] over the joined body.
   ///
   /// [expect] is the endpoint's accepted status codes; a status outside it
@@ -64,7 +59,6 @@ class SessionsRepository {
         _base.replace(path: path, queryParameters: query),
         body: body == null ? null : jsonEncode(body),
         contentType: body == null ? null : ContentType.json,
-        auth: _auth,
       );
       final text = await response.transform(const Utf8Decoder()).join();
       if (!expect.contains(response.statusCode)) {

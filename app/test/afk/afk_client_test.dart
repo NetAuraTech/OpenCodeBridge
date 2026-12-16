@@ -12,7 +12,6 @@ void main() {
   String? path;
   String? rawBody;
   Map<String, Object?>? body;
-  String? authHeader;
   var status = 200;
   Object? responseBody = {'sessions': <String>[]};
 
@@ -21,7 +20,6 @@ void main() {
     path = null;
     rawBody = null;
     body = null;
-    authHeader = null;
     status = 200;
     responseBody = {'sessions': <String>[]};
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -33,7 +31,6 @@ void main() {
       if (rawBody != null && rawBody!.isNotEmpty) {
         body = jsonDecode(rawBody!) as Map<String, Object?>;
       }
-      authHeader = request.headers.value('authorization');
       request.response.statusCode = status;
       request.response.write(jsonEncode(responseBody));
       await request.response.close();
@@ -67,14 +64,6 @@ void main() {
         const AfkSettings(armedRepos: {'zeta/repo', 'alpha/repo', 'mid/repo'}),
       );
       expect(body!['armedRepos'], ['zeta/repo', 'alpha/repo', 'mid/repo']);
-    });
-
-    test('sends the Access Authorization header when provided', () async {
-      await AfkClient(
-        base,
-        auth: ({bool forceRefresh = false}) async => 'Bearer test-token',
-      ).syncSettings(const AfkSettings());
-      expect(authHeader, 'Bearer test-token');
     });
 
     test('returns the ensured session ids from the answer', () async {

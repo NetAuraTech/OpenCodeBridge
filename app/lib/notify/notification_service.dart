@@ -6,7 +6,6 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-import '../core/net/authenticated_http.dart';
 import 'notify_client.dart';
 import '../settings/settings_repository.dart';
 import 'deep_link.dart';
@@ -25,11 +24,7 @@ import 'notify_kind.dart';
 /// project in Settings, no permission granted, bridge unreachable — the
 /// rest of the app is untouched.
 class NotificationService {
-  NotificationService({
-    required this._settings,
-    required this._bridgeBase,
-    this._auth,
-  }) {
+  NotificationService({required this._settings, required this._bridgeBase}) {
     // Built in the body (not as a field initializer): the onListen closure
     // reads this instance's buffer.
     _deepLinks = StreamController<DeepLink>.broadcast(
@@ -55,9 +50,6 @@ class NotificationService {
 
   /// The bridge's base URI (loopback in server mode).
   final Uri _bridgeBase;
-
-  /// The Access login's header provider (issue #23); `null` in server mode.
-  final AuthHeaderProvider? _auth;
 
   /// The tapped-notification links, buffered in [_bufferedLinks] until a
   /// listener attaches (a cold-start tap arrives before the UI subscribes;
@@ -134,10 +126,7 @@ class NotificationService {
     final token = _token;
     if (token == null) return;
     try {
-      await NotifyClient(
-        _bridgeBase,
-        auth: _auth,
-      ).registerDevice(token, _enabledKinds());
+      await NotifyClient(_bridgeBase).registerDevice(token, _enabledKinds());
     } catch (_) {
       // The bridge is unreachable, or push is unconfigured there (503):
       // the next toggle change re-registers.

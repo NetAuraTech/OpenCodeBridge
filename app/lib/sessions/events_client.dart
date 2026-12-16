@@ -62,8 +62,8 @@ abstract class EventSource {
   Future<void> disconnect();
 
   /// Force a fresh connection (issue #41, app lifecycle): on returning to
-  /// the foreground, the stream reconnects (with the current Access token)
-  /// instead of waiting for the dropped connection to time out.
+  /// the foreground, the stream reconnects instead of waiting for the
+  /// dropped connection to time out.
   Future<void> reconnect();
 }
 
@@ -81,7 +81,6 @@ class EventsClient implements EventSource {
   EventsClient(
     this._base, {
     this.reconnectDelay = const Duration(milliseconds: 500),
-    this._auth,
   });
 
   /// The bridge's base URI, e.g. `http://127.0.0.1:48201/`.
@@ -89,11 +88,6 @@ class EventsClient implements EventSource {
 
   /// How long to wait before reconnecting after the stream drops.
   final Duration reconnectDelay;
-
-  /// The Access login's header provider (issue #23); `null` in server mode.
-  /// Re-read on every (re)connect, so a dropped stream comes back with a
-  /// refreshed token.
-  final AuthHeaderProvider? _auth;
 
   final StreamController<BridgeEvent> _events =
       StreamController<BridgeEvent>.broadcast();
@@ -172,7 +166,6 @@ class EventsClient implements EventSource {
         client,
         'GET',
         _base.replace(path: 'api/events'),
-        auth: _auth,
       );
       if (response.statusCode != HttpStatus.ok) {
         await response.drain<void>();
