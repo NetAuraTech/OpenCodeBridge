@@ -106,9 +106,7 @@ Future<_FakeOrbsRepository> _pumpSheet(
     ProviderScope(
       overrides: [orbsProvider.overrideWithValue(repo)],
       child: MaterialApp(
-        home: Scaffold(
-          body: OrbDetailSheet(orb: _orb),
-        ),
+        home: Scaffold(body: OrbDetailSheet(orb: _orb)),
       ),
     ),
   );
@@ -171,9 +169,20 @@ void main() {
       expect(find.text('settled'), findsOneWidget);
 
       // The turn counts and tokens are visible.
-      expect(find.textContaining('2 turns · tokens in 10 · out 20 · reasoning 5'), findsOneWidget);
-      expect(find.textContaining('1 turn · tokens in 100 · out 200 · reasoning 50'), findsOneWidget);
-      expect(find.textContaining('3 turns · tokens in 1000 · out 2000 · reasoning 500'), findsOneWidget);
+      expect(
+        find.textContaining('2 turns · tokens in 10 · out 20 · reasoning 5'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('1 turn · tokens in 100 · out 200 · reasoning 50'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining(
+          '3 turns · tokens in 1000 · out 2000 · reasoning 500',
+        ),
+        findsOneWidget,
+      );
     });
 
     testWidgets('a single turn is singular', (tester) async {
