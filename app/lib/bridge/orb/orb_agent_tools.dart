@@ -117,6 +117,13 @@ abstract class OrbAgentTools {
       // by the commits between it and this change (only previousDigests
       // itself moved), so the ref certifies them.
       '18fc8c21aa76e7409bd96e2e423bfe2cd2c40a9cbabd99f5c0725d4381364ddc',
+      // 0010ee8 (#726): the plugin as this change's base (origin/main)
+      // ships it — the #672-era orb_message / orb_notify version the
+      // orb_sessions tool replaces. The literal is untouched by the commits
+      // between 8d38ef4 and this base, so 8d38ef4's ref certifies the same
+      // bytes; this entry names the version every install holds before the
+      // orb_sessions tool lands.
+      '3e58b43294eb0eecd9ed817bb76368a7572e02965e3d1c6f3a6246645d80add1',
     },
   };
 
@@ -828,6 +835,60 @@ export default {
             return { output: "Orb notify: the notification was not delivered (" + code + ") — this run continues; the task's completion notification still arrives when the task settles." }
           }
           return { output: "Notification delivered: the calling session (the one that dispatched this orb's task) received the message. Continue the task." }
+        },
+      })
+      // The orb-session discovery read (issue #726): list the sessions of
+      // this session's orbs so orb_message / orb_answer_question can target
+      // one by name — the ids the "orb is asking" notification carries, and
+      // the listing that finds them when the notification did not (a delayed
+      // or missed one). Spawn-tree-scoped like every other tool here (issue
+      // #100, spec §8.4): the bridge answers an agent only its own orbs'
+      // sessions.
+      editor.add({
+        name: "orb_sessions",
+        description:
+          "List the sessions of the orbs of this session's spawn tree — the discovery surface " +
+          "that names a session for orb_message (target it with its orb_session) or " +
+          "orb_answer_question (the orb_session the 'orb is asking' notification names). Each " +
+          "row carries the session id (\"ses_…\"), the orb it lives on (id + name), whether its " +
+          "turn is active, and whether it is waiting on a question or permission. An orb " +
+          "outside this session's spawn tree is not listed.",
+        input: {
+          type: "object",
+          properties: {},
+        },
+        output,
+        // Issue #141: opencode v2's registry defaults every registered tool
+        // into Code Mode; without this opt-out the plain name the model sees
+        // is a decoy whose first direct call always fails ("No tool named").
+        options: { codemode: false },
+        async execute(args, context) {
+          let result
+          try {
+            result = await post("/api/orb/sessions", {
+              session: context?.sessionID,
+            })
+          } catch (e) {
+            return { output: "Orb sessions failed: the OpenCodeBridge is unreachable at " + bridgeUrl() + " (" + e + ")." }
+          }
+          if (!result.ok) {
+            const row = result.row
+            const code = row && row.error ? row.error : "http_" + result.status
+            return { output: "Orb sessions failed: " + code }
+          }
+          const sessions = result.row && Array.isArray(result.row.sessions) ? result.row.sessions : []
+          if (sessions.length === 0) {
+            return { output: "No orb sessions: no orb of this session's spawn tree is running (a stopped orb's sessions are not listed — wake it with orb_spawn targeting its name first)." }
+          }
+          const lines = []
+          lines.push("Orb sessions (" + sessions.length + "):")
+          for (const s of sessions) {
+            const orbLabel = s.orbName ? s.orbName + " (" + s.orb + ")" : s.orb
+            const state = s.waiting ? "waiting on a question/permission" : (s.active ? "running" : "idle")
+            lines.push("- " + s.session + " — orb " + orbLabel + " — " + state)
+          }
+          lines.push("", "Target orb_message / orb_answer_question with one of these session ids.")
+          return { output: lines.join("\n") }
         },
       })
     })

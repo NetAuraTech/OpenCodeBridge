@@ -3967,6 +3967,80 @@ void main() {
       },
     );
 
+    test('a form id rides the notification machine-readably (issue #726): the '
+        'injection names the orb session and the form id so the caller can '
+        'call orb_answer_question directly', () async {
+      scriptDispatch();
+      orbs.createResult = _runningOrb();
+      notifyHolders[service]!.service = pushNotify(
+        kinds: {NotifyKind.permissionAsked},
+      );
+
+      final task = await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      expect(task.status, 'running');
+
+      // The question event carries the pending form's id (the route reads
+      // it off the `form.created` payload — `data.form.id`).
+      await service.handleQuestionAsked(
+        session: task.session,
+        formId: 'frm_42',
+        question: 'Which branch should this land on?',
+      );
+
+      // The injection carries the machine-readable id block: the orb
+      // session and the form id, in the exact key names the
+      // `orb_answer_question` tool takes — the orchestrator can answer
+      // directly instead of routing a human (issue #726).
+      expect(
+        backend.opencode.landed,
+        contains((
+          'ses_caller',
+          'Orb worker is asking: Which branch should this land on? '
+              '— answer in its session\n\n'
+              '[orb question — answer with orb_answer_question]\n'
+              'orb_session: ses_task\n'
+              'form_id: frm_42',
+        )),
+      );
+      // The push is unchanged (the deep-link already targets the orb's
+      // session; the ids are the injection's addition).
+      expect(pushSender.sent, hasLength(1));
+    });
+
+    test('a notification with no form id keeps the prose-only shape (issue '
+        '#726: a trimmed payload names no ids)', () async {
+      scriptDispatch();
+      orbs.createResult = _runningOrb();
+      notifyHolders[service]!.service = pushNotify(
+        kinds: {NotifyKind.permissionAsked},
+      );
+
+      final task = await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+
+      await service.handleQuestionAsked(
+        session: task.session,
+        question: 'Which branch should this land on?',
+      );
+
+      // No id block: the message is exactly the prose summary.
+      expect(
+        backend.opencode.landed,
+        contains((
+          'ses_caller',
+          'Orb worker is asking: Which branch should this land on? '
+              '— answer in its session',
+        )),
+      );
+    });
+
     test('a session with no running task notifies nobody (a manual session '
         'owes no notification)', () async {
       wirePush(service);
@@ -4056,7 +4130,9 @@ void main() {
         );
 
         // The hub fans the frame out to the route (the composition root
-        // wires it on the hub at start): the write is the whole path.
+        // wires it on the hub at start): the write is the whole path. The
+        // frame carries the form id (`form_1` — the route reads it off
+        // `data.form.id`, issue #726).
         final route = OrbQuestionRoute(() => service);
         await route.write(
           _formCreatedFrame(
@@ -4078,13 +4154,18 @@ void main() {
         expect(push.body, 'Which branch should this land on?');
         expect(push.link, 'opencodebridge://session/ses_task');
 
-        // The injection into the calling session.
+        // The injection into the calling session — with the machine-readable
+        // id block (issue #726): the orb session and the form id, in the key
+        // names `orb_answer_question` takes.
         expect(
           backend.opencode.landed,
           contains((
             'ses_caller',
             'Orb worker is asking: Which branch should this land on? '
-                '— answer in its session',
+                '— answer in its session\n\n'
+                '[orb question — answer with orb_answer_question]\n'
+                'orb_session: ses_task\n'
+                'form_id: form_1',
           )),
         );
       },
@@ -4106,14 +4187,21 @@ void main() {
 
         // The fixture-style frame: no `fields` and no `title` (the existing
         // fixtures carry `{'form': {'sessionID': ...}}` only) — the
-        // notification still fires, the question summarised.
+        // notification still fires, the question summarised. The frame still
+        // carries the form id (`form_1`), so the id block rides (issue
+        // #726): the summary is generic, the ids are not.
         final route = OrbQuestionRoute(() => service);
         await route.write(_formCreatedFrame(titled: false));
 
         expect(pushSender.sent, hasLength(1));
         expect(pushSender.sent.single.body, 'a question');
         expect(
-          backend.opencode.landed.any((p) => p.$1 == 'ses_caller'),
+          backend.opencode.landed.any(
+            (p) =>
+                p.$1 == 'ses_caller' &&
+                p.$2.contains('form_id: form_1') &&
+                p.$2.contains('orb_session: ses_task'),
+          ),
           isTrue,
         );
       },
@@ -4272,7 +4360,15 @@ void main() {
       await route.write(_formCreatedFrame());
 
       expect(pushSender.sent, hasLength(1));
-      expect(backend.opencode.landed.any((p) => p.$1 == 'ses_caller'), isTrue);
+      expect(
+        backend.opencode.landed.any(
+          (p) =>
+              p.$1 == 'ses_caller' &&
+              p.$2.contains('form_id: form_1') &&
+              p.$2.contains('orb_session: ses_task'),
+        ),
+        isTrue,
+      );
     });
   });
 
@@ -4381,6 +4477,97 @@ void main() {
       expect(backend.opencode.prompts.map((p) => p.$1), contains('ses_caller'));
       expect(backend.opencode.landed, isEmpty);
       expect(task.isDone, isFalse);
+    });
+  });
+
+  // Issue #726: the orb-session discovery read — the sessions of the
+  // caller's orbs (spawn-tree-scoped for an agent, unrestricted for the
+  // human), so orb_message / orb_answer_question can target one by name.
+  group('the orb-session discovery read (issue #726)', () {
+    Session orbSessionRow(String id, String orbId, {bool active = false}) =>
+        Session(
+          id: id,
+          title: 'orb session',
+          project: const SessionProject(id: 'prj_orb', name: 'orb'),
+          created: 200,
+          location: '/workspace',
+          active: active,
+          orb: orbId,
+        );
+
+    test('the human (no caller) sees every orb\'s sessions', () async {
+      backend.rows = [
+        _callerRow,
+        orbSessionRow('ses_task', 'a1b2c3', active: true),
+        orbSessionRow('ses_other', 'x9y8z7'),
+      ];
+      orbs.listResult = [
+        _runningOrb(id: 'a1b2c3', name: 'worker'),
+        _runningOrb(id: 'x9y8z7', name: 'helper'),
+      ];
+
+      final rows = await service.orbSessions();
+
+      expect(rows, hasLength(2));
+      final bySession = {for (final r in rows) r.session: r};
+      expect(bySession['ses_task']!.orb, 'a1b2c3');
+      expect(bySession['ses_task']!.orbName, 'worker');
+      expect(bySession['ses_task']!.active, isTrue);
+      expect(bySession['ses_other']!.orb, 'x9y8z7');
+      expect(bySession['ses_other']!.orbName, 'helper');
+      expect(bySession['ses_other']!.active, isFalse);
+    });
+
+    test('an agent sees only the sessions of its own spawn tree', () async {
+      // The caller created orb a1b2c3 (the spawn-tree edge); x9y8z7 belongs
+      // to someone else.
+      scriptDispatch();
+      orbs.createResult = _runningOrb();
+      final task = await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      expect(task.status, 'running');
+      backend.rows = [
+        _callerRow,
+        orbSessionRow(task.session, 'a1b2c3'),
+        orbSessionRow('ses_foreign', 'x9y8z7'),
+      ];
+      orbs.listResult = [
+        _runningOrb(id: 'a1b2c3', name: 'worker'),
+        _runningOrb(id: 'x9y8z7', name: 'foreign'),
+      ];
+
+      final rows = await service.orbSessions(callerSession: 'ses_caller');
+
+      expect(rows, hasLength(1));
+      expect(rows.single.session, task.session);
+      expect(rows.single.orb, 'a1b2c3');
+    });
+
+    test(
+      'a session with no orb stamp (a host session) is never listed',
+      () async {
+        backend.rows = [_callerRow];
+        orbs.listResult = [_runningOrb()];
+
+        final rows = await service.orbSessions();
+
+        expect(rows, isEmpty);
+      },
+    );
+
+    test('an unreadable orb list degrades the names, never the rows', () async {
+      backend.rows = [_callerRow, orbSessionRow('ses_task', 'a1b2c3')];
+      orbs.listError = const DockerUnavailableError('docker down');
+
+      final rows = await service.orbSessions();
+
+      expect(rows, hasLength(1));
+      expect(rows.single.session, 'ses_task');
+      expect(rows.single.orb, 'a1b2c3');
+      expect(rows.single.orbName, isNull);
     });
   });
 }

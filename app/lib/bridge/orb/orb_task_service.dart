@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart';
 import '../../sessions/model/command.dart';
 import '../../orbs/model/orb.dart';
 import '../../sessions/model/message.dart';
+import '../../sessions/model/session.dart';
 import '../../sessions/model/session_detail.dart';
 import '../../notify/deep_link.dart';
 import '../../notify/notify_kind.dart';
@@ -152,6 +153,45 @@ class OrbTaskFleetRow {
     if (task.lastKnownAt != null) 'lastKnownAt': task.lastKnownAt,
     'created': task.created,
     if (task.completed != null) 'completed': task.completed,
+  };
+}
+
+/// One orb session row of the caller's orb-session discovery read (issue
+/// #726): a session that lives on an orb, with the orb it belongs to — what
+/// the `orb_sessions` tool renders so the orchestrator can target
+/// `orb_message` / `orb_answer_question` at a session it can name.
+class OrbSessionRow {
+  const OrbSessionRow({
+    required this.session,
+    required this.orb,
+    required this.orbName,
+    required this.active,
+    required this.waiting,
+  });
+
+  /// The session id (`ses_…`) — the `orb_session` the message and answer
+  /// tools take.
+  final String session;
+
+  /// The orb id the session lives on (`ocb.id`).
+  final String orb;
+
+  /// The orb's user-facing name (the orb list read), `null` when the list was
+  /// unreadable at read time (docker down) — the id still names the orb.
+  final String? orbName;
+
+  /// Whether the session's turn is active (the service's active list).
+  final bool active;
+
+  /// Whether the session is waiting (a pending question form or permission).
+  final bool waiting;
+
+  Map<String, Object?> toJson() => {
+    'session': session,
+    'orb': orb,
+    if (orbName != null) 'orbName': orbName,
+    'active': active,
+    'waiting': waiting,
   };
 }
 
@@ -2371,15 +2411,25 @@ class OrbTaskService {
   /// unique. A session with no running task is a manual session (never
   /// dispatched via `orb_spawn`), so no notification is owed and this returns.
   ///
+  /// [formId] is the pending question form's id (`frm_…`, issue #726): the
+  /// route reads it off the `form.created` payload and the injected message
+  /// names it **machine-readably** alongside the orb session id, so the
+  /// orchestrator can call `orb_answer_question` (its `orb_session` /
+  /// `form_id` inputs) directly instead of asking a human to answer in the UI.
+  /// `null` when the event carried no form id (a trimmed payload) — the
+  /// notification then keeps the prose-only shape.
+  ///
   /// The push deep-links to the **orb's session** (where the question panel
   /// is) — the caller navigates straight to answer it — while the injected
   /// message lands in the calling session:
-  /// `"Orb <name> is asking: <question> — answer in its session"`. Both
-  /// halves are best-effort (a failing push or a dead caller session never
-  /// breaks the event that triggered this).
+  /// `"Orb <name> is asking: <question> — answer in its session"` plus the
+  /// machine-readable id block (issue #726). Both halves are best-effort (a
+  /// failing push or a dead caller session never breaks the event that
+  /// triggered this).
   Future<void> handleQuestionAsked({
     required String session,
     required String question,
+    String? formId,
   }) async {
     // Find the running task by session.
     OrbTask? task;
@@ -2412,11 +2462,21 @@ class OrbTaskService {
       }
     }
 
-    // The in-app injection into the calling session.
-    final message =
-        'Orb ${task.orbName} is asking: $question — answer in its session';
+    // The in-app injection into the calling session. The machine-readable id
+    // block (issue #726) names the orb session and the pending form id in the
+    // exact key names the `orb_answer_question` tool takes, so the
+    // orchestrator can answer directly instead of routing a human.
+    final message = StringBuffer(
+      'Orb ${task.orbName} is asking: $question — answer in its session',
+    );
+    if (formId != null && formId.isNotEmpty) {
+      message
+        ..write('\n\n[orb question — answer with orb_answer_question]')
+        ..write('\norb_session: $session')
+        ..write('\nform_id: $formId');
+    }
     try {
-      await sessions.service.prompt(caller, message);
+      await sessions.service.prompt(caller, message.toString());
     } catch (_) {
       // The injection is best-effort: a dead caller session (a prompt failure)
       // means the notification is dropped, but the task continues to run and
@@ -2528,6 +2588,66 @@ class OrbTaskService {
     final rows = await orbs.list(includePr: includePr);
     _knownAliveOrbs = {for (final row in rows) row.id};
     return rows;
+  }
+
+  /// The caller's orb sessions (issue #726): the discovery surface behind the
+  /// `orb_sessions` tool — "list the sessions of my orbs so `orb_message` /
+  /// `orb_answer_question` can target one". The sessions come from the home
+  /// list's **orb-stamped** rows (the composite stamps every session of a
+  /// running orb with its orb id, spec §7.2), joined with the orb list for
+  /// each row's orb name, and scoped to the caller:
+  ///
+  /// - an **agent** (a non-empty [callerSession]) sees only the sessions of
+  ///   the orbs inside its spawn tree — the same `canControl` the answer,
+  ///   message, and stop/delete/export endpoints scope on (issue #100, spec
+  ///   §8.4);
+  /// - the **human** (no caller) sees every orb's sessions, unrestricted.
+  ///
+  /// A row carries the session id, the orb it lives on (id + name), whether
+  /// its turn is active, and its waiting fact (a pending question or
+  /// permission). A degraded orb read (docker down) drops its rows — the
+  /// read never fails on it; a failed home-list read answers an empty list
+  /// (the same degradation posture the route takes).
+  Future<List<OrbSessionRow>> orbSessions({String? callerSession}) async {
+    List<Session> rows;
+    try {
+      rows = await sessions.list();
+    } on OpencodeServiceError {
+      return const []; // A degraded home list: no sessions to list.
+    }
+    final stamped = [
+      for (final row in rows)
+        if (row.orb != null && row.orb!.isNotEmpty) row,
+    ];
+    if (stamped.isEmpty) return const [];
+    final names = <String, String>{};
+    try {
+      for (final orb in await _listOrbs()) {
+        names[orb.id] = orb.name;
+      }
+    } catch (_) {
+      // The orb list is unreadable (docker down): the rows still answer, the
+      // names simply stay null.
+    }
+    final caller = callerSession?.trim();
+    final hasCaller = caller != null && caller.isNotEmpty;
+    final result = <OrbSessionRow>[];
+    for (final row in stamped) {
+      final orbId = row.orb!;
+      if (hasCaller && !await canControl(callerSession: caller, orbId: orbId)) {
+        continue; // Outside the caller's spawn tree: not its session to see.
+      }
+      result.add(
+        OrbSessionRow(
+          session: row.id,
+          orb: orbId,
+          orbName: names[orbId],
+          active: row.active,
+          waiting: row.waiting,
+        ),
+      );
+    }
+    return result;
   }
 
   /// Loads the persisted task log.
