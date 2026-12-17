@@ -6,6 +6,7 @@ import '../../sessions/model/session.dart';
 import '../model/orb.dart';
 import '../model/orb_state_machine.dart';
 import '../orbs_providers.dart';
+import 'orb_detail_sheet.dart';
 
 /// The grid layout of the Orbs tab's presentation (the card and the grid
 /// agree on it): the cell size and the spacing.
@@ -161,12 +162,17 @@ class OrbCardState extends ConsumerState<OrbCard> {
   int _sessionCount(OrbsTabState state) =>
       state.sessionCounts[widget.orb.id] ?? 0;
 
-  /// The tap on a card (spec §9.1: the card is the view — no detail screen):
-  /// the only effect is clearing the highlight when the card carries it.
+  /// The tap on a card (spec §9.1): the session detail sheet opens (issue
+  /// #722 — the orb's sessions with their state, turn count, and token
+  /// usage); a highlight on the card is cleared as before.
   void _cardTap(OrbRecord orb) {
     final state = ref.read(orbsTabControllerProvider);
-    if (state.highlight != orb.id) return;
-    _controller.setHighlight(null);
+    if (state.highlight == orb.id) _controller.setHighlight(null);
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) => OrbDetailSheet(orb: orb),
+    );
   }
 
   /// The PR badge: open the PR in an external browser (the app cannot render

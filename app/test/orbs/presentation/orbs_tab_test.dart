@@ -204,6 +204,12 @@ class _FakeOrbsRepository extends OrbsRepository {
   Completer<void>? newSessionGate;
   Session? newSessionRecord;
 
+  /// The (issue #722) session-list script: the rows [sessionsForOrb] answers,
+  /// the error it throws, and the orb ids it was called with.
+  List<OrbSessionRow> sessionRows = const [];
+  Object? sessionsError;
+  final List<String> sessionIds = [];
+
   /// The (issue #98) exit-path scripts: the per-orb update and the
   /// force delete.
   Object? updateError;
@@ -361,6 +367,14 @@ class _FakeOrbsRepository extends OrbsRepository {
       state: 'running',
       created: '2025-01-04T00:00:00Z',
     );
+  }
+
+  @override
+  Future<List<OrbSessionRow>> sessionsForOrb(String id) async {
+    sessionIds.add(id);
+    final error = sessionsError;
+    if (error is Object) throw error;
+    return sessionRows;
   }
 }
 

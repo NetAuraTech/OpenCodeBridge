@@ -188,3 +188,117 @@ class OrbRecord {
       'OrbRecord(id: $id, name: $name, state: $state'
       '${bootReason == null ? '' : ', reason: $bootReason'})';
 }
+
+/// One session of one orb (issue #722): the per-orb session row the bridge's
+/// `GET /api/orbs/<id>/sessions` serves and the Orbs tab's detail view
+/// renders. The state word is the session's health on the orb: `running`
+/// (the service lists it active), `idle` (listed, no outcome yet),
+/// `settled` (its last turn carries an outcome), `dead` (the orb's service no
+/// longer has the session — a gone container, a session moved to the host on
+/// stop, or a task record whose session is no longer listed).
+class OrbSessionRow {
+  const OrbSessionRow({
+    required this.id,
+    required this.state,
+    required this.turns,
+    required this.tokens,
+  });
+
+  /// The session id (`ses_…`).
+  final String id;
+
+  /// The session's health word: `running`, `idle`, `settled`, or `dead`.
+  final String state;
+
+  /// The session's turn count — the `idle` markers its history holds (each
+  /// closes a turn), plus one while the history ends on an open turn (a
+  /// prompt after the newest marker). `0` when the history cannot be read.
+  final int turns;
+
+  /// The session's token usage (input / output / reasoning billed), the
+  /// detail read's three of the five fields the structured view's cost bar
+  /// shows. Zeroed when the session is dead (no detail to read).
+  final OrbSessionTokens tokens;
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'state': state,
+    'turns': turns,
+    'tokens': tokens.toJson(),
+  };
+
+  factory OrbSessionRow.fromJson(Object? json) {
+    final map = json is Map<String, Object?> ? json : const {};
+    return OrbSessionRow(
+      id: map['id'] as String? ?? '',
+      state: map['state'] as String? ?? '',
+      turns: (map['turns'] as num?)?.toInt() ?? 0,
+      tokens: OrbSessionTokens.fromJson(map['tokens']),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is OrbSessionRow &&
+      other.id == id &&
+      other.state == state &&
+      other.turns == turns &&
+      other.tokens == tokens;
+
+  @override
+  int get hashCode => Object.hash(id, state, turns, tokens);
+
+  @override
+  String toString() =>
+      'OrbSessionRow(id: $id, state: $state, turns: $turns, tokens: $tokens)';
+}
+
+/// One orb session's token usage (issue #722): the three billed-token fields
+/// the per-orb session row carries (the detail read's `TokenUsage`, trimmed
+/// to what the detail view shows).
+class OrbSessionTokens {
+  const OrbSessionTokens({
+    required this.input,
+    required this.output,
+    required this.reasoning,
+  });
+
+  /// Input tokens billed.
+  final int input;
+
+  /// Output tokens billed.
+  final int output;
+
+  /// Reasoning tokens billed.
+  final int reasoning;
+
+  Map<String, Object?> toJson() => {
+    'input': input,
+    'output': output,
+    'reasoning': reasoning,
+  };
+
+  factory OrbSessionTokens.fromJson(Object? json) {
+    final map = json is Map<String, Object?> ? json : const {};
+    return OrbSessionTokens(
+      input: (map['input'] as num?)?.toInt() ?? 0,
+      output: (map['output'] as num?)?.toInt() ?? 0,
+      reasoning: (map['reasoning'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is OrbSessionTokens &&
+      other.input == input &&
+      other.output == output &&
+      other.reasoning == reasoning;
+
+  @override
+  int get hashCode => Object.hash(input, output, reasoning);
+
+  @override
+  String toString() =>
+      'OrbSessionTokens(input: $input, output: $output, '
+      'reasoning: $reasoning)';
+}
