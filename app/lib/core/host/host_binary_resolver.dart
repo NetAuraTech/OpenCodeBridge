@@ -61,8 +61,9 @@ Future<String?> resolveHostBinary(
         final stat = candidate.statSync();
         if (stat.type != FileSystemEntityType.file) continue;
         // Windows executables carry no executable bit (issue #542).
-        if (!isWindows && (stat.mode & 0x49) == 0)
+        if (!isWindows && (stat.mode & 0x49) == 0) {
           continue; // No exec bit (u/g/o).
+        }
         return candidate.path;
       } on FileSystemException {
         // Missing file or broken symlink: not this entry.

@@ -209,7 +209,10 @@ void main() {
         expect(run.stdout, contains('https://login.tailscale.com/a/'));
         expect(run.stderr, isEmpty);
         expect(stdoutChunks, isNotEmpty);
-        expect(stderrChunks, isEmpty);
+        // An empty stderr payload may stream as zero chunks on one platform
+        // seam and as a single empty chunk on another (the Windows CI run);
+        // the contract is that no non-empty chunk ever reaches onStderr.
+        expect(stderrChunks.where((chunk) => chunk.isNotEmpty), isEmpty);
       },
     );
 

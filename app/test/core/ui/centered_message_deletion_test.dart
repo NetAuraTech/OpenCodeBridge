@@ -79,7 +79,12 @@ void main() {
     for (final file in dartFiles()) {
       final rel = file.path
           .substring(libDir.path.length)
-          .replaceFirst(RegExp(r'^[\\/]+'), '');
+          .replaceFirst(RegExp(r'^[\\/]+'), '')
+          // listSync reports backslash-separated paths on Windows; the
+          // module path is written with forward slashes — normalize before
+          // comparing, or the exclusion misses and the module "re-declares"
+          // its own placeholders.
+          .replaceAll(r'\', '/');
       if (rel == moduleRel) continue; // the module is the one home
       final text = file.readAsStringSync();
       expect(
