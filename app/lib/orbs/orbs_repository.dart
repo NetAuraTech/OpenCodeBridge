@@ -295,6 +295,37 @@ class OrbsRepository {
     }
   }
 
+  /// The orb's sessions (issue #722): every session the orb ran — the live
+  /// ones the bridge's service still lists and the task records' ones that
+  /// are gone — with each one's id, state (`running` / `idle` / `settled` /
+  /// `dead`), turn count, and token usage (input / output / reasoning). The
+  /// Orbs tab's detail sheet (the card's tap) reads it; the agent tooling
+  /// consumes the same bridge endpoint.
+  Future<List<OrbSessionRow>> sessionsForOrb(String id) async {
+    try {
+      final response = await bridgeRequest(
+        sharedClientPool.forBase(_base),
+        'GET',
+        _base.replace(path: 'api/orbs/$id/sessions'),
+      );
+      final body = await response.transform(const Utf8Decoder()).join();
+      if (response.statusCode != HttpStatus.ok) {
+        throw OrbsRepositoryError(response.statusCode, body);
+      }
+      final decoded = jsonDecode(body);
+      final map = decoded is Map<String, Object?> ? decoded : const {};
+      final list = map['sessions'];
+      return [
+        for (final item in list is List ? list : const <Object?>[])
+          OrbSessionRow.fromJson(item),
+      ];
+    } on OrbsRepositoryError {
+      rethrow;
+    } catch (error) {
+      throw OrbsRepositoryError(0, '$error');
+    }
+  }
+
   /// The broken orb's start-with-fresh-state (issue #102, spec §9.4): the
   /// full wake over a recreated state dir — keeps the workspace (the
   /// uncommitted work included), loses the in-orb sessions. Only a

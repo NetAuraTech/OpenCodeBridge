@@ -13,7 +13,10 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import '../../../orbs/model/orb.dart';
 import '../../../sessions/model/command.dart';
+import '../../../sessions/model/message.dart';
+import '../../../sessions/model/session_detail.dart';
 import '../../core/http/router.dart';
 import '../../core/opencode/opencode_service.dart';
 import '../../docker/docker_repository_contract.dart';
@@ -21,6 +24,7 @@ import '../../sessions/sessions_repository_contract.dart';
 import '../orb_image_builder.dart';
 import '../orb_project_resolver.dart';
 import '../orb_service.dart';
+import '../orb_task.dart';
 import '../orb_task_service.dart';
 
 /// The explicit shared-base-image rebuild (spec §5.3, §9.5; issue #92):
@@ -254,6 +258,18 @@ RouteTable orbRouteTable(
     (request) => _handleOrbSessions(request, tasks()),
   ),
   RouteEntry.fixed('GET', orbsPath, (request) => _handleOrbList(request, orbs)),
+  // The per-orb session list (issue #722): the orb's sessions with their
+  // id, state, turn count, and token usage — the orb tab's detail view and
+  // the agent tooling's one read. `GET` only (the `sessions` action word
+  // below is the POST-only session create), before the protected deletion
+  // and the lifecycle actions so a `/api/orbs/<id>/sessions` path is never
+  // read as an orb id or an action.
+  RouteEntry(
+    methods: {'GET'},
+    match: (uri) => _orbSessionsIn(uri.path),
+    handler: (request, params) =>
+        _handleOrbSessionsForOrb(request, params as String, sessions, tasks()),
+  ),
   // The protected deletion (`DELETE /api/orbs/{id}`, issue #98).
   RouteEntry(
     methods: {'DELETE'},
@@ -1174,7 +1190,8 @@ Future<void> _handleOrbSessions(
   // renders it once; the rows already carry the name per row).
   final orbNames = <String, String?>{};
   for (final row in rows) {
-    orbNames.putIfAbsent(row.orb, () => row.orbName);
+    final orb = row.orb;
+    if (orb != null) orbNames.putIfAbsent(orb, () => row.orbName);
   }
   response.statusCode = HttpStatus.ok;
   response.write(
@@ -1210,6 +1227,177 @@ Future<void> _handleOrbList(HttpRequest request, OrbService? orbs) async {
     response.write(jsonEncode({'error': 'docker_unreachable'}));
   }
   await response.close();
+}
+
+/// The per-orb session list (issue #722): `GET /api/orbs/<id>/sessions`
+/// answers `{"sessions": [row…]}` — every session of the orb with its id,
+/// state (`running` / `idle` / `settled` / `dead`), turn count, and token
+/// usage (input / output / reasoning). The one read both the Orbs tab's
+/// detail view and the agent tooling consume.
+///
+/// The composition is over the seams the bridge already has (the issue's
+/// "composes data that already exists"): the composite session service's
+/// orb-stamped list (the orb's own sessions, stamped by the aggregate), the
+/// per-session detail read folded with the service's active set (the state
+/// word), the session history (the turn count — the `idle` markers, one per
+/// closed turn, plus the open turn), and — for the orb's **task records** —
+/// the sessions the spawn surface dispatched onto it that the orb's service
+/// no longer lists: those read as `dead` (a gone container, a session moved
+/// to the host on stop, a fresh-state restart). The task service is read
+/// per request through [tasks] (the re-arm, issue #211) and is optional: a
+/// bridge without it serves the live sessions only.
+///
+/// Error shape: 503 `opencode_unavailable` when no sessions backend is
+/// wired; a service failure of the list read the [_serviceError] mapping
+/// (404 / 502). A per-session detail or history read that fails degrades
+/// **that row only** (the degraded-orb posture the composite takes): the
+/// state falls back to the active membership, the usage and turn count read
+/// as zero — a degraded read is "cannot conclude", never "dead".
+Future<void> _handleOrbSessionsForOrb(
+  HttpRequest request,
+  String id,
+  SessionsRepositoryContract? sessions,
+  OrbTaskService? tasks,
+) async {
+  final response = request.response;
+  if (sessions == null) {
+    _unavailable(response);
+    return;
+  }
+  final rows = <OrbSessionRow>[];
+  try {
+    final service = sessions.service;
+    // The orb's live sessions: the composite's orb-stamped list, filtered
+    // to this orb. A host session never carries the stamp, so it is not a
+    // candidate; a degraded orb contributes no rows for this pass (the
+    // composite's posture) and its task-record sessions read as dead below.
+    final all = await service.listSessions();
+    final live = [
+      for (final session in all)
+        if (session.orb == id && !session.archived) session.id,
+    ];
+    // The task records' sessions (the spawn surface's dispatch record):
+    // every session the bridge ever dispatched onto this orb, live or not —
+    // the ones the orb's service no longer lists are the `dead` rows (the
+    // incident this read exists for: which sessions ran on this orb).
+    final taskSessions = <String>[
+      for (final task in tasks?.tasks ?? <OrbTask>[])
+        if (task.orb == id && task.session.isNotEmpty) task.session,
+    ];
+    // De-duplicated (live first): a session both live and dispatched is one
+    // row; a task record of a session the service no longer lists is the
+    // `dead` row below.
+    final seen = <String>{};
+    final candidates = <String>[
+      for (final candidate in [...live, ...taskSessions])
+        if (seen.add(candidate)) candidate,
+    ];
+    // The state word's active fact, read once for the whole list (the
+    // composite merges the host and every orb's active ids; a degraded orb
+    // contributes none — the same pass the home-list rows read).
+    final active = await _activeIdsOf(service);
+    for (final candidate in candidates) {
+      rows.add(await _orbSessionRow(service, candidate, active));
+    }
+    response.statusCode = HttpStatus.ok;
+    response.write(
+      jsonEncode({
+        'sessions': [for (final row in rows) row.toJson()],
+      }),
+    );
+  } on OpencodeServiceError catch (e) {
+    _serviceError(response, e);
+    await response.close();
+    return;
+  }
+  await response.close();
+}
+
+/// The service's active-session set, degrading to empty on a failed read
+/// (the composite's own posture for a degraded orb: it contributes no ids
+/// for this pass — the state word then falls back to the detail's outcome,
+/// never to a wrong "running").
+Future<Set<String>> _activeIdsOf(OpencodeService service) async {
+  try {
+    return await service.activeSessionIds();
+  } on OpencodeServiceError {
+    return const <String>{};
+  }
+}
+
+/// One row of the per-orb session list (issue #722): [id]'s state, turn
+/// count, and token usage, read through the composite (the per-session
+/// reads route by the session id). The state word: `dead` on a 404 (the
+/// service no longer has the session); `running` while the service lists
+/// it active; `settled` when its detail carries an outcome; `idle`
+/// otherwise. A detail read that fails for any other reason degrades the
+/// row to its list facts (the active membership decides `running` vs
+/// `idle`, the usage and turns read as zero) — the degraded-orb posture,
+/// per session, never the whole read.
+Future<OrbSessionRow> _orbSessionRow(
+  OpencodeService service,
+  String id,
+  Set<String> active,
+) async {
+  SessionDetail? detail;
+  var dead = false;
+  try {
+    detail = await service.getDetail(id);
+  } on OpencodeServiceError catch (e) {
+    if (e.statusCode == HttpStatus.notFound) {
+      dead = true;
+    }
+    // Any other failure: the row degrades to its list facts below.
+  }
+  if (dead) {
+    return OrbSessionRow(
+      session: id,
+      state: 'dead',
+      turns: 0,
+      tokens: const OrbSessionTokens(input: 0, output: 0, reasoning: 0),
+    );
+  }
+  final state = active.contains(id)
+      ? 'running'
+      : (detail?.outcome != null ? 'settled' : 'idle');
+  final turns = await _turnCountOf(service, id);
+  final tokens = detail?.tokens;
+  return OrbSessionRow(
+    session: id,
+    state: state,
+    turns: turns,
+    tokens: OrbSessionTokens(
+      input: tokens?.input ?? 0,
+      output: tokens?.output ?? 0,
+      reasoning: tokens?.reasoning ?? 0,
+    ),
+  );
+}
+
+/// The turn count of session [id] (issue #722): the `idle` markers its
+/// history holds (each closes a turn — the marker the turn's end writes),
+/// plus one while the history ends on an open turn (a prompt after the
+/// newest marker: the turn the session is running now, or one queued behind
+/// it). A history that cannot be read counts zero — "cannot conclude",
+/// never a guessed number.
+Future<int> _turnCountOf(OpencodeService service, String id) async {
+  final List<SessionMessage> history;
+  try {
+    history = await service.getMessages(id);
+  } on OpencodeServiceError {
+    return 0;
+  }
+  var closed = 0;
+  var open = false;
+  for (final message in history) {
+    if (message.role == 'idle') {
+      closed++;
+      open = false;
+    } else if (message.role == 'user' || message.role == 'synthetic') {
+      open = true;
+    }
+  }
+  return closed + (open ? 1 : 0);
 }
 
 /// The protected deletion (issue #98, spec §2.7): `DELETE /api/orbs/<id>`
@@ -1259,7 +1447,7 @@ Future<void> _handleOrbDelete(
   await response.close();
 }
 
-/// The orb lifecycle actions (issue #97, #98): `stop` (the single
+/// The orb lifecycle actions (issues #97, #98): `stop` (the single
 /// trigger for every orb death path — every session exported to the host
 /// and deleted from the orb only after its import, the container stopped
 /// last, the `ocb.stopped` marker set; a re-issue while stopped is a safe
@@ -1398,3 +1586,20 @@ const Set<String> _orbActions = {
   'export',
   'fresh-state',
 };
+
+/// The orb id behind a per-orb session-list path (`GET
+/// /api/orbs/{id}/sessions`, issue #722), or `null` when [path] is not
+/// one. Distinct from [_orbActionIn]: the action matcher answers POST only
+/// (the `sessions` action is the session **create**), this one answers GET
+/// (the session **list**), and the two never meet on one request.
+String? _orbSessionsIn(String path) {
+  const prefix = '/api/orbs/';
+  if (!path.startsWith(prefix)) return null;
+  final rest = path.substring(prefix.length);
+  final slash = rest.indexOf('/');
+  if (slash <= 0) return null;
+  final id = rest.substring(0, slash);
+  final tail = rest.substring(slash + 1);
+  if (id.isEmpty || id.contains('/') || tail != 'sessions') return null;
+  return id;
+}

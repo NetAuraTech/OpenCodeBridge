@@ -280,9 +280,10 @@ void main() {
         'the entry count and forces the table to be re-read', () {
       // The pinned count is the seam: a new route (or a rename that changes a
       // fixed path) changes it, so the table — not a chain — is what a route
-      // change touches.
+      // change touches. 60 with issue #722's per-orb session list (`GET
+      // /api/orbs/{id}/sessions`) — the 59th pre-#722 plus that one.
       final table = server.routes;
-      expect(table.entries.length, 59);
+      expect(table.entries.length, 60);
       // The order is load-bearing (a fixed path is matched before the
       // parameterised matchers that would read its bare path as an id, and the
       // per-session command catch-all reads the bare session subpath). The
