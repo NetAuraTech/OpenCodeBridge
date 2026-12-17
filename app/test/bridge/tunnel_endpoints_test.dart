@@ -567,6 +567,114 @@ void main() {
       });
     });
 
+    group('the operator-denial fact module (#704)', () {
+      // The module owns the denial test and the one-time-fix remedy; these
+      // tests drive it through the tunnel shared contract (the fake CLI
+      // seam the serve controller drives — the prior art is this file's
+      // serve-endpoint tests), so the fact cannot drift per consumer.
+
+      test('the denial test reads both measured shapes from one fact', () {
+        // The serve denial (the probe's shape, #655) and the login denial
+        // (the checkprefs shape, #683) are the same fact: one test answers
+        // for both.
+        expect(
+          isOperatorDeniedRun(
+            const CliRun(
+              exitCode: 1,
+              stdout: '',
+              stderr: 'Access denied: serve config denied',
+            ),
+          ),
+          isTrue,
+        );
+        expect(
+          isOperatorDeniedRun(
+            const CliRun(
+              exitCode: 1,
+              stdout: '',
+              stderr: 'Access denied: checkprefs access denied',
+            ),
+          ),
+          isTrue,
+        );
+        // A plain failure is not the denial (the caller surfaces the CLI's
+        // own error, never the guidance).
+        expect(
+          isOperatorDeniedRun(
+            const CliRun(
+              exitCode: 1,
+              stdout: '',
+              stderr: 'Error: invalid argument format',
+            ),
+          ),
+          isFalse,
+        );
+      });
+
+      test(
+        'the remedy is one command: the guidance and the fix argv name it',
+        () {
+          // The guidance (what the report carries) and the fix argv (what
+          // the elevation request runs) are the one remedy from the one
+          // module — the `--operator=$USER` command, the resolved-user form
+          // of it, cannot drift per consumer.
+          expect(kServeOperatorGuidance, endsWith(kOperatorFixCommand));
+          expect(kOperatorFixCommand, 'sudo tailscale set --operator=\$USER');
+          expect(operatorFixArgv('tester'), [
+            'tailscale',
+            'set',
+            '--operator=tester',
+          ]);
+        },
+      );
+
+      test(
+        'the bridge reader delivers the module\'s guidance on the wire',
+        () async {
+          // The serve controller (the bridge reader) reads the module's
+          // guidance: the denial report carries exactly it — the same fact
+          // the client reader (the setup flow's failure guidance) names.
+          fakeTailscale.actionCode = 1;
+          fakeTailscale.actionErr = FakeTailscaleCli.kDeniedOutput;
+          final (status, reported) = await request(
+            base,
+            'POST',
+            '/api/tunnel/serve',
+          );
+          expect(status, HttpStatus.ok);
+          expect(reported['serve'], 'denied');
+          expect(reported['serve_guidance'], kServeOperatorGuidance);
+        },
+      );
+
+      test('the login gate and the serve gate read the same denial fact', () {
+        // The two gates the CLI measures (serve config, checkprefs) are
+        // matched by the one test: a rewording that keeps either fragment
+        // still detects for both consumers.
+        const serveShape =
+            'Access denied: serve config denied\n'
+            'Use `sudo tailscale serve …` or `sudo tailscale set '
+            '--operator=\$USER` once';
+        const loginShape =
+            'Access denied: checkprefs access denied\n'
+            "Use 'sudo tailscale up'.\n"
+            "To not require root, use 'sudo tailscale set "
+            "--operator=\$USER' once.";
+        expect(
+          isOperatorDeniedRun(
+            const CliRun(exitCode: 1, stdout: serveShape, stderr: ''),
+          ),
+          isTrue,
+        );
+        expect(
+          isOperatorDeniedRun(
+            const CliRun(exitCode: 1, stdout: '', stderr: loginShape),
+          ),
+          isTrue,
+        );
+      });
+    });
+
     group('the tailscale daemon endpoints (#656)', () {
       late TailscaleDaemonController daemon;
       late FakeDaemonCli daemonCli;

@@ -8,11 +8,11 @@
 // normalize (the re-fetch after a turn boundary or a durable gap), the lazy
 // older-page load, and the permission / question list refreshes.
 //
-// Every history replacement here is an authoritative read and reseeds
-// through `_reseedAll` (the compaction marker and the part-boundary buffers
-// re-anchored with it — the spec for both flavors is the window-reseed block
-// in live_session.dart), in contrast with the incremental event updates in
-// live_session_events.dart, which reseed through `_reseedMaps` only.
+// Every history replacement here is an authoritative read and routes through
+// the [EventWindow] (issue #712): the window re-anchors its compaction marker
+// and part-boundary buffers with it (the [WindowReseed.authoritative] flavor,
+// event_window.dart), in contrast with the incremental event updates in
+// live_session_events.dart, which are incremental.
 //
 // No state is declared here: every field is declared in the `LiveSession`
 // class (the same library, through this part).
@@ -22,9 +22,9 @@ part of 'live_session.dart';
 /// The turn's heartbeat (the 200 ms tick, the 1 s retry poll, the Active
 /// derivation) and the session's AUTHORITATIVE reads (the turn install, the
 /// normalize, the older pages, the list refreshes). Every history
-/// replacement here reseeds through `_reseedAll` (the spec: the window-
-/// reseed block in live_session.dart). No state is declared here — every
-/// field lives in the [LiveSession] class (the same library).
+/// replacement here is an authoritative read routed through the
+/// [EventWindow]. No state is declared here — every field lives in the
+/// [LiveSession] class (the same library).
 extension _LiveSessionTurn on LiveSession {
   /// The bounded read of the session's current Turn (issue #124).
   Future<MessagePage> _loadTurn([String? sessionId]) => loadCurrentTurn(
@@ -44,15 +44,12 @@ extension _LiveSessionTurn on LiveSession {
   /// Installs an authoritative turn read into the window (issue #124): the
   /// bounded load and the normalize both replace the history with it and
   /// rearm the lazy older-page cursor from it. Bumps the history generation so
-  /// an older page still in flight is recognized as stale. The window reseeds
-  /// the live maps (the positional invariants) as part of the install.
+  /// an older page still in flight is recognized as stale. The window
+  /// re-anchors its maps, compaction marker, and part-boundary buffers as
+  /// part of the install (the authoritative reseed).
   void _installTurn(MessagePage turn) {
     _historyGeneration++;
-    _window.applyTurn(
-      turn: turn.messages,
-      turnNextCursor: turn.nextCursor,
-      reseed: _reseedAll,
-    );
+    _window.installTurn(turn: turn.messages, turnNextCursor: turn.nextCursor);
   }
 
   /// Re-derives the turn's Active decision from a freshly-read state.
@@ -108,35 +105,12 @@ extension _LiveSessionTurn on LiveSession {
     try {
       final page = await _loadTurn();
       if (!_alive || token != _sessionLoadToken) return;
-      if (_syncLiveRetryState(page.messages)) _notify();
+      if (_window.syncLiveRetryState(page.messages)) _notify();
     } on SessionsRepositoryError {
       // Transient (e.g. the service restarted): the next poll retries.
     } catch (_) {
       // Same: a failed poll never breaks the view.
     }
-  }
-
-  /// Syncs the live-only fields (`retry`, `error`) of the in-flight messages
-  /// to [fresh]. Returns `true` when any in-flight message changed.
-  bool _syncLiveRetryState(List<SessionMessage> fresh) {
-    var changed = false;
-    for (var i = 0; i < fresh.length; i++) {
-      final message = fresh[i];
-      final id = message.id;
-      if (id == null) continue;
-      final index = _liveMessages[id];
-      if (index == null || index >= messages.length) continue;
-      final current = messages[index];
-      if (current.retry == message.retry && current.error == message.error) {
-        continue;
-      }
-      _setMessageAt(
-        index,
-        current.replaceLiveFields(retry: message.retry, error: message.error),
-      );
-      changed = true;
-    }
-    return changed;
   }
 
   /// The turn boundary just ended (or started): re-fetch the service's state.
@@ -160,14 +134,12 @@ extension _LiveSessionTurn on LiveSession {
       if (!_alive || token != _sessionLoadToken) return;
       _flush?.cancel();
       _flush = null;
-      _pendingDeltas.clear();
-      _pendingReasoning.clear();
+      _window.dropStreamed();
       _detail = results.first as SessionDetail;
       _installTurn(results[1] as MessagePage);
       _pending = results[2] as List<PermissionRequest>;
       _questions = results[3] as List<QuestionForm>;
-      _compacting = false;
-      _seedContextUsed();
+      _window.seedContextUsed();
       _reconcileTurnActive(results.first as SessionDetail);
       _notify();
       // A following reader sits on the anchor (offset 0), which is the new
@@ -205,13 +177,10 @@ extension _LiveSessionTurn on LiveSession {
       // cursor belongs to the old read — dropping the page keeps the history
       // and the cursor coherent (issue #124).
       if (generation != _historyGeneration) return;
-      // A prepended page is an authoritative read: the window re-seeds the
+      // A prepended page is an authoritative read: the window re-anchors the
       // maps AND re-derives the compaction marker and part-boundary buffers
       // (the loaded older pages may carry a fresh turn's content).
-      _window.prependPage(
-        page: Page(page.messages, page.nextCursor),
-        reseed: _reseedAll,
-      );
+      _window.prependPage(page: Page(page.messages, page.nextCursor));
       _notify();
     } on SessionsRepositoryError {
       // Keep the history on screen; the next scroll retry.

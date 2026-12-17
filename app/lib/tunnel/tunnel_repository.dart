@@ -7,22 +7,17 @@ import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 
 /// The app-side data layer of the bridge's tunnel endpoints (issue #22). The
 /// app talks only to the bridge (ADR-0001): in server mode that is
-/// loopback, in client mode the same API behind the tunnel (issue #23:
-/// every request carries `Authorization: Bearer` from [auth], refreshed
-/// on `401` — see [bridgeRequest]).
+/// loopback, in client mode the same API behind the tunnel.
 ///
 /// The plain data layer behind the [tunnelProvider] (ADR-0011): it knows how
 /// to talk to the bridge, nothing about how it is provided or how long it
 /// lives. The tunnel section of the Settings tab reads it through the
 /// provider.
 class TunnelRepository {
-  TunnelRepository(this._base, {this._auth});
+  TunnelRepository(this._base);
 
   /// The bridge's base URI, e.g. `http://127.0.0.1:48201/`.
   final Uri _base;
-
-  /// The Access login's header provider (issue #23); `null` in server mode.
-  final AuthHeaderProvider? _auth;
 
   /// The base URI the repository points at. Exposed so a consumer (the
   /// Settings tab's tunnel section) can re-point when the base moves without
@@ -33,7 +28,7 @@ class TunnelRepository {
   /// The current tunnel status: the tailnet lifecycle state, and the
   /// `tailscale serve` state when configured.
   Future<TunnelReport> report() async {
-    final body = await TunnelRepository._get(_base, 'api/tunnel', _auth);
+    final body = await TunnelRepository._get(_base, 'api/tunnel');
     return TunnelReport.fromJson(jsonDecode(body));
   }
 
@@ -43,11 +38,7 @@ class TunnelRepository {
   /// after the action). [TunnelRepositoryError] when the daemon control
   /// fails (a 500 carrying the explanation).
   Future<TunnelReport> daemonStart() async {
-    final body = await TunnelRepository._post(
-      _base,
-      'api/tunnel/daemon/start',
-      auth: _auth,
-    );
+    final body = await TunnelRepository._post(_base, 'api/tunnel/daemon/start');
     return TunnelReport.fromJson(jsonDecode(body));
   }
 
@@ -57,11 +48,7 @@ class TunnelRepository {
   /// unaffected). The bridge answers with the fresh report. Stopping may
   /// require elevation (the bridge's on-demand consent seam).
   Future<TunnelReport> daemonStop() async {
-    final body = await TunnelRepository._post(
-      _base,
-      'api/tunnel/daemon/stop',
-      auth: _auth,
-    );
+    final body = await TunnelRepository._post(_base, 'api/tunnel/daemon/stop');
     return TunnelReport.fromJson(jsonDecode(body));
   }
 
@@ -72,11 +59,7 @@ class TunnelRepository {
   /// operator denial) and answers with the fresh report carrying the serve
   /// state. [TunnelRepositoryError] when the bridge's serve endpoint fails.
   Future<TunnelReport> configureServe() async {
-    final body = await TunnelRepository._post(
-      _base,
-      'api/tunnel/serve',
-      auth: _auth,
-    );
+    final body = await TunnelRepository._post(_base, 'api/tunnel/serve');
     return TunnelReport.fromJson(jsonDecode(body));
   }
 
@@ -85,25 +68,16 @@ class TunnelRepository {
   /// serve state back to "no serve". [TunnelRepositoryError] on a failed
   /// reset.
   Future<TunnelReport> resetServe() async {
-    final body = await TunnelRepository._post(
-      _base,
-      'api/tunnel/serve/reset',
-      auth: _auth,
-    );
+    final body = await TunnelRepository._post(_base, 'api/tunnel/serve/reset');
     return TunnelReport.fromJson(jsonDecode(body));
   }
 
-  static Future<String> _get(
-    Uri base,
-    String path,
-    AuthHeaderProvider? auth,
-  ) async {
+  static Future<String> _get(Uri base, String path) async {
     try {
       final response = await bridgeRequest(
         sharedClientPool.forBase(base),
         'GET',
         base.replace(path: path),
-        auth: auth,
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.ok) {
@@ -121,7 +95,6 @@ class TunnelRepository {
     Uri base,
     String path, {
     String body = '{}',
-    AuthHeaderProvider? auth,
   }) async {
     try {
       final response = await bridgeRequest(
@@ -130,7 +103,6 @@ class TunnelRepository {
         base.replace(path: path),
         body: body,
         contentType: ContentType.json,
-        auth: auth,
       );
       final raw = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.ok) {

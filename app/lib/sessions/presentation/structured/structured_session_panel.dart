@@ -29,10 +29,10 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/ui/centered_message.dart';
 import '../../../core/ui/clipboard_image.dart';
 import '../../model/row_projection.dart';
 import '../../model/turn_stats.dart';
-import 'centered_message.dart';
 import 'cost_bar.dart';
 import 'live_session.dart';
 import 'message_row.dart';

@@ -177,7 +177,7 @@ class _FakeDocker {
         row.port = row.restartPort ?? row.port ?? 49321;
         // The in-container service mints a fresh password on every start,
         // landing in the log after the start returns (the stale-line trap).
-        final bootNumber = OrbService.countServerPasswords(row.log) + 1;
+        final bootNumber = OrbContainerStart.countServerPasswords(row.log) + 1;
         unawaited(
           Future<void>.delayed(const Duration(milliseconds: 1), () {
             row.log += 'server password pw-$bootNumber\n';

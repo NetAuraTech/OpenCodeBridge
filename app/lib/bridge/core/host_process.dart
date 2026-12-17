@@ -1,7 +1,8 @@
 /// The bridge's host process and port primitives (v1.0.0, ticket #463): the
 /// domain-agnostic host facts the bridge's process and port handling reads —
-/// sending a signal, checking a pid is alive, resolving who listens on a
-/// port, and classifying a pid's binary.
+/// sending a signal, checking a pid is alive, and resolving who listens on a
+/// port. The process identity is no longer read here: the adapter's
+/// `processHasIdentity` is the one classifier (issue #706).
 ///
 /// These used to live in the tunnel domain (`tunnel/port_holder.dart` +
 /// `tunnel/tunnel_supervisor.dart`) because the tunnel supervisor was their
@@ -27,30 +28,20 @@ const String procPath = '/proc/';
 /// Resolves who listens on [port], or `null` when nothing does.
 typedef PortHolderProbe = Future<PortHolder?> Function(int port);
 
-/// The default [PortHolderProbe] for the host (Linux, /proc).
+/// The default [PortHolderProbe] for the host (Linux, /proc). The port-holder
+/// resolution carries only the pid: the process identity is one classifier's
+/// read ([HostPlatformAdapter.processHasIdentity], issue #706 — the
+/// standalone cloudflared `/proc` classifier is pruned with the pivot,
+/// ADR-0014).
 Future<PortHolder?> portHolderProbe(int port) async {
   final inodes = _listenInodes(port);
   if (inodes.isEmpty) return null;
   for (final pid in _processPids()) {
     if (_pidHoldsSocket(pid, inodes)) {
-      return PortHolder(pid: pid, isCloudflared: isCloudflaredProcess(pid));
+      return PortHolder(pid: pid);
     }
   }
   return null;
-}
-
-/// Whether the process [pid] is a cloudflared process (argv[0] named
-/// `cloudflared`, app-managed or installed).
-bool isCloudflaredProcess(int pid) {
-  try {
-    final cmdline = File('$procPath$pid/cmdline').readAsStringSync();
-    final first = cmdline.split('\x00').first;
-    if (first.isEmpty) return false;
-    final base = first.split('/').last;
-    return base == 'cloudflared' || base.startsWith('cloudflared-');
-  } catch (_) {
-    return false;
-  }
 }
 
 /// Sends a signal to the pid on the host.

@@ -106,18 +106,29 @@ RouteTable sessionsRouteTable(
   RouteEntry.fixed(
     'GET',
     usagePath,
-    (request) => _commandPayload(request, sessions, (s) => s.service.usage()),
+    (request) => _commandPayload(
+      request,
+      sessions,
+      (s) => s.service.read(OpencodeRead.usageLimits),
+    ),
   ),
   RouteEntry.fixed(
     'GET',
     mcpsPath,
-    (request) => _commandPayload(request, sessions, (s) => s.service.mcps()),
+    (request) => _commandPayload(
+      request,
+      sessions,
+      (s) => s.service.read(OpencodeRead.mcpServers),
+    ),
   ),
   RouteEntry.fixed(
     'GET',
     integrationsPath,
-    (request) =>
-        _commandPayload(request, sessions, (s) => s.service.integrations()),
+    (request) => _commandPayload(
+      request,
+      sessions,
+      (s) => s.service.read(OpencodeRead.integrations),
+    ),
   ),
   // The integration's OAuth connect (`/api/integrations/{id}/connect`).
   RouteEntry(
@@ -129,12 +140,20 @@ RouteTable sessionsRouteTable(
   RouteEntry.fixed(
     'GET',
     statusPath,
-    (request) => _commandPayload(request, sessions, (s) => s.service.status()),
+    (request) => _commandPayload(
+      request,
+      sessions,
+      (s) => s.service.read(OpencodeRead.serviceInfo),
+    ),
   ),
   RouteEntry.fixed(
     'POST',
     pairPath,
-    (request) => _commandPayload(request, sessions, (s) => s.service.pair()),
+    (request) => _commandPayload(
+      request,
+      sessions,
+      (s) => s.service.read(OpencodeRead.pairing),
+    ),
   ),
   RouteEntry.fixed(
     'POST',
@@ -149,7 +168,11 @@ RouteTable sessionsRouteTable(
   RouteEntry.fixed(
     'GET',
     pluginsPath,
-    (request) => _commandPayload(request, sessions, (s) => s.service.plugins()),
+    (request) => _commandPayload(
+      request,
+      sessions,
+      (s) => s.service.read(OpencodeRead.plugins),
+    ),
   ),
   RouteEntry.fixed(
     'POST',
@@ -843,7 +866,10 @@ Future<void> _commandWorktrees(
     return;
   }
   try {
-    final data = await sessions.service.worktrees(sessionId);
+    final data = await sessions.service.read(
+      OpencodeRead.projectWorktrees,
+      sessionId: sessionId,
+    );
     response.statusCode = HttpStatus.ok;
     response.write(jsonEncode(data));
   } on OpencodeServiceError catch (e) {
@@ -984,7 +1010,10 @@ Future<void> _handleCommand(
         await _noContent(response);
         return;
       case ('GET', ['export']):
-        final data = await sessions.service.exportSession(id);
+        final data = await sessions.service.read(
+          OpencodeRead.exportTranscript,
+          sessionId: id,
+        );
         await _jsonOk(response, jsonEncode(data));
         return;
       case ('POST', ['move']):
@@ -1021,11 +1050,17 @@ Future<void> _handleCommand(
         await _noContent(response);
         return;
       case ('GET', ['diff']):
-        final data = await sessions.service.diff(id);
+        final data = await sessions.service.read(
+          OpencodeRead.fileDiffs,
+          sessionId: id,
+        );
         await _jsonOk(response, jsonEncode(data));
         return;
       case ('GET', ['stats']):
-        final data = await sessions.service.stats(id);
+        final data = await sessions.service.read(
+          OpencodeRead.usageStatistics,
+          sessionId: id,
+        );
         await _jsonOk(response, jsonEncode(data));
         return;
       default:

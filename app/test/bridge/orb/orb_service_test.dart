@@ -2547,7 +2547,7 @@ void main() {
     test('rewriteLoopbackUrls swaps the loopback hosts only', () {
       // Provider baseURL + MCP server URL, port + path kept.
       expect(
-        OrbService.rewriteLoopbackUrls(
+        OrbContainerStart.rewriteLoopbackUrls(
           '{"baseURL": "http://localhost:8081/v1", '
           '"url": "http://127.0.0.1:3000/mcp", '
           '"baseURL2": "https://0.0.0.0:9/"}',
@@ -2558,19 +2558,19 @@ void main() {
       );
       // Remote URLs and loopback without a scheme pass through untouched.
       expect(
-        OrbService.rewriteLoopbackUrls(
+        OrbContainerStart.rewriteLoopbackUrls(
           '{"baseURL": "https://api.openai.com/v1", "note": "localhost dev"}',
         ),
         '{"baseURL": "https://api.openai.com/v1", "note": "localhost dev"}',
       );
       // A URL-less config (no provider block) survives untouched.
       expect(
-        OrbService.rewriteLoopbackUrls('{"model": "test"}'),
+        OrbContainerStart.rewriteLoopbackUrls('{"model": "test"}'),
         '{"model": "test"}',
       );
       // A loopback URL ending the string (no port/path) is still rewritten.
       expect(
-        OrbService.rewriteLoopbackUrls('{"url": "http://localhost"}'),
+        OrbContainerStart.rewriteLoopbackUrls('{"url": "http://localhost"}'),
         '{"url": "http://host.docker.internal"}',
       );
     });
@@ -2673,12 +2673,12 @@ void main() {
 
     test('lastServerPassword takes the last line, or null', () {
       expect(
-        OrbService.lastServerPassword(
+        OrbContainerStart.lastServerPassword(
           'a\nserver password one\nserver password two\n',
         ),
         'two',
       );
-      expect(OrbService.lastServerPassword('nothing here'), isNull);
+      expect(OrbContainerStart.lastServerPassword('nothing here'), isNull);
     });
 
     test('isGitHubRemote accepts the GitHub remote forms only', () {

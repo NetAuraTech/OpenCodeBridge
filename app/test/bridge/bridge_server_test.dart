@@ -5225,9 +5225,40 @@ class _FakeService implements OpencodeService {
   }
 
   @override
-  Future<String> exportSession(String id) async {
-    if (!_known(id)) throw const OpencodeServiceError(404, 'not found');
-    return '{"info":"export"}';
+  @override
+  Future<String> read(OpencodeRead read, {String? sessionId}) async {
+    switch (read) {
+      case OpencodeRead.exportTranscript:
+        if (!_known(sessionId!)) {
+          throw const OpencodeServiceError(404, 'not found');
+        }
+        return '{"info":"export"}';
+      case OpencodeRead.fileDiffs:
+        if (!_known(sessionId!)) {
+          throw const OpencodeServiceError(404, 'not found');
+        }
+        return '{"diff":true}';
+      case OpencodeRead.usageStatistics:
+        if (!_known(sessionId!)) {
+          throw const OpencodeServiceError(404, 'not found');
+        }
+        return '{"stats":true}';
+      case OpencodeRead.projectWorktrees:
+        return '{"worktrees":true}';
+      case OpencodeRead.usageLimits:
+        if (failUsage) throw const OpencodeServiceError(0, 'service down');
+        return '{"usage":true}';
+      case OpencodeRead.mcpServers:
+        return '{"mcps":true}';
+      case OpencodeRead.integrations:
+        return '{"integrations":true}';
+      case OpencodeRead.serviceInfo:
+        return '{"status":true}';
+      case OpencodeRead.pairing:
+        return '{"pair":true}';
+      case OpencodeRead.plugins:
+        return '{"plugins":true}';
+    }
   }
 
   @override
@@ -5243,21 +5274,6 @@ class _FakeService implements OpencodeService {
     return 'answer to $prompt';
   }
 
-  @override
-  Future<String> diff(String id) async {
-    if (!_known(id)) throw const OpencodeServiceError(404, 'not found');
-    return '{"diff":true}';
-  }
-
-  @override
-  Future<String> stats(String id) async {
-    if (!_known(id)) throw const OpencodeServiceError(404, 'not found');
-    return '{"stats":true}';
-  }
-
-  @override
-  Future<String> worktrees(String projectId) async => '{"worktrees":true}';
-
   final List<String> filesFound = const ['src/main.dart', 'pubspec.yaml'];
   final List<(String, String)> filesSearched = [];
 
@@ -5269,18 +5285,6 @@ class _FakeService implements OpencodeService {
   }
 
   @override
-  Future<String> usage() async {
-    if (failUsage) throw const OpencodeServiceError(0, 'service down');
-    return '{"usage":true}';
-  }
-
-  @override
-  Future<String> mcps() async => '{"mcps":true}';
-
-  @override
-  Future<String> integrations() async => '{"integrations":true}';
-
-  @override
   Future<String> connectIntegration(
     String integrationId,
     String methodId,
@@ -5290,16 +5294,7 @@ class _FakeService implements OpencodeService {
   }
 
   @override
-  Future<String> status() async => '{"status":true}';
-
-  @override
-  Future<String> pair() async => '{"pair":true}';
-
-  @override
   Future<void> reload() async {}
-
-  @override
-  Future<String> plugins() async => '{"plugins":true}';
 }
 
 const _one = OpencodeSession(

@@ -8,19 +8,15 @@ import 'package:opencodebridge/core/net/client_pool.dart';
 /// "New project" file-picker): the host's drives, the subdirectories of a
 /// directory one level at a time, and a "New folder" creation. Like every
 /// other bridge endpoint it works in both modes — loopback in server mode,
-/// the tunnel in client mode (issue #23: every request carries
-/// `Authorization: Bearer` from [auth] — see [bridgeRequest]).
+/// the tunnel in client mode.
 ///
 /// The plain data layer behind the [fsProvider] (ADR-0011): it knows how to
 /// talk to the bridge, nothing about how it is provided or how long it lives.
 class FsRepository {
-  FsRepository(this._base, {this._auth});
+  FsRepository(this._base);
 
   /// The bridge's base URI, e.g. `http://127.0.0.1:48201/`.
   final Uri _base;
-
-  /// The Access login's header provider (issue #23); `null` in server mode.
-  final AuthHeaderProvider? _auth;
 
   /// The host's drives (the picker's top level), a sorted list of absolute
   /// paths.
@@ -30,7 +26,6 @@ class FsRepository {
         sharedClientPool.forBase(_base),
         'GET',
         _base.replace(path: 'api/fs/drives'),
-        auth: _auth,
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.ok) {
@@ -57,7 +52,6 @@ class FsRepository {
           path: 'api/fs/directories',
           queryParameters: {'path': path},
         ),
-        auth: _auth,
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.ok) {
@@ -83,7 +77,6 @@ class FsRepository {
         _base.replace(path: 'api/fs/directories'),
         body: jsonEncode({'path': path}),
         contentType: ContentType.json,
-        auth: _auth,
       );
       final body = await response.transform(const Utf8Decoder()).join();
       if (response.statusCode != HttpStatus.created) {

@@ -33,10 +33,12 @@
 //   - `setState(...)`     → mutate the field(s), then [_notify] (a render
 //     version bump the view watches, the Riverpod analog of the whole-panel
 //     setState);
-//   - the unbounded `_messages` list → the bounded [SlidingWindow] (behavior
-//     change #3); the id→index map, the tool→index map, and the compaction
-//     marker's index are re-derived after every list change (the window's
-//     reseed), so no stale index survives an eviction.
+//   - the unbounded `_messages` list → the bounded [EventWindow] (behavior
+//     change #3): the window itself and the live state the incremental event
+//     updates keep over it (the id→index map, the tool→index map, the
+//     compaction marker's index, the part-boundary buffers) live in
+//     event_window.dart, which owns the reseed, so no stale index survives an
+//     eviction.
 // The class body is split across part files of this same library — one per
 // seam, so no single file is near its former size:
 //   - live_session_events.dart — the event handling (the SSE dispatch and
@@ -46,12 +48,13 @@
 //     retry poll, the Active derivation) and the authoritative reads (the
 //     turn install, the normalize, the older pages, the list refreshes);
 //   - live_session_prompt.dart — the prompt bar (send, the paste, the mode
-//     and variant toggles) and the pending-form replies;
-//   - live_session_commands.dart — the `/` menu and its commands.
+//     and variant toggles) and the pending-form replies.
 // This file keeps the state, the lifecycle (build / dispose / the stream
-// re-listen), the window reseed (the _reseedAll vs _reseedMaps flavors —
-// the window itself lives in sliding_window.dart), the scroll, and the
-// view-facing surface; the parts declare no fields of their own.
+// re-listen), the scroll, the flush timer, and the view-facing surface; the
+// parts declare no fields of their own. The bounded window and its live maps
+// live in event_window.dart (issue #712); the bounded list itself in
+// sliding_window.dart; the `/` menu and its commands in command_menu.dart
+// (issue #713).
 //
 // The pure turn-window derivations (row_projection.dart, turn_stats.dart,
 // turn_active.dart) consume the window's `messages` and never know the window
@@ -65,7 +68,6 @@ import 'package:material_ui/material_ui.dart' hide Page;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../bridge/events/bridge_event.dart';
-import '../../../core/app/app_info.dart';
 import '../../../core/app/app_providers.dart';
 import '../../../sessions/events_client.dart';
 import '../../../sessions/events_decode.dart';
@@ -83,6 +85,8 @@ import '../../../sessions/sessions_repository.dart';
 import '../../../settings/settings_providers.dart';
 import '../../../settings/settings_repository.dart';
 import '../../../core/ui/clipboard_image.dart';
+import 'command_menu.dart';
+import 'event_window.dart';
 import 'message_plain_text.dart';
 import 'process_ports.dart';
 import 'prompt_menu.dart';
@@ -93,7 +97,6 @@ part 'live_session.g.dart';
 part 'live_session_events.dart';
 part 'live_session_turn.dart';
 part 'live_session_prompt.dart';
-part 'live_session_commands.dart';
 
 /// The clock the live footer measures its turn duration from (issue #122):
 /// bound by the view (a test injects a fixed clock to pin the tick).
@@ -220,11 +223,15 @@ class LiveSession extends _$LiveSession {
   /// interrupt route.
   bool get canCancel => _detail?.canCancel ?? true;
 
-  /// The bounded history window (behavior change #3): the newest N parsed
-  /// messages plus what the reader is actively reading; the older tail evicted
-  /// reversibly through the cursor. The derivations and the list read
-  /// [messages]; the window owns the memory bound.
-  late final SlidingWindow _window = SlidingWindow();
+  /// The bounded history window plus the live state the incremental event
+  /// updates keep over it (behavior change #3, issue #712): the window itself
+  /// and its live maps (the id→index map, the tool→index map, the compaction
+  /// marker's index), the part-boundary buffers, the compaction flag, and the
+  /// context gauge. The module owns the reseed, so no stale index survives an
+  /// eviction. The one port it takes is [onChanged]: this notifier's
+  /// [_notify], so an incremental update re-renders the panel exactly where
+  /// the former event-handling code called `_notify`.
+  late final EventWindow _window = EventWindow(onChanged: _notify);
 
   List<SessionMessage> get messages => _window.messages;
 
@@ -253,8 +260,7 @@ class LiveSession extends _$LiveSession {
   bool get promptBusy => _promptBusy;
 
   /// True while the session's context compaction streams.
-  bool _compacting = false;
-  bool get compacting => _compacting;
+  bool get compacting => _window.compacting;
 
   /// The permission request whose reply (endpoint 9) is in flight.
   String? _replyBusyId;
@@ -285,9 +291,9 @@ class LiveSession extends _$LiveSession {
 
   static const Duration _retryPollPeriod = Duration(seconds: 1);
 
-  /// The tokens the last model call sent to the model (issue #122).
-  int? _contextUsed;
-  int? get contextUsed => _contextUsed;
+  /// The tokens the last model call sent to the model (issue #122), moved by
+  /// `session.step.ended` (the module owns the gauge).
+  int? get contextUsed => _window.contextUsed;
 
   /// The session's live model throughput (issues #415, #534): a
   /// [ValueNotifier] the header's speed chip listens to, so a `step.speed`
@@ -300,25 +306,6 @@ class LiveSession extends _$LiveSession {
     estimated: false,
   ));
   ValueNotifier<SpeedState> get speed => _speed;
-
-  /// Assistant message id -> its index in the window's messages (re-derived
-  /// after every list change, see [_reseed]).
-  Map<String, int> _liveMessages = {};
-
-  /// The index of the compaction marker in the window's messages (re-derived
-  /// by [_reseed]).
-  int? _compactionIndex;
-
-  /// In-flight tool part -> its index in its message's tool list (re-derived
-  /// by [_reseed]).
-  Map<ToolRef, int> _liveTools = {};
-
-  /// In-flight message id -> whether the next streamed text part must be
-  /// joined with the part-boundary newline.
-  final Map<String, bool> _needsSep = {};
-
-  /// The same, for streamed reasoning parts.
-  final Map<String, bool> _needsSepReasoning = {};
 
   /// Follow the streaming content to the bottom, until the user scrolls up.
   bool _stick = true;
@@ -338,13 +325,9 @@ class LiveSession extends _$LiveSession {
   StreamSubscription<BridgeEvent>? _eventsSub;
   StreamSubscription<SessionGap>? _gapsSub;
 
-  /// Streamed text deltas waiting for the next coalesced flush, by message id.
-  final Map<String, StringBuffer> _pendingDeltas = {};
-
-  /// The same, for streamed reasoning deltas.
-  final Map<String, StringBuffer> _pendingReasoning = {};
-
-  /// The pending-delta flush in flight, or `null` between flushes.
+  /// The pending-delta flush in flight, or `null` between flushes. The
+  /// buffers it applies live in the [EventWindow]; the timer and the scroll
+  /// compensation stay with the view.
   Timer? _flush;
 
   static const Duration _flushPeriod = Duration(milliseconds: 48);
@@ -376,43 +359,86 @@ class LiveSession extends _$LiveSession {
   final TextEditingController _prompt = TextEditingController();
   TextEditingController get prompt => _prompt;
 
-  /// The `/` menu's rows (issue #46): the static catalog until the project's
-  /// custom commands land (fetched when the menu first opens).
-  List<SlashCommand> _commands = SlashCommands.catalog;
-  List<SlashCommand> get commands => _commands;
+  /// The `/` menu and its commands plus the `@` mention menu (issue #713):
+  /// the module owns the merged command catalog, the `@` menu's skill / file
+  /// rows and their per-token file search, the menu definitions, the
+  /// committed mentions, and the picked row's dispatch. The notifier routes
+  /// the prompt bar's menu surface to it ([menus], [onMenuOpened],
+  /// [mentions], [commandBusy]) and feeds the dispatch the [CommandMenuPorts]
+  /// bag ([_commandPorts]).
+  late final CommandMenu _menu = CommandMenu(onChanged: _notify);
+  List<SlashCommand> get commands => _menu.commands;
+  List<PromptMenuDefinition> get menus => _menu.menus;
+  List<PromptMention> get mentions => _menu.mentions;
+  bool get commandBusy => _menu.commandBusy;
 
-  /// The prompt bar's menus (issue #56), one per trigger; rebuilt when the
-  /// project's custom commands or the session's skills land.
-  late List<PromptMenuDefinition> _menus;
-  List<PromptMenuDefinition> get menus => _menus;
+  /// A menu is open (issue #56): routes the open to the command menu, which
+  /// fetches the project's custom commands and (on a fresh open) the
+  /// session's skills.
+  void onMenuOpened(bool fresh) {
+    _menu.onMenuOpened(
+      fresh: fresh,
+      client: _client,
+      sessionId: id,
+      alive: () => _alive,
+      rebuildMenus: _buildMenus,
+    );
+  }
 
-  /// The project's custom commands have been requested already.
-  bool _commandsFetched = false;
+  /// The `@` menu's rows for [token] (issue #58), through the command menu's
+  /// per-token file search.
+  Future<List<PromptMenuRow>> mentionRows(String token) =>
+      _menu.mentionRows(token, client: _client, sessionId: id);
 
-  /// The `@` menu's skill rows (issue #58): the session's skills, fetched
-  /// when a menu first opens.
-  List<SkillOption> _skills = const [];
+  /// The prompt bar's menus (issue #56), one per trigger, with the command
+  /// menu's ports bound: the `@` menu's row provider ([mentionRows]) and the
+  /// `/` row's dispatch ([runCommand]).
+  void _buildMenus() => _menu.buildMenus(rowsFor: mentionRows, run: runCommand);
 
-  bool _skillsLoaded = false;
-  bool _skillsLoading = false;
+  /// The session facts and notifier ports the command dispatch reads and
+  /// calls (the [CommandMenuPorts] bag the command menu's dispatch runs
+  /// through — issue #713): the data-layer reads, the render bump and the
+  /// disposal guard, the scroll the `/timeline` command drives, the turn
+  /// operations the service commands' writes trigger, the title and theme
+  /// ports, the view's ports, the navigation ports, and the process ports
+  /// behind `/exit` and `/debug` (issue #285 — the view-injected ones, the
+  /// real process calls as the defaults).
+  CommandMenuPorts _commandPorts() => (
+    client: _client!,
+    sessionId: id,
+    detail: () => _detail,
+    messages: () => messages,
+    notify: _notify,
+    alive: () => _alive,
+    scroll: _scroll,
+    setStick: (atBottom) => _stick = atBottom,
+    setAtBottom: (atBottom) => _atBottom = atBottom,
+    normalize: _normalize,
+    turnActive: () => turnActive,
+    stopTurn: stopTurn,
+    rename: setRouteTitle,
+    themeMode: () => _settings?.themeMode,
+    setThemeMode: (mode) => _settings?.themeMode = mode,
+    applyTheme: themeModeChanged,
+    snackBar: _snackBar,
+    dialog: _dialog,
+    pick: _pick,
+    openSettings: openSettingsTab,
+    closeView: () async => _onClose?.call(),
+    newSession: _onNewSession,
+    exitApp: () => (_exitApp ?? exitApp)(),
+    osLabel: () => (_osLabel ?? osLabel)(),
+  );
 
-  /// The `@` menu's file search results, by the token they were searched for.
-  String? _filesToken;
-  List<String>? _files;
-  Future<List<String>>? _filesQuery;
-
-  /// The mentions committed to the prompt (issue #58), in pick order.
-  List<PromptMention> _mentions = const [];
-  List<PromptMention> get mentions => _mentions;
+  /// Runs the row the user picked from the `/` menu (issue #46): the command
+  /// menu's dispatch, through the ports bag.
+  Future<void> runCommand(SlashCommand command, String argument) =>
+      _menu.runCommand(command, argument, _commandPorts());
 
   /// The images committed to the prompt by Ctrl+V pastes (issue #72), in
   /// paste order.
   List<PromptPendingImage> _images = const [];
   List<PromptPendingImage> get images => _images;
-
-  /// True while a `/` command runs (the prompt bar is disabled).
-  bool _commandBusy = false;
-  bool get commandBusy => _commandBusy;
 
   // ── The session title (the view shows it in the header) ───────────────────
   String _title = '';
@@ -441,7 +467,7 @@ class LiveSession extends _$LiveSession {
   @override
   int build(String sessionId) {
     ref.onDispose(_dispose);
-    _menus = _buildMenus();
+    _buildMenus();
     _prompt.addListener(_onPromptCleared);
     _scroll.addListener(_onScroll);
     // The shared source may be re-bound (a reconnect re-seeds the app-level
@@ -490,36 +516,6 @@ class LiveSession extends _$LiveSession {
     }
   }
 
-  // ── The window reseed: the positional invariants eviction breaks ──────────
-  // The window hands back a reseed callback after every mutation; the flavor
-  // is the caller's, and it is the faithful port of the former view's
-  // `_seedLiveMessages`, which ran only on an authoritative read:
-  //   - an AUTHORITATIVE read (a turn install, the initial load, or a
-  //     prepended older page) re-indexes the id→index and tool→index maps,
-  //     re-derives the compaction marker from the list, and clears the
-  //     transient part-boundary buffers (a fresh read re-anchors both);
-  //   - an INCREMENTAL change (an append, an in-place replace, an eviction of
-  //     the oldest pages) re-indexes the maps only — the compaction marker is
-  //     the newest end's state (never re-derived off a fresh read here) and
-  //     the part-boundary buffers are per-message transient, so neither is
-  //     touched. Evicting the oldest shifts every position, so the maps must
-  //     be re-derived or a stale index would point at the wrong message (the
-  //     in-flight tool-card update and the retry poll would corrupt it).
-  void _reseedMaps() {
-    final idx = reindexHistory(_window.messages);
-    _liveMessages = idx.liveMessages;
-    _liveTools = idx.liveTools;
-  }
-
-  void _reseedAll() {
-    final idx = reindexHistory(_window.messages);
-    _liveMessages = idx.liveMessages;
-    _liveTools = idx.liveTools;
-    _compactionIndex = idx.compactionIndex;
-    _needsSep.clear();
-    _needsSepReasoning.clear();
-  }
-
   // ── Scroll ────────────────────────────────────────────────────────────────
   void _onScroll() {
     if (!_scroll.hasClients) return;
@@ -539,7 +535,7 @@ class LiveSession extends _$LiveSession {
     // Behavior change #3: the reader is back at the newest end — evict the
     // loaded older pages down to the window bound (reversible through the
     // cursor; never done while the reader is scrolled up, i.e. not atBottom).
-    if (atBottom) _evictWindow();
+    if (atBottom) _window.evict();
   }
 
   /// After content grows at the newest end (the list's anchor at offset 0),
@@ -591,15 +587,13 @@ class LiveSession extends _$LiveSession {
       // The fetched history is authoritative: drop the streamed leftovers.
       _flush?.cancel();
       _flush = null;
-      _pendingDeltas.clear();
-      _pendingReasoning.clear();
+      _window.dropStreamed();
       _detail = results.first as SessionDetail;
       _installTurn(results[1] as MessagePage);
       _pending = results[2] as List<PermissionRequest>;
       _questions = results[3] as List<QuestionForm>;
       _loading = false;
-      _compacting = false;
-      _seedContextUsed();
+      _window.seedContextUsed();
       _reconcileTurnActive(results.first as SessionDetail);
       _notify();
       // The newest message is the list's anchor (offset 0), so the open lands
@@ -654,17 +648,9 @@ class LiveSession extends _$LiveSession {
     }
   }
 
-  /// The `/stop` command (issue #163).
-  Future<void> _runStop() async {
-    if (!turnActive) {
-      if (!_alive) return;
-      _snackBar('Nothing is running.');
-      return;
-    }
-    final stopped = await stopTurn();
-    if (!_alive) return;
-    if (stopped) _snackBar('Stop requested.');
-  }
+  /// A bridge failure in one line, for a snackbar.
+  String _describe(SessionsRepositoryError e) =>
+      e.statusCode == 0 ? 'unreachable' : 'status ${e.statusCode}';
 
   // ── The view-facing render facts ──────────────────────────────────────────
   /// The turn facts a [TurnFacts] is derived from (issue #283): the view
@@ -673,9 +659,9 @@ class LiveSession extends _$LiveSession {
   TurnFacts turnFacts() => TurnFacts(
     messages: messages,
     turnActive: turnActive,
-    liveMessageIds: _liveMessages.keys.toSet(),
-    compacting: _compacting,
-    compactionIndex: _compactionIndex,
+    liveMessageIds: _window.liveMessageIds,
+    compacting: _window.compacting,
+    compactionIndex: _window.compactionIndex,
     oldestLoaded: _window.oldestLoaded,
     now: turnActive ? _clock().millisecondsSinceEpoch : null,
   );

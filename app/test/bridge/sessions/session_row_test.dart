@@ -199,7 +199,7 @@ class FakeComposerService implements OpencodeService {
   @override
   Future<void> rename(String id, String title) async {}
   @override
-  Future<String> exportSession(String id) async =>
+  Future<String> read(OpencodeRead read, {String? sessionId}) async =>
       throw StateError('not scripted');
   @override
   Future<void> move(String id, String directory) async {}
@@ -207,33 +207,14 @@ class FakeComposerService implements OpencodeService {
   Future<String> generate(String id, String prompt) async =>
       throw StateError('not scripted');
   @override
-  Future<String> diff(String id) async => throw StateError('not scripted');
-  @override
-  Future<String> stats(String id) async => throw StateError('not scripted');
-  @override
-  Future<String> worktrees(String sessionId) async =>
-      throw StateError('not scripted');
-  @override
   Future<List<String>> findFiles(String id, String query) async => const [];
-  @override
-  Future<String> usage() async => throw StateError('not scripted');
-  @override
-  Future<String> mcps() async => throw StateError('not scripted');
-  @override
-  Future<String> integrations() async => throw StateError('not scripted');
   @override
   Future<String> connectIntegration(
     String integrationId,
     String methodId,
   ) async => throw StateError('not scripted');
   @override
-  Future<String> status() async => throw StateError('not scripted');
-  @override
-  Future<String> pair() async => throw StateError('not scripted');
-  @override
   Future<void> reload() async {}
-  @override
-  Future<String> plugins() async => throw StateError('not scripted');
 }
 
 const permission = PermissionRequest(

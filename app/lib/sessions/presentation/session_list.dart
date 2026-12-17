@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/centered_message.dart';
 import '../../orbs/model/orb.dart';
 import '../../sessions/model/session.dart';
 import '../sessions_providers.dart';
@@ -478,47 +479,4 @@ class _AfkArmToggleState extends State<_AfkArmToggle> {
       ),
     );
   }
-}
-
-/// A centered, padded message — the Sessions tab's empty and "no bridge"
-/// states.
-class CenteredMessage extends StatelessWidget {
-  const CenteredMessage({super.key, required this.text});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(24),
-      child: Text(text, textAlign: TextAlign.center),
-    ),
-  );
-}
-
-/// The Sessions tab's load-failure state: the message and a retry button.
-class ErrorState extends StatelessWidget {
-  const ErrorState({super.key, required this.message, required this.onRetry});
-
-  final String message;
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(message, textAlign: TextAlign.center),
-          const SizedBox(height: 16),
-          FilledButton(
-            key: const ValueKey('sessions-retry'),
-            onPressed: onRetry,
-            child: const Text('Retry'),
-          ),
-        ],
-      ),
-    ),
-  );
 }

@@ -3,21 +3,22 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import '../../core/host/host_binary_resolver.dart';
 import '../../core/host/host_path_join.dart';
 import '../../core/host/host_platform_adapter.dart';
-import '../../core/host/host_platform_adapter_selector.dart';
 import '../../orbs/model/orb.dart';
 import '../../sessions/model/session.dart';
 import '../docker/docker_repository_contract.dart';
-import '../events/bridge_event.dart';
 import '../events/event_publisher.dart';
-import '../core/opencode/descriptor_url.dart';
 import '../core/opencode/opencode_cli.dart';
 import '../core/opencode/opencode_http_service.dart';
 import '../core/opencode/opencode_service.dart';
 import '../sessions/session_row.dart';
 import '../../sessions/model/command.dart';
+import 'orb_container_start.dart';
+import 'orb_gh_credential_staging.dart';
 import 'orb_image_builder.dart';
+import 'orb_marker_store.dart';
 import 'orb_record_composition.dart';
 import 'orb_task_contract.dart';
 import '../../orbs/model/orb_state_machine.dart';
@@ -34,18 +35,23 @@ export 'orb_move_contract.dart';
 // the move seam above.
 export 'orb_task_contract.dart';
 
-/// The result of one short git CLI invocation.
-class GitCliResult {
-  const GitCliResult({
-    required this.exitCode,
-    required this.stdout,
-    required this.stderr,
-  });
+// The gh-credential staging module (spec #698 candidate 2, ticket #701): the
+// host-token staging and the in-container gh proof live in their own module
+// of the orb domain; the service delegates to it (the CLI result/runner types
+// travel with the module — this re-export keeps the domain's existing surface
+// and its tests resolving them unchanged).
+export 'orb_gh_credential_staging.dart'
+    show GhRunner, GitCliResult, OrbGhCredentialStaging;
 
-  final int exitCode;
-  final String stdout;
-  final String stderr;
-}
+// The container start path module (spec #698 candidate 2, ticket #702): the
+// `docker create` start path (create/wake/update), the re-injection order,
+// and the boot wait live in their own module of the orb domain; the service
+// delegates the whole start sequence to it. The module's host-side facts
+// (`hostMountPath`, `OrbCredential`, the boot-log parsers) travel with it —
+// these re-exports keep the domain's existing surface (and its tests, and
+// `orb_upstreams.dart`) resolving them unchanged.
+export 'orb_container_start.dart'
+    show OrbContainerStart, OrbCredential, hostMountPath;
 
 /// Runs one git CLI argv and waits for it to exit (the short commands: the
 /// remote probe and the identity read). [workingDirectory] is the
@@ -57,36 +63,17 @@ typedef GitRunner = Future<GitCliResult> Function(
 });
 
 /// Resolves the git CLI on this host's PATH, or `null` when it is not
-/// found. The lookup goes through the host-platform adapter's `findOnPath`
-/// (issue #537's contract — the per-OS PATH shape), so the domains never
-/// re-implement the host fact inline. [adapter] overrides the ambient
-/// adapter (the composition roots thread their injected instance through);
-/// [path] overrides `PATH` (tests): a non-null [path] keeps the direct scan
-/// (the tests pin the Linux-adapter exec-bit internals and must not depend
-/// on the ambient adapter). Mirrors [findHostDocker].
-Future<String?> findHostGit({
-  String? path,
-  HostPlatformAdapter? adapter,
-}) async {
-  if (path != null) {
-    for (final dir in path.split(':')) {
-      if (dir.isEmpty) continue;
-      try {
-        final candidate = File('$dir/git');
-        final stat = candidate.statSync();
-        if (stat.type != FileSystemEntityType.file) continue;
-        if ((stat.mode & 0x49) == 0) continue; // No exec bit (u/g/o).
-        return candidate.path;
-      } on FileSystemException {
-        // Missing file or broken symlink: not this entry.
-        continue;
-      }
-    }
-    return null;
-  }
-  final host = adapter ?? hostPlatformAdapter();
-  return await host.findOnPath('git') ?? await host.findOnPath('git.exe');
-}
+/// found. The lookup names its binary on the one host-binary resolver
+/// (spec #698 candidate 3, ticket #703): [resolveHostBinary] owns the
+/// exec-bit PATH rule and the host-platform adapter's `findOnPath` branch
+/// (issue #537's contract — the per-OS PATH shape), so this site — like the
+/// gh/docker/opencode ones — names, never re-implements. [adapter] overrides
+/// the ambient adapter (the composition roots thread their injected instance
+/// through); [path] overrides `PATH` (tests): a non-null [path] keeps the
+/// resolver's direct scan (the tests pin the Linux-adapter exec-bit internals
+/// and must not depend on the ambient adapter). Mirrors [findHostDocker].
+Future<String?> findHostGit({String? path, HostPlatformAdapter? adapter}) =>
+    resolveHostBinary('git', path: path, adapter: adapter);
 
 /// The host git CLI's [GitRunner] seam (like [DockerRepository.hostCli] is for
 /// docker): the same host invocation the default [OrbService] uses.
@@ -94,38 +81,17 @@ GitRunner hostGitRunner(String binary) =>
     (argv, {workingDirectory}) =>
         _hostGitRun(binary, argv, workingDirectory: workingDirectory);
 
-/// Runs one gh CLI argv and waits for it to exit (the short commands: the
-/// PR-state read, issue #96).
-typedef GhRunner = Future<GitCliResult> Function(List<String> argv);
-
 /// Resolves the gh CLI on this host's PATH, or `null` when it is not
-/// found. The lookup goes through the host-platform adapter's `findOnPath`
-/// (issue #537's contract), so the domains never re-implement the host fact
+/// found. The lookup names its binary on the one host-binary resolver
+/// (spec #698 candidate 3, ticket #703 — [resolveHostBinary] owns the
+/// exec-bit PATH rule), so this site never re-implements the host fact
 /// inline. [adapter] overrides the ambient adapter (the composition roots
 /// thread their injected instance through); [path] overrides `PATH` (tests):
-/// a non-null [path] keeps the direct scan (the tests pin the Linux-adapter
-/// exec-bit internals and must not depend on the ambient adapter). Mirrors
-/// [findHostGit].
-Future<String?> findHostGh({String? path, HostPlatformAdapter? adapter}) async {
-  if (path != null) {
-    for (final dir in path.split(':')) {
-      if (dir.isEmpty) continue;
-      try {
-        final candidate = File('$dir/gh');
-        final stat = candidate.statSync();
-        if (stat.type != FileSystemEntityType.file) continue;
-        if ((stat.mode & 0x49) == 0) continue; // No exec bit (u/g/o).
-        return candidate.path;
-      } on FileSystemException {
-        // Missing file or broken symlink: not this entry.
-        continue;
-      }
-    }
-    return null;
-  }
-  final host = adapter ?? hostPlatformAdapter();
-  return await host.findOnPath('gh') ?? await host.findOnPath('gh.exe');
-}
+/// a non-null [path] keeps the resolver's direct scan (the tests pin the
+/// Linux-adapter exec-bit internals and must not depend on the ambient
+/// adapter). Mirrors [findHostGit].
+Future<String?> findHostGh({String? path, HostPlatformAdapter? adapter}) =>
+    resolveHostBinary('gh', path: path, adapter: adapter);
 
 /// The host gh CLI's [GhRunner] seam: the same host invocation the default
 /// [OrbService] uses for the PR-state read.
@@ -154,60 +120,6 @@ Future<String> hostDockerHostIp() async {
     // No `ip` binary on PATH: fall through to the conventional default.
   }
   return '172.17.0.1';
-}
-
-/// Joins the host user's home with a sub-path for the docker CLI's mount
-/// source (issue #547): the host-side mounts resolve through the
-/// host-platform adapter's home, and the joined path is handed to the
-/// docker CLI **verbatim in the host's own path shape** — a Windows home
-/// (`C:\Users\…`, the adapter's `homeDirectory` on Windows) joins with
-/// backslashes (Docker Desktop translates them; the docker CLI invocation
-/// itself is unchanged), a POSIX home joins with `/` as today. The
-/// container side of every mount is a Linux path and never changes.
-String hostMountPath(String home, String subPath) {
-  final windows = _isWindowsPath(home);
-  final separator = windows ? r'\' : '/';
-  // The sub-path's own separators normalize to the host's shape (the
-  // caller may pass either form: `.config/gh` is the Linux-shaped spelling
-  // of the same path).
-  final normalized = subPath
-      .replaceAll('/', separator)
-      .replaceAll(r'\', separator);
-  final trimmed = normalized.startsWith(separator)
-      ? normalized.substring(1)
-      : normalized;
-  return '$home$separator$trimmed';
-}
-
-/// Whether [path] is a Windows-shaped path (a drive-letter root, the
-/// adapter's `homeDirectory` on Windows — `C:\Users\…`): the mount-shape
-/// decision of [hostMountPath], read off the path itself so the service
-/// needs no platform flag (the fake-driven tests drive the Windows shape
-/// on Linux, the spec's "developing on Linux is a first-class constraint").
-bool _isWindowsPath(String path) => RegExp(r'^[A-Za-z]:[\\\/]').hasMatch(path);
-
-/// One host provider credential for the post-boot credential sync (issue
-/// #138, spec §6.7): the integration the orb's opencode stores its key
-/// under, and the credential value as the host service's `GET
-/// /api/credential` reports it (an opencode `Credential.Value` JSON object,
-/// e.g. `{"type":"key","key":"…"}`). The secret crosses only from the
-/// bridge to the orb's own server — never through the bridge's API surface
-/// (ADR-0001).
-class OrbCredential {
-  const OrbCredential({
-    required this.integrationId,
-    required this.value,
-    this.label,
-  });
-
-  /// The integration id (the credential's provider key).
-  final String integrationId;
-
-  /// The stored credential value, verbatim from the host service.
-  final Map<String, Object?> value;
-
-  /// The display label, when the host carries one.
-  final String? label;
 }
 
 /// There is nothing to clean for [id]: no orphan volumes exist (issue #96,
@@ -339,22 +251,67 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     this.bootTimeout = const Duration(minutes: 10),
     this.pollInterval = const Duration(milliseconds: 500),
     OrbMarkerStore? markers,
-  }) : markers = markers ?? FileOrbMarkerStore(stateRoot);
+    OrbGhCredentialStaging? ghStaging,
+    OrbContainerStart? startPath,
+  }) : markers = markers ?? FileOrbMarkerStore(stateRoot),
+       ghStaging =
+           ghStaging ??
+           OrbGhCredentialStaging(
+             gh: gh,
+             run: run,
+             stateRoot: stateRoot,
+             markers: markers ?? FileOrbMarkerStore(stateRoot),
+             emit: emit,
+           ),
+       // The start-path module (ticket #702) rides the service's own seams;
+       // the raw container status read is the service's one implementation
+       // (issue #496), passed as a closure so the initializer never touches
+       // `this`.
+       startPath =
+           startPath ??
+           OrbContainerStart(
+             run: run,
+             spawn: spawn,
+             home: home,
+             stateRoot: stateRoot,
+             bridgePort: bridgePort,
+             hostIp: hostIp ?? hostDockerHostIp,
+             containerState: (String id) => _rawContainerState(run, id),
+             ghStaging:
+                 ghStaging ??
+                 OrbGhCredentialStaging(
+                   gh: gh,
+                   run: run,
+                   stateRoot: stateRoot,
+                   markers: markers ?? FileOrbMarkerStore(stateRoot),
+                   emit: emit,
+                 ),
+             emit: emit,
+             checkoutFor: checkoutFor,
+             hostCredentials: hostCredentials,
+             bootTimeout: bootTimeout,
+             pollInterval: pollInterval,
+           );
 
   /// The in-container port opencode serves on (spec §2.9): the single
   /// constant shared by the entrypoint and the `-p` mapping. The host port
-  /// is ephemeral (`-p 127.0.0.1:0:<port>`); only this one is fixed.
-  static const int inContainerPort = 4096;
+  /// is ephemeral (`-p 127.0.0.1:0:<port>`); only this one is fixed. Owned
+  /// by the start-path module (ticket #702); re-exposed here so the
+  /// domain's existing surface keeps resolving it.
+  static const int inContainerPort = OrbContainerStart.inContainerPort;
 
   /// The staged gh config dir inside the orb, as the entrypoint sets it
   /// (`$STATE_DIR/gh`, the state mount being `/root/.local`; `ORB_STATE_DIR`
   /// is never passed by the bridge). `docker exec` does not inherit the
   /// entrypoint's export, so the in-container probe passes it explicitly
   /// (issue #145).
-  static const String inContainerGhConfigDir = '/root/.local/gh';
+  static const String inContainerGhConfigDir =
+      OrbGhCredentialStaging.inContainerGhConfigDir;
 
-  /// The max container-log lines kept as the boot-failure tail.
-  static const int maxTailLines = 20;
+  /// The max container-log lines kept as the boot-failure tail. Owned by the
+  /// start-path module (ticket #702); re-exposed here so the domain's
+  /// existing surface keeps resolving it.
+  static const int maxTailLines = OrbContainerStart.maxTailLines;
 
   /// The image pipeline (the first step of creation, spec §5.3).
   final OrbImageBuilder imageBuilder;
@@ -381,6 +338,28 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// `gh-auth-failed` are no longer read or written by this service
   /// directly — the marker files live behind [OrbMarkerStore] alone.
   final OrbMarkerStore markers;
+
+  /// The gh-credential staging module (spec #698 candidate 2, ticket #701):
+  /// the host-token staging and the in-container gh proof live in their own
+  /// module of the orb domain; the service delegates to it at every
+  /// create/wake/update/lifecycle pass. Constructed from the constructor's
+  /// own seams when not injected (tests may fake the module itself).
+  final OrbGhCredentialStaging ghStaging;
+
+  /// The container start path module (spec #698 candidate 2, ticket #702):
+  /// the `docker create` argv, the re-injection order, and the boot wait
+  /// live in their own module of the orb domain; the service delegates the
+  /// whole start sequence of create/wake/update to it. Constructed from the
+  /// constructor's own seams when not injected (tests may fake the module
+  /// itself).
+  final OrbContainerStart startPath;
+
+  /// The post-boot in-container gh check (issue #145, spec §4): delegates to
+  /// the [OrbGhCredentialStaging.verify] module (ticket #701).
+  Future<({bool ok, String? cause})> verifyGhAuth(
+    String id,
+    String container,
+  ) => ghStaging.verify(id, container);
 
   /// The bridge's host port: the `bridgeUrl` written into the container-
   /// local config (`http://host.docker.internal:<port>`, spec §6.2/§8.5).
@@ -504,106 +483,43 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       ..createSync(recursive: true);
 
     // `docker create` first, with every flag (spec §2.3 step 5): the orb is
-    // fully described before any file moves into it.
-    final host = await (hostIp ?? hostDockerHostIp)();
-    await _runOrThrow([
-      'create',
-      '--name',
-      container,
-      '-p',
-      '127.0.0.1:0:$inContainerPort',
-      '--add-host',
-      'host.docker.internal:$host',
-      '-v',
-      '${hostMountPath(home, '.ssh')}:/root/.ssh:ro',
-      '-v',
-      '${hostMountPath(home, '.config/gh')}:/root/.config/gh:ro',
-      '-v',
-      'orb-$id-workspace:/workspace',
-      '-v',
-      'orb-$id-data:/var/lib/orb-data',
-      '-v',
-      '${stateDir.path}:/root/.local',
-      '-e',
-      'ORB_ID=$id',
-      '-e',
-      'ORB_REPO_URL=$remote',
-      '-e',
-      'ORB_GIT_NAME=${gitIdentity.$1}',
-      '-e',
-      'ORB_GIT_EMAIL=${gitIdentity.$2}',
-      '-e',
-      'ORB_BRANCH=$resolved',
-      if (base != null) ...['-e', 'ORB_BASE_BRANCH=$base'],
-      '-l',
-      'ocb.orb=true',
-      '-l',
-      'ocb.id=$id',
-      '-l',
-      'ocb.name=$name',
-      '-l',
-      'ocb.project=$project',
-      '-l',
-      'ocb.branch=$resolved',
-      if (base != null) ...['-l', 'ocb.base=$base'],
-      '-l',
-      'ocb.created=$created',
-      tag,
-    ]);
+    // fully described before any file moves into it — the start-path
+    // module's one argv builder (ticket #702), the create variant baking the
+    // repo/identity/branch env.
+    await startPath.createContainer(
+      id: id,
+      container: container,
+      tag: tag,
+      name: name,
+      project: project,
+      branch: resolved,
+      created: created,
+      stateDirPath: stateDir.path,
+      repoUrl: remote,
+      gitIdentity: gitIdentity,
+      base: base,
+    );
 
-    // The host checkout's `.env*` (host-authoritative, §6.1): always before
-    // the start, so the first-start clone runs over the injected files.
-    for (final file in _envFiles(checkout)) {
-      await _runOrThrow([
-        'cp',
-        file.path,
-        '$container:/workspace/${hostPathBasename(file.path)}',
-      ]);
-    }
-
-    // The host's opencode config+auth (host-authoritative, §6.2): staged on
-    // the host (the container is created, not started — no `docker exec`),
-    // the bridge URL injected, then copied in.
-    final staged = await _stageConfig(id);
-    await _copyStagedConfig(container, staged);
-    await _copyAuth(container);
-    // The container-local gh credentials (issue #120): the host's gh token
-    // read bridge-side (the bridge reaches the keyring the read-only mount
-    // cannot), staged on the state dir mount the entrypoint points gh at.
-    // The boot below then proves them in-container (issue #145).
-    await _stageGhConfig(id);
+    // The re-injection order (host-authoritative, §6.1/§6.2/§4): the
+    // checkout's `.env*` (always before the start, so the first-start clone
+    // runs over the injected files), the staged config, the auth, and the
+    // gh credentials — the start-path module's one locality (ticket #702).
+    await startPath.reinject(id: id, container: container, checkout: checkout);
 
     // The start: the entrypoint's first-start path (clone, hook,
-    // container-local gitconfig — spec §6.3) then `opencode serve`.
-    await _runOrThrow(['start', container]);
-
-    // The boot wait: the follow stream (live events + the failure tail) and
-    // the poll loop that reads back and verifies the descriptor (§7.1).
-    final logProcess = await spawn(['logs', '--follow', container]);
-    final tail = <String>[];
-    _streamBootLines(id, logProcess, tail);
-    try {
-      final (url, password) = await _waitForBoot(id, container, tail);
-      // ... and the in-container gh check (issue #145, spec §4): a staged
-      // file is not proof, the running orb's own gh is. It never fails the
-      // boot — the orb is a working workspace — but a refusal leaves the
-      // `gh-auth-failed` cause for the list and the boot report (the 401s
-      // are then named at boot, not discovered mid-task).
-      await verifyGhAuth(id, container);
-      await _syncHostCredentials(id, url, password);
-      return OrbRecord(
-        id: id,
-        name: name,
-        project: project,
-        branch: resolved,
-        state: OrbState.runningWire,
-        created: created,
-        url: url,
-        base: base,
-      );
-    } finally {
-      await logProcess.kill();
-    }
+    // container-local gitconfig — spec §6.3) then `opencode serve`, and the
+    // boot wait — the start-path module's one boot (ticket #702).
+    final boot = await startPath.boot(id, container: container);
+    return OrbRecord(
+      id: id,
+      name: name,
+      project: project,
+      branch: resolved,
+      state: OrbState.runningWire,
+      created: created,
+      url: boot.url,
+      base: base,
+    );
   }
 
   /// Resolve the `seed` of a new orb's clone (issue #100, spec §3.3): the
@@ -787,7 +703,9 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
         // and password line — read only for the state that consults them
         // (a `created` container's log has no stage to carry yet).
         var log = '';
-        if (status == 'running') log = await _fullLog(containerNames[i]);
+        if (status == 'running') {
+          log = await startPath.fullLog(containerNames[i]);
+        }
         final decoded = jsonDecode(labelLines[i]);
         if (decoded is! Map<String, Object?>) continue;
         final id = decoded['ocb.id'];
@@ -799,7 +717,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
           dockerStatus: status,
           portsJson: i < portLines.length ? portLines[i] : '',
           bootStage: lastStage(log),
-          bootPasswordSeen: lastServerPassword(log) != null,
+          bootPasswordSeen: OrbContainerStart.lastServerPassword(log) != null,
           workspaceVolumePresent: volumeNames.contains('orb-$id-workspace'),
           stateDirPresent: Directory(joinUnderHome(stateRoot.path, id))
               .existsSync(),
@@ -1004,7 +922,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     // container's log has no stage to carry yet) — the same read the list
     // makes for a running row.
     var log = '';
-    if (status == 'running') log = await _fullLog(container);
+    if (status == 'running') log = await startPath.fullLog(container);
     // The one workspace volume's presence (spec §2.2/§9.4): the broken
     // checks' workspace side, the one named volume — not the fleet list.
     final volumes = await run([
@@ -1024,7 +942,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       dockerStatus: status,
       portsJson: portLines.isEmpty ? '' : portLines.first,
       bootStage: lastStage(log),
-      bootPasswordSeen: lastServerPassword(log) != null,
+      bootPasswordSeen: OrbContainerStart.lastServerPassword(log) != null,
       workspaceVolumePresent: _lines(volumes.stdout)
           .contains('orb-$id-workspace'),
       stateDirPresent: Directory(joinUnderHome(stateRoot.path, id))
@@ -1088,11 +1006,12 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   }
 
   /// The orb's service url: the descriptor's ephemeral url from the list,
-  /// re-read from the container's port mapping when the list carried none.
+  /// re-read from the container's port mapping when the list carried none
+  /// (the start-path module's port read, ticket #702).
   Future<String> _orbUrl(String id, OrbRecord record) async {
     final url = record.url;
     if (url != null && url.isNotEmpty) return url;
-    return 'http://127.0.0.1:${await _hostPort(id, 'orb-$id')}';
+    return 'http://127.0.0.1:${await startPath.hostPort(id, 'orb-$id')}';
   }
 
   /// The CLI's `--server <url>` args for [server] (none for the host).
@@ -1433,7 +1352,9 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     Object? httpFailure;
     if (documents == null) {
       try {
-        documents = _exportDocuments(await source.exportSession(session));
+        documents = _exportDocuments(
+          await source.read(OpencodeRead.exportTranscript, sessionId: session),
+        );
         if (documents == null) {
           httpFailure = 'answered without a readable document';
         }
@@ -1682,72 +1603,46 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     // longer describes its idleness.
     _idleSince.remove(id);
     final container = 'orb-$id';
-    // as the create. A missing checkout is non-fatal — the orb keeps the
-    // env files of its last start.
-    final resolve = checkoutFor;
-    if (resolve != null) {
-      final checkoutPath = await resolve(record.project);
-      if (checkoutPath != null && checkoutPath.isNotEmpty) {
-        for (final file in _envFiles(checkoutPath)) {
-          await _runOrThrow([
-            'cp',
-            file.path,
-            '$container:/workspace/${hostPathBasename(file.path)}',
-          ]);
-        }
-      }
-    }
-    // The config/auth re-copy (host-authoritative, §6.2): `docker cp`
-    // works on the stopped container, as on the create.
-    final staged = await _stageConfig(id);
-    await _copyStagedConfig(container, staged);
-    await _copyAuth(container);
-    // The gh credentials re-stage (issue #120): the current host token
-    // (it rotates), and a stale push marker from before the stop is not
-    // carried into the new boot when the credentials were refreshed.
-    await _stageGhConfig(id);
-    // The in-container service mints a fresh `server password` on every
-    // start (spec §7.1) and the container log keeps the lines of every
-    // previous boot: count them before the start so the boot wait skips
-    // them and verifies only against the password this start mints
-    // (a first poll racing the new line would otherwise pin the stale
-    // one and fail verification for the whole boot timeout).
-    final stalePasswords = countServerPasswords(await _fullLog(container));
-    await _runOrThrow(['start', container]);
-    // The boot wait: the follow stream (live `orb.boot` events) and the
-    // poll loop that re-reads and verifies the descriptor (§7.1).
-    final logProcess = await spawn(['logs', '--follow', container]);
-    final tail = <String>[];
-    _streamBootLines(id, logProcess, tail);
-    try {
-      final (url, password) = await _waitForBoot(
-        id,
-        container,
-        tail,
-        skipPasswords: stalePasswords,
-      );
-      // ... and the in-container gh check (issue #145, spec §4): a staged
-      // file is not proof, the running orb's own gh is. It never fails the
-      // wake — the orb is a working workspace — but a refusal leaves the
-      // `gh-auth-failed` cause for the list and the boot report.
-      await verifyGhAuth(id, container);
-      await _syncHostCredentials(id, url, password);
-      // The wake's last steps, behind the marker seam (issue #281, S11c).
-      await markers.clearStopped(id);
-      await markers.clearCleanupPending(id);
-      return OrbRecord(
-        id: id,
-        name: record.name,
-        project: record.project,
-        branch: record.branch,
-        state: OrbState.runningWire,
-        created: record.created,
-        url: url,
-        base: record.base,
-      );
-    } finally {
-      await logProcess.kill();
-    }
+    // The re-injection order (host-authoritative, §6.1/§6.2/§4): the
+    // checkout's `.env*` (through the `checkoutFor` seam — a missing
+    // checkout is non-fatal, the orb keeps the env files of its last
+    // start), the config/auth re-copy (`docker cp` works on the stopped
+    // container, as on the create), and the gh credentials re-stage (issue
+    // #120: the current host token — it rotates — and a stale push marker
+    // from before the stop is not carried into the new boot when the
+    // credentials were refreshed). The start-path module's one locality
+    // (ticket #702).
+    await startPath.reinject(
+      id: id,
+      container: container,
+      project: record.project,
+    );
+    // The start: `docker start` and the boot wait — the start-path
+    // module's one boot (ticket #702). The in-container service mints a
+    // fresh `server password` on every start (spec §7.1) and the container
+    // log keeps the lines of every previous boot: the boot counts them
+    // before the start so the wait skips them and verifies only against
+    // the password this start mints (a first poll racing the new line
+    // would otherwise pin the stale one and fail verification for the
+    // whole boot timeout).
+    final boot = await startPath.boot(
+      id,
+      container: container,
+      skipStalePasswords: true,
+    );
+    // The wake's last steps, behind the marker seam (issue #281, S11c).
+    await markers.clearStopped(id);
+    await markers.clearCleanupPending(id);
+    return OrbRecord(
+      id: id,
+      name: record.name,
+      project: record.project,
+      branch: record.branch,
+      state: OrbState.runningWire,
+      created: record.created,
+      url: boot.url,
+      base: record.base,
+    );
   }
 
   /// The generic session move primitive (issue #97, spec §2.5): exports
@@ -2215,96 +2110,51 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       await _runOrThrow(['stop', container]);
     }
     await _runOrThrow(['rm', container]);
-    final host = await (hostIp ?? hostDockerHostIp)();
-    await _runOrThrow([
-      'create',
-      '--name',
-      container,
-      '-p',
-      '127.0.0.1:0:$inContainerPort',
-      '--add-host',
-      'host.docker.internal:$host',
-      '-v',
-      '${hostMountPath(home, '.ssh')}:/root/.ssh:ro',
-      '-v',
-      '${hostMountPath(home, '.config/gh')}:/root/.config/gh:ro',
-      '-v',
-      'orb-$id-workspace:/workspace',
-      '-v',
-      'orb-$id-data:/var/lib/orb-data',
-      '-v',
-      '${stateDir.path}:/root/.local',
-      '-e',
-      'ORB_ID=$id',
-      for (final entry in env) ...['-e', entry],
-      '-l',
-      'ocb.orb=true',
-      '-l',
-      'ocb.id=$id',
-      '-l',
-      'ocb.name=${record.name}',
-      '-l',
-      'ocb.project=${record.project}',
-      '-l',
-      'ocb.branch=${record.branch}',
-      if (record.base != null) ...['-l', 'ocb.base=${record.base}'],
-      '-l',
-      'ocb.created=${record.created}',
-      newTag,
-    ]);
+    // The recreate: the start-path module's one argv builder (ticket #702),
+    // the update variant carrying the old container's `ORB_*` env forward
+    // (the repo and the commit identity it committed under are kept, spec
+    // §3.1) — `ocb.base` rides as the label only (the env came forward with
+    // the container env).
+    await startPath.createContainer(
+      id: id,
+      container: container,
+      tag: newTag,
+      name: record.name,
+      project: record.project,
+      branch: record.branch,
+      created: record.created,
+      stateDirPath: stateDir.path,
+      base: record.base,
+      env: env,
+    );
     // The wake-style re-injection (host-authoritative, §6): the checkout's
     // `.env*` (non-fatal — a missing checkout keeps the last boot's files),
-    // then the staged config and the auth into the fresh rw layer.
-    final resolve = checkoutFor;
-    if (resolve != null) {
-      final checkoutPath = await resolve(record.project);
-      if (checkoutPath != null && checkoutPath.isNotEmpty) {
-        for (final file in _envFiles(checkoutPath)) {
-          await _runOrThrow([
-            'cp',
-            file.path,
-            '$container:/workspace/${hostPathBasename(file.path)}',
-          ]);
-        }
-      }
-    }
-    final staged = await _stageConfig(id);
-    await _copyStagedConfig(container, staged);
-    await _copyAuth(container);
-    // The gh credentials re-stage (issue #120, wake-style).
-    await _stageGhConfig(id);
+    // then the staged config and the auth into the fresh rw layer, then the
+    // gh credentials re-stage (issue #120) — the start-path module's one
+    // locality (ticket #702).
+    await startPath.reinject(
+      id: id,
+      container: container,
+      project: record.project,
+    );
     if (!running) {
       // A stopped orb stays stopped: the container is recreated (created,
       // not started) and the marker is untouched.
       return _replacedState(record, OrbState.stoppedWire);
     }
     // A fresh container holds a fresh log: no stale password lines to
-    // skip.
-    await _runOrThrow(['start', container]);
-    final logProcess = await spawn(['logs', '--follow', container]);
-    final tail = <String>[];
-    _streamBootLines(id, logProcess, tail);
-    try {
-      final (url, password) = await _waitForBoot(id, container, tail);
-      // ... and the in-container gh check (issue #145, spec §4): a staged
-      // file is not proof, the running orb's own gh is. It never fails the
-      // boot — the orb is a working workspace — but a refusal leaves the
-      // `gh-auth-failed` cause for the list and the boot report.
-      await verifyGhAuth(id, container);
-      await _syncHostCredentials(id, url, password);
-      return OrbRecord(
-        id: id,
-        name: record.name,
-        project: record.project,
-        branch: record.branch,
-        state: OrbState.runningWire,
-        created: record.created,
-        url: url,
-        base: record.base,
-      );
-    } finally {
-      await logProcess.kill();
-    }
+    // skip. The start-path module's one boot (ticket #702).
+    final boot = await startPath.boot(id, container: container);
+    return OrbRecord(
+      id: id,
+      name: record.name,
+      project: record.project,
+      branch: record.branch,
+      state: OrbState.runningWire,
+      created: record.created,
+      url: boot.url,
+      base: record.base,
+    );
   }
 
   /// Whether the orb's service is busy (spec §2.10.1): an active session
@@ -2554,8 +2404,8 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     // `push-failed` and `gh-auth-failed`), then the probe — which
     // early-returns when nothing is staged, so a dead host token costs
     // exactly the host-side stage, no container probe.
-    await _stageGhConfig(record.id);
-    await verifyGhAuth(record.id, 'orb-${record.id}');
+    await ghStaging.stage(record.id);
+    await ghStaging.verify(record.id, 'orb-${record.id}');
   }
 
   /// The stopped-orb candidate rule: merged-PR bypass first (a merged orb
@@ -2819,50 +2669,10 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// line of its container log (spec §7.1: the password is re-derived at
   /// every start — the last line wins on a respawn). `null` when the
   /// container log cannot be read (the orb is gone or docker is down).
+  /// Delegates to the start-path module (ticket #702), which owns the log
+  /// read and the password parse.
   @override
-  Future<String?> lastPassword(String id) async {
-    try {
-      return lastServerPassword(await _fullLog('orb-$id'));
-    } on DockerUnavailableError {
-      return null;
-    }
-  }
-
-  /// The password of the last `server password <pw>` line of [log] (spec
-  /// §7.1: every start/respawn generates a new password — the last line
-  /// wins), or `null` when the log has none.
-  static String? lastServerPassword(String log) =>
-      lastServerPasswordAfter(log, 0);
-
-  /// The password of the last `server password <pw>` line of [log] after
-  /// skipping the first [skip] password lines (spec §7.1: every start
-  /// mints a fresh password — a wake re-reads a log that already holds
-  /// the passwords of every previous boot, so the wait for the new boot
-  /// takes only the lines after them), or `null` when none remain.
-  static String? lastServerPasswordAfter(String log, int skip) {
-    String? password;
-    var seen = 0;
-    for (final line in const LineSplitter().convert(log)) {
-      const prefix = 'server password ';
-      if (line.startsWith(prefix)) {
-        seen++;
-        if (seen <= skip) continue;
-        final pw = line.substring(prefix.length).trim();
-        if (pw.isNotEmpty) password = pw;
-      }
-    }
-    return password;
-  }
-
-  /// The number of `server password` lines in [log] (the boots already
-  /// recorded in a container log — the wake skips them).
-  static int countServerPasswords(String log) {
-    var count = 0;
-    for (final line in const LineSplitter().convert(log)) {
-      if (line.startsWith('server password ')) count++;
-    }
-    return count;
-  }
+  Future<String?> lastPassword(String id) => startPath.lastPassword(id);
 
   /// The last boot stage word of [log] (the entrypoint's
   /// `[orb] stage: <word>` lines — spec §9.3), or `null` when the log has
@@ -2877,40 +2687,6 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       }
     }
     return stage;
-  }
-
-  /// The reason a boot died at the entrypoint's shell probe (issue #149,
-  /// spec §6.8): the `[orb] FATAL: no usable shell …` line and the `[orb]
-  /// shell: …` detail lines right after it, joined — `null` when [log] holds
-  /// no such failure (a healthy boot, or a boot that failed elsewhere).
-  ///
-  /// The log is the ground truth, not an assumption: a boot that reached
-  /// `[orb] stage: ready` has its shell, whatever else the log says.
-  static String? noShellReason(String log) {
-    final lines = const LineSplitter().convert(log);
-    var ready = false;
-    for (final line in lines) {
-      if (line.startsWith('[orb] stage: ready')) ready = true;
-    }
-    if (ready) return null;
-    final reason = <String>[];
-    for (final line in lines) {
-      if (!line.startsWith('[orb] ')) {
-        // The FATAL and its details are one contiguous block (a log line
-        // each); any foreign line ends it.
-        if (reason.isNotEmpty) break;
-        continue;
-      }
-      final body = line.substring('[orb] '.length).trim();
-      if (body.startsWith('FATAL: no usable shell')) {
-        reason.add(body);
-      } else if (body.startsWith('shell:') && reason.isNotEmpty) {
-        reason.add(body);
-      } else if (reason.isNotEmpty) {
-        break;
-      }
-    }
-    return reason.isEmpty ? null : reason.join(' — ');
   }
 
   /// The `owner/repo` a GitHub remote url encodes — the four forms
@@ -3037,678 +2813,6 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     ]);
   }
 
-  Future<Directory> _stageConfig(String id) async {
-    // Outside the per-orb state dir: that dir is bind-mounted into the
-    // container as /root/.local, so anything staged there would leak into
-    // the orb's home (and survive there after the start).
-    final staged = Directory(joinUnderHome(stateRoot.path, 'staged-$id'));
-    if (staged.existsSync()) staged.deleteSync(recursive: true);
-    staged.createSync(recursive: true);
-    final source = Directory(hostMountPath(home, '.config/opencode'));
-    if (source.existsSync()) {
-      _copyTree(source, staged);
-    }
-    _stageCompatSkillRoots(staged);
-    _injectBridgeUrl(staged);
-    _rewriteLoopbackUrls(staged);
-    return staged;
-  }
-
-  /// The global compatibility skill roots opencode v2 discovers in addition to
-  /// `~/.config/opencode/skills` (docs → Discovery): `~/.agents/skills` and
-  /// `~/.claude/skills`. The §6.2 config copy carries only `~/.config/opencode`,
-  /// so a skill installed under one of these roots is invisible in the orb
-  /// (issue #350) — the host's `tdd`/`pr` live in `~/.agents/skills`. Stage
-  /// **only each root's `skills/`** (never the rest of `~/.claude`, which can
-  /// hold the host's Claude project state and credentials) under the root's
-  /// native name, so [_copyStagedConfig] rides them to `/root/.agents/` and
-  /// `/root/.claude/` — opencode in the orb then applies the same discovery and
-  /// precedence as on the host. Copy-if-exists (host-authoritative): a root
-  /// absent on the host stages nothing, and the orb is unchanged.
-  void _stageCompatSkillRoots(Directory staged) {
-    for (final name in const ['.agents', '.claude']) {
-      final sourceSkills = Directory(hostMountPath(home, '$name/skills'));
-      if (!sourceSkills.existsSync()) continue;
-      final dest = Directory(joinUnderHome(staged.path, '$name/skills'))
-        ..createSync(recursive: true);
-      _copyTree(sourceSkills, dest);
-    }
-  }
-
-  /// Recursively copies [from] into [to] (host-authoritative, §6.2),
-  /// skipping the per-service descriptors (`service.json` — spec §7.1: an
-  /// orb derives its own descriptor, never inherits the host service's).
-  void _copyTree(Directory from, Directory to) {
-    for (final entity in from.listSync(followLinks: false)) {
-      final name = hostPathBasename(entity.path);
-      if (name == 'service.json') continue;
-      if (entity is File) {
-        entity.copySync(joinUnderHome(to.path, name));
-      } else if (entity is Directory) {
-        final sub = Directory(joinUnderHome(to.path, name))
-          ..createSync(recursive: true);
-        _copyTree(entity, sub);
-      }
-    }
-  }
-
-  /// Writes the bridge URL (spec §6.2: `host.docker.internal`, §8.5) into
-  /// the staged opencode config's top level, textually (the config is
-  /// JSONC — `//` comments make parsing unsafe) — replacing the key when
-  /// present, inserting it after the first `{` otherwise.
-  void _injectBridgeUrl(Directory staged) {
-    final url = 'http://host.docker.internal:$bridgePort';
-    String? configPath;
-    for (final name in const ['opencode.jsonc', 'opencode.json']) {
-      final file = File(joinUnderHome(staged.path, name));
-      if (file.existsSync()) {
-        configPath = file.path;
-        break;
-      }
-    }
-    if (configPath == null) {
-      // No host opencode config: a minimal one, so the bridge URL still has
-      // a home (the orb's tool reads it from the config, spec §6.2).
-      configPath = joinUnderHome(staged.path, 'opencode.json');
-      File(configPath).writeAsStringSync('{}\n');
-    }
-    final file = File(configPath);
-    final text = file.readAsStringSync();
-    final updated = RegExp(r'"bridgeUrl"\s*:\s*"[^"]*"').hasMatch(text)
-        ? text.replaceFirst(
-            RegExp(r'"bridgeUrl"\s*:\s*"[^"]*"'),
-            '"bridgeUrl": "$url"',
-          )
-        : text.replaceFirst(RegExp(r'\{'), '{\n  "bridgeUrl": "$url",');
-    file.writeAsStringSync(updated);
-  }
-
-  /// Rewrites host-loopback URLs to `host.docker.internal` in the staged
-  /// config (#117): a provider `baseURL` (or MCP server URL) pointing at
-  /// `localhost` / `127.0.0.1` / `0.0.0.0` addresses the container itself
-  /// inside an orb — nothing listens there, so the provider is dead. The
-  /// containers already carry `--add-host=host.docker.internal:<host IP>`
-  /// (§8.5), so swapping the host part — port and path kept — makes the
-  /// host service reachable. Textual like [_injectBridgeUrl] (the config is
-  /// JSONC — `//` comments make parsing unsafe); remote URLs and the rest of
-  /// the config pass through untouched, and the host config file is never
-  /// modified (host-authoritative, §6.2).
-  void _rewriteLoopbackUrls(Directory staged) {
-    for (final name in const ['opencode.jsonc', 'opencode.json']) {
-      final file = File(joinUnderHome(staged.path, name));
-      if (!file.existsSync()) continue;
-      final text = file.readAsStringSync();
-      final updated = rewriteLoopbackUrls(text);
-      if (updated != text) file.writeAsStringSync(updated);
-    }
-  }
-
-  /// The textual rewrite behind [_rewriteLoopbackUrls]: every
-  /// `http(s)://<loopback>` URL becomes `http(s)://host.docker.internal`,
-  /// port and path kept. Exposed for tests.
-  static String rewriteLoopbackUrls(String text) => text.replaceAllMapped(
-    RegExp(r'(https?://)(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?=["/:]|$)'),
-    (match) => '${match[1]}host.docker.internal',
-  );
-
-  Future<void> _copyStagedConfig(String container, Directory staged) async {
-    // Per TOP-LEVEL entry, never per file: the container is created, not
-    // started (no `docker exec`), and `docker cp` of a file into a
-    // destination whose parent directory does not exist there fails, while a
-    // directory copy creates its whole subtree in one call. A destination
-    // that already exists (the wake re-copy, §6.2) makes a plain
-    // `cp <src-dir> <dest>` LAND INSIDE it (`plugins/plugins/…`, verified
-    // against docker 29.x) instead of merging — so directories ride as
-    // `cp <src-dir>/. <dest>/`: the merge form, which also creates a
-    // missing destination (the create path). Files copy plain (overwrite).
-    for (final entry in staged.listSync(followLinks: false)) {
-      final name = hostPathBasename(entry.path);
-      final isDir = entry is Directory;
-      // The two compatibility skill roots ride to their NATIVE paths (the
-      // orb's `~/.agents` / `~/.claude`), not into the opencode config dir —
-      // opencode discovers skills at both, so the orb sees the same roots
-      // with the same precedence as the host (issue #350). A top-level dir
-      // merge-cp (`<src>/.` → `<dest>/`) into the existing `/root` parent
-      // creates the single missing leaf; a deeper `…/skills` dest would fail
-      // (its parent is absent) in the created, not-started container.
-      final inContainerBase = name == '.agents' || name == '.claude'
-          ? '/root'
-          : '/root/.config/opencode';
-      await _runOrThrow([
-        'cp',
-        isDir ? joinUnderHome(entry.path, '.') : entry.path,
-        '$container:$inContainerBase/$name${isDir ? '/' : ''}',
-      ]);
-    }
-  }
-
-  Future<void> _copyAuth(String container) async {
-    final auth = File(hostMountPath(home, '.local/share/opencode/auth.json'));
-    if (!auth.existsSync()) return; // Copy-if-exists (host-authoritative).
-    await _runOrThrow([
-      'cp',
-      auth.path,
-      '$container:/root/.local/share/opencode/auth.json',
-    ]);
-  }
-
-  /// Stage the container-local gh credentials (issue #120, spec §4): on a
-  /// host whose gh keeps its token in the Secret-Service keyring, the
-  /// read-only `~/.config/gh` mount carries only `hosts.yml` — no token —
-  /// so every https push/`gh` call inside the orb dies (`could not read
-  /// Username`), silently killing the return channel (§3). The bridge CAN
-  /// reach the keyring, so it reads the host's token and stages a
-  /// container-local gh config on the state-dir mount
-  /// (`<stateRoot>/<id>/gh/hosts.yml` → `/root/.local/gh/hosts.yml`),
-  /// which the entrypoint points `GH_CONFIG_DIR` at whenever it exists.
-  /// One mechanism, no per-host branching: the mount stays mounted, the
-  /// staged config simply wins (host-authoritative, re-staged at every
-  /// create/wake/update — the token may have rotated). No host gh, no
-  /// active github.com login, or no token: nothing is staged and the
-  /// mount stays the surface (ssh remotes are unaffected either way — the
-  /// mounted `~/.ssh` carries the key). The staged file carries a secret,
-  /// so it rides the state dir: mode 600, deleted with the orb (its dir,
-  /// spec §2.7). A successful stage clears the orb's stale `push-failed`
-  /// marker: the marker said "the push is broken"; with the credentials
-  /// refreshed that verdict is no longer known, and the next push re-marks
-  /// it if it still fails (a start without credentials keeps the marker —
-  /// it fixed nothing).
-  Future<bool> _stageGhConfig(String id) async {
-    final runner = gh;
-    // No host gh at all: the ssh mount carries the push; nothing to stage
-    // and nothing to blame on credentials (issue #145).
-    if (runner == null) return false;
-    String? login;
-    String? token;
-    String? failure;
-    try {
-      // The active github.com login (hosts.yml needs the user key, and
-      // `gh auth token` alone does not say whose token it is).
-      final status = await runner(['auth', 'status', '--json', 'hosts']);
-      if (status.exitCode != 0) {
-        failure = _ghFailureLine((
-          status.exitCode,
-          status.stdout,
-          status.stderr,
-        ), 'gh auth status');
-      } else {
-        final decoded = jsonDecode(status.stdout);
-        final hosts = decoded is Map<String, Object?> ? decoded['hosts'] : null;
-        final entries = hosts is Map<String, Object?>
-            ? hosts['github.com']
-            : null;
-        if (entries is! List) {
-          // A logged-out host: nothing to stage, and the orb will fail its
-          // own probe anyway if it needs gh — say why (issue #145).
-          failure = 'no github.com login on the host';
-        } else {
-          for (final entry in entries) {
-            if (entry is Map<String, Object?> &&
-                entry['active'] == true &&
-                entry['state'] == 'success' &&
-                entry['login'] is String) {
-              login = entry['login'] as String;
-              break;
-            }
-          }
-          if (login == null) failure = 'no active github.com login on the host';
-        }
-        if (failure == null) {
-          // Scope the read to the very login verified above: on a
-          // multi-credential host, the unscoped `(default)` account is not
-          // necessarily that login, and its token may be a stale one
-          // GitHub rejects (issue #145, token the keyring returns).
-          final result = await runner(['auth', 'token', '--user', login!]);
-          if (result.exitCode == 0) {
-            token = result.stdout.trim();
-          } else {
-            failure = _ghFailureLine((
-              result.exitCode,
-              result.stdout,
-              result.stderr,
-            ), 'gh auth token');
-          }
-        }
-      }
-    } on Object catch (error) {
-      // No gh on the PATH anymore, or unreadable output: the mount stays
-      // the surface (the create proceeds — an ssh remote still pushes).
-      final reason = '$error'.trim().replaceAll(RegExp(r'\s+'), ' ');
-      failure = 'the host gh could not be read: $reason';
-    }
-    // A token/login that is not a plain scalar is not a GitHub token /
-    // login: stage nothing (the staged file is YAML the container reads).
-    if (failure == null &&
-        (!RegExp(r'^[A-Za-z0-9._-]+$').hasMatch(token!) ||
-            !RegExp(r'^[A-Za-z0-9._-]+$').hasMatch(login!))) {
-      failure = 'the host gh token read back is not a token';
-    }
-    if (failure != null) {
-      await _markGhAuthFailed(id, failure);
-      return false;
-    }
-    final dir = Directory(joinUnderHome(stateRoot.path, '$id/gh'))
-      ..createSync(recursive: true);
-    final hostsFile = File(joinUnderHome(dir.path, 'hosts.yml'));
-    // The gh hosts.yml shape (4-space indent).
-    hostsFile.writeAsStringSync(
-      'github.com:\n'
-      '    users:\n'
-      '        $login:\n'
-      '            oauth_token: $token\n'
-      '    user: $login\n',
-    );
-    await markers.clearGhAuthFailed(id);
-    try {
-      Process.runSync('chmod', ['600', hostsFile.path]);
-    } on ProcessException {
-      // No chmod on the PATH: the file is written, permissions are best-
-      // effort (same fallback as the Firebase service-account file).
-    }
-    // A passing stage clears the stale `push-failed` verdict too (the marker
-    // says "the push is broken"; the refreshed credentials make that
-    // unknown — the next push re-marks it if it still fails).
-    await markers.clearPushFailed(id);
-    return true;
-  }
-
-  /// The reason line of a failed host gh call (issue #145): its stderr's
-  /// first non-empty line (gh writes the cause there, e.g. "The token in
-  /// default is invalid."), else its stdout, else the step and the exit
-  /// code — never an empty cause.
-  static String _ghFailureLine(
-    (int exitCode, String stdout, String stderr) result,
-    String step,
-  ) {
-    for (final output in [result.$3, result.$2]) {
-      for (final line in const LineSplitter().convert(output)) {
-        final trimmed = line.trim();
-        if (trimmed.isNotEmpty) return trimmed;
-      }
-    }
-    return '$step exited ${result.$1}';
-  }
-
-  /// Record that the orb's gh credentials could not be staged (issue #145):
-  /// the cause on the state mount, host-side readable like `push-failed`
-  /// Record that the orb's gh credentials could not be staged (issue #145):
-  /// the cause on the state mount (behind the marker seam, S11c), host-side
-  /// readable like `push-failed` (#120) so the list composes the row's
-  /// `ghAuthFailed` flag — before the boot, so the boot report says so.
-  /// Written even when the boot fails: the marker describes the credentials,
-  /// not the boot.
-  Future<void> _markGhAuthFailed(String id, String reason) async {
-    await markers.markGhAuthFailed(id, reason);
-    final emitter = emit;
-    if (emitter != null) {
-      emitter.emit(
-        bridgeEvent(
-          type: BridgeEventType.orbBoot,
-          data: {'id': id, 'line': '[orb] gh auth: $reason'},
-        ),
-      );
-    }
-  }
-
-  /// The post-boot in-container gh check (issue #145, spec §4). A staged
-  /// `hosts.yml` merely existing is not proof: gh INSIDE the orb may still
-  /// refuse GitHub — the token GitHub revoked after the bridge read it, or a
-  /// config the container's gh does not resolve the way the host's does
-  /// (measured on `orb` v0.1: the same well-formed file was "not logged into
-  /// any GitHub hosts" from `docker exec`). So the proof is one cheap
-  /// AUTHENTICATED call, made in the container with the config the agent will
-  /// actually use: `gh api user`.
-  ///
-  /// `GH_CONFIG_DIR` must be passed explicitly: `docker exec` is not a child
-  /// of the entrypoint, so it does not inherit the entrypoint's `export`
-  /// (`smoke120_manual.dart:154` — an unpassed exec reads the tokenless mount
-  /// and fails for every keyring host). The staged dir is the entrypoint's
-  /// fixed `$STATE_DIR/gh` (`ORB_STATE_DIR` is never set by the bridge).
-  ///
-  /// Never throws and never fails the boot — the orb is a working workspace
-  /// regardless: a refusal is reported (`ok: false`) and recorded on the
-  /// state dir for the list and the boot log.
-  Future<({bool ok, String? cause})> verifyGhAuth(
-    String id,
-    String container,
-  ) async {
-    final staged = File(joinUnderHome(stateRoot.path, '$id/gh/hosts.yml'));
-    if (!staged.existsSync()) {
-      // Nothing staged: the tokenless mount is the surface (an ssh remote
-      // still pushes), and gh may legitimately have no API work to do.
-      return (ok: true, cause: null);
-    }
-    DockerCliResult result;
-    try {
-      result = await run([
-        'exec',
-        '-e',
-        'GH_CONFIG_DIR=$inContainerGhConfigDir',
-        container,
-        'gh',
-        'api',
-        'user',
-        '--jq',
-        '.login',
-      ]);
-    } on Object catch (error) {
-      // The docker CLI itself refused: a warning, never a failed boot.
-      result = DockerCliResult(exitCode: -1, stdout: '', stderr: '$error');
-    }
-    if (result.exitCode == 0 && result.stdout.trim().isNotEmpty) {
-      await markers.clearGhAuthFailed(id);
-      return (ok: true, cause: null);
-    }
-    final cause = _ghFailureLine((
-      result.exitCode,
-      result.stdout,
-      result.stderr,
-    ), 'gh api user');
-    await _markGhAuthFailed(id, cause);
-    return (ok: false, cause: cause);
-  }
-
-  /// The host checkout's `.env*` files, host-authoritative (spec §6.1):
-  /// `.env` + `.env.*`, excluding `*.example`, in name order.
-  List<File> _envFiles(String checkout) {
-    final dir = Directory(checkout);
-    if (!dir.existsSync()) return const [];
-    final files = dir.listSync(followLinks: false).whereType<File>().where((f) {
-      final name = hostPathBasename(f.path);
-      if (name == '.env') return true;
-      return name.startsWith('.env.') && !name.endsWith('.example');
-    }).toList()..sort((a, b) => a.path.compareTo(b.path));
-    return files;
-  }
-
-  void _streamBootLines(String id, DockerProcess process, List<String> tail) {
-    void line(String l) {
-      tail.add(l);
-      if (tail.length > OrbService.maxTailLines) tail.removeAt(0);
-      final emitter = emit;
-      if (emitter != null) {
-        emitter.emit(
-          bridgeEvent(
-            type: BridgeEventType.orbBoot,
-            data: {'id': id, 'line': l},
-          ),
-        );
-      }
-    }
-
-    // Drained unconditionally (a full pipe would stall the container's
-    // logging); the lines become events only when there is a hub.
-    process.stdout.listen(line, onError: (Object _) {});
-    process.stderr.listen(line, onError: (Object _) {});
-  }
-
-  /// [skipPasswords] is the number of `server password` lines the log
-  /// already held before this boot (a wake re-starts a container whose
-  /// log keeps every previous boot's password — only the line this start
-  /// mints is the one to verify with).
-  Future<(String url, String password)> _waitForBoot(
-    String id,
-    String container,
-    List<String> tail, {
-    int skipPasswords = 0,
-  }) async {
-    final deadline = DateTime.now().add(bootTimeout);
-    String? password;
-    int? port;
-    while (true) {
-      if (DateTime.now().isAfter(deadline)) {
-        throw OrbBootError(
-          id,
-          'the orb did not come up within $bootTimeout',
-          List.of(tail),
-        );
-      }
-      final state = await _inspectState(container);
-      if (state == 'exited' || state == 'dead') {
-        final log = await _fullLog(container);
-        // The shell probe's failure is the boot's own reason (issue #149,
-        // spec §6.8): a generic "exited during boot" would leave the caller
-        // guessing why the orb it spawned can never do a code task.
-        throw OrbBootError(
-          id,
-          noShellReason(log) ?? 'the orb container exited during boot',
-          _logTail(log),
-        );
-      }
-      if (state == 'running') {
-        password ??= lastServerPasswordAfter(
-          await _fullLog(container),
-          skipPasswords,
-        );
-        if (password != null && port == null) {
-          port = await _hostPort(id, container);
-        }
-        if (password != null && port != null) {
-          final url = 'http://127.0.0.1:$port';
-          if (await _verifyDescriptor(url, password)) {
-            return (url, password);
-          }
-          // Not accepting connections yet (or the auth did not verify):
-          // the next poll retries.
-        }
-      }
-      await Future<void>.delayed(pollInterval);
-    }
-  }
-
-  /// The post-boot provider-credential sync (issue #138, spec §6.7): the
-  /// host's stored integration credentials are pushed into the orb's own
-  /// opencode server (`POST /api/credential`), so an orb agent can reach
-  /// the host's providers (the legacy `auth.json` copy no longer covers a
-  /// v2 host, whose credentials live in the service's DB). Host-authoritative
-  /// like §6.2 and §4 (re-synced on every create/wake/update; the host's
-  /// value replaces the orb's after a stop/wake — the orb state dir's copy
-  /// only survives an update re-create). An integration the orb already
-  /// holds with the same value is skipped (idempotent). Every failure
-  /// degrades to a boot-log warning: a credential-less orb is a degraded
-  /// orb, not a failed boot (the host may simply have no shared service).
-  Future<void> _syncHostCredentials(
-    String id,
-    String url,
-    String password,
-  ) async {
-    final read = hostCredentials ?? _hostCredentialsFromDescriptor;
-    List<OrbCredential> credentials;
-    try {
-      credentials = await read();
-    } on Object catch (error) {
-      _bootWarn(id, 'the host credentials could not be read ($error)');
-      return;
-    }
-    if (credentials.isEmpty) return;
-    final auth = 'Basic ${base64.encode(utf8.encode('opencode:$password'))}';
-    try {
-      final client = HttpClient();
-      try {
-        final existing = await _orbCredentials(client, url, auth);
-        for (final credential in credentials) {
-          if (existing[credential.integrationId] ==
-              _credentialKey(credential.value)) {
-            continue;
-          }
-          await _postOrbCredential(client, url, auth, credential);
-        }
-      } finally {
-        client.close(force: true);
-      }
-    } on Object catch (error) {
-      _bootWarn(id, 'the host credentials could not be synced ($error)');
-    }
-  }
-
-  /// The orb's stored credentials as `integrationId -> canonical value key`
-  /// (`GET /api/credential`, the same key-space the create payloads compare
-  /// against). A failed read yields the empty map: every host credential is
-  /// then (re-)posted.
-  Future<Map<String, String>> _orbCredentials(
-    HttpClient client,
-    String url,
-    String auth,
-  ) async {
-    try {
-      final request = await client.getUrl(Uri.parse('$url/api/credential'));
-      request.headers.set('Authorization', auth);
-      final response = await request.close();
-      final body = await response.transform(const Utf8Decoder()).join();
-      if (response.statusCode != HttpStatus.ok) return {};
-      final decoded = jsonDecode(body);
-      final data = decoded is Map<String, Object?> ? decoded['data'] : null;
-      if (data is! List) return {};
-      return {
-        for (final entry in data)
-          if (entry is Map<String, Object?> &&
-              entry['integrationID'] is String &&
-              entry['value'] != null)
-            entry['integrationID'] as String: _credentialKey(entry['value']),
-      };
-    } on Object {
-      return {};
-    }
-  }
-
-  /// Stores one credential in the orb (`POST /api/credential`, activated:
-  /// a rotated host token replaces the orb's active credential, host-
-  /// authoritative). A conflict (the id already exists) is the credential
-  /// already there — accepted.
-  Future<void> _postOrbCredential(
-    HttpClient client,
-    String url,
-    String auth,
-    OrbCredential credential,
-  ) async {
-    final request = await client.postUrl(Uri.parse('$url/api/credential'));
-    request.headers.set('Authorization', auth);
-    request.headers.contentType = ContentType.json;
-    request.write(
-      jsonEncode({
-        'integrationID': credential.integrationId,
-        'value': credential.value,
-        'activate': true,
-        if (credential.label != null) 'label': credential.label,
-      }),
-    );
-    final response = await request.close();
-    await response.drain<void>();
-    if (response.statusCode != HttpStatus.ok &&
-        response.statusCode != HttpStatus.conflict) {
-      throw Exception(
-        'POST /api/credential for ${credential.integrationId} answered '
-        '${response.statusCode}',
-      );
-    }
-  }
-
-  /// The canonical key of a credential value JSON: a stable
-  /// whitespace-free rendering, so the host's `GET` body and the payload the
-  /// bridge posts back (and the orb re-serves) compare equal whatever
-  /// spacing the server used.
-  static String _credentialKey(Object? value) => _compactJson(value);
-
-  /// A stable whitespace-free JSON rendering of a decoded value (map and
-  /// list orders preserved as the server sent them).
-  static String _compactJson(Object? value) {
-    if (value is Map) {
-      final entries = value.entries
-          .map((e) => '${jsonEncode(e.key)}:${_compactJson(e.value)}')
-          .join(',');
-      return '{$entries}';
-    }
-    if (value is List) {
-      return '[${value.map(_compactJson).join(',')}]';
-    }
-    return jsonEncode(value);
-  }
-
-  /// Reads the host's credentials through the shared-service descriptor
-  /// (`~/.local/state/opencode/service.json`, the same source the sessions
-  /// backend uses); no descriptor — no credentials (the orb boots as before
-  /// the sync existed). The [hostCredentials] seam overrides it.
-  ///
-  /// The descriptor's url is a **listen** address (issue #591): the connect
-  /// must aim at its loopback form (`0.0.0.0` → `127.0.0.1`, `[::]` →
-  /// `[::1]`) on every OS — connecting *to* the wildcard is invalid on
-  /// Windows (WSAENOTCONN, errno 10057) and the failure would be swallowed
-  /// by the sync's degrading catch, no-op'ing the credential sync.
-  Future<List<OrbCredential>> _hostCredentialsFromDescriptor() async {
-    final file = File(
-      hostMountPath(home, '.local/state/opencode/service.json'),
-    );
-    if (!file.existsSync()) return const [];
-    final raw = jsonDecode(await file.readAsString());
-    if (raw is! Map<String, Object?>) return const [];
-    final url = raw['url'];
-    final password = raw['password'];
-    if (url is! String || password is! String) return const [];
-    final client = HttpClient();
-    try {
-      final request = await client.getUrl(
-        Uri.parse('${connectableDescriptorUrl(url)}/api/credential'),
-      );
-      request.headers.set(
-        'Authorization',
-        'Basic ${base64.encode(utf8.encode('opencode:$password'))}',
-      );
-      final response = await request.close();
-      final body = await response.transform(const Utf8Decoder()).join();
-      if (response.statusCode != HttpStatus.ok) {
-        throw Exception('GET /api/credential answered ${response.statusCode}');
-      }
-      final decoded = jsonDecode(body);
-      final data = decoded is Map<String, Object?> ? decoded['data'] : null;
-      if (data is! List) return const [];
-      return [
-        for (final entry in data)
-          if (entry is Map<String, Object?> &&
-              entry['integrationID'] is String &&
-              entry['value'] is Map<String, Object?>)
-            OrbCredential(
-              integrationId: entry['integrationID'] as String,
-              value: entry['value'] as Map<String, Object?>,
-              label: entry['label'] is String ? entry['label'] as String : null,
-            ),
-      ];
-    } finally {
-      client.close(force: true);
-    }
-  }
-
-  /// A sync failure as a boot-log warning (the OrbService's own line, not a
-  /// container log line — the event shape `orb.boot` already carries).
-  void _bootWarn(String id, String message) => emit?.emit(
-    bridgeEvent(
-      type: BridgeEventType.orbBoot,
-      data: {'id': id, 'line': '[orb] credential sync: $message'},
-    ),
-  );
-
-  /// The descriptor verification (issue #93): the orb's `/api/session`
-  /// with the Basic `opencode:<password>` auth (spec §7.1) — `true` on the
-  /// 200. A refused connection is the server not up yet, not a failure.
-  Future<bool> _verifyDescriptor(String url, String password) async {
-    final client = HttpClient();
-    try {
-      final request = await client.getUrl(Uri.parse('$url/api/session'));
-      request.headers.set(
-        'Authorization',
-        'Basic ${base64.encode(utf8.encode('opencode:$password'))}',
-      );
-      final response = await request.close();
-      await response.drain<void>();
-      return response.statusCode == HttpStatus.ok;
-    } on SocketException {
-      return false;
-    } on HttpException {
-      return false;
-    } finally {
-      client.close(force: true);
-    }
-  }
-
   /// The raw `docker inspect State.Status` of the named [container] (the
   /// one implementation is [containerState], issue #496 — this is the same
   /// read under the container-name contract the lifecycle call sites hold:
@@ -3743,9 +2847,16 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   ///
   /// One `docker inspect` (the status format doubles as the presence probe:
   /// `inspect` exits 1 for a missing container, as [_record] relies on) —
-  /// the one implementation of the raw status read.
+  /// the one implementation of the raw status read. The start-path module's
+  /// boot wait rides it through the constructor's closure seam (ticket
+  /// #702); [ _rawContainerState] is the same read over a bare runner, the
+  /// shape the initializer passes (an initializer cannot touch `this`).
   @override
-  Future<String?> containerState(String id) async {
+  Future<String?> containerState(String id) => _rawContainerState(run, id);
+
+  /// The raw status read over an arbitrary docker [run]ner (the one
+  /// implementation, issue #496 — see [containerState]).
+  static Future<String?> _rawContainerState(DockerRunner run, String id) async {
     final result = await run([
       'inspect',
       'orb-$id',
@@ -3767,44 +2878,6 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// host, not lost — is never reported as a death.
   @override
   bool stoppedMarker(String id) => markers.stopped(id);
-
-  Future<String> _fullLog(String container) async {
-    final result = await run(['logs', container]);
-    if (result.exitCode != 0) {
-      throw DockerUnavailableError(result.stderr.trim());
-    }
-    return result.stdout;
-  }
-
-  Future<int> _hostPort(String id, String container) async {
-    final result = await run([
-      'inspect',
-      '--format',
-      '{{json .NetworkSettings.Ports}}',
-      container,
-    ]);
-    if (result.exitCode != 0) {
-      throw DockerUnavailableError(result.stderr.trim());
-    }
-    final decoded = jsonDecode(result.stdout);
-    final ports = decoded is Map<String, Object?> ? decoded : const {};
-    final bindings = ports['$inContainerPort/tcp'];
-    if (bindings is List) {
-      for (final entry in bindings) {
-        if (entry is Map<String, Object?>) {
-          final hostPort = entry['HostPort'];
-          if (hostPort is String && hostPort.isNotEmpty) {
-            return int.parse(hostPort);
-          }
-        }
-      }
-    }
-    throw OrbBootError(
-      id,
-      'the container has no host port for $inContainerPort',
-      const [],
-    );
-  }
 
   Future<void> _runOrThrow(List<String> argv) async {
     final result = await run(argv);
@@ -3843,15 +2916,6 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     for (final line in const LineSplitter().convert(output))
       if (line.trim().isNotEmpty) line.trim(),
   ];
-
-  static List<String> _logTail(String log) {
-    final lines = const LineSplitter()
-        .convert(log)
-        .where((l) => l.isNotEmpty)
-        .toList();
-    final n = lines.length > maxTailLines ? maxTailLines : lines.length;
-    return lines.sublist(lines.length - n);
-  }
 }
 
 Future<GitCliResult> _hostGitRun(

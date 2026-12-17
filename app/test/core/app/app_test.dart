@@ -12,6 +12,7 @@ import 'package:opencodebridge/core/app/app_mode.dart';
 // name; this file wants the enum only.
 import 'package:opencodebridge/core/app/app_providers.dart' hide AppMode;
 import 'package:opencodebridge/core/app/bridge_launcher.dart';
+import 'package:opencodebridge/core/net/bridge_base_providers.dart';
 import 'package:opencodebridge/core/net/client_pool.dart';
 import 'package:opencodebridge/core/net/connection_monitor.dart';
 import 'package:opencodebridge/core/net/net_providers.dart';
@@ -1028,20 +1029,50 @@ class _FakeLauncher implements BridgeLauncher {
   }
 }
 
-/// An [EventsSource] fake that records what the root binds without connecting:
-/// the real [EventsSource.bind] would open the SSE stream, which this test
-/// must not do (the stand-in is a plain request/response server). The inherited
-/// `build`'s `onDispose` disconnects the bound source; this fake never sets the
-/// inherited `_bound`, so that teardown is a no-op.
+/// An [EventsSource] fake that records what the root's re-entry would bind
+/// without connecting: the real [EventsSource] would open the SSE stream,
+/// which this test must not do (the stand-in is a plain request/response
+/// server). The provider builds the real source (issue #708) and its
+/// `onDispose` disconnects it; this fake never connects, so there is nothing
+/// to tear down.
 class _RecordingEventsSource extends EventsSource {
   /// Every source the root bound (in order), `null` included.
   final List<EventSource?> bound = [];
 
   @override
-  void bind(EventSource? source) {
+  EventSource? build() {
+    final base = ref.watch(bridgeBaseProvider);
+    if (base == null) {
+      bound.add(null);
+      return null;
+    }
+    final source = _NoopEventSource(base);
     bound.add(source);
-    state = source;
+    return source;
   }
+}
+
+/// A non-connecting [EventSource] over a base (the stand-in bridge would
+/// keep a reconnect loop pending if the real SSE client ran against it).
+class _NoopEventSource implements EventSource {
+  _NoopEventSource(this.base);
+
+  final Uri base;
+
+  @override
+  Stream<BridgeEvent> get events => const Stream<BridgeEvent>.empty();
+
+  @override
+  Stream<SessionGap> get gaps => const Stream<SessionGap>.empty();
+
+  @override
+  Future<void> connect() async {}
+
+  @override
+  Future<void> disconnect() async {}
+
+  @override
+  Future<void> reconnect() async {}
 }
 
 /// A stand-in bridge: a real loopback [HttpServer] that records every request

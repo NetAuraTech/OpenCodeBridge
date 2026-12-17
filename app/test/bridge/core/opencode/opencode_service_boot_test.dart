@@ -551,7 +551,7 @@ void main() {
       final host = FakeHost(dir);
       host.cli = '/bin/opencode';
       host.serviceAnswers = true;
-      host.portHolder = const PortHolder(pid: 777, isCloudflared: false);
+      host.portHolder = const PortHolder(pid: 777);
       await host.markerFile.writeAsString(
         '{"url":"http://127.0.0.1:4100","password":"old"}',
       );
@@ -580,7 +580,7 @@ void main() {
         final host = FakeHost(dir);
         host.cli = '/bin/opencode';
         host.serviceAnswers = true;
-        host.portHolder = const PortHolder(pid: 777, isCloudflared: false);
+        host.portHolder = const PortHolder(pid: 777);
         await host.markerFile.writeAsString(
           '{"url":"http://127.0.0.1:4100","password":"old"}',
         );
@@ -620,7 +620,7 @@ void main() {
       final host = FakeHost(dir);
       host.cli = '/bin/opencode';
       host.serviceAnswers = true;
-      host.portHolder = const PortHolder(pid: 777, isCloudflared: false);
+      host.portHolder = const PortHolder(pid: 777);
       host.holderIsOpencode = false; // The port was re-assigned.
       await host.markerFile.writeAsString(
         '{"url":"http://127.0.0.1:4100","password":"old"}',
@@ -1149,10 +1149,7 @@ void main() {
       // The adapter's home drives the marker/descriptor paths, and the
       // adapter's port-holder/identity answer the case-2 stop: the booter
       // never reaches past the contract.
-      adapter.portHolders[4100] = const PortHolder(
-        pid: 777,
-        isCloudflared: false,
-      );
+      adapter.portHolders[4100] = const PortHolder(pid: 777);
       adapter.identities[777] = HostProcessIdentity.opencode;
       adapter.alive[777] = true;
       // The holder dies on the graceful step: the grace loop sees it go.
@@ -1184,10 +1181,7 @@ void main() {
     test(
       'the case-2 stop escalates through the adapter past the grace',
       () async {
-        adapter.portHolders[4100] = const PortHolder(
-          pid: 777,
-          isCloudflared: false,
-        );
+        adapter.portHolders[4100] = const PortHolder(pid: 777);
         adapter.identities[777] = HostProcessIdentity.opencode;
         adapter.alive[777] = true; // Never dies: the force step is needed.
         await File('${winDir.path}/opencodebridge-child.json')
@@ -1205,10 +1199,7 @@ void main() {
     );
 
     test('a foreign port holder is never signalled (identity check)', () async {
-      adapter.portHolders[4100] = const PortHolder(
-        pid: 777,
-        isCloudflared: false,
-      );
+      adapter.portHolders[4100] = const PortHolder(pid: 777);
       // The pid is NOT opencode: the port was re-assigned since the
       // attach — the stop refuses to signal it.
       adapter.identities[777] = HostProcessIdentity.other;

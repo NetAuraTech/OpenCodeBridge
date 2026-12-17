@@ -8,20 +8,17 @@ import 'package:opencodebridge/core/net/client_pool.dart';
 /// The app-side client of the bridge's AFK settings sync (issue #511): the
 /// current AFK settings — the per-repo arming, the parallel-orbs cap, the
 /// model — handed to the bridge over its HTTP surface. In server mode the
-/// bridge is loopback (ADR-0001); `auth` is `null` then.
+/// bridge is loopback (ADR-0001).
 ///
 /// The wire path is hardcoded here (the [NotifyClient] precedent): the
 /// bridge's HTTP surface (`lib/bridge/afk/http/`) stays on the other half of
 /// the boundary — the client never imports it, the path string is the
 /// contract.
 class AfkClient {
-  AfkClient(this._base, {this._auth});
+  AfkClient(this._base);
 
   /// The bridge's base URI, e.g. `http://127.0.0.1:48201/`.
   final Uri _base;
-
-  /// The Access login's header provider (issue #23); `null` in server mode.
-  final AuthHeaderProvider? _auth;
 
   /// Syncs [settings] to the bridge (the settings-sync endpoint): the handoff
   /// runs the arming diff, the poller's live re-sync, and the per-repo
@@ -41,7 +38,6 @@ class AfkClient {
           'model': settings.model,
         }),
         contentType: ContentType.json,
-        auth: _auth,
       );
       final raw = await utf8.decodeStream(response);
       if (response.statusCode != HttpStatus.ok) {

@@ -58,15 +58,6 @@ void main() {
       },
     );
 
-    test('sends the Access Authorization header when provided', () async {
-      await NotifyClient(
-        base,
-        auth: ({bool forceRefresh = false}) async => 'Bearer test-token',
-      ).registerDevice('tok_1', {NotifyKind.dockerContainer});
-      expect(authHeader, 'Bearer test-token');
-      expect(body!['events'], ['dockerContainer']);
-    });
-
     test('a non-200 answer is a NotifyClientError with the status', () async {
       status = 400;
       Object? error;
@@ -103,14 +94,6 @@ void main() {
       expect(path, '/api/notify/reload');
       // The endpoint reads no body (issue #511): the client sends none.
       expect(rawBody, isEmpty);
-    });
-
-    test('sends the Access Authorization header when provided', () async {
-      await NotifyClient(
-        base,
-        auth: ({bool forceRefresh = false}) async => 'Bearer test-token',
-      ).reload();
-      expect(authHeader, 'Bearer test-token');
     });
 
     test('a non-200 answer is a NotifyClientError with the status', () async {

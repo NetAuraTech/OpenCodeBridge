@@ -23,31 +23,13 @@
 /// clears on the next applied configure or reset.
 library;
 
-import 'dart:async';
-import 'dart:io';
-
 import '../../tunnel/model/tunnel_report.dart';
+import 'cli_run_contract.dart';
+import 'operator_denial_contract.dart';
 import 'root_elevation.dart';
 import 'tunnel_cli_contract.dart';
 
-/// The one-time operator-elevation fix (ADR-0014, #655): the command the
-/// user runs once after the Linux serve-config denial, after which their own
-/// `tailscale serve …` works without sudo. Shown verbatim as the guidance of
-/// a [TunnelServeState.denied] report.
-const String kServeOperatorGuidance =
-    'Linux gates the tailscale serve config behind the operator role. Run '
-    'the one-time fix, then configure serve again: '
-    r'sudo tailscale set --operator=$USER';
-
-/// The serve-config denial shapes the probe measured (Tailscale 1.106.5,
-/// `docs/research/tailscale-serve-probe.md` §1.1): "Access denied: serve
-/// config denied" plus the "Use `sudo tailscale serve …` or `sudo tailscale
-/// set --operator=$USER` once" hint. Matched case-insensitively on either
-/// fragment, so a CLI rewording that keeps one still detects.
-bool _isOperatorDenied(CliRun run) {
-  final text = '${run.stdout}\n${run.stderr}'.toLowerCase();
-  return text.contains('serve config denied') || text.contains('access denied');
-}
+export 'operator_denial_contract.dart';
 
 /// The serve view of one report read: the state plus the URL (when active)
 /// or the guidance (when denied).
@@ -91,6 +73,14 @@ class TailscaleServeController {
   /// Spawns the CLI child (tests inject a fake — the same seam as the
   /// detection).
   final CliSpawner spawner;
+
+  /// The run-to-completion module (ADR-0014, #699): the completion half over
+  /// the same [spawner] seam — join stdout/stderr, timeout, kill — producing
+  /// the [CliRun] the controller parses.
+  late final CliRunRunner _runner = CliRunRunner(
+    spawner: spawner,
+    timeout: timeout,
+  );
 
   /// The on-demand root-elevation seam (ADR-0014: elevation at the action
   /// that needs it, behind explicit consent). `null` (the default) skips the
@@ -191,13 +181,13 @@ class TailscaleServeController {
     required String reason,
   }) async {
     final run = await _run(argv);
-    if (_isOperatorDenied(run)) {
+    if (isOperatorDeniedRun(run)) {
       final elevated = await _elevate(argv, reason);
       if (elevated != null) {
         // The elevated command ran under the granted consent: parse its own
         // outcome (a re-denial falls back to the guidance; a plain failure
         // is the error the user gets — the consent was given).
-        if (_isOperatorDenied(elevated)) {
+        if (isOperatorDeniedRun(elevated)) {
           _deniedGuidance = kServeOperatorGuidance;
           return _ServeConfigOutcome.denied;
         }
@@ -272,24 +262,10 @@ class TailscaleServeController {
     return 'https://$name';
   }
 
-  /// Runs the CLI with [argv] and returns its captured output and exit code.
-  Future<CliRun> _run(List<String> argv) async {
-    final child = await spawner(argv);
-    final stdout = child.stdout
-        .transform(const SystemEncoding().decoder)
-        .join();
-    final stderr = child.stderr
-        .transform(const SystemEncoding().decoder)
-        .join();
-    int code;
-    try {
-      code = await child.exitCode.timeout(timeout);
-    } on TimeoutException {
-      child.kill();
-      throw const CliError('the tailscale command timed out');
-    }
-    return CliRun(exitCode: code, stdout: await stdout, stderr: await stderr);
-  }
+  /// Runs the CLI with [argv] through the run-to-completion module (#699):
+  /// the module owns the completion half (join stdout/stderr, timeout, kill)
+  /// and returns its captured output and exit code.
+  Future<CliRun> _run(List<String> argv) => _runner.run(argv);
 }
 
 /// The applied/denied outcome of one serve-config run (see

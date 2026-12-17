@@ -10,6 +10,8 @@ import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 
+import 'read_contract.dart';
+
 import '../../sessions/cancel_contract.dart';
 
 /// A stand-in for the shared opencode service: it serves the four endpoints
@@ -1939,12 +1941,20 @@ void main() {
       ]);
     });
 
-    test('exportSession returns the unwrapped transcript payload', () async {
-      expect(jsonDecode(await service.exportSession('ses_1')), {
-        'sessionID': 'ses_1',
-        'messages': [],
-      });
-    });
+    test(
+      'read(exportTranscript) returns the unwrapped transcript payload',
+      () async {
+        expect(
+          jsonDecode(
+            await service.read(
+              OpencodeRead.exportTranscript,
+              sessionId: 'ses_1',
+            ),
+          ),
+          {'sessionID': 'ses_1', 'messages': []},
+        );
+      },
+    );
 
     test('generate posts the prompt and returns the side answer', () async {
       expect(
@@ -1956,20 +1966,44 @@ void main() {
       ]);
     });
 
-    test('diff returns the unwrapped diffs payload', () async {
-      expect(jsonDecode(await service.diff('ses_1')), {'diffs': true});
+    test('read(diff) returns the unwrapped diffs payload', () async {
+      expect(
+        jsonDecode(
+          await service.read(OpencodeRead.fileDiffs, sessionId: 'ses_1'),
+        ),
+        {'diffs': true},
+      );
     });
 
-    test('stats sends the sessionID query and returns the payload', () async {
-      expect(jsonDecode(await service.stats('ses_1')), {'stats': true});
-      expect(statsQueries, ['ses_1']);
-    });
+    test(
+      'read(stats) sends the sessionID query and returns the payload',
+      () async {
+        expect(
+          jsonDecode(
+            await service.read(
+              OpencodeRead.usageStatistics,
+              sessionId: 'ses_1',
+            ),
+          ),
+          {'stats': true},
+        );
+        expect(statsQueries, ['ses_1']);
+      },
+    );
 
-    test('worktrees resolves the project from the session', () async {
-      expect(jsonDecode(await service.worktrees('ses_1')), {'worktrees': true});
+    test('read(worktrees) resolves the project from the session', () async {
+      expect(
+        jsonDecode(
+          await service.read(OpencodeRead.projectWorktrees, sessionId: 'ses_1'),
+        ),
+        {'worktrees': true},
+      );
       // A session without a project id short-circuits to an empty list
       // without hitting the worktree endpoint.
-      expect(await service.worktrees('ses_3'), '[]');
+      expect(
+        await service.read(OpencodeRead.projectWorktrees, sessionId: 'ses_3'),
+        '[]',
+      );
       expect(worktreeQueries, ['p1']);
     });
 
@@ -2000,12 +2034,14 @@ void main() {
       );
     });
 
-    test('usage returns the unwrapped limits payload', () async {
-      expect(jsonDecode(await service.usage()), {'limits': true});
+    test('read(usageLimits) returns the unwrapped limits payload', () async {
+      expect(jsonDecode(await service.read(OpencodeRead.usageLimits)), {
+        'limits': true,
+      });
     });
 
-    test('mcps returns the unwrapped MCP payload', () async {
-      expect(jsonDecode(await service.mcps()), [
+    test('read(mcps) returns the unwrapped MCP payload', () async {
+      expect(jsonDecode(await service.read(OpencodeRead.mcpServers)), [
         {
           'id': 'mcp1',
           'state': {'status': 'connected'},
@@ -2013,17 +2049,20 @@ void main() {
       ]);
     });
 
-    test('integrations returns the unwrapped integrations payload', () async {
-      expect(jsonDecode(await service.integrations()), [
-        {
-          'id': 'gitlab',
-          'name': 'GitLab',
-          'methods': [
-            {'type': 'oauth', 'id': 'oauth1', 'label': 'OAuth'},
-          ],
-        },
-      ]);
-    });
+    test(
+      'read(integrations) returns the unwrapped integrations payload',
+      () async {
+        expect(jsonDecode(await service.read(OpencodeRead.integrations)), [
+          {
+            'id': 'gitlab',
+            'name': 'GitLab',
+            'methods': [
+              {'type': 'oauth', 'id': 'oauth1', 'label': 'OAuth'},
+            ],
+          },
+        ]);
+      },
+    );
 
     test(
       'connectIntegration posts the methodID and returns the flow payload',
@@ -2038,12 +2077,14 @@ void main() {
       },
     );
 
-    test('status returns the bare info payload', () async {
-      expect(jsonDecode(await service.status()), {'version': '2.1.4'});
+    test('read(serviceInfo) returns the bare info payload', () async {
+      expect(jsonDecode(await service.read(OpencodeRead.serviceInfo)), {
+        'version': '2.1.4',
+      });
     });
 
-    test('pair returns the pairing payload', () async {
-      expect(jsonDecode(await service.pair()), {
+    test('read(pairing) returns the pairing payload', () async {
+      expect(jsonDecode(await service.read(OpencodeRead.pairing)), {
         'code': 'abc',
         'expires_in': 300,
       });
@@ -2053,8 +2094,8 @@ void main() {
       await service.reload();
     });
 
-    test('plugins returns the unwrapped plugins payload', () async {
-      expect(jsonDecode(await service.plugins()), [
+    test('read(plugins) returns the unwrapped plugins payload', () async {
+      expect(jsonDecode(await service.read(OpencodeRead.plugins)), [
         {
           'id': 'plug1',
           'source': {'type': 'local'},
@@ -2112,4 +2153,113 @@ void main() {
       service: () => OpencodeHttpService(baseUrl: base, password: password),
     );
   });
+
+  group('OpencodeHttpService read (ticket #716)', () {
+    // The shared JSON-passthrough contract (ticket #716) run over a fake
+    // service that echoes the asked read and the session id it was called
+    // with: the contract pins the interface member's totality and the
+    // session-id plumbing — the same claims the HTTP implementation's
+    // per-endpoint tests above prove against the real fake service.
+    late _ReadEchoService fake;
+
+    setUp(() {
+      fake = _ReadEchoService();
+    });
+
+    runReadContract(
+      'the interface member (shared contract)',
+      reset: () {},
+      service: () => fake,
+    );
+
+    test(
+      'the HTTP implementation answers every member through its switch',
+      () async {
+        // The transport-side totality: every member of the family reaches a
+        // served endpoint (the fake service's routes above), and the answers
+        // are the unwrapped payloads — a member missing from the switch would
+        // throw here (an unhandled enum value or a fake-route 404).
+        final service = OpencodeHttpService(baseUrl: base, password: password);
+        expect(
+          jsonDecode(
+            await service.read(
+              OpencodeRead.exportTranscript,
+              sessionId: 'ses_1',
+            ),
+          ),
+          {'sessionID': 'ses_1', 'messages': []},
+        );
+        expect(
+          jsonDecode(
+            await service.read(OpencodeRead.fileDiffs, sessionId: 'ses_1'),
+          ),
+          {'diffs': true},
+        );
+        expect(
+          jsonDecode(
+            await service.read(
+              OpencodeRead.usageStatistics,
+              sessionId: 'ses_1',
+            ),
+          ),
+          {'stats': true},
+        );
+        expect(
+          jsonDecode(
+            await service.read(
+              OpencodeRead.projectWorktrees,
+              sessionId: 'ses_1',
+            ),
+          ),
+          {'worktrees': true},
+        );
+        expect(jsonDecode(await service.read(OpencodeRead.usageLimits)), {
+          'limits': true,
+        });
+        expect(jsonDecode(await service.read(OpencodeRead.mcpServers)), [
+          {
+            'id': 'mcp1',
+            'state': {'status': 'connected'},
+          },
+        ]);
+        expect(jsonDecode(await service.read(OpencodeRead.integrations)), [
+          {
+            'id': 'gitlab',
+            'name': 'GitLab',
+            'methods': [
+              {'type': 'oauth', 'id': 'oauth1', 'label': 'OAuth'},
+            ],
+          },
+        ]);
+        expect(jsonDecode(await service.read(OpencodeRead.serviceInfo)), {
+          'version': '2.1.4',
+        });
+        expect(jsonDecode(await service.read(OpencodeRead.pairing)), {
+          'code': 'abc',
+          'expires_in': 300,
+        });
+        expect(jsonDecode(await service.read(OpencodeRead.plugins)), [
+          {
+            'id': 'plug1',
+            'source': {'type': 'local'},
+          },
+        ]);
+      },
+    );
+  });
+}
+
+/// A minimal [OpencodeService] whose [read] echoes the asked read's name and
+/// the session id it was called with — the shared read contract's answerer:
+/// the contract's session-id assertion reads the id back out of the answer.
+class _ReadEchoService implements OpencodeService {
+  @override
+  Future<String> read(OpencodeRead read, {String? sessionId}) async =>
+      '{"read":"${read.name}","sessionID":${sessionId == null ? 'null' : '"$sessionId"'}}';
+
+  // The rest of the interface is unused by the contract; the fake serves no
+  // other operation.
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
 }

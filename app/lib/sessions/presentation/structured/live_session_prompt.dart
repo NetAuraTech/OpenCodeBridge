@@ -46,10 +46,10 @@ extension LiveSessionPrompt on LiveSession {
           ? _scroll.position.maxScrollExtent
           : 0.0;
       final now = DateTime.now().millisecondsSinceEpoch;
-      _messagesAppend(SessionMessage(role: 'user', text: text, created: now));
+      _window.append(SessionMessage(role: 'user', text: text, created: now));
       _notify();
       _compensateGrow(oldScroll, oldMax);
-      if (_atBottom) _evictWindow();
+      if (_atBottom) _window.evict();
     } on SessionsRepositoryError catch (e) {
       if (_alive && token == _sessionLoadToken) {
         _snackBar(
@@ -78,7 +78,7 @@ extension LiveSessionPrompt on LiveSession {
         (a, b) =>
             b.label.toString().length.compareTo(a.label.toString().length),
       );
-    final mentions = [..._mentions]
+    final mentions = [..._menu.mentions]
       ..sort((a, b) => b.text.length.compareTo(a.text.length));
     final files = <Map<String, Object?>>[];
     final skills = <Map<String, Object?>>[];
@@ -125,8 +125,9 @@ extension LiveSessionPrompt on LiveSession {
   /// The prompt was cleared (Esc, a `/` command, a send): its committed
   /// mentions and pending images are gone with it.
   void _onPromptCleared() {
-    if (_prompt.text.isEmpty && (_mentions.isNotEmpty || _images.isNotEmpty)) {
-      _mentions = const [];
+    if (_prompt.text.isEmpty &&
+        (_menu.mentions.isNotEmpty || _images.isNotEmpty)) {
+      _menu.clearMentions();
       _images = const [];
       _notify();
     }
@@ -216,7 +217,7 @@ extension LiveSessionPrompt on LiveSession {
 
   /// Tab in the prompt (the menu closed): toggles the session's mode.
   Future<void> toggleMode() async {
-    if (_promptBusy || _commandBusy) return;
+    if (_promptBusy || commandBusy) return;
     final client = _client;
     if (client == null) return;
     final next = _detail?.agent == 'plan' ? 'build' : 'plan';
@@ -235,7 +236,7 @@ extension LiveSessionPrompt on LiveSession {
   /// Ctrl+T in the prompt (the menu closed): cycles the current model's
   /// variants (the reasoning effort).
   Future<void> cycleVariant() async {
-    if (_promptBusy || _commandBusy) return;
+    if (_promptBusy || commandBusy) return;
     final client = _client;
     if (client == null) return;
     final id = this.id;

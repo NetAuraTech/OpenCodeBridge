@@ -35,6 +35,8 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../bridge/tunnel/cli_run_contract.dart';
+import '../../bridge/tunnel/operator_denial_contract.dart';
 import '../../bridge/tunnel/root_elevation_contract.dart';
 import '../../bridge/tunnel/tunnel_cli_contract.dart';
 import '../../core/net/browser_opener.dart';
@@ -233,15 +235,16 @@ class TailscaleSetupFlow {
         afterInstall.status == TunnelStatus.installedNotRunning) {
       final loggedIn = await _login();
       if (!loggedIn) {
-        // The guidance names the one-time operator fix (#683): the denial
-        // path (the fix denied or failed) lands here, and the same
+        // The guidance names the one-time operator fix (#683, the guidance
+        // and its remedy read from the operator-denial contract, #704): the
+        // denial path (the fix denied or failed) lands here, and the same
         // guidance answers the browser sign-in's own failure — mirroring
         // the serve controller's denial guidance (#655).
-        return const FlowOutcome.failed(
+        return FlowOutcome.failed(
           'The Tailscale sign-in did not complete. Finish it in the browser '
           '(or run `tailscale up` in a terminal), then run the setup again. '
-          r'If the tailscale CLI denies access, run the one-time fix: '
-          r'sudo tailscale set --operator=$USER',
+          'If the tailscale CLI denies access, run the one-time fix: '
+          '$kOperatorFixCommand',
         );
       }
     }
@@ -371,14 +374,10 @@ class TailscaleSetupFlow {
   /// The operator-gate denial shape of `tailscale up` (#683, measured on
   /// Tailscale 1.106.6): "Access denied: checkprefs access denied / Use
   /// `sudo tailscale up`. / To not require root, use `sudo tailscale set
-  /// --operator=$USER` once." Matched case-insensitively on either fragment
-  /// — the same approach as the serve's `_isOperatorDenied` (#655), so a
-  /// CLI rewording that keeps one fragment still detects.
-  static bool _isLoginDenied(CliRun run) {
-    final text = '${run.stdout}\n${run.stderr}'.toLowerCase();
-    return text.contains('checkprefs access denied') ||
-        text.contains('access denied');
-  }
+  /// --operator=$USER` once." The test is the operator-denial contract's
+  /// (#704) — the same fact the serve's denial reads, so a CLI rewording
+  /// cannot drift the two consumers apart.
+  static bool _isLoginDenied(CliRun run) => isOperatorDeniedRun(run);
 
   /// The login half (#683): `tailscale up` **direct** first (the CLI opens
   /// the browser on the SSO consent page and waits for the sign-in; the node
@@ -394,9 +393,10 @@ class TailscaleSetupFlow {
   /// On the operator-gate denial (the fresh-install "Access denied:
   /// checkprefs access denied" shape) the one-time operator fix is offered:
   /// the on-demand elevation ([RootElevator] — explicit consent, never a
-  /// silent privilege escalation) runs `tailscale set --operator=<user>`
-  /// under pkexec (`tailscale set` requires root), and the login is then
-  /// retried **without root** — the operator role lets the user's own
+  /// silent privilege escalation) runs the fix argv ([operatorFixArgv] —
+  /// the contract's one remedy, `tailscale set --operator=<user>`) under
+  /// pkexec (`tailscale set` requires root), and the login is then retried
+  /// **without root** — the operator role lets the user's own
   /// `tailscale up` work (ADR-0014: elevation at the action that needs it,
   /// behind explicit consent). When the fix is denied (the polkit dialog was
   /// dismissed) or fails, or the retry still fails, the answer is the
@@ -414,8 +414,8 @@ class TailscaleSetupFlow {
     if (user == null) return false;
     final fix = await seams.elevator?.request(
       RootElevationRequest(
-        reason: 'set the tailscale operator role (one time)',
-        argv: ['tailscale', 'set', '--operator=$user'],
+        reason: kOperatorFixReason,
+        argv: operatorFixArgv(user),
       ),
     );
     if (fix?.outcome != RootElevationOutcome.granted) return false;
@@ -452,9 +452,14 @@ class TailscaleSetupFlow {
   /// have worked, or the user can open the URL by hand — the failure
   /// guidance names it). The exit code still awaits under the login
   /// timeout, so an unsigned-in run fails exactly as before.
+  ///
+  /// The child is **not killed on timeout** (#700): `tailscale up` blocks
+  /// until the user signs in through the browser — killing the child on
+  /// timeout would cancel the sign-in mid-flight. A hung login child
+  /// survives until the user completes the browser consent (or closes the
+  /// window, which exits the CLI non-zero).
   Future<CliRun?> _runLoginCli() async {
     try {
-      final child = await seams.spawner(const ['tailscale', 'up']);
       final stdoutBuffer = StringBuffer();
       final stderrBuffer = StringBuffer();
       var opened = false;
@@ -469,27 +474,26 @@ class TailscaleSetupFlow {
         );
       }
 
-      final stdoutDone = child.stdout
-          .transform(const SystemEncoding().decoder)
-          .listen((chunk) {
-            stdoutBuffer.write(chunk);
-            scanForLoginUrl(stdoutBuffer);
-          }, onError: (_) {})
-          .asFuture<void>();
-      final stderrDone = child.stderr
-          .transform(const SystemEncoding().decoder)
-          .listen((chunk) {
-            stderrBuffer.write(chunk);
-            scanForLoginUrl(stderrBuffer);
-          }, onError: (_) {})
-          .asFuture<void>();
-      final code = await child.exitCode.timeout(seams.timeout);
-      await stdoutDone;
-      await stderrDone;
-      return CliRun(
-        exitCode: code,
-        stdout: stdoutBuffer.toString(),
-        stderr: stderrBuffer.toString(),
+      // The run-to-completion module (#699/#700) with streaming capture
+      // (runStreaming): the callbacks observe the output as it arrives, and
+      // the first `https://` URL opens through the app's opener the moment
+      // it appears. The child is not killed on timeout (killOnTimeout:
+      // false) — the login path waits for the user's browser consent.
+      final runner = CliRunRunner(
+        spawner: seams.spawner,
+        timeout: seams.timeout,
+        killOnTimeout: false,
+      );
+      return await runner.runStreaming(
+        const ['tailscale', 'up'],
+        onStdout: (chunk) {
+          stdoutBuffer.write(chunk);
+          scanForLoginUrl(stdoutBuffer);
+        },
+        onStderr: (chunk) {
+          stderrBuffer.write(chunk);
+          scanForLoginUrl(stderrBuffer);
+        },
       );
     } on TimeoutException {
       return null;
@@ -521,19 +525,20 @@ class TailscaleSetupFlow {
     return null;
   }
 
-  /// Runs the CLI through the seam, answering its run — `null` when the
-  /// spawn failed or it timed out (the CLI could not run at all).
+  /// Runs the CLI through the run-to-completion module (#699/#700),
+  /// answering its run — `null` when the spawn failed or it timed out (the
+  /// CLI could not run at all). The child is **not killed on timeout**
+  /// (killOnTimeout: false): the install flow's timeout is generous (five
+  /// minutes), and a hung install script or probe survives rather than being
+  /// interrupted mid-run.
   Future<CliRun?> _runCli(List<String> argv) async {
     try {
-      final child = await seams.spawner(argv);
-      final stdout = child.stdout
-          .transform(const SystemEncoding().decoder)
-          .join();
-      final stderr = child.stderr
-          .transform(const SystemEncoding().decoder)
-          .join();
-      final code = await child.exitCode.timeout(seams.timeout);
-      return CliRun(exitCode: code, stdout: await stdout, stderr: await stderr);
+      final runner = CliRunRunner(
+        spawner: seams.spawner,
+        timeout: seams.timeout,
+        killOnTimeout: false,
+      );
+      return await runner.run(argv);
     } on TimeoutException {
       return null;
     } catch (e) {
@@ -863,20 +868,18 @@ class _TailscaleSetupDialogState extends ConsumerState<TailscaleSetupDialog> {
 /// fake that counts its calls.
 class TailscaleSetupController extends Notifier<TailscaleSetupState> {
   TailscaleSetupSeams? _seams;
-  TunnelRepository? _repository;
 
   @override
   TailscaleSetupState build() => const TailscaleSetupState();
 
-  /// Builds the controller's seams over the bridge's tunnel repository (the
-  /// app root calls it when it seeds the bridge; `null` repository keeps the
-  /// controller inert — the first-launch check answers "no prompt").
-  void configure({
-    required TailscaleSetupSeams seams,
-    TunnelRepository? repository,
-  }) {
+  /// Configures the controller's host-process seams (issue #681's on-demand
+  /// elevation rides here). The bridge's tunnel repository is **not** held:
+  /// the first-launch check and the re-triggered path both read it through
+  /// the app-level [tunnelProvider] (issue #708 — the root's single re-entry
+  /// seed feeds both paths, no second repository the controller could hold
+  /// stale).
+  void configure({required TailscaleSetupSeams seams}) {
     _seams = seams;
-    _repository = repository;
   }
 
   /// The desktop first-launch check (ADR-0014, #657): when the report says
@@ -886,7 +889,10 @@ class TailscaleSetupController extends Notifier<TailscaleSetupState> {
   /// without prompting (already installed — the flow goes straight to
   /// configuration when invoked — or already answered this launch).
   Future<FlowOutcome?> firstLaunchPrompt(BuildContext context) async {
-    final repository = _repository;
+    // The repository is read through the app-level [tunnelProvider] (issue
+    // #708): the one the root's re-entry seeded (a `null` binding keeps the
+    // controller inert — the first-launch check answers "no prompt").
+    final repository = ref.read(tunnelProvider);
     if (repository == null) return null;
     if (state.answered) return null;
     // The navigator is captured BEFORE the report's await, so the dialog
@@ -915,12 +921,11 @@ class TailscaleSetupController extends Notifier<TailscaleSetupState> {
   /// The re-triggered path (#656's control): the same flow, straight into
   /// the run — no prompt, no first-launch gate (the user asked for it).
   ///
-  /// The repository is the one the root seeded ([configure]); a `null` one
-  /// falls back to the live [tunnelProvider] binding (the same repository the
-  /// tab reads) — the controller stays self-sufficient on this path even when
-  /// no seed happened (a test container, or a re-seed that did not run yet).
+  /// The repository is read through the app-level [tunnelProvider] (issue
+  /// #708) — the same repository the Settings tab reads; a `null` binding
+  /// (no bridge) answers `null` without a flow.
   Future<FlowOutcome?> rerunFromSettings(BuildContext context) {
-    final repository = _repository ?? ref.read(tunnelProvider);
+    final repository = ref.read(tunnelProvider);
     if (repository == null) return Future.value(null);
     return TailscaleSetupDialog.show(
       context,

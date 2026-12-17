@@ -10,19 +10,21 @@ part of 'fs_providers.dart';
 // ignore_for_file: type=lint, type=warning
 /// The app-level, kept-alive home of the bridge's filesystem data layer
 /// (issue #54, ADR-0011): the plain [FsRepository] (the "New project"
-/// file-picker API) lives for the app's life, **seeded by the app root** once
-/// there is a bridge to point at — the root's imperative boot builds the
-/// repository at the current base URI and Access header provider, and hands
-/// it in here.
+/// file-picker API) lives for the app's life, **built here from the shared
+/// base** (issue #708): [build] watches [bridgeBaseProvider] and constructs
+/// the repository at the current base — the domain provider is the only place
+/// that knows how the repository is built and how long it lives (ADR-0011),
+/// and the root writes the single base value per (re-)entry instead of
+/// seeding a repository here.
 ///
 /// **Replaces the hand-rolled filesystem threading** (ADR-0011): the picker's
 /// filesystem is no longer a field passed down the callback chain; it is the
 /// provider's state, and the consumers read it through
-/// `ref.watch(fsProvider)`. `null` until the root seeds it (no bridge, or a
-/// re-entry that has not pointed at a new one yet); the `ref.onDispose` drops
-/// the reference when the kept-alive provider goes away (the container tearing
-/// down at app exit) — the [FsRepository] holds no resources of its own, so
-/// there is no teardown to perform.
+/// `ref.watch(fsProvider)`. `null` while no base is bound (no bridge, or a
+/// re-entry that has not pointed at a new one yet); a re-entry's new base
+/// rebuilds the repository at the fresh base, so a consumer never points at a
+/// stale base. The [FsRepository] holds no resources of its own, so there is
+/// no teardown to perform.
 ///
 /// A test's constructor-injection fake maps one-to-one onto an override:
 /// `fsProvider.overrideWithValue(fake)`.
@@ -32,38 +34,42 @@ final fsProvider = FsProvider._();
 
 /// The app-level, kept-alive home of the bridge's filesystem data layer
 /// (issue #54, ADR-0011): the plain [FsRepository] (the "New project"
-/// file-picker API) lives for the app's life, **seeded by the app root** once
-/// there is a bridge to point at — the root's imperative boot builds the
-/// repository at the current base URI and Access header provider, and hands
-/// it in here.
+/// file-picker API) lives for the app's life, **built here from the shared
+/// base** (issue #708): [build] watches [bridgeBaseProvider] and constructs
+/// the repository at the current base — the domain provider is the only place
+/// that knows how the repository is built and how long it lives (ADR-0011),
+/// and the root writes the single base value per (re-)entry instead of
+/// seeding a repository here.
 ///
 /// **Replaces the hand-rolled filesystem threading** (ADR-0011): the picker's
 /// filesystem is no longer a field passed down the callback chain; it is the
 /// provider's state, and the consumers read it through
-/// `ref.watch(fsProvider)`. `null` until the root seeds it (no bridge, or a
-/// re-entry that has not pointed at a new one yet); the `ref.onDispose` drops
-/// the reference when the kept-alive provider goes away (the container tearing
-/// down at app exit) — the [FsRepository] holds no resources of its own, so
-/// there is no teardown to perform.
+/// `ref.watch(fsProvider)`. `null` while no base is bound (no bridge, or a
+/// re-entry that has not pointed at a new one yet); a re-entry's new base
+/// rebuilds the repository at the fresh base, so a consumer never points at a
+/// stale base. The [FsRepository] holds no resources of its own, so there is
+/// no teardown to perform.
 ///
 /// A test's constructor-injection fake maps one-to-one onto an override:
 /// `fsProvider.overrideWithValue(fake)`.
 final class FsProvider extends $NotifierProvider<Fs, FsRepository?> {
   /// The app-level, kept-alive home of the bridge's filesystem data layer
   /// (issue #54, ADR-0011): the plain [FsRepository] (the "New project"
-  /// file-picker API) lives for the app's life, **seeded by the app root** once
-  /// there is a bridge to point at — the root's imperative boot builds the
-  /// repository at the current base URI and Access header provider, and hands
-  /// it in here.
+  /// file-picker API) lives for the app's life, **built here from the shared
+  /// base** (issue #708): [build] watches [bridgeBaseProvider] and constructs
+  /// the repository at the current base — the domain provider is the only place
+  /// that knows how the repository is built and how long it lives (ADR-0011),
+  /// and the root writes the single base value per (re-)entry instead of
+  /// seeding a repository here.
   ///
   /// **Replaces the hand-rolled filesystem threading** (ADR-0011): the picker's
   /// filesystem is no longer a field passed down the callback chain; it is the
   /// provider's state, and the consumers read it through
-  /// `ref.watch(fsProvider)`. `null` until the root seeds it (no bridge, or a
-  /// re-entry that has not pointed at a new one yet); the `ref.onDispose` drops
-  /// the reference when the kept-alive provider goes away (the container tearing
-  /// down at app exit) — the [FsRepository] holds no resources of its own, so
-  /// there is no teardown to perform.
+  /// `ref.watch(fsProvider)`. `null` while no base is bound (no bridge, or a
+  /// re-entry that has not pointed at a new one yet); a re-entry's new base
+  /// rebuilds the repository at the fresh base, so a consumer never points at a
+  /// stale base. The [FsRepository] holds no resources of its own, so there is
+  /// no teardown to perform.
   ///
   /// A test's constructor-injection fake maps one-to-one onto an override:
   /// `fsProvider.overrideWithValue(fake)`.
@@ -94,23 +100,25 @@ final class FsProvider extends $NotifierProvider<Fs, FsRepository?> {
   }
 }
 
-String _$fsHash() => r'b5c26037dac03a8c46cecf205e7c3f2bda153a58';
+String _$fsHash() => r'f98019f13aad5cc50db66c8e595f3dd2aab9e785';
 
 /// The app-level, kept-alive home of the bridge's filesystem data layer
 /// (issue #54, ADR-0011): the plain [FsRepository] (the "New project"
-/// file-picker API) lives for the app's life, **seeded by the app root** once
-/// there is a bridge to point at — the root's imperative boot builds the
-/// repository at the current base URI and Access header provider, and hands
-/// it in here.
+/// file-picker API) lives for the app's life, **built here from the shared
+/// base** (issue #708): [build] watches [bridgeBaseProvider] and constructs
+/// the repository at the current base — the domain provider is the only place
+/// that knows how the repository is built and how long it lives (ADR-0011),
+/// and the root writes the single base value per (re-)entry instead of
+/// seeding a repository here.
 ///
 /// **Replaces the hand-rolled filesystem threading** (ADR-0011): the picker's
 /// filesystem is no longer a field passed down the callback chain; it is the
 /// provider's state, and the consumers read it through
-/// `ref.watch(fsProvider)`. `null` until the root seeds it (no bridge, or a
-/// re-entry that has not pointed at a new one yet); the `ref.onDispose` drops
-/// the reference when the kept-alive provider goes away (the container tearing
-/// down at app exit) — the [FsRepository] holds no resources of its own, so
-/// there is no teardown to perform.
+/// `ref.watch(fsProvider)`. `null` while no base is bound (no bridge, or a
+/// re-entry that has not pointed at a new one yet); a re-entry's new base
+/// rebuilds the repository at the fresh base, so a consumer never points at a
+/// stale base. The [FsRepository] holds no resources of its own, so there is
+/// no teardown to perform.
 ///
 /// A test's constructor-injection fake maps one-to-one onto an override:
 /// `fsProvider.overrideWithValue(fake)`.

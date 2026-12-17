@@ -3,6 +3,58 @@
 // its pickers render, flattened from the shared opencode service's endpoints
 // to the fields the app actually uses.
 
+/// One of the service's JSON-passthrough reads: the GET (or POST, for
+/// `pairing`) whose answer the view displays as its decoded JSON string,
+/// with no bridge-side transformation (ticket #716, spec #698). The family
+/// is one named member of the [OpencodeService] interface
+/// (`read`) instead of one interface member per operation, so a new
+/// passthrough operation moves once: its endpoint is documented here, and
+/// the command menu's info rows name it.
+enum OpencodeRead {
+  // The open session's reads (the session id rides the call).
+  /// The session's transcript: `GET /api/experimental/session/{id}/export`.
+  exportTranscript,
+
+  /// The session's file diffs: `GET /api/session/{id}/diff`.
+  fileDiffs,
+
+  /// The session's usage statistics:
+  /// `GET /api/experimental/session/stats?sessionID={id}`.
+  usageStatistics,
+
+  /// The open session's project's worktrees:
+  /// `GET /api/worktree?projectID=…` (the project id resolved from the
+  /// session on the service).
+  projectWorktrees,
+
+  // The service-global reads.
+  /// The account's usage limits: `GET /api/experimental/usage/limits`.
+  usageLimits,
+
+  /// The MCP servers: `GET /api/mcp`.
+  mcpServers,
+
+  /// The integrations: `GET /api/integration`.
+  integrations,
+
+  /// The service's info: `GET /api/info`.
+  serviceInfo,
+
+  /// Pair a device: `POST /api/pair`.
+  pairing,
+
+  /// The plugins: `GET /api/plugin`.
+  plugins;
+
+  /// True when the read belongs to the open session (its id rides the
+  /// call); false for the service-global reads.
+  bool get perSession =>
+      this == exportTranscript ||
+      this == fileDiffs ||
+      this == usageStatistics ||
+      this == projectWorktrees;
+}
+
 /// One of the project's custom commands (the service's `GET /api/command`
 /// item): a markdown command file or a config `commands` entry. Executed via
 /// the session's `command` endpoint (the body's `name` + `text`).

@@ -12,6 +12,7 @@ import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 
+import '../core/opencode/read_contract.dart';
 import '../orb/orb_upstream_contract.dart';
 
 import 'cancel_contract.dart';
@@ -276,7 +277,17 @@ class FakeService implements OpencodeService {
   Future<void> rename(String id, String title) async {}
 
   @override
-  Future<String> exportSession(String id) async => '{}';
+  Future<String> read(OpencodeRead read, {String? sessionId}) async {
+    if (read == OpencodeRead.usageLimits) usageCalls++;
+    reads.add((read, sessionId));
+    return '{"read":"${read.name}"'
+        '${sessionId == null ? '' : ',"sessionID":"$sessionId"'}';
+  }
+
+  /// The (read, sessionId) pairs this fake was asked for (the shared read
+  /// contract's routing observation: which member reached which service,
+  /// and whether the per-session id was carried through).
+  final List<(OpencodeRead, String?)> reads = [];
 
   @override
   Future<void> move(String id, String directory) async {}
@@ -285,28 +296,7 @@ class FakeService implements OpencodeService {
   Future<String> generate(String id, String prompt) async => '';
 
   @override
-  Future<String> diff(String id) async => '{}';
-
-  @override
-  Future<String> stats(String id) async => '{}';
-
-  @override
-  Future<String> worktrees(String sessionId) async => '{}';
-
-  @override
   Future<List<String>> findFiles(String id, String query) async => const [];
-
-  @override
-  Future<String> usage() async {
-    usageCalls++;
-    return '{}';
-  }
-
-  @override
-  Future<String> mcps() async => '{}';
-
-  @override
-  Future<String> integrations() async => '{}';
 
   @override
   Future<String> connectIntegration(
@@ -315,16 +305,7 @@ class FakeService implements OpencodeService {
   ) async => '{}';
 
   @override
-  Future<String> status() async => '{}';
-
-  @override
-  Future<String> pair() async => '{}';
-
-  @override
   Future<void> reload() async {}
-
-  @override
-  Future<String> plugins() async => '{}';
 }
 
 const hostSession = OpencodeSession(
@@ -1053,7 +1034,7 @@ void main() {
         );
         await composite.listModels();
         await composite.listAgents();
-        await composite.usage();
+        await composite.read(OpencodeRead.usageLimits);
 
         expect(host.projectsCalls, 1);
         expect(host.createCalls, 1);
@@ -1123,5 +1104,81 @@ void main() {
       },
       service: () => composite,
     );
+  });
+
+  group('CompositeOpencodeService read (ticket #716)', () {
+    // The shared JSON-passthrough contract (ticket #716) run against the
+    // composite: its single `read` override replaces the ten delegations,
+    // and the contract pins what the delegation must preserve — the member
+    // is total over the family, and a per-session read carries its session
+    // id through the routing table to the owning service.
+    late FakeService host;
+    late FakeService orb1;
+    late CompositeOpencodeService composite;
+
+    setUp(() {
+      host = FakeService(sessions: [hostSession]);
+      orb1 = FakeService(sessions: [orbSession]);
+      composite = makeComposite(
+        host: host,
+        orbs: () async => [runningOrb('orb1')],
+        passwords: (_) async => 'pw1',
+        upstreams: {'http://127.0.0.1:41234|pw1': orb1},
+      );
+    });
+
+    runReadContract(
+      'delegation (shared contract)',
+      reset: () {
+        host.reads.clear();
+        orb1.reads.clear();
+      },
+      service: () => composite,
+    );
+
+    test(
+      'a per-session read routes through the table to the owning orb',
+      () async {
+        await composite.listSessions(); // learn the table
+
+        for (final read in OpencodeRead.values.where((r) => r.perSession)) {
+          await composite.read(read, sessionId: 'ses_orb');
+        }
+
+        // Every per-session read reached the orb's service — the same routing
+        // the ten delegations it replaces had.
+        expect(orb1.reads.map((e) => e.$1).toList(), [
+          OpencodeRead.exportTranscript,
+          OpencodeRead.fileDiffs,
+          OpencodeRead.usageStatistics,
+          OpencodeRead.projectWorktrees,
+        ]);
+        expect(host.reads, isEmpty);
+        // The session id rode every call (the composite's `_route` answer is
+        // the orb's, and the orb's answer carries the id back).
+        expect(orb1.reads.map((e) => e.$2).toSet(), {'ses_orb'});
+      },
+    );
+
+    test('a global read goes to the host without a session id', () async {
+      await composite.listSessions(); // learn the table
+
+      for (final read in OpencodeRead.values.where((r) => !r.perSession)) {
+        await composite.read(read);
+      }
+
+      // The registries are identical across orbs (spec §7.4): the global
+      // reads go to the host, session-id-less.
+      expect(host.reads.map((e) => e.$1).toList(), [
+        OpencodeRead.usageLimits,
+        OpencodeRead.mcpServers,
+        OpencodeRead.integrations,
+        OpencodeRead.serviceInfo,
+        OpencodeRead.pairing,
+        OpencodeRead.plugins,
+      ]);
+      expect(host.reads.map((e) => e.$2).toSet(), {null});
+      expect(orb1.reads, isEmpty);
+    });
   });
 }
