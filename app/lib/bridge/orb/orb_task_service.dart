@@ -1467,6 +1467,35 @@ class OrbTaskService {
     return false;
   }
 
+  /// The orb the session [session] runs inside, resolved from the task
+  /// records (issue #726's registry-purge fallback): the durable
+  /// `session → orb` fact the spawn recorded, read back when the live
+  /// resolution (the home list's orb stamp) comes up empty.
+  ///
+  /// The live stamp is a **transient** read — it rides the home list, whose
+  /// orb rows only exist while the composite's live-upstream pass sees the
+  /// orb (a docker-list degradation or a reconcile during a degraded window
+  /// drops the orb's rows and clears its table entries). The container can
+  /// be alive throughout (the app UI still shows the orb `running`), and the
+  /// #726 symptom is exactly this: `orb_message` refusing a session the UI
+  /// shows running, right after a settle. The task record — the bridge's
+  /// only durable state for the spawn surface — carries the `session → orb`
+  /// pair from the dispatch, so the route falls back to it and answers what
+  /// the durable registry knows even when the live list is blind.
+  ///
+  /// The newest matching record wins (a session's orb never moves — the
+  /// pair is dispatch-fixed — so any record answers, and the newest is the
+  /// current dispatch when a record was ever re-dispatched onto the same
+  /// session). `null` when no record matches (a manual session, never
+  /// dispatched via `orb_spawn`).
+  String? orbOfSession(String session) {
+    if (session.isEmpty) return null;
+    for (final task in _tasks) {
+      if (task.session == session) return task.orb;
+    }
+    return null;
+  }
+
   /// The orb the session [session] runs inside, or `null` when it is a host
   /// session (its row is not stamped with an orb) or unknown (a dead
   /// session: no hosting chain).

@@ -770,7 +770,7 @@ export default {
               return { output: "Refused: that orb session is outside this session's spawn tree (an agent messages only the orbs it spawned)." }
             }
             if (code === "not_found") {
-              return { output: 'No orb session "' + args.orb_session + '": the session is unknown, or it is not on a running orb (a host session, or an orb whose service has stopped). Check the orb\'s session id.' }
+              return { output: 'No orb session "' + args.orb_session + '": the session is unknown, or it is not on a running orb (a host session, or an orb whose service has stopped). Check the orb\'s session id with orb_sessions.' }
             }
             return { output: "Orb message failed: " + code + (result.row && result.row.details ? " — " + result.row.details : "") }
           }

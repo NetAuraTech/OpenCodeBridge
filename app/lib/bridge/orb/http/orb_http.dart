@@ -996,7 +996,12 @@ List<List<String>>? _answersField(Map<String, Object?>? body) {
 ///   the route resolves the orb from the session itself. A session that is
 ///   not on an orb (a host session, an unknown id, or a session whose orb
 ///   has stopped) has no orb to scope to: a 404 `not_found` — the same
-///   "unknown session" answer.
+///   "unknown session" answer. The stamp is a **transient** read (a degraded
+///   docker-list window drops the orb's rows while the container is alive —
+///   the #726 registry-purge symptom): the resolution falls back to the task
+///   records' durable `session → orb` pair ([OrbTaskService.orbOfSession]),
+///   so a running orb's session is never refused just because the live list
+///   is blind (issue #726).
 /// - **spawn-tree scoping** (issue #100, spec §8.4): a call carrying a
 ///   `session` (the tool always sends its own id) may only message an orb of
 ///   that session's spawn tree — the same `canControl` the answer-question
@@ -1038,7 +1043,13 @@ Future<void> _handleOrbMessage(
   try {
     // The orb the session lives on (the row's orb stamp, set by the
     // composite for a running orb's session) — the answer-question
-    // endpoint's resolution.
+    // endpoint's resolution. The stamp is a **transient** read: a degraded
+    // docker-list window (or a reconcile during one) drops the orb's rows
+    // while the container is still alive — the #726 registry-purge symptom
+    // (the UI still shows the orb `running`). The task records carry the
+    // durable `session → orb` pair the spawn recorded, so the resolution
+    // falls back to them and the message reaches a running orb even when
+    // the live list is blind (issue #726).
     String? orbId;
     for (final row in await sessions.list()) {
       if (row.id == orbSession) {
@@ -1046,6 +1057,7 @@ Future<void> _handleOrbMessage(
         break;
       }
     }
+    orbId ??= tasks.orbOfSession(orbSession);
     if (orbId == null) {
       await _notFound(response);
       return;

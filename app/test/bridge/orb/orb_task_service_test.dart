@@ -4570,6 +4570,52 @@ void main() {
       expect(rows.single.orbName, isNull);
     });
   });
+
+  // Issue #726: the durable session → orb fallback — the task record carries
+  // the pair the spawn recorded, so the message route resolves a running
+  // orb's session even when the live list is blind (the registry-purge
+  // symptom: the UI still shows the orb running).
+  group('the durable session → orb fallback (issue #726)', () {
+    test('a dispatched task\'s session resolves to its orb', () async {
+      scriptDispatch();
+      orbs.createResult = _runningOrb();
+      final task = await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      expect(task.status, 'running');
+
+      // The live list is blind (the degraded window dropped the orb's rows),
+      // but the record answers.
+      expect(service.orbOfSession(task.session), 'a1b2c3');
+    });
+
+    test(
+      'a settled task\'s session still resolves (the resume window)',
+      () async {
+        scriptDispatch();
+        orbs.createResult = _runningOrb();
+        final task = await service.spawn(
+          task: 'do the thing',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+        // Settle it (the #726 symptom arrives right after a settle).
+        await service.handleQuestionAsked(
+          session: task.session,
+          question: 'ignored',
+        );
+
+        expect(service.orbOfSession(task.session), 'a1b2c3');
+      },
+    );
+
+    test('an unknown session resolves to nothing', () {
+      expect(service.orbOfSession('ses_gone'), isNull);
+      expect(service.orbOfSession(''), isNull);
+    });
+  });
 }
 
 /// One `form.created` event frame as the hub fans it out: the session id

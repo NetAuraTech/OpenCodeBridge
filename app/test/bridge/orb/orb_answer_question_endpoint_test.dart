@@ -893,6 +893,75 @@ void main() {
       expect(orb.prompts, [('ses_task', 'finis-en')]);
     });
 
+    test('a session the live list does not stamp falls back to the task '
+        'record (issue #726: the registry purge must not refuse a running '
+        'orb)', () async {
+      // The #726 symptom: the composite's live stamp is a transient read — a
+      // degraded docker-list window (or a reconcile during one) drops the
+      // orb's home-list rows while the container is still alive (the app UI
+      // still shows the orb `running`), and the message was refused 404
+      // "the session is unknown". The task record carries the durable
+      // `session → orb` pair the spawn recorded, so the resolution falls
+      // back to it.
+      wireOrb();
+      // The caller creates the orb (the spawn-tree edge, spec §8.4) — the
+      // same shape as the spawn-tree test above, so the spawn resolves its
+      // project from the caller's row.
+      orbs.createResult = _runningOrb();
+      orbs.createSessionResult = _orbRow(taskSession.id, 'a1b2c3');
+      orbs.listResult = const []; // the orb is created by the spawn
+      final tasks = makeTasks();
+      final server = await serverWith(tasks: tasks);
+      try {
+        // The spawn records the task (and its session → orb pair).
+        final (spawnStatus, _) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+          }),
+        );
+        expect(spawnStatus, 201);
+        orb.prompts.clear();
+
+        // The home list goes blind for the orb's row (the degraded window:
+        // the composite dropped the orb's rows — the registry purge) while
+        // the orb itself is still running.
+        backend.rows = [_callerRow];
+        orbs.listResult = [_runningOrb()];
+
+        // The message still resolves: 202, and the prompt reaches the orb's
+        // service (the session's owner).
+        final (status, _) = await _postRaw(
+          server.baseUri,
+          '/api/orb/message',
+          jsonEncode({
+            'orb_session': 'ses_task',
+            'text': 'reprends',
+            'session': 'ses_caller',
+          }),
+        );
+        expect(status, 202);
+        expect(orb.prompts, [('ses_task', 'reprends')]);
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('a truly unknown session stays a 404 even with the fallback '
+        '(issue #726)', () async {
+      wireOrb();
+      final (status, body) = await message(
+        makeTasks(),
+        jsonEncode({'orb_session': 'ses_gone', 'text': 'hello'}),
+      );
+      expect(status, 404);
+      expect(jsonDecode(body), {'error': 'not_found'});
+      expect(orb.prompts, isEmpty);
+    });
+
     test('a host session (no orb stamp) is a 404 not_found', () async {
       wireOrb();
       backend.rows = [_callerRow, _orbRow(taskSession.id, 'a1b2c3'), _hostRow];
