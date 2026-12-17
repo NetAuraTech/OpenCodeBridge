@@ -48,13 +48,13 @@
 //     retry poll, the Active derivation) and the authoritative reads (the
 //     turn install, the normalize, the older pages, the list refreshes);
 //   - live_session_prompt.dart — the prompt bar (send, the paste, the mode
-//     and variant toggles) and the pending-form replies;
-//   - live_session_commands.dart — the `/` menu and its commands.
+//     and variant toggles) and the pending-form replies.
 // This file keeps the state, the lifecycle (build / dispose / the stream
 // re-listen), the scroll, the flush timer, and the view-facing surface; the
 // parts declare no fields of their own. The bounded window and its live maps
 // live in event_window.dart (issue #712); the bounded list itself in
-// sliding_window.dart.
+// sliding_window.dart; the `/` menu and its commands in command_menu.dart
+// (issue #713).
 //
 // The pure turn-window derivations (row_projection.dart, turn_stats.dart,
 // turn_active.dart) consume the window's `messages` and never know the window
@@ -68,7 +68,6 @@ import 'package:material_ui/material_ui.dart' hide Page;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../bridge/events/bridge_event.dart';
-import '../../../core/app/app_info.dart';
 import '../../../core/app/app_providers.dart';
 import '../../../sessions/events_client.dart';
 import '../../../sessions/events_decode.dart';
@@ -86,6 +85,7 @@ import '../../../sessions/sessions_repository.dart';
 import '../../../settings/settings_providers.dart';
 import '../../../settings/settings_repository.dart';
 import '../../../core/ui/clipboard_image.dart';
+import 'command_menu.dart';
 import 'event_window.dart';
 import 'message_plain_text.dart';
 import 'process_ports.dart';
@@ -97,7 +97,6 @@ part 'live_session.g.dart';
 part 'live_session_events.dart';
 part 'live_session_turn.dart';
 part 'live_session_prompt.dart';
-part 'live_session_commands.dart';
 
 /// The clock the live footer measures its turn duration from (issue #122):
 /// bound by the view (a test injects a fixed clock to pin the tick).
@@ -360,43 +359,86 @@ class LiveSession extends _$LiveSession {
   final TextEditingController _prompt = TextEditingController();
   TextEditingController get prompt => _prompt;
 
-  /// The `/` menu's rows (issue #46): the static catalog until the project's
-  /// custom commands land (fetched when the menu first opens).
-  List<SlashCommand> _commands = SlashCommands.catalog;
-  List<SlashCommand> get commands => _commands;
+  /// The `/` menu and its commands plus the `@` mention menu (issue #713):
+  /// the module owns the merged command catalog, the `@` menu's skill / file
+  /// rows and their per-token file search, the menu definitions, the
+  /// committed mentions, and the picked row's dispatch. The notifier routes
+  /// the prompt bar's menu surface to it ([menus], [onMenuOpened],
+  /// [mentions], [commandBusy]) and feeds the dispatch the [CommandMenuPorts]
+  /// bag ([_commandPorts]).
+  late final CommandMenu _menu = CommandMenu(onChanged: _notify);
+  List<SlashCommand> get commands => _menu.commands;
+  List<PromptMenuDefinition> get menus => _menu.menus;
+  List<PromptMention> get mentions => _menu.mentions;
+  bool get commandBusy => _menu.commandBusy;
 
-  /// The prompt bar's menus (issue #56), one per trigger; rebuilt when the
-  /// project's custom commands or the session's skills land.
-  late List<PromptMenuDefinition> _menus;
-  List<PromptMenuDefinition> get menus => _menus;
+  /// A menu is open (issue #56): routes the open to the command menu, which
+  /// fetches the project's custom commands and (on a fresh open) the
+  /// session's skills.
+  void onMenuOpened(bool fresh) {
+    _menu.onMenuOpened(
+      fresh: fresh,
+      client: _client,
+      sessionId: id,
+      alive: () => _alive,
+      rebuildMenus: _buildMenus,
+    );
+  }
 
-  /// The project's custom commands have been requested already.
-  bool _commandsFetched = false;
+  /// The `@` menu's rows for [token] (issue #58), through the command menu's
+  /// per-token file search.
+  Future<List<PromptMenuRow>> mentionRows(String token) =>
+      _menu.mentionRows(token, client: _client, sessionId: id);
 
-  /// The `@` menu's skill rows (issue #58): the session's skills, fetched
-  /// when a menu first opens.
-  List<SkillOption> _skills = const [];
+  /// The prompt bar's menus (issue #56), one per trigger, with the command
+  /// menu's ports bound: the `@` menu's row provider ([mentionRows]) and the
+  /// `/` row's dispatch ([runCommand]).
+  void _buildMenus() => _menu.buildMenus(rowsFor: mentionRows, run: runCommand);
 
-  bool _skillsLoaded = false;
-  bool _skillsLoading = false;
+  /// The session facts and notifier ports the command dispatch reads and
+  /// calls (the [CommandMenuPorts] bag the command menu's dispatch runs
+  /// through — issue #713): the data-layer reads, the render bump and the
+  /// disposal guard, the scroll the `/timeline` command drives, the turn
+  /// operations the service commands' writes trigger, the title and theme
+  /// ports, the view's ports, the navigation ports, and the process ports
+  /// behind `/exit` and `/debug` (issue #285 — the view-injected ones, the
+  /// real process calls as the defaults).
+  CommandMenuPorts _commandPorts() => (
+    client: _client!,
+    sessionId: id,
+    detail: () => _detail,
+    messages: () => messages,
+    notify: _notify,
+    alive: () => _alive,
+    scroll: _scroll,
+    setStick: (atBottom) => _stick = atBottom,
+    setAtBottom: (atBottom) => _atBottom = atBottom,
+    normalize: _normalize,
+    turnActive: () => turnActive,
+    stopTurn: stopTurn,
+    rename: setRouteTitle,
+    themeMode: () => _settings?.themeMode,
+    setThemeMode: (mode) => _settings?.themeMode = mode,
+    applyTheme: themeModeChanged,
+    snackBar: _snackBar,
+    dialog: _dialog,
+    pick: _pick,
+    openSettings: openSettingsTab,
+    closeView: () async => _onClose?.call(),
+    newSession: _onNewSession,
+    exitApp: () => (_exitApp ?? exitApp)(),
+    osLabel: () => (_osLabel ?? osLabel)(),
+  );
 
-  /// The `@` menu's file search results, by the token they were searched for.
-  String? _filesToken;
-  List<String>? _files;
-  Future<List<String>>? _filesQuery;
-
-  /// The mentions committed to the prompt (issue #58), in pick order.
-  List<PromptMention> _mentions = const [];
-  List<PromptMention> get mentions => _mentions;
+  /// Runs the row the user picked from the `/` menu (issue #46): the command
+  /// menu's dispatch, through the ports bag.
+  Future<void> runCommand(SlashCommand command, String argument) =>
+      _menu.runCommand(command, argument, _commandPorts());
 
   /// The images committed to the prompt by Ctrl+V pastes (issue #72), in
   /// paste order.
   List<PromptPendingImage> _images = const [];
   List<PromptPendingImage> get images => _images;
-
-  /// True while a `/` command runs (the prompt bar is disabled).
-  bool _commandBusy = false;
-  bool get commandBusy => _commandBusy;
 
   // ── The session title (the view shows it in the header) ───────────────────
   String _title = '';
@@ -425,7 +467,7 @@ class LiveSession extends _$LiveSession {
   @override
   int build(String sessionId) {
     ref.onDispose(_dispose);
-    _menus = _buildMenus();
+    _buildMenus();
     _prompt.addListener(_onPromptCleared);
     _scroll.addListener(_onScroll);
     // The shared source may be re-bound (a reconnect re-seeds the app-level
@@ -606,17 +648,9 @@ class LiveSession extends _$LiveSession {
     }
   }
 
-  /// The `/stop` command (issue #163).
-  Future<void> _runStop() async {
-    if (!turnActive) {
-      if (!_alive) return;
-      _snackBar('Nothing is running.');
-      return;
-    }
-    final stopped = await stopTurn();
-    if (!_alive) return;
-    if (stopped) _snackBar('Stop requested.');
-  }
+  /// A bridge failure in one line, for a snackbar.
+  String _describe(SessionsRepositoryError e) =>
+      e.statusCode == 0 ? 'unreachable' : 'status ${e.statusCode}';
 
   // ── The view-facing render facts ──────────────────────────────────────────
   /// The turn facts a [TurnFacts] is derived from (issue #283): the view
