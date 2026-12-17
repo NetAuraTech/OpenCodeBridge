@@ -23,21 +23,21 @@ const _orb = OrbRecord(
 );
 
 const _row1 = OrbSessionRow(
-  id: 'ses_run',
+  session: 'ses_run',
   state: 'running',
   turns: 2,
   tokens: OrbSessionTokens(input: 10, output: 20, reasoning: 5),
 );
 
 const _row2 = OrbSessionRow(
-  id: 'ses_idle',
+  session: 'ses_idle',
   state: 'idle',
   turns: 1,
   tokens: OrbSessionTokens(input: 100, output: 200, reasoning: 50),
 );
 
 const _row3 = OrbSessionRow(
-  id: 'ses_settled',
+  session: 'ses_settled',
   state: 'settled',
   turns: 3,
   tokens: OrbSessionTokens(input: 1000, output: 2000, reasoning: 500),

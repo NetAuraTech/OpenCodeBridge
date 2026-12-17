@@ -407,19 +407,19 @@ void main() {
           expect(rows, hasLength(3));
           // The live order: the orb-stamped list's order (newest first).
           expect(rows[0], {
-            'id': 'ses_run',
+            'session': 'ses_run',
             'state': 'running',
             'turns': 1,
             'tokens': {'input': 10, 'output': 20, 'reasoning': 30},
           });
           expect(rows[1], {
-            'id': 'ses_idle',
+            'session': 'ses_idle',
             'state': 'idle',
             'turns': 1,
             'tokens': {'input': 10, 'output': 20, 'reasoning': 30},
           });
           expect(rows[2], {
-            'id': 'ses_settled',
+            'session': 'ses_settled',
             'state': 'settled',
             'turns': 2,
             'tokens': {'input': 10, 'output': 20, 'reasoning': 30},
@@ -449,7 +449,7 @@ void main() {
           final rows = sessionsOf(jsonDecode(body) as Map<String, Object?>);
           expect(rows, [
             {
-              'id': 'ses_gone',
+              'session': 'ses_gone',
               'state': 'dead',
               'turns': 0,
               'tokens': {'input': 0, 'output': 0, 'reasoning': 0},
@@ -481,7 +481,7 @@ void main() {
         expect(status, 200);
         final rows = sessionsOf(jsonDecode(body) as Map<String, Object?>);
         expect(rows, hasLength(1));
-        expect(rows.single['id'], 'ses_live');
+        expect(rows.single['session'], 'ses_live');
       } finally {
         await server.stop();
       }
@@ -534,13 +534,13 @@ void main() {
         // The degraded row: active membership decides running vs idle, the
         // usage and turns read as zero.
         expect(rows[0], {
-          'id': 'ses_ok',
+          'session': 'ses_ok',
           'state': 'idle',
           'turns': 1,
           'tokens': {'input': 10, 'output': 20, 'reasoning': 30},
         });
         expect(rows[1], {
-          'id': 'ses_degraded',
+          'session': 'ses_degraded',
           'state': 'running',
           'turns': 0,
           'tokens': {'input': 0, 'output': 0, 'reasoning': 0},

@@ -132,7 +132,10 @@ class _OrbDetailSheetState extends ConsumerState<OrbDetailSheet> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           for (final row in rows)
-            _SessionRowTile(key: ValueKey('orb-session-${row.id}'), row: row),
+            _SessionRowTile(
+              key: ValueKey('orb-session-${row.session}'),
+              row: row,
+            ),
         ],
       ),
     );
@@ -168,7 +171,7 @@ class _SessionRowTile extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  row.id,
+                  row.session,
                   style: const TextStyle(
                     fontFamily: 'monospace',
                     fontWeight: FontWeight.w500,

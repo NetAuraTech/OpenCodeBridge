@@ -268,7 +268,7 @@ RouteTable orbRouteTable(
     methods: {'GET'},
     match: (uri) => _orbSessionsIn(uri.path),
     handler: (request, params) =>
-        _handleOrbSessions(request, params as String, sessions, tasks()),
+        _handleOrbSessionsForOrb(request, params as String, sessions, tasks()),
   ),
   // The protected deletion (`DELETE /api/orbs/{id}`, issue #98).
   RouteEntry(
@@ -1190,7 +1190,8 @@ Future<void> _handleOrbSessions(
   // renders it once; the rows already carry the name per row).
   final orbNames = <String, String?>{};
   for (final row in rows) {
-    orbNames.putIfAbsent(row.orb, () => row.orbName);
+    final orb = row.orb;
+    if (orb != null) orbNames.putIfAbsent(orb, () => row.orbName);
   }
   response.statusCode = HttpStatus.ok;
   response.write(
@@ -1252,7 +1253,7 @@ Future<void> _handleOrbList(HttpRequest request, OrbService? orbs) async {
 /// **that row only** (the degraded-orb posture the composite takes): the
 /// state falls back to the active membership, the usage and turn count read
 /// as zero — a degraded read is "cannot conclude", never "dead".
-Future<void> _handleOrbSessions(
+Future<void> _handleOrbSessionsForOrb(
   HttpRequest request,
   String id,
   SessionsRepositoryContract? sessions,
@@ -1350,7 +1351,7 @@ Future<OrbSessionRow> _orbSessionRow(
   }
   if (dead) {
     return OrbSessionRow(
-      id: id,
+      session: id,
       state: 'dead',
       turns: 0,
       tokens: const OrbSessionTokens(input: 0, output: 0, reasoning: 0),
@@ -1362,7 +1363,7 @@ Future<OrbSessionRow> _orbSessionRow(
   final turns = await _turnCountOf(service, id);
   final tokens = detail?.tokens;
   return OrbSessionRow(
-    id: id,
+    session: id,
     state: state,
     turns: turns,
     tokens: OrbSessionTokens(

@@ -156,45 +156,6 @@ class OrbTaskFleetRow {
   };
 }
 
-/// One orb session row of the caller's orb-session discovery read (issue
-/// #726): a session that lives on an orb, with the orb it belongs to — what
-/// the `orb_sessions` tool renders so the orchestrator can target
-/// `orb_message` / `orb_answer_question` at a session it can name.
-class OrbSessionRow {
-  const OrbSessionRow({
-    required this.session,
-    required this.orb,
-    required this.orbName,
-    required this.active,
-    required this.waiting,
-  });
-
-  /// The session id (`ses_…`) — the `orb_session` the message and answer
-  /// tools take.
-  final String session;
-
-  /// The orb id the session lives on (`ocb.id`).
-  final String orb;
-
-  /// The orb's user-facing name (the orb list read), `null` when the list was
-  /// unreadable at read time (docker down) — the id still names the orb.
-  final String? orbName;
-
-  /// Whether the session's turn is active (the service's active list).
-  final bool active;
-
-  /// Whether the session is waiting (a pending question form or permission).
-  final bool waiting;
-
-  Map<String, Object?> toJson() => {
-    'session': session,
-    'orb': orb,
-    if (orbName != null) 'orbName': orbName,
-    'active': active,
-    'waiting': waiting,
-  };
-}
-
 /// The spawn surface's task service (issue #99 + #100, spec §8): what the
 /// bridge does behind the global `orb_spawn`/`orb_wait`/`orb_stop`/
 /// `orb_delete`/`orb_export` tools.
