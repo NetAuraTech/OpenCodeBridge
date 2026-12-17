@@ -42,7 +42,12 @@ Future<String?> findHostOpencode({
   String? path,
   bool? windows,
   HostPlatformAdapter? adapter,
-}) => resolveHostBinary('opencode', path: path, windows: windows, adapter: adapter);
+}) => resolveHostBinary(
+  'opencode',
+  path: path,
+  windows: windows,
+  adapter: adapter,
+);
 
 /// The host opencode CLI's [OpencodeCliRunner] seam: the same host
 /// invocation the default `OrbService` uses (issue #97), like
