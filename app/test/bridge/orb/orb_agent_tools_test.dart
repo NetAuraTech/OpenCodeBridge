@@ -172,6 +172,12 @@ void main() {
     expect(source, contains('name: "orb_notify"'));
     expect(source, contains('/api/orb/notify'));
     expect(source, contains('message: args.message'));
+    // The issue #726 contract: the orb-session discovery read — orb_sessions
+    // lists the sessions of this session's orbs so orb_message /
+    // orb_answer_question can target one by name — calling only the bridge
+    // HTTP API (§8.1).
+    expect(source, contains('name: "orb_sessions"'));
+    expect(source, contains('/api/orb/sessions'));
     expect(source, isNot(contains('docker')));
     expect(OrbAgentTools.files.keys, ['opencodebridge_orbs.ts']);
   });
@@ -247,6 +253,20 @@ x''';
         isTrue,
         reason:
             'the #613-era plugin (replaced by the #672 change) must stay a '
+            'recognized stale copy so a startup refreshes it in place',
+      );
+      // Issue #726: this change replaces the #672-era plugin (the shipped
+      // orb_message / orb_notify version) with the one that adds
+      // orb_sessions, so the SHA-256 of the replaced version's bytes (the
+      // base, 0010ee8) must be recorded — same contract, same convention
+      // (the digest the check re-derives from the named git reference).
+      expect(
+        OrbAgentTools.previousDigests['opencodebridge_orbs.ts']?.contains(
+          '3e58b43294eb0eecd9ed817bb76368a7572e02965e3d1c6f3a6246645d80add1',
+        ),
+        isTrue,
+        reason:
+            'the #672-era plugin (replaced by the #726 change) must stay a '
             'recognized stale copy so a startup refreshes it in place',
       );
       // Issue #615: the #588-era entry be9158c0 was computed over the
@@ -493,9 +513,9 @@ function bridgeUrl() {''';
 
   // Issue #141: opencode v2's tool registry defaults every registered tool
   // into Code Mode unless the registration opts out, so the plain names the
-  // model sees were guaranteed to fail their first direct call. The eight orb
+  // model sees were guaranteed to fail their first direct call. The nine orb
   // tools must each carry the opt-out.
-  test('the eight orb tools register as direct tools, outside Code Mode '
+  test('the nine orb tools register as direct tools, outside Code Mode '
       '(issue #141)', () async {
     await OrbAgentTools.materialize(into: temp);
     final source = File('${temp.path}/opencodebridge_orbs.ts')
@@ -505,11 +525,11 @@ function bridgeUrl() {''';
     // Code-Mode-only.
     expect(
       RegExp(r'options:\s*\{\s*codemode:\s*false\s*\}').allMatches(source),
-      hasLength(8),
+      hasLength(9),
       reason:
           'one opt-out per orb_spawn / orb_wait / orb_stop / '
           'orb_delete / orb_export / orb_answer_question / '
-          'orb_message / orb_notify registration',
+          'orb_message / orb_notify / orb_sessions registration',
     );
     // Each opt-out belongs to a tool registration: every `editor.add` of
     // an orb tool carries one (each add block holds both strings).
@@ -522,6 +542,7 @@ function bridgeUrl() {''';
       'orb_answer_question',
       'orb_message',
       'orb_notify',
+      'orb_sessions',
     ]) {
       final block = RegExp(
         'editor\\.add\\(\\{\\s*name: "$name"[\\s\\S]*?\\n      \\}\\)',
@@ -925,6 +946,93 @@ function bridgeUrl() {''';
     expect(deadOutput, contains('dropped best-effort'));
     expect(deadOutput, contains('run continues'));
     expect(deadOutput, contains('Do not retry'));
+  });
+
+  test('orb_sessions posts to /api/orb/sessions with the caller session and '
+      'renders the rows (issue #726)', () async {
+    final nodeAvailable = await Process.run('node', [
+      '--version',
+    ]).then((r) => r.exitCode == 0, onError: (_) => false);
+    if (!nodeAvailable) {
+      markTestSkipped('node not found on PATH');
+      return;
+    }
+
+    final bridge = _FakeBridge();
+    addTearDown(bridge.dispose);
+    await bridge.server;
+    bridge.status = 200;
+    bridge.body = {
+      'orbs': {'a1b2c3': 'worker'},
+      'sessions': [
+        {
+          'session': 'ses_task',
+          'orb': 'a1b2c3',
+          'orbName': 'worker',
+          'active': true,
+          'waiting': false,
+        },
+        {
+          'session': 'ses_idle',
+          'orb': 'a1b2c3',
+          'orbName': 'worker',
+          'active': false,
+          'waiting': true,
+        },
+      ],
+    };
+
+    final source = OrbAgentTools.files['opencodebridge_orbs.ts']!;
+    final output = await _runPluginTool(
+      source: source,
+      tool: 'orb_sessions',
+      args: const {},
+      bridge: bridge,
+      scenario: 'orb_sessions success',
+    );
+
+    // The request: the endpoint and the caller's own session (the
+    // spawn-tree scoping fact the bridge reads).
+    expect(bridge.requests, hasLength(1));
+    final sent = jsonDecode(bridge.requests.single) as Map<String, Object?>;
+    expect(sent['session'], 'ses_test');
+    // The answer: one line per session, the ids the message/answer tools
+    // target, and the state words.
+    expect(output, contains('Orb sessions (2):'));
+    expect(output, contains('ses_task'));
+    expect(output, contains('worker (a1b2c3)'));
+    expect(output, contains('running'));
+    expect(output, contains('ses_idle'));
+    expect(output, contains('waiting on a question/permission'));
+    expect(output, contains('orb_message'));
+  });
+
+  test('orb_sessions renders the empty list (issue #726)', () async {
+    final nodeAvailable = await Process.run('node', [
+      '--version',
+    ]).then((r) => r.exitCode == 0, onError: (_) => false);
+    if (!nodeAvailable) {
+      markTestSkipped('node not found on PATH');
+      return;
+    }
+
+    final bridge = _FakeBridge();
+    addTearDown(bridge.dispose);
+    await bridge.server;
+    bridge.status = 200;
+    bridge.body = {'orbs': <String, String>{}, 'sessions': <Object?>[]};
+
+    final source = OrbAgentTools.files['opencodebridge_orbs.ts']!;
+    final output = await _runPluginTool(
+      source: source,
+      tool: 'orb_sessions',
+      args: const {},
+      bridge: bridge,
+      scenario: 'orb_sessions empty',
+    );
+
+    expect(output, contains('No orb sessions'));
+    expect(output, contains('orb_spawn'));
   });
 
   test('the messaging tools register with the issue #672 schemas '

@@ -67,6 +67,12 @@ class OrbQuestionRoute implements EventConnection {
     final session = event.sessionId;
     if (session == null) return;
 
+    // The pending question form's id (issue #726): the form payload nests it
+    // under `data.form.id` — the same id the sessions answer endpoint and the
+    // `orb_answer_question` tool take as `form_id`. A payload without it
+    // (a trimmed fixture) notifies as before; the id rides only when present.
+    final formId = _extractFormId(event.data);
+
     // The question text, defensively: the form's fields carry the questions
     // (each a `description`), falling back to the form's title — a fixture or
     // a trimmed payload without either still notifies (the task service
@@ -78,6 +84,7 @@ class OrbQuestionRoute implements EventConnection {
     try {
       await tasks.handleQuestionAsked(
         session: session,
+        formId: formId,
         question: question ?? 'a question',
       );
     } catch (_) {
@@ -121,6 +128,20 @@ class OrbQuestionRoute implements EventConnection {
       return title;
     }
 
+    return null;
+  }
+
+  /// The pending form's id from the `form.created` event payload (issue
+  /// #726): the form nests under `data.form` and carries its service-assigned
+  /// `id` there (`frm_…`) — the same id the sessions answer endpoint and the
+  /// `orb_answer_question` tool take as `form_id`. `null` when the payload
+  /// carries none (a trimmed fixture): the notification still fires, the id
+  /// simply is not named.
+  String? _extractFormId(Map<String, Object?> data) {
+    final form = data['form'];
+    if (form is! Map<String, Object?>) return null;
+    final id = form['id'];
+    if (id is String && id.isNotEmpty) return id;
     return null;
   }
 }

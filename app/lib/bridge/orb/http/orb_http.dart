@@ -117,6 +117,17 @@ const String orbMessagePath = '/api/orb/message';
 /// a failing injection never breaks the orb's run.
 const String orbNotifyPath = '/api/orb/notify';
 
+/// The spawn surface's orb-session discovery read (issue #726): `POST` with
+/// the body `{"session"?: "ses_…"}` answers `{"orbs": {…}, "sessions": [row…]}`
+/// — the sessions of the caller's orbs (an agent's own spawn tree, the same
+/// `canControl` scope as the answer/message controls; the human sees every
+/// orb's sessions), each row carrying the session id, the orb it lives on,
+/// and its active/waiting facts. Behind the global `orb_sessions` tool: the
+/// discovery surface that lets the orchestrator name a session for
+/// `orb_message` / `orb_answer_question` (issue #726 — the ids the
+/// notification carries, and the listing that finds them).
+const String orbSessionsPath = '/api/orb/sessions';
+
 /// The orb domain's route table (v1.0.0, ticket #462): the shared-base-image
 /// rebuild, the orb create and list, the spawn surface (dispatch, wait,
 /// recent tasks, the fleet-health read, the model-availability probe), the
@@ -233,6 +244,14 @@ RouteTable orbRouteTable(
     'POST',
     orbNotifyPath,
     (request) => _handleOrbNotify(request, tasks()),
+  ),
+  // The spawn surface's orb-session discovery read (issue #726): the
+  // sessions of the caller's orbs, so orb_message / orb_answer_question can
+  // target one by name.
+  RouteEntry.fixed(
+    'POST',
+    orbSessionsPath,
+    (request) => _handleOrbSessions(request, tasks()),
   ),
   RouteEntry.fixed('GET', orbsPath, (request) => _handleOrbList(request, orbs)),
   // The protected deletion (`DELETE /api/orbs/{id}`, issue #98).
@@ -977,7 +996,12 @@ List<List<String>>? _answersField(Map<String, Object?>? body) {
 ///   the route resolves the orb from the session itself. A session that is
 ///   not on an orb (a host session, an unknown id, or a session whose orb
 ///   has stopped) has no orb to scope to: a 404 `not_found` — the same
-///   "unknown session" answer.
+///   "unknown session" answer. The stamp is a **transient** read (a degraded
+///   docker-list window drops the orb's rows while the container is alive —
+///   the #726 registry-purge symptom): the resolution falls back to the task
+///   records' durable `session → orb` pair ([OrbTaskService.orbOfSession]),
+///   so a running orb's session is never refused just because the live list
+///   is blind (issue #726).
 /// - **spawn-tree scoping** (issue #100, spec §8.4): a call carrying a
 ///   `session` (the tool always sends its own id) may only message an orb of
 ///   that session's spawn tree — the same `canControl` the answer-question
@@ -1019,7 +1043,13 @@ Future<void> _handleOrbMessage(
   try {
     // The orb the session lives on (the row's orb stamp, set by the
     // composite for a running orb's session) — the answer-question
-    // endpoint's resolution.
+    // endpoint's resolution. The stamp is a **transient** read: a degraded
+    // docker-list window (or a reconcile during one) drops the orb's rows
+    // while the container is still alive — the #726 registry-purge symptom
+    // (the UI still shows the orb `running`). The task records carry the
+    // durable `session → orb` pair the spawn recorded, so the resolution
+    // falls back to them and the message reaches a running orb even when
+    // the live list is blind (issue #726).
     String? orbId;
     for (final row in await sessions.list()) {
       if (row.id == orbSession) {
@@ -1027,6 +1057,7 @@ Future<void> _handleOrbMessage(
         break;
       }
     }
+    orbId ??= tasks.orbOfSession(orbSession);
     if (orbId == null) {
       await _notFound(response);
       return;
@@ -1107,6 +1138,54 @@ Future<void> _handleOrbNotify(
       response.statusCode = HttpStatus.badGateway;
       response.write(jsonEncode({'error': 'opencode_unreachable'}));
   }
+  await response.close();
+}
+
+/// The spawn surface's orb-session discovery read (issue #726): `POST
+/// /api/orb/sessions` with the body `{"session"?: "ses_…"}` answers
+/// `{"orbs": {orb id → name}, "sessions": [row…]}` — 200 with the sessions
+/// of the caller's orbs, each row carrying the session id, the orb it lives
+/// on (id + name), and its active/waiting facts. The `session` is the
+/// caller's own id (the tool's context): an agent sees only the sessions of
+/// the orbs inside its spawn tree (the same `canControl` scope the
+/// answer/message/stop controls use, issue #100, spec §8.4); a call without
+/// one is the human's, unrestricted — every orb's sessions.
+///
+/// This is the discovery surface behind the `orb_sessions` tool: the ids the
+/// "orb is asking" notification carries (issue #726) and the listing that
+/// finds them, so `orb_message` / `orb_answer_question` can target a session
+/// by name instead of guessing it. The read degrades to an empty list (never
+/// a failure) when the home list or the orb list is unreadable — a degraded
+/// read must never claim a session is gone.
+Future<void> _handleOrbSessions(
+  HttpRequest request,
+  OrbTaskService? tasks,
+) async {
+  final response = request.response;
+  if (tasks == null) {
+    _unavailable(response);
+    await response.close();
+    return;
+  }
+  final body = await _jsonBody(request);
+  final callerSession = _stringField(body, 'session');
+  final rows = await tasks.orbSessions(callerSession: callerSession);
+  // The orb id → name map the rows' orbNames resolve through (the tool
+  // renders it once; the rows already carry the name per row).
+  final orbNames = <String, String?>{};
+  for (final row in rows) {
+    orbNames.putIfAbsent(row.orb, () => row.orbName);
+  }
+  response.statusCode = HttpStatus.ok;
+  response.write(
+    jsonEncode({
+      'orbs': {
+        for (final entry in orbNames.entries)
+          if (entry.value != null) entry.key: entry.value,
+      },
+      'sessions': [for (final row in rows) row.toJson()],
+    }),
+  );
   await response.close();
 }
 
