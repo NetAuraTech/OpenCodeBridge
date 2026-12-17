@@ -145,7 +145,7 @@ class DockerTabController extends _$DockerTabController {
       if (!_alive) return;
       _update(
         (s) => s.copyWith(
-          error: 'Could not load the compose projects.',
+          composeError: 'Could not load the compose projects.',
           composeLoading: false,
         ),
       );

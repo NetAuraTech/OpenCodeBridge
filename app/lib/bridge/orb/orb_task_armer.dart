@@ -95,6 +95,12 @@ class OrbTaskArmer {
 
   Timer? _timer;
 
+  /// Whether [stop] has begun (the original root's `_closed`, ticket #705):
+  /// the probe loop checks it, so a resolve that answers after stop is
+  /// dropped — the armer never installs a task service for a bridge that is
+  /// going away.
+  bool _closed = false;
+
   /// Installs the re-armed service into the root's live field (the handoff
   /// the lazy readers see — the #597 shape). The root supplies it at
   /// construction (`bridge._tasks = $1`); the default drops the service.
@@ -109,16 +115,18 @@ class OrbTaskArmer {
   }
 
   /// Stops the re-arm ([BridgeServer.stop]): the pending probe never fires
-  /// again; an in-flight resolve is dropped when it answers (the install
-  /// path reads [tasksOf], and the root drops its reference on stop).
+  /// again, and a resolve already in flight when stop begins is dropped when
+  /// it answers — the closed-guard, the original root's `_closed`: the armer
+  /// never installs a task service for a bridge that is going away.
   void stop() {
+    _closed = true;
     _timer?.cancel();
     _timer = null;
   }
 
   void _probe() {
     _timer = null;
-    if (tasksOf() != null) return;
+    if (_closed || tasksOf() != null) return;
     unawaited(() async {
       SessionsRepositoryContract? resolved;
       try {
@@ -126,7 +134,7 @@ class OrbTaskArmer {
       } catch (_) {
         // A degraded read (a torn descriptor): the next pass retries.
       }
-      if (tasksOf() != null) return;
+      if (_closed || tasksOf() != null) return;
       if (resolved == null) {
         // Not yet: the host service is not up (or the descriptor is still
         // being written). Retry on the next pass.

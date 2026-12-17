@@ -515,7 +515,7 @@ class SessionsRepository {
       method,
       path,
       query: query,
-      decode: (json) => decodePayload(read.name, json),
+      decode: _passthroughDecode(read),
     ))!;
   }
 
@@ -691,6 +691,40 @@ String decodeBtwText(Object? json) {
 String decodePayload(String sub, Object? json) {
   if (json is String) return json;
   throw SessionsRepositoryError(0, '$sub returned no payload');
+}
+
+/// The global "info" payload decode: the bridge's global endpoints wrap the
+/// service's payload in a JSON string, so the decoded JSON must be a string.
+String decodeGlobalPayload(Object? json) {
+  if (json is String) return json;
+  throw const SessionsRepositoryError(0, 'payload returned no string');
+}
+
+/// The JSON-passthrough [read]'s decode (ticket #716): each read fails with
+/// the exact message its pre-#716 endpoint threw — the global reads through
+/// [decodeGlobalPayload] ("payload returned no string"), the per-session and
+/// pair/worktree reads through [decodePayload] with their original sub names
+/// — so the error path stays byte-identical to the endpoints it replaces
+/// (spec #698: no behavior changes).
+String Function(Object? json) _passthroughDecode(OpencodeRead read) {
+  switch (read) {
+    case OpencodeRead.exportTranscript:
+      return (json) => decodePayload('export', json);
+    case OpencodeRead.fileDiffs:
+      return (json) => decodePayload('diff', json);
+    case OpencodeRead.usageStatistics:
+      return (json) => decodePayload('stats', json);
+    case OpencodeRead.projectWorktrees:
+      return (json) => decodePayload('worktrees', json);
+    case OpencodeRead.pairing:
+      return (json) => decodePayload('pair', json);
+    case OpencodeRead.usageLimits:
+    case OpencodeRead.mcpServers:
+    case OpencodeRead.integrations:
+    case OpencodeRead.serviceInfo:
+    case OpencodeRead.plugins:
+      return decodeGlobalPayload;
+  }
 }
 
 /// A failure of a bridge sessions endpoint, carrying the bridge's status
