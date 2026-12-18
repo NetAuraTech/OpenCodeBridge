@@ -19,6 +19,7 @@ import 'orb_container_start.dart';
 import 'orb_gh_credential_staging.dart';
 import 'orb_image_builder.dart';
 import 'orb_marker_store.dart';
+import 'orb_move_cluster.dart';
 import 'orb_record_composition.dart';
 import 'orb_task_contract.dart';
 import '../../orbs/model/orb_state_machine.dart';
@@ -29,6 +30,14 @@ import '../events/orb_upstream_source.dart';
 // the contract, not this implementation). Re-export so the orb domain's own
 // surface (and its tests) keep resolving them through this file.
 export 'orb_move_contract.dart';
+
+// The move/export/import cluster module (spec #732 candidate 6, ticket #739):
+// the session move primitive, the staged export/import machinery, and the
+// workspace export live in their own module of the orb domain; the service
+// delegates the machinery to it. The module's endpoint type (`OpencodeEndpoint`)
+// travels with it — this re-export keeps the domain's existing surface (and its
+// tests, and the composition roots) resolving it unchanged.
+export 'orb_move_cluster.dart' show OrbMoveCluster, OpencodeEndpoint;
 
 // The task-service seam (spec #617 F1, issue #619): the task module depends
 // on the contract, not on this implementation. Same re-export rationale as
@@ -205,19 +214,6 @@ class OrbDeletionRefusedError implements Exception {
   String toString() => 'OrbDeletionRefusedError($id: ${guard.reasons})';
 }
 
-/// One endpoint the opencode CLI talks to during a session move (issue
-/// #97): the service the session is deleted from, and the CLI's
-/// `--server` / `OPENCODE_PASSWORD` overlay for reaching it. Both `null`
-/// is the host endpoint — no `--server` flag, no password environment (the
-/// host CLI finds the shared opencode service by default).
-class OpencodeEndpoint {
-  const OpencodeEndpoint({required this.service, this.server, this.password});
-
-  final OpencodeService service;
-  final String? server;
-  final String? password;
-}
-
 /// The bridge-side orb creation and list (issue #93, spec §2.3/§2.2):
 /// [create] is the full bridge-owned creation sequence (refusals up front,
 /// image ensure, labeled volumes + state dir, `docker create` with all the
@@ -253,6 +249,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     OrbMarkerStore? markers,
     OrbGhCredentialStaging? ghStaging,
     OrbContainerStart? startPath,
+    OrbMoveCluster? moveCluster,
   }) : markers = markers ?? FileOrbMarkerStore(stateRoot),
        ghStaging =
            ghStaging ??
@@ -291,6 +288,17 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
              hostCredentials: hostCredentials,
              bootTimeout: bootTimeout,
              pollInterval: pollInterval,
+           ),
+       // The move cluster module (ticket #739) rides the service's own seams;
+       // the raw container status read is the service's one implementation
+       // (issue #496), passed as a closure so the initializer never touches
+       // `this`.
+       moveCluster =
+           moveCluster ??
+           OrbMoveCluster(
+             run: run,
+             imageBuilder: imageBuilder,
+             containerState: (String id) => _rawContainerState(run, id),
            );
 
   /// The in-container port opencode serves on (spec §2.9): the single
@@ -353,6 +361,16 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// constructor's own seams when not injected (tests may fake the module
   /// itself).
   final OrbContainerStart startPath;
+
+  /// The move/export/import cluster module (spec #732 candidate 6, ticket
+  /// #739): the session move primitive, the staged export/import/delete
+  /// machinery, the parent-first ordering, and the `docker cp` workspace
+  /// export live in their own module of the orb domain; the service keeps
+  /// the orchestration (the availability checks, the stop's per-session
+  /// staging and marker, the move-to-orb resolution, the export's record +
+  /// checkout resolution). Constructed from the constructor's own seams when
+  /// not injected (tests may fake the module itself).
+  final OrbMoveCluster moveCluster;
 
   /// The post-boot in-container gh check (issue #145, spec §4): delegates to
   /// the [OrbGhCredentialStaging.verify] module (ticket #701).
@@ -1014,179 +1032,6 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     return 'http://127.0.0.1:${await startPath.hostPort(id, 'orb-$id')}';
   }
 
-  /// The CLI's `--server <url>` args for [server] (none for the host).
-  List<String> _serverArgs(String? server) =>
-      server == null ? const <String>[] : ['--server', server];
-
-  /// The CLI's environment overlay for [password] (none for the host).
-  Map<String, String>? _passwordEnv(String? password) =>
-      password == null ? null : {'OPENCODE_PASSWORD': password};
-
-  /// The detail to surface from a failed CLI call: the stderr (the CLI's
-  /// error channel), or the stdout when the stderr is empty.
-  String _cliDetail(OpencodeCliResult result) {
-    final detail = result.stderr.trim();
-    if (detail.isNotEmpty) return detail;
-    return result.stdout.trim();
-  }
-
-  /// The CLI's full output (both channels) for a failure report (issue
-  /// #137): [_cliDetail] alone hides the stdout half of a CLI that errors
-  /// on both channels.
-  String _cliOutput(OpencodeCliResult result) {
-    final out = result.stdout.trim();
-    final err = result.stderr.trim();
-    if (out.isEmpty && err.isEmpty) return '(no output)';
-    final parts = <String>[
-      if (err.isNotEmpty) 'stderr: $err',
-      if (out.isNotEmpty) 'stdout: $out',
-    ];
-    return parts.join('\n');
-  }
-
-  /// A bounded excerpt of [payload] for an error report (issue #137): the
-  /// first and last bytes with the size between them — the shape that
-  /// distinguishes an empty export from banner noise around the document.
-  String _payloadExcerpt(String payload) {
-    const edge = 192;
-    if (payload.length <= edge * 2) {
-      return '${payload.length} bytes: ${_flatText(payload)}';
-    }
-    final middle = payload.length - edge * 2;
-    return '${payload.length} bytes: first [${_flatText(payload.substring(0, edge))}] '
-        '… $middle elided … '
-        'last [${_flatText(payload.substring(payload.length - edge))}]';
-  }
-
-  /// Escapes control characters so a payload excerpt reads on one line.
-  static String _flatText(String s) =>
-      s.replaceAll('\r', r'\r').replaceAll('\n', r'\n').replaceAll('\t', r'\t');
-
-  /// The bare JSON documents the CLI's `session import` accepts: the
-  /// export stdout reduced to every document it carries (issues #137,
-  /// #144). The import schema parses its file argument as one JSON document,
-  /// and every other shape (an empty file, banner or log lines around the
-  /// document, ANSI codes, the document wrapped as one JSON string) aborts
-  /// it with a bare `SchemaError: Expected a valid JSON string`. The CLI
-  /// also emits a JSON array (the session document plus more elements):
-  /// each object element is a document of its own, the single-element array
-  /// unwrapping to the bare document. `null` when the payload carries no
-  /// document: the caller reports the payload instead of staging a file the
-  /// import can only reject.
-  List<String>? _exportDocuments(String exportStdout) {
-    final trimmed = exportStdout.trim();
-    if (trimmed.isEmpty) return null;
-    final whole = _documentsOf(_tryDecode(trimmed));
-    if (whole != null) return whole;
-    // Noise around the document (banner or log lines, ANSI included): the
-    // widest outermost `{...}` slice, or `[...]` array, that parses as the
-    // document or the array of them. A payload of several bare documents
-    // never parses as one and stays refused: which document to move is not
-    // the bridge's guess.
-    for (final (open, close) in const [('{', '}'), ('[', ']')]) {
-      final first = trimmed.indexOf(open);
-      final last = trimmed.lastIndexOf(close);
-      if (first == -1 || last <= first) continue;
-      final sliced = _documentsOf(
-        _tryDecode(trimmed.substring(first, last + 1)),
-      );
-      if (sliced != null) return sliced;
-    }
-    return null;
-  }
-
-  /// [decoded], a parsed export payload, reduced to the bare document texts
-  /// it carries (issue #144): a JSON object is one document; a JSON array is
-  /// one document per object element, its nested arrays and wrapped strings
-  /// flattened (so a nested array and a wrapped element stage their
-  /// documents too); a JSON string is the wrapped text of either. `null` for
-  /// anything else: no document to move.
-  List<String>? _documentsOf(Object? decoded) {
-    if (decoded is Map) return [jsonEncode(decoded)];
-    if (decoded is String) {
-      final inner = decoded;
-      if (inner.trim().isEmpty) return null;
-      final parsed = _tryDecode(inner);
-      if (parsed is Map) return [inner];
-      if (parsed is List) return _documentsOf(parsed);
-      return null;
-    }
-
-    if (decoded is! List) return null;
-    final documents = <String>[];
-    for (final element in decoded) {
-      if (element is Map) {
-        documents.add(jsonEncode(element));
-        continue;
-      }
-      final nested = _documentsOf(element);
-      if (nested != null) documents.addAll(nested);
-    }
-    return documents.isEmpty ? null : documents;
-  }
-
-  /// [text] parsed as JSON, or `null` when it does not parse.
-  Object? _tryDecode(String text) {
-    try {
-      return jsonDecode(text);
-    } on FormatException {
-      return null;
-    }
-  }
-
-  /// The session id the export [document] names (`info.id`), or `null` when
-  /// it names none (issue #144): an extra document of an array payload is
-  /// staged and ordered by the id it names.
-  String? _exportDocumentId(String document) {
-    final decoded = _tryDecode(document);
-    if (decoded is! Map) return null;
-    final info = decoded['info'];
-    if (info is! Map) return null;
-    final id = info['id'];
-    return id is String && id.isNotEmpty ? id : null;
-  }
-
-  /// The staged export file's shape for a failed import (issue #137): the
-  /// size and the first and last bytes, read from the file the import
-  /// actually parsed (a large export never reaches the error whole).
-  String _stagedFileSummary(File file) {
-    try {
-      final length = file.lengthSync();
-      const edge = 192;
-      final random = file.openSync();
-      try {
-        if (length <= edge * 2) {
-          final all = utf8.decode(
-            random.readSync(length),
-            allowMalformed: true,
-          );
-          return 'staged file ${file.path}: ${_payloadExcerpt(all)}';
-        }
-        final head = utf8.decode(random.readSync(edge), allowMalformed: true);
-        random.setPositionSync(length - edge);
-        final tail = utf8.decode(random.readSync(edge), allowMalformed: true);
-        return 'staged file ${file.path}: $length bytes: '
-            'first [${_flatText(head)}] '
-            '… ${length - edge * 2} elided … '
-            'last [${_flatText(tail)}]';
-      } finally {
-        random.closeSync();
-      }
-    } on FileSystemException {
-      return 'staged file ${file.path} is no longer readable';
-    }
-  }
-
-  /// Whether a failed session import is the idempotent 409 (the session
-  /// already exists on the target — a move re-run, issue #97).
-  bool _isImport409(OpencodeCliResult result) {
-    if (result.exitCode == 0) return false;
-    return RegExp(
-      r'409|conflict',
-      caseSensitive: false,
-    ).hasMatch('${result.stdout}\n${result.stderr}');
-  }
-
   /// The orb stop (issue #97, spec §2.5): the single trigger for every orb
   /// death path. It is unguarded (lossless — the guard exists only on
   /// delete): it exports every session on the orb (top-level plus
@@ -1247,7 +1092,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
         final extras = <String>[];
         try {
           extras.addAll(
-            await _exportStaged(
+            await moveCluster.exportStaged(
               cli,
               file,
               session.id,
@@ -1259,7 +1104,8 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
           files[session.id] = file;
           for (var i = 0; i < extras.length; i++) {
             final documentId =
-                _exportDocumentId(extras[i]) ?? '${session.id}-document-$i';
+                OrbMoveCluster.exportDocumentId(extras[i]) ??
+                '${session.id}-document-$i';
             if (files.containsKey(documentId)) continue;
             final documentFile = File(
               joinUnderHome(
@@ -1282,9 +1128,9 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       // session already there — a re-run), parent-first (issue #137): the
       // CLI rejects a child session whose parent is not yet on the target,
       // and the service list is newest-first — exactly backwards.
-      final ordered = _parentsFirst(order, files);
+      final ordered = OrbMoveCluster.parentsFirst(order, files);
       for (final id in ordered) {
-        await _importStaged(
+        await moveCluster.importStaged(
           cli,
           files[id]!,
           id,
@@ -1298,7 +1144,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       // its temp file left. A session already gone (404 — a cascade from
       // an earlier run, a startup reconciliation) is the move's end state.
       for (final id in ordered.reversed) {
-        await _deleteMoved(
+        await moveCluster.deleteMoved(
           service,
           id,
           'the session import succeeded but the deletion from the orb '
@@ -1315,180 +1161,6 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
         if (file.existsSync()) await file.delete();
       }
     }
-  }
-
-  /// The export of [session] staged into [file] for a later `session
-  /// import` (issue #137): the CLI's stdout reduced to the bare JSON
-  /// documents the import schema parses (banner noise stripped, a wrapped
-  /// payload unwrapped, a JSON array split per element of which the first
-  /// is [file] — issues #137, #144). The further documents are returned.
-  ///
-  /// When the CLI's stdout carries no document at all, the export is
-  /// recovered through [source]'s HTTP `exportSession` (issue #173): an
-  /// old host CLI (v2.1.4) loses data in its own stdout write once the
-  /// document exceeds a pipe buffer — it exits 0 with a stream cut
-  /// mid-document — while the service's HTTP answer of the same document
-  /// is never capped. An export neither path can read fails here, with
-  /// the payload excerpt in the error — an empty or noisy staged file
-  /// would only reach the import as a bare `SchemaError`.
-  Future<List<String>> _exportStaged(
-    OpencodeCliRunner cli,
-    File file,
-    String session, {
-    required OpencodeService source,
-    String? server,
-    String? password,
-  }) async {
-    final export = await cli([
-      'session',
-      'export',
-      session,
-      ..._serverArgs(server),
-    ], env: _passwordEnv(password));
-    if (export.exitCode != 0) {
-      throw OrbSessionMoveError(session, _cliDetail(export));
-    }
-    var documents = _exportDocuments(export.stdout);
-    Object? httpFailure;
-    if (documents == null) {
-      try {
-        documents = _exportDocuments(
-          await source.read(OpencodeRead.exportTranscript, sessionId: session),
-        );
-        if (documents == null) {
-          httpFailure = 'answered without a readable document';
-        }
-      } catch (error) {
-        httpFailure = '$error';
-      }
-    }
-    if (documents == null) {
-      throw OrbSessionMoveError(
-        session,
-        'the session export exited 0 without a bare JSON document the '
-        'import can read${_truncationNote(export.stdout)}; the service '
-        'HTTP export could not recover it ($httpFailure) — '
-        '${_payloadExcerpt(export.stdout)}\n'
-        '${_cliOutput(export)}',
-      );
-    }
-    await file.writeAsString(documents.first);
-    return documents.sublist(1);
-  }
-
-  /// The error note naming the issue #173 shape: a payload that starts a
-  /// JSON document (`{` or `[`) and closes it nowhere — the CLI's stdout
-  /// cut mid-document, not noise around a document the slicer would have
-  /// found.
-  String _truncationNote(String payload) {
-    final trimmed = payload.trim();
-    if (trimmed.isEmpty) return '';
-    return trimmed.startsWith('{') || trimmed.startsWith('[')
-        ? ' — the export stream looks truncated: it starts a JSON '
-              'document that never closes (a CLI stdout write cut '
-              'mid-document, issue #173)'
-        : '';
-  }
-
-  /// The staged [file] imported on the target CLI (issue #97: a 409 is the
-  /// session already there — a move re-run). A failed import reports the
-  /// staged file the CLI actually parsed (size, first and last bytes) next
-  /// to the CLI's own output, not the bare `SchemaError` (issue #137).
-  Future<void> _importStaged(
-    OpencodeCliRunner cli,
-    File file,
-    String session, {
-    required List<String> targetArgs,
-    String? server,
-    String? password,
-  }) async {
-    final import = await cli([
-      'session',
-      'import',
-      file.path,
-      ...targetArgs,
-      ..._serverArgs(server),
-    ], env: _passwordEnv(password));
-    if (import.exitCode != 0 && !_isImport409(import)) {
-      throw OrbSessionMoveError(
-        session,
-        '${_cliOutput(import)}\n${_stagedFileSummary(file)}',
-      );
-    }
-  }
-
-  /// The source-side delete after a successful import: the moved session is
-  /// removed from [source]. A 404 is tolerated — the session is already
-  /// gone there (the parent's delete cascades to children on the orb, or a
-  /// startup reconciliation removed it first; issue #137): the move's end
-  /// state either way.
-  Future<void> _deleteMoved(
-    OpencodeService source,
-    String session,
-    String failure,
-  ) async {
-    try {
-      await source.deleteSession(session);
-    } on OpencodeServiceError catch (error) {
-      if (error.statusCode != HttpStatus.notFound) {
-        throw OrbSessionMoveError(session, '$failure: $error');
-      }
-    } catch (error) {
-      throw OrbSessionMoveError(session, '$failure: $error');
-    }
-  }
-
-  /// Every staged id in parent-first import order (issue #137): a child
-  /// session's export document names its parent (`info.parentID`), and the
-  /// CLI's import rejects a child whose parent is not yet on the target —
-  /// while the service's session list is newest-first. All parents import
-  /// before all children, in the service's own order; a cycle (impossible in
-  /// the service's tree, cheap to defend) keeps the remaining order. Issue
-  /// #144: the ids are read from every staged file, so round-robin or grand-
-  /// child lists order correctly; a document naming no id is imported last.
-  List<String> _parentsFirst(List<String> all, Map<String, File> files) {
-    final parents = <String, String?>{};
-    for (final entry in files.entries) {
-      String? parent;
-      try {
-        final info =
-            (jsonDecode(entry.value.readAsStringSync()) as Map)['info'];
-        if (info is Map) parent = info['parentID'] as String?;
-      } on Object {
-        // Unreadable (it was staged from a parsed document, so this is not
-        // expected): no ordering constraint on it.
-      }
-      parents[entry.key] = parent;
-    }
-    final ids = all.toSet();
-    final ordered = <String>[];
-    final done = <String>{};
-    while (done.length < all.length) {
-      final ready =
-          [
-            for (final id in all)
-              if (!done.contains(id)) id,
-          ].where((id) {
-            final parent = parents[id];
-            return parent == null ||
-                !ids.contains(parent) ||
-                done.contains(parent);
-          }).toList();
-      if (ready.isEmpty) {
-        for (final id in all) {
-          if (!done.contains(id)) {
-            ordered.add(id);
-            done.add(id);
-          }
-        }
-        break;
-      }
-      for (final id in ready) {
-        ordered.add(id);
-        done.add(id);
-      }
-    }
-    return ordered;
   }
 
   /// The startup auto-wake (issue #102, spec §2.11): the bridge owns every
@@ -1650,7 +1322,10 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// (idempotent — a 409 is the session already there), and deletes it from
   /// [source] only after the import succeeded. Both directions (orb→host
   /// and host→orb) run through it; the target service must be running —
-  /// the caller guarantees it (a wake or a create).
+  /// the caller guarantees it (a wake or a create). The machinery (the
+  /// staged export/import/delete and the temp file) lives in the move
+  /// cluster module (ticket #739); the service keeps the CLI availability
+  /// check.
   Future<void> moveSession({
     required String session,
     required OpencodeEndpoint source,
@@ -1663,38 +1338,13 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
         'the host opencode CLI is not available on this bridge',
       );
     }
-    final file = File(
-      joinUnderHome(
-        Directory.systemTemp.path,
-        'ocb-move-$session-${DateTime.now().millisecondsSinceEpoch}.json',
-      ),
+    await moveCluster.moveSession(
+      cli: cli,
+      session: session,
+      source: source,
+      target: target,
+      directory: directory,
     );
-    try {
-      await _exportStaged(
-        cli,
-        file,
-        session,
-        source: source.service,
-        server: source.server,
-        password: source.password,
-      );
-      await _importStaged(
-        cli,
-        file,
-        session,
-        targetArgs: ['--directory', directory],
-        server: target.server,
-        password: target.password,
-      );
-      await _deleteMoved(
-        source.service,
-        session,
-        'the session import succeeded but the deletion from the source '
-        'failed',
-      );
-    } finally {
-      if (file.existsSync()) await file.delete();
-    }
   }
 
   /// The host→orb move (issue #97, spec §2.5): one action, entirely through
@@ -2514,7 +2164,8 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// orphan use a throwaway container over the workspace volume with the
   /// target dir bind-mounted (`--entrypoint tar` overrides the image's
   /// entrypoint; the orphan runs on the current shared image). Returns the
-  /// export file's path.
+  /// export file's path. The machinery lives in the move cluster module
+  /// (ticket #739); the service keeps the record + checkout resolution.
   Future<String> export(String id) async {
     final record = await _record(id);
     if (record == null) throw OrbNotFoundError(id);
@@ -2527,132 +2178,32 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
         'cannot be exported',
       );
     }
-    final targetDir = File(checkout).parent.path;
-    final fileName = exportFileName(
-      record.name,
-      record.id,
-      DateTime.now().toUtc(),
-    );
-    final target = joinUnderHome(targetDir, fileName);
-    if (!OrbState.parse(record.state).isOrphan) {
-      final state = await _inspectState('orb-$id');
-      if (state == 'running') {
-        await _runOrThrow([
-          'exec',
-          'orb-$id',
-          'tar',
-          'czf',
-          '/tmp/$fileName',
-          '-C',
-          '/workspace',
-          '.',
-        ]);
-        await _runOrThrow(['cp', 'orb-$id:/tmp/$fileName', target]);
-        // Best-effort cleanup inside the orb (the container is disposable).
-        await run(['exec', 'orb-$id', 'rm', '-f', '/tmp/$fileName']);
-        return target;
-      }
-    }
-    // A non-running container (or none at all — the orphan): a throwaway
-    // container over the workspace volume, writing into the bind-mounted
-    // out dir.
-    await _requireWorkspaceVolume(id);
-    final image = OrbState.parse(record.state).isOrphan
-        ? await imageBuilder.ensureImage()
-        : await _containerImage(id);
-    if (image == null) {
-      throw const OrbRefusalError(
-        OrbRefusalError.missingWorkspace,
-        'the orb container image cannot be read — the workspace cannot be '
-        'exported',
-      );
-    }
-    await _runOrThrow([
-      'run',
-      '--rm',
-      '--entrypoint',
-      'tar',
-      '-v',
-      'orb-$id-workspace:/ws',
-      '-v',
-      '$targetDir:/out',
-      image,
-      '-czf',
-      '/out/$fileName',
-      '-C',
-      '/ws',
-      '.',
-    ]);
-    return target;
-  }
-
-  /// Refuses when the orb's workspace volume is missing (issue #98, spec
-  /// §3.4 — [OrbRefusalError.missingWorkspace]: there is nothing to
-  /// export).
-  Future<void> _requireWorkspaceVolume(String id) async {
-    if (await _workspaceVolumePresent(id)) return;
-    throw const OrbRefusalError(
-      OrbRefusalError.missingWorkspace,
-      'the orb workspace volume is missing — there is nothing to export',
-    );
+    return moveCluster.exportWorkspace(record, checkout);
   }
 
   /// Whether the labeled volume `orb-<id>-workspace` exists (the filter is
-  /// the id's prefix — the data volume may share it).
-  Future<bool> _workspaceVolumePresent(String id) async {
-    final result = await run([
-      'volume',
-      'ls',
-      '--filter',
-      'name=orb-$id-',
-      '--format',
-      '{{.Name}}',
-    ]);
-    if (result.exitCode != 0) {
-      throw DockerUnavailableError(result.stderr.trim());
-    }
-    return _lines(result.stdout).contains('orb-$id-workspace');
-  }
+  /// the id's prefix — the data volume may share it). The one implementation
+  /// is the move cluster's helper (ticket #739); the delete cluster shares
+  /// it through this delegating method.
+  Future<bool> _workspaceVolumePresent(String id) =>
+      OrbMoveCluster.workspaceVolumePresent(run, id);
 
   /// The image reference the orb's own container was created from (its
   /// `Config.Image`) — what a throwaway container (the guard's git, the
   /// export's tar) runs on; `null` when the container does not exist or the
-  /// image cannot be read.
-  Future<String?> _containerImage(String id) async {
-    final result = await run([
-      'inspect',
-      '--format',
-      '{{.Config.Image}}',
-      'orb-$id',
-    ]);
-    if (result.exitCode != 0) return null;
-    final image = result.stdout.trim();
-    return image.isEmpty ? null : image;
-  }
+  /// image cannot be read. The one implementation is the move cluster's
+  /// helper (ticket #739), shared through this delegating method.
+  Future<String?> _containerImage(String id) =>
+      OrbMoveCluster.containerImage(run, id);
 
   /// The export file name (issue #98, spec §3.4):
   /// `<sanitized name>-<id>-<YYYYMMDD-HHMMSS>UTC.tar.gz` — deterministic
   /// for a given (name, id, instant), pure (the lifecycle's tests pin the
-  /// format). [now] is converted to UTC.
-  static String exportFileName(String name, String id, DateTime now) {
-    final utc = now.toUtc();
-    String two(int value) => value.toString().padLeft(2, '0');
-    final stamp =
-        '${utc.year}${two(utc.month)}${two(utc.day)}-'
-        '${two(utc.hour)}${two(utc.minute)}${two(utc.second)}UTC';
-    return '${_exportNamePart(name)}-$id-$stamp.tar.gz';
-  }
-
-  /// The name part of the export file name: lowercased, every run of
-  /// characters outside `[a-z0-9._-]` collapsed to one `-`, leading and
-  /// trailing separators trimmed, `orb` when nothing is left.
-  static String _exportNamePart(String name) {
-    final cleaned = name
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9._-]+'), '-')
-        .replaceAll(RegExp(r'^[.-]+|[.-]+$'), '');
-    return cleaned.isEmpty ? 'orb' : cleaned;
-  }
+  /// format). [now] is converted to UTC. Owned by the move cluster module
+  /// (ticket #739); re-exposed here so the domain's existing surface keeps
+  /// resolving it.
+  static String exportFileName(String name, String id, DateTime now) =>
+      OrbMoveCluster.exportFileName(name, id, now);
 
   /// Whether [url] is a GitHub remote url — `https://`, `http://`, the
   /// scp-like `git@github.com:`, or `ssh://` form (spec §2.3: the push
