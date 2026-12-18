@@ -29,7 +29,7 @@
 /// contract, never on a platform binary.
 library;
 
-import 'cli_run_contract.dart';
+import 'cli_run_runner.dart';
 import 'root_elevation_contract.dart';
 import 'tunnel_cli_contract.dart';
 
