@@ -648,6 +648,68 @@ void main() {
       ]);
     });
 
+    test(
+      'a pending form is answerable inside the degraded-list window (issue '
+      '#733: the session→orb resolution falls back to the durable registry)',
+      () async {
+        // The #733 bug: the answer-question route lacked the durable
+        // registry fallback the message path grew in #726, so a pending form
+        // answered inside the degraded-list window 404ed where messaging
+        // succeeded. Through the session-ownership resolver both routes
+        // resolve the same way: a pending form is answerable whenever the
+        // orb is running.
+        // The caller creates the orb (the spawn-tree edge, spec §8.4) — the
+        // same shape as the message fallback test, so the spawn resolves its
+        // project from the caller's row.
+        orbs.createResult = _runningOrb();
+        orbs.createSessionResult = _orbRow(taskSession.id, 'a1b2c3');
+        wireOrb();
+        orbs.listResult = const []; // the orb is created by the spawn
+        final tasks = makeTasks();
+        final server = await serverWith(tasks: tasks);
+        try {
+          // The spawn records the task (and its session → orb pair).
+          final (spawnStatus, _) = await _postRaw(
+            server.baseUri,
+            '/api/orb/spawn',
+            jsonEncode({
+              'task': 'do the thing',
+              'wait': false,
+              'session': 'ses_caller',
+            }),
+          );
+          expect(spawnStatus, 201);
+
+          // The home list goes blind for the orb's row (the degraded window:
+          // the composite dropped the orb's rows — the registry purge) while
+          // the orb itself is still running.
+          backend.rows = [_callerRow];
+          orbs.listResult = [_runningOrb()];
+
+          // The pending form is still answerable: 204, and the answer
+          // reaches the orb's service (the session's owner).
+          final (status, _) = await _postRaw(
+            server.baseUri,
+            '/api/orb/answer-question',
+            jsonEncode({
+              'orb_session': 'ses_task',
+              'form_id': 'frm_1',
+              'answers': [
+                ['Blue'],
+              ],
+              'session': 'ses_caller',
+            }),
+          );
+          expect(status, 204);
+          expectAnswered(orb, [
+            ['Blue'],
+          ]);
+        } finally {
+          await server.stop();
+        }
+      },
+    );
+
     test('a host session (no orb stamp) is a 404 not_found', () async {
       wireOrb();
       backend.rows = [_callerRow, _orbRow(taskSession.id, 'a1b2c3'), _hostRow];

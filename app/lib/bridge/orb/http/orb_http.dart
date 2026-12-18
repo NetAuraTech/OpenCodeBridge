@@ -13,18 +13,16 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
-import '../../../orbs/model/orb.dart';
 import '../../../sessions/model/command.dart';
-import '../../../sessions/model/message.dart';
-import '../../../sessions/model/session_detail.dart';
 import '../../core/http/router.dart';
 import '../../core/opencode/opencode_service.dart';
 import '../../docker/docker_repository_contract.dart';
 import '../../sessions/sessions_repository_contract.dart';
 import '../orb_image_builder.dart';
 import '../orb_project_resolver.dart';
+import '../orb_session_resolver.dart';
 import '../orb_service.dart';
-import '../orb_task.dart';
+import '../orb_sessions_composition.dart';
 import '../orb_task_service.dart';
 
 /// The explicit shared-base-image rebuild (spec §5.3, §9.5; issue #92):
@@ -223,9 +221,10 @@ RouteTable orbRouteTable(
   // #587): answers a pending question form on an orb session through the
   // composite routing, spawn-tree-scoped like the agent-facing controls
   // (issue #100, spec §8.4). Routed to the orb domain because the orb is
-  // resolved from the session's orb stamp and the call is scoped to the
-  // caller's spawn tree (the task service owns that); the answer itself
-  // goes through the sessions composite service's answerQuestion.
+  // resolved from the session through the domain's session-ownership
+  // resolver (ticket #733) and the call is scoped to the caller's spawn
+  // tree (the task service owns that); the answer itself goes through the
+  // sessions composite service's answerQuestion.
   RouteEntry.fixed(
     'POST',
     orbAnswerQuestionPath,
@@ -877,13 +876,14 @@ Future<void> _handleOrbControl(
 /// global `orb_answer_question` tool (Part 1's notification tells the
 /// agent which session and form to answer; this is how it does).
 ///
-/// - **orb resolution**: the `orb_session`'s home-list row carries the orb
-///   id when the session lives on a running orb (the composite stamps it),
-///   so the route resolves the orb from the session itself — the "session →
-///   orb" resolution the spawn-tree scoping needs. A session that is not on
-///   an orb (a host session, an unknown id, or a session whose orb has
-///   stopped) has no orb to scope to: a 404 `not_found`, mirroring the
-///   "unknown session" answer of the human endpoint.
+/// - **orb resolution**: the orb the `orb_session` lives on is resolved
+///   through the orb domain's session-ownership resolver ([OrbSessionResolver],
+///   ticket #733) — the transient home-list stamp first, the durable
+///   task-records registry fallback second — so a pending form is answerable
+///   whenever the orb is running, including inside the degraded-list window
+///   (issue #726). A session neither branch knows (a host session, an unknown
+///   id) has no orb to scope to: a 404 `not_found`, mirroring the "unknown
+///   session" answer of the human endpoint.
 /// - **spawn-tree scoping** (issue #100, spec §8.4, the design note's
 ///   default): a call carrying a `session` (the tool always sends its own
 ///   id) may only answer a question on an orb of that session's spawn tree —
@@ -927,17 +927,16 @@ Future<void> _handleOrbAnswerQuestion(
   }
   final callerSession = _stringField(body, 'session');
   try {
-    // The orb the session lives on (the row's orb stamp, set by the
-    // composite for a running orb's session). A session with no orb stamp —
-    // a host session, an unknown id, or a session whose orb has stopped —
-    // is not an orb session: there is nothing here to answer for it.
-    String? orbId;
-    for (final row in await sessions.list()) {
-      if (row.id == orbSession) {
-        orbId = row.orb;
-        break;
-      }
-    }
+    // The orb the session lives on — the orb domain's session-ownership
+    // resolver (ticket #733): transient stamp first, durable task-records
+    // registry fallback second, so a pending form is answerable whenever the
+    // orb is running even inside the degraded-list window (issue #726). A
+    // session neither branch knows — a host session, an unknown id — is not
+    // an orb session: there is nothing here to answer for it.
+    final orbId = await OrbSessionResolver(
+      sessions: sessions,
+      tasks: tasks,
+    ).orbOf(orbSession);
     if (orbId == null) {
       await _notFound(response);
       return;
@@ -1007,17 +1006,14 @@ List<List<String>>? _answersField(Map<String, Object?>? body) {
 /// that loses the session's exploration.
 ///
 /// The shape mirrors the answer-question endpoint's (the prior art):
-/// - **orb resolution**: the `orb_session`'s home-list row carries the orb id
-///   when the session lives on a running orb (the composite stamps it), so
-///   the route resolves the orb from the session itself. A session that is
-///   not on an orb (a host session, an unknown id, or a session whose orb
-///   has stopped) has no orb to scope to: a 404 `not_found` — the same
-///   "unknown session" answer. The stamp is a **transient** read (a degraded
-///   docker-list window drops the orb's rows while the container is alive —
-///   the #726 registry-purge symptom): the resolution falls back to the task
-///   records' durable `session → orb` pair ([OrbTaskService.orbOfSession]),
+/// - **orb resolution**: the orb the `orb_session` lives on is resolved
+///   through the orb domain's session-ownership resolver ([OrbSessionResolver],
+///   ticket #733) — the transient home-list stamp first, the durable
+///   task-records registry fallback second ([OrbTaskService.orbOfSession]),
 ///   so a running orb's session is never refused just because the live list
-///   is blind (issue #726).
+///   is blind (issue #726 — the degraded-list window). A session neither
+///   branch knows (a host session, an unknown id) has no orb to scope to: a
+///   404 `not_found` — the same "unknown session" answer.
 /// - **spawn-tree scoping** (issue #100, spec §8.4): a call carrying a
 ///   `session` (the tool always sends its own id) may only message an orb of
 ///   that session's spawn tree — the same `canControl` the answer-question
@@ -1057,23 +1053,14 @@ Future<void> _handleOrbMessage(
   }
   final callerSession = _stringField(body, 'session');
   try {
-    // The orb the session lives on (the row's orb stamp, set by the
-    // composite for a running orb's session) — the answer-question
-    // endpoint's resolution. The stamp is a **transient** read: a degraded
-    // docker-list window (or a reconcile during one) drops the orb's rows
-    // while the container is still alive — the #726 registry-purge symptom
-    // (the UI still shows the orb `running`). The task records carry the
-    // durable `session → orb` pair the spawn recorded, so the resolution
-    // falls back to them and the message reaches a running orb even when
-    // the live list is blind (issue #726).
-    String? orbId;
-    for (final row in await sessions.list()) {
-      if (row.id == orbSession) {
-        orbId = row.orb;
-        break;
-      }
-    }
-    orbId ??= tasks.orbOfSession(orbSession);
+    // The orb the session lives on — the orb domain's session-ownership
+    // resolver (ticket #733): transient stamp first, durable task-records
+    // registry fallback second (issue #726 — the degraded-list window must
+    // not refuse a running orb's session).
+    final orbId = await OrbSessionResolver(
+      sessions: sessions,
+      tasks: tasks,
+    ).orbOf(orbSession);
     if (orbId == null) {
       await _notFound(response);
       return;
@@ -1235,24 +1222,17 @@ Future<void> _handleOrbList(HttpRequest request, OrbService? orbs) async {
 /// usage (input / output / reasoning). The one read both the Orbs tab's
 /// detail view and the agent tooling consume.
 ///
-/// The composition is over the seams the bridge already has (the issue's
-/// "composes data that already exists"): the composite session service's
-/// orb-stamped list (the orb's own sessions, stamped by the aggregate), the
-/// per-session detail read folded with the service's active set (the state
-/// word), the session history (the turn count — the `idle` markers, one per
-/// closed turn, plus the open turn), and — for the orb's **task records** —
-/// the sessions the spawn surface dispatched onto it that the orb's service
-/// no longer lists: those read as `dead` (a gone container, a session moved
-/// to the host on stop, a fresh-state restart). The task service is read
-/// per request through [tasks] (the re-arm, issue #211) and is optional: a
-/// bridge without it serves the live sessions only.
+/// The route is a pure adapter (issue #734, spec #732 candidate 2): the
+/// orb id is parsed by the route matcher, the rows are composed by the
+/// orb-domain composition module ([composeOrbSessionRows] — the state
+/// words, the history-derived turn counts, the token folding, the task-
+/// record union, and the row-union's discrimination rule all live there),
+/// and the route encodes them. Its degradation and error postures are
+/// documented there.
 ///
 /// Error shape: 503 `opencode_unavailable` when no sessions backend is
 /// wired; a service failure of the list read the [_serviceError] mapping
-/// (404 / 502). A per-session detail or history read that fails degrades
-/// **that row only** (the degraded-orb posture the composite takes): the
-/// state falls back to the active membership, the usage and turn count read
-/// as zero — a degraded read is "cannot conclude", never "dead".
+/// (404 / 502).
 Future<void> _handleOrbSessionsForOrb(
   HttpRequest request,
   String id,
@@ -1264,41 +1244,12 @@ Future<void> _handleOrbSessionsForOrb(
     _unavailable(response);
     return;
   }
-  final rows = <OrbSessionRow>[];
   try {
-    final service = sessions.service;
-    // The orb's live sessions: the composite's orb-stamped list, filtered
-    // to this orb. A host session never carries the stamp, so it is not a
-    // candidate; a degraded orb contributes no rows for this pass (the
-    // composite's posture) and its task-record sessions read as dead below.
-    final all = await service.listSessions();
-    final live = [
-      for (final session in all)
-        if (session.orb == id && !session.archived) session.id,
-    ];
-    // The task records' sessions (the spawn surface's dispatch record):
-    // every session the bridge ever dispatched onto this orb, live or not —
-    // the ones the orb's service no longer lists are the `dead` rows (the
-    // incident this read exists for: which sessions ran on this orb).
-    final taskSessions = <String>[
-      for (final task in tasks?.tasks ?? <OrbTask>[])
-        if (task.orb == id && task.session.isNotEmpty) task.session,
-    ];
-    // De-duplicated (live first): a session both live and dispatched is one
-    // row; a task record of a session the service no longer lists is the
-    // `dead` row below.
-    final seen = <String>{};
-    final candidates = <String>[
-      for (final candidate in [...live, ...taskSessions])
-        if (seen.add(candidate)) candidate,
-    ];
-    // The state word's active fact, read once for the whole list (the
-    // composite merges the host and every orb's active ids; a degraded orb
-    // contributes none — the same pass the home-list rows read).
-    final active = await _activeIdsOf(service);
-    for (final candidate in candidates) {
-      rows.add(await _orbSessionRow(service, candidate, active));
-    }
+    final rows = await composeOrbSessionRows(
+      orb: id,
+      service: sessions.service,
+      tasks: tasks,
+    );
     response.statusCode = HttpStatus.ok;
     response.write(
       jsonEncode({
@@ -1311,93 +1262,6 @@ Future<void> _handleOrbSessionsForOrb(
     return;
   }
   await response.close();
-}
-
-/// The service's active-session set, degrading to empty on a failed read
-/// (the composite's own posture for a degraded orb: it contributes no ids
-/// for this pass — the state word then falls back to the detail's outcome,
-/// never to a wrong "running").
-Future<Set<String>> _activeIdsOf(OpencodeService service) async {
-  try {
-    return await service.activeSessionIds();
-  } on OpencodeServiceError {
-    return const <String>{};
-  }
-}
-
-/// One row of the per-orb session list (issue #722): [id]'s state, turn
-/// count, and token usage, read through the composite (the per-session
-/// reads route by the session id). The state word: `dead` on a 404 (the
-/// service no longer has the session); `running` while the service lists
-/// it active; `settled` when its detail carries an outcome; `idle`
-/// otherwise. A detail read that fails for any other reason degrades the
-/// row to its list facts (the active membership decides `running` vs
-/// `idle`, the usage and turns read as zero) — the degraded-orb posture,
-/// per session, never the whole read.
-Future<OrbSessionRow> _orbSessionRow(
-  OpencodeService service,
-  String id,
-  Set<String> active,
-) async {
-  SessionDetail? detail;
-  var dead = false;
-  try {
-    detail = await service.getDetail(id);
-  } on OpencodeServiceError catch (e) {
-    if (e.statusCode == HttpStatus.notFound) {
-      dead = true;
-    }
-    // Any other failure: the row degrades to its list facts below.
-  }
-  if (dead) {
-    return OrbSessionRow(
-      session: id,
-      state: 'dead',
-      turns: 0,
-      tokens: const OrbSessionTokens(input: 0, output: 0, reasoning: 0),
-    );
-  }
-  final state = active.contains(id)
-      ? 'running'
-      : (detail?.outcome != null ? 'settled' : 'idle');
-  final turns = await _turnCountOf(service, id);
-  final tokens = detail?.tokens;
-  return OrbSessionRow(
-    session: id,
-    state: state,
-    turns: turns,
-    tokens: OrbSessionTokens(
-      input: tokens?.input ?? 0,
-      output: tokens?.output ?? 0,
-      reasoning: tokens?.reasoning ?? 0,
-    ),
-  );
-}
-
-/// The turn count of session [id] (issue #722): the `idle` markers its
-/// history holds (each closes a turn — the marker the turn's end writes),
-/// plus one while the history ends on an open turn (a prompt after the
-/// newest marker: the turn the session is running now, or one queued behind
-/// it). A history that cannot be read counts zero — "cannot conclude",
-/// never a guessed number.
-Future<int> _turnCountOf(OpencodeService service, String id) async {
-  final List<SessionMessage> history;
-  try {
-    history = await service.getMessages(id);
-  } on OpencodeServiceError {
-    return 0;
-  }
-  var closed = 0;
-  var open = false;
-  for (final message in history) {
-    if (message.role == 'idle') {
-      closed++;
-      open = false;
-    } else if (message.role == 'user' || message.role == 'synthetic') {
-      open = true;
-    }
-  }
-  return closed + (open ? 1 : 0);
 }
 
 /// The protected deletion (issue #98, spec §2.7): `DELETE /api/orbs/<id>`
