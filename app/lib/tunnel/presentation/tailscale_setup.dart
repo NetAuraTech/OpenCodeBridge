@@ -479,7 +479,7 @@ class TailscaleSetupFlow {
       // the first `https://` URL opens through the app's opener the moment
       // it appears. The child is not killed on timeout (killOnTimeout:
       // false) — the login path waits for the user's browser consent.
-      final runner = CliRunRunner(
+      final runner = cliRunRunner(
         spawner: seams.spawner,
         timeout: seams.timeout,
         killOnTimeout: false,
@@ -533,7 +533,7 @@ class TailscaleSetupFlow {
   /// interrupted mid-run.
   Future<CliRun?> _runCli(List<String> argv) async {
     try {
-      final runner = CliRunRunner(
+      final runner = cliRunRunner(
         spawner: seams.spawner,
         timeout: seams.timeout,
         killOnTimeout: false,
