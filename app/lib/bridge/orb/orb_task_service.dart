@@ -18,6 +18,7 @@ import '../notify/notify_service_contract.dart';
 import '../sessions/sessions_repository_contract.dart';
 import '../core/opencode/opencode_service.dart';
 import 'orb_embedded.dart';
+import 'orb_injection.dart';
 import 'orb_model_availability.dart';
 import 'orb_project_resolver.dart';
 import 'orb_service.dart';
@@ -266,6 +267,15 @@ class OrbTaskService {
              orbList: orbs.list,
              orbPassword: orbs.lastPassword,
            ) {
+    // The shared injection module method (ticket #735): wired from the two
+    // seams the three delivery paths used before — the live task list (the
+    // closure reads [_tasks] at call time; the list is `final` and mutated
+    // in place) and the sessions service's prompt (read lazily through the
+    // closure, so a deferred re-arm is never a captured direct reference).
+    _injection = OrbInjection(
+      () => _tasks,
+      (id, text) => sessions.service.prompt(id, text),
+    );
     _load();
     unawaited(_resume());
   }
@@ -535,6 +545,15 @@ class OrbTaskService {
   ///   live-orb-edge bucket) and their running tasks (the running/owed
   ///   bucket).
   final List<OrbTask> _tasks = [];
+
+  /// The shared injection module method (ticket #735, spec #732 candidate 3):
+  /// the running-task-by-session lookup plus the best-effort caller prompt,
+  /// owned by [orb_injection.dart] — the three delivery paths (the completion
+  /// injection [_sendOn], the question-asked notification, the orb's mid-task
+  /// notify) all deliver through it, so the duplicated lookup loops they
+  /// carried are gone. Wired from the two seams the paths used before: the
+  /// live [_tasks] list and the sessions service's prompt.
+  late final OrbInjection _injection;
 
   /// Per-project spawn serialization: two concurrent spawns of one project
   /// must not both decide "no orb — create".
@@ -2321,7 +2340,7 @@ class OrbTaskService {
       // reached. A settled task always has a caller (a no-caller task is not
       // owed, so its plan never sends the primary).
       if (caller == null || caller.isEmpty) return SendOutcome.landed;
-      final landed = await _injectInto(caller, target);
+      final landed = await _injectInto(target);
       return landed ? SendOutcome.landed : SendOutcome.failed;
     }
     // The out-of-band push fallback: dispatched exactly once (the policy's
@@ -2339,22 +2358,26 @@ class OrbTaskService {
   }
 
   /// The in-app completion injection (spec §8.3): the message into the
-  /// calling session. Returns whether it landed (a dead caller, or a
-  /// refusing service, answers false — the notification is then owed, not
-  /// dropped).
-  Future<bool> _injectInto(String caller, OrbTask target) async {
-    final buffer = StringBuffer()
-      ..write('Orb ${target.orbName} done — work on branch `${target.branch}`')
-      ..write('\nStatus: ${target.status}');
-    if (target.summary.isNotEmpty) buffer.write('\n\n${target.summary}');
-    final pr = target.pr;
-    if (pr != null) buffer.write('\n\nPR: $pr');
-    try {
-      await sessions.service.prompt(caller, buffer.toString());
-      return true;
-    } catch (_) {
-      return false;
-    }
+  /// calling session, delivered through the shared injection module method
+  /// (ticket #735). The settled task is handed to it directly — the
+  /// running-by-session lookup it owns would miss this task (a settled task
+  /// is `isDone`, and the lookup matches only running tasks). Returns whether
+  /// it landed (a refusing service answers false — the notification is then
+  /// owed, not dropped).
+  Future<bool> _injectInto(OrbTask target) async {
+    final verdict = await _injection.inject(
+      task: target,
+      message: (task) {
+        final buffer = StringBuffer()
+          ..write('Orb ${task.orbName} done — work on branch `${task.branch}`')
+          ..write('\nStatus: ${task.status}');
+        if (task.summary.isNotEmpty) buffer.write('\n\n${task.summary}');
+        final pr = task.pr;
+        if (pr != null) buffer.write('\n\nPR: $pr');
+        return buffer.toString();
+      },
+    );
+    return verdict.outcome == OrbInjectionOutcome.delivered;
   }
 
   /// The out-of-band push fallback (issue #212): "Orb X done — work on branch
@@ -2421,22 +2444,41 @@ class OrbTaskService {
     required String question,
     String? formId,
   }) async {
-    // Find the running task by session.
-    OrbTask? task;
-    for (final t in _tasks) {
-      if (t.session == session && !t.isDone) {
-        task = t;
-        break;
-      }
-    }
-    // No running task for this session: the question is for a manual session
-    // (not dispatched via orb_spawn), so no notification is owed.
+    // The in-app injection into the calling session, through the shared
+    // injection module method (ticket #735): the running task is looked up
+    // by session there. The machine-readable id block (issue #726) names the
+    // orb session and the pending form id in the exact key names the
+    // `orb_answer_question` tool takes, so the orchestrator can answer
+    // directly instead of routing a human.
+    final verdict = await _injection.inject(
+      session: session,
+      message: (task) {
+        final buffer = StringBuffer(
+          'Orb ${task.orbName} is asking: $question — answer in its session',
+        );
+        if (formId != null && formId.isNotEmpty) {
+          buffer
+            ..write('\n\n[orb question — answer with orb_answer_question]')
+            ..write('\norb_session: $session')
+            ..write('\nform_id: $formId');
+        }
+        return buffer.toString();
+      },
+    );
+
+    // No running task for this session (or no caller on it): the question is
+    // for a manual session (never dispatched via orb_spawn), so no push is
+    // owed either.
+    final task = verdict.task;
     if (task == null) return;
 
-    final caller = task.callerSession;
-    if (caller == null || caller.isEmpty) return;
-
-    // The push deep-links to the orb's session (where the question panel is).
+    // The push deep-links to the orb's session (where the question panel is)
+    // — the caller navigates straight to answer it. It follows the injection
+    // now (the module method owns the lookup and the prompt together, ticket
+    // #735): the two halves are independent best-effort operations on
+    // different seams, so the order is behaviorally invisible — a failing
+    // push or a dead caller session never breaks the event that triggered
+    // this.
     final service = notifyProvider();
     if (service != null) {
       try {
@@ -2448,29 +2490,8 @@ class OrbTaskService {
         );
       } catch (_) {
         // Push is best-effort out-of-band: a delivery failure never fails
-        // the notification — the in-app injection still owns the delivery.
+        // the notification — the in-app injection already owns the delivery.
       }
-    }
-
-    // The in-app injection into the calling session. The machine-readable id
-    // block (issue #726) names the orb session and the pending form id in the
-    // exact key names the `orb_answer_question` tool takes, so the
-    // orchestrator can answer directly instead of routing a human.
-    final message = StringBuffer(
-      'Orb ${task.orbName} is asking: $question — answer in its session',
-    );
-    if (formId != null && formId.isNotEmpty) {
-      message
-        ..write('\n\n[orb question — answer with orb_answer_question]')
-        ..write('\norb_session: $session')
-        ..write('\nform_id: $formId');
-    }
-    try {
-      await sessions.service.prompt(caller, message.toString());
-    } catch (_) {
-      // The injection is best-effort: a dead caller session (a prompt failure)
-      // means the notification is dropped, but the task continues to run and
-      // its completion will be delivered when the caller becomes reachable.
     }
   }
 
@@ -2503,37 +2524,22 @@ class OrbTaskService {
     required String session,
     required String message,
   }) async {
-    // Find the running task by session (the question path's lookup).
-    OrbTask? task;
-    for (final t in _tasks) {
-      if (t.session == session && !t.isDone) {
-        task = t;
-        break;
-      }
-    }
-    // No running task for this session: the notify is from a manual session
-    // (never dispatched via orb_spawn), or the task already settled — no
-    // caller to notify (the question path's early return).
-    if (task == null) return OrbNotifyOutcome.notOwed;
-
-    final caller = task.callerSession;
-    if (caller == null || caller.isEmpty) return OrbNotifyOutcome.notOwed;
-
-    // The in-app injection into the calling session — the same mechanism as
-    // the completion and question notifications.
-    try {
-      await sessions.service.prompt(
-        caller,
-        'Orb ${task.orbName} reports: $message',
-      );
-      return OrbNotifyOutcome.delivered;
-    } catch (_) {
-      // The injection is best-effort: a dead caller session (a prompt
-      // failure) means the notification is dropped, but the orb's run
-      // continues and its completion will be delivered when the task
-      // settles.
-      return OrbNotifyOutcome.injectionFailed;
-    }
+    // The lookup and the best-effort caller prompt, through the shared
+    // injection module method (ticket #735) — the question path's lookup,
+    // owned in one place. No running task (a manual session, an unknown
+    // session, a settled task) or no caller answers notOwed; a dead caller
+    // session (a prompt failure) answers injectionFailed — the notification
+    // is dropped best-effort, the orb's run continues and its completion is
+    // still delivered when the task settles.
+    final verdict = await _injection.inject(
+      session: session,
+      message: (task) => 'Orb ${task.orbName} reports: $message',
+    );
+    return switch (verdict.outcome) {
+      OrbInjectionOutcome.delivered => OrbNotifyOutcome.delivered,
+      OrbInjectionOutcome.notOwed => OrbNotifyOutcome.notOwed,
+      OrbInjectionOutcome.injectionFailed => OrbNotifyOutcome.injectionFailed,
+    };
   }
 
   void _persist() {
