@@ -20,6 +20,7 @@ import '../../docker/docker_repository_contract.dart';
 import '../../sessions/sessions_repository_contract.dart';
 import '../orb_image_builder.dart';
 import '../orb_project_resolver.dart';
+import '../orb_session_resolver.dart';
 import '../orb_service.dart';
 import '../orb_sessions_composition.dart';
 import '../orb_task_service.dart';
@@ -220,9 +221,10 @@ RouteTable orbRouteTable(
   // #587): answers a pending question form on an orb session through the
   // composite routing, spawn-tree-scoped like the agent-facing controls
   // (issue #100, spec §8.4). Routed to the orb domain because the orb is
-  // resolved from the session's orb stamp and the call is scoped to the
-  // caller's spawn tree (the task service owns that); the answer itself
-  // goes through the sessions composite service's answerQuestion.
+  // resolved from the session through the domain's session-ownership
+  // resolver (ticket #733) and the call is scoped to the caller's spawn
+  // tree (the task service owns that); the answer itself goes through the
+  // sessions composite service's answerQuestion.
   RouteEntry.fixed(
     'POST',
     orbAnswerQuestionPath,
@@ -874,13 +876,14 @@ Future<void> _handleOrbControl(
 /// global `orb_answer_question` tool (Part 1's notification tells the
 /// agent which session and form to answer; this is how it does).
 ///
-/// - **orb resolution**: the `orb_session`'s home-list row carries the orb
-///   id when the session lives on a running orb (the composite stamps it),
-///   so the route resolves the orb from the session itself — the "session →
-///   orb" resolution the spawn-tree scoping needs. A session that is not on
-///   an orb (a host session, an unknown id, or a session whose orb has
-///   stopped) has no orb to scope to: a 404 `not_found`, mirroring the
-///   "unknown session" answer of the human endpoint.
+/// - **orb resolution**: the orb the `orb_session` lives on is resolved
+///   through the orb domain's session-ownership resolver ([OrbSessionResolver],
+///   ticket #733) — the transient home-list stamp first, the durable
+///   task-records registry fallback second — so a pending form is answerable
+///   whenever the orb is running, including inside the degraded-list window
+///   (issue #726). A session neither branch knows (a host session, an unknown
+///   id) has no orb to scope to: a 404 `not_found`, mirroring the "unknown
+///   session" answer of the human endpoint.
 /// - **spawn-tree scoping** (issue #100, spec §8.4, the design note's
 ///   default): a call carrying a `session` (the tool always sends its own
 ///   id) may only answer a question on an orb of that session's spawn tree —
@@ -924,17 +927,16 @@ Future<void> _handleOrbAnswerQuestion(
   }
   final callerSession = _stringField(body, 'session');
   try {
-    // The orb the session lives on (the row's orb stamp, set by the
-    // composite for a running orb's session). A session with no orb stamp —
-    // a host session, an unknown id, or a session whose orb has stopped —
-    // is not an orb session: there is nothing here to answer for it.
-    String? orbId;
-    for (final row in await sessions.list()) {
-      if (row.id == orbSession) {
-        orbId = row.orb;
-        break;
-      }
-    }
+    // The orb the session lives on — the orb domain's session-ownership
+    // resolver (ticket #733): transient stamp first, durable task-records
+    // registry fallback second, so a pending form is answerable whenever the
+    // orb is running even inside the degraded-list window (issue #726). A
+    // session neither branch knows — a host session, an unknown id — is not
+    // an orb session: there is nothing here to answer for it.
+    final orbId = await OrbSessionResolver(
+      sessions: sessions,
+      tasks: tasks,
+    ).orbOf(orbSession);
     if (orbId == null) {
       await _notFound(response);
       return;
@@ -1004,17 +1006,14 @@ List<List<String>>? _answersField(Map<String, Object?>? body) {
 /// that loses the session's exploration.
 ///
 /// The shape mirrors the answer-question endpoint's (the prior art):
-/// - **orb resolution**: the `orb_session`'s home-list row carries the orb id
-///   when the session lives on a running orb (the composite stamps it), so
-///   the route resolves the orb from the session itself. A session that is
-///   not on an orb (a host session, an unknown id, or a session whose orb
-///   has stopped) has no orb to scope to: a 404 `not_found` — the same
-///   "unknown session" answer. The stamp is a **transient** read (a degraded
-///   docker-list window drops the orb's rows while the container is alive —
-///   the #726 registry-purge symptom): the resolution falls back to the task
-///   records' durable `session → orb` pair ([OrbTaskService.orbOfSession]),
+/// - **orb resolution**: the orb the `orb_session` lives on is resolved
+///   through the orb domain's session-ownership resolver ([OrbSessionResolver],
+///   ticket #733) — the transient home-list stamp first, the durable
+///   task-records registry fallback second ([OrbTaskService.orbOfSession]),
 ///   so a running orb's session is never refused just because the live list
-///   is blind (issue #726).
+///   is blind (issue #726 — the degraded-list window). A session neither
+///   branch knows (a host session, an unknown id) has no orb to scope to: a
+///   404 `not_found` — the same "unknown session" answer.
 /// - **spawn-tree scoping** (issue #100, spec §8.4): a call carrying a
 ///   `session` (the tool always sends its own id) may only message an orb of
 ///   that session's spawn tree — the same `canControl` the answer-question
@@ -1054,23 +1053,14 @@ Future<void> _handleOrbMessage(
   }
   final callerSession = _stringField(body, 'session');
   try {
-    // The orb the session lives on (the row's orb stamp, set by the
-    // composite for a running orb's session) — the answer-question
-    // endpoint's resolution. The stamp is a **transient** read: a degraded
-    // docker-list window (or a reconcile during one) drops the orb's rows
-    // while the container is still alive — the #726 registry-purge symptom
-    // (the UI still shows the orb `running`). The task records carry the
-    // durable `session → orb` pair the spawn recorded, so the resolution
-    // falls back to them and the message reaches a running orb even when
-    // the live list is blind (issue #726).
-    String? orbId;
-    for (final row in await sessions.list()) {
-      if (row.id == orbSession) {
-        orbId = row.orb;
-        break;
-      }
-    }
-    orbId ??= tasks.orbOfSession(orbSession);
+    // The orb the session lives on — the orb domain's session-ownership
+    // resolver (ticket #733): transient stamp first, durable task-records
+    // registry fallback second (issue #726 — the degraded-list window must
+    // not refuse a running orb's session).
+    final orbId = await OrbSessionResolver(
+      sessions: sessions,
+      tasks: tasks,
+    ).orbOf(orbSession);
     if (orbId == null) {
       await _notFound(response);
       return;
