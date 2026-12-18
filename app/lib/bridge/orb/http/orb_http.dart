@@ -340,16 +340,115 @@ void _dockerUnavailable(HttpResponse response) {
   response.close();
 }
 
-/// Maps a service failure to the bridge contract: a 404 from the service is
-/// a 404; anything else is a 502.
-void _serviceError(HttpResponse response, OpencodeServiceError e) {
-  if (e.statusCode == HttpStatus.notFound) {
-    response.statusCode = HttpStatus.notFound;
-    response.write(jsonEncode({'error': 'not_found'}));
-  } else {
-    response.statusCode = HttpStatus.badGateway;
-    response.write(jsonEncode({'error': 'opencode_unreachable'}));
+/// The orb error family's one mapping (ticket #736, spec #732 candidate 4):
+/// the status + body each family member answers, the hand-written catch
+/// ladders the orb routes carried collapsed onto this one adapter. The
+/// handler's body runs inside [handler]; a family member that propagates out
+/// of it is mapped here — the status + body written, the response closed.
+/// The success path is the handler's own: it writes and closes its response
+/// and returns, and the adapter returns with it. Every other error
+/// propagates untouched — the router's dispatch catch-all owns it, exactly
+/// as before the collapse.
+Future<void> _withOrbErrorMapping(
+  HttpResponse response,
+  Future<void> Function() handler,
+) async {
+  try {
+    await handler();
+    return;
+  } on OrbPermissionError catch (e) {
+    _writeOrbError(response, HttpStatus.forbidden, {
+      'error': 'permission_denied',
+      'orb': e.orb,
+    });
+  } on OrbTaskNotFoundError catch (e) {
+    _writeOrbError(response, HttpStatus.notFound, {
+      'error': 'not_found',
+      'id': e.id,
+    });
+  } on OrbNotFoundError {
+    _writeOrbError(response, HttpStatus.notFound, {'error': 'not_found'});
+  } on OrbOrphanNotFoundError {
+    _writeOrbError(response, HttpStatus.notFound, {'error': 'not_found'});
+  } on OrbDeletionRefusedError catch (e) {
+    _writeOrbError(response, HttpStatus.conflict, {
+      'error': 'deletion_refused',
+      'id': e.id,
+      'reasons': e.guard.reasons,
+      'dirty': e.guard.dirty,
+      'unpushedCount': e.guard.unpushedCount,
+    });
+  } on OrbSpawnProjectError {
+    // The caller context resolves to no known project (the task module's
+    // project-unknown refusal; resolveOrb already swallows it for a global
+    // lookup, a leak here is an unresolvable caller context).
+    _writeOrbError(response, HttpStatus.badRequest, {
+      'error': 'project_unknown',
+    });
+  } on OrbAmbiguousError catch (e) {
+    // The targeting argument is issue #100's; the tool reports the list.
+    _writeOrbError(response, HttpStatus.conflict, {
+      'error': 'orb_ambiguous',
+      'orbs': e.names,
+    });
+  } on OrbNameTakenError catch (e) {
+    _writeOrbError(response, HttpStatus.conflict, {
+      'error': 'name_taken',
+      'name': e.name,
+    });
+  } on OrbRefusalError catch (e) {
+    _writeOrbError(response, HttpStatus.badRequest, {
+      'error': e.code,
+      'details': e.message,
+    });
+  } on OrbBootError catch (e) {
+    _writeOrbError(response, HttpStatus.badGateway, {
+      'error': 'orb_boot_failed',
+      'details': e.detail,
+      'logTail': e.logTail,
+    });
+  } on OrbSessionMoveError catch (e) {
+    _writeOrbError(response, HttpStatus.badGateway, {
+      'error': 'session_move_failed',
+      'session': e.session,
+      'details': e.detail,
+    });
+  } on OrbSessionsUnavailableError {
+    _writeOrbError(response, HttpStatus.serviceUnavailable, {
+      'error': 'opencode_unavailable',
+    });
+  } on DockerUnavailableError {
+    _writeOrbError(response, HttpStatus.badGateway, {
+      'error': 'docker_unreachable',
+    });
+  } on OrbImageBuildError {
+    _writeOrbError(response, HttpStatus.badGateway, {
+      'error': 'docker_build_failed',
+    });
+  } on OpencodeServiceError catch (e) {
+    // The service's status code decides the mapping: a 404 from the service
+    // is a 404; anything else is a 502 — the rule the service-error routes
+    // carried as their own `_serviceError` helper before the collapse.
+    if (e.statusCode == HttpStatus.notFound) {
+      _writeOrbError(response, HttpStatus.notFound, {'error': 'not_found'});
+    } else {
+      _writeOrbError(response, HttpStatus.badGateway, {
+        'error': 'opencode_unreachable',
+      });
+    }
   }
+  await response.close();
+}
+
+/// Writes one orb error family member's mapped status + body (the adapter's
+/// single write; the adapter closes the response after it).
+void _writeOrbError(
+  HttpResponse response,
+  int status,
+  Map<String, Object?> body,
+) {
+  response.statusCode = status;
+  response.write(jsonEncode(body));
 }
 
 /// The explicit shared-base-image rebuild (spec §5.3, §9.5; issue #92):
@@ -366,18 +465,12 @@ Future<void> _handleOrbImageRebuild(
     _dockerUnavailable(response);
     return;
   }
-  try {
+  await _withOrbErrorMapping(response, () async {
     final tag = await orb.rebuild();
     response.statusCode = HttpStatus.ok;
     response.write(jsonEncode({'tag': tag}));
-  } on DockerUnavailableError {
-    response.statusCode = HttpStatus.badGateway;
-    response.write(jsonEncode({'error': 'docker_unreachable'}));
-  } on OrbImageBuildError {
-    response.statusCode = HttpStatus.badGateway;
-    response.write(jsonEncode({'error': 'docker_build_failed'}));
-  }
-  await response.close();
+    await response.close();
+  });
 }
 
 /// The orb create (issue #93, spec §2.3): the body's project id resolves
@@ -410,21 +503,14 @@ Future<void> _handleOrbCreate(
   // The project id → the project row (the orb domain's resolver module,
   // spec #617 F5, issue #623 — the one copy of the project-list rule the
   // root's construction and the task module read). The raw read propagates
-  // the service error so this surface keeps its mapping: a 404 service error
-  // is a 404, any other a 502.
-  OpencodeProject? project;
-  try {
-    project = await projectRow(sessions, projectId);
-  } on OpencodeServiceError catch (e) {
-    _serviceError(response, e);
-    await response.close();
-    return;
-  }
-  if (project == null) {
-    _notFound(response);
-    return;
-  }
-  try {
+  // the service error so the adapter maps it: a 404 service error is a 404,
+  // any other a 502.
+  await _withOrbErrorMapping(response, () async {
+    final project = await projectRow(sessions, projectId);
+    if (project == null) {
+      await _notFound(response);
+      return;
+    }
     final record = await orbs.create(
       project: projectId,
       name: name,
@@ -432,29 +518,8 @@ Future<void> _handleOrbCreate(
     );
     response.statusCode = HttpStatus.created;
     response.write(jsonEncode(record.toJson()));
-  } on OrbNameTakenError {
-    response.statusCode = HttpStatus.conflict;
-    response.write(jsonEncode({'error': 'name_taken', 'name': name}));
-  } on OrbRefusalError catch (e) {
-    response.statusCode = HttpStatus.badRequest;
-    response.write(jsonEncode({'error': e.code, 'details': e.message}));
-  } on OrbBootError catch (e) {
-    response.statusCode = HttpStatus.badGateway;
-    response.write(
-      jsonEncode({
-        'error': 'orb_boot_failed',
-        'details': e.detail,
-        'logTail': e.logTail,
-      }),
-    );
-  } on DockerUnavailableError {
-    response.statusCode = HttpStatus.badGateway;
-    response.write(jsonEncode({'error': 'docker_unreachable'}));
-  } on OrbImageBuildError {
-    response.statusCode = HttpStatus.badGateway;
-    response.write(jsonEncode({'error': 'docker_build_failed'}));
-  }
-  await response.close();
+    await response.close();
+  });
 }
 
 /// The spawn surface's dispatch (issue #99, spec §8.2): `POST` with the
@@ -485,7 +550,7 @@ Future<void> _handleOrbSpawn(HttpRequest request, OrbTaskService? tasks) async {
   }
   final waitField = body?['wait'];
   final wait = waitField is bool ? waitField : true;
-  try {
+  await _withOrbErrorMapping(response, () async {
     final dispatched = await tasks.spawn(
       task: task,
       model: _modelRef(body),
@@ -499,41 +564,8 @@ Future<void> _handleOrbSpawn(HttpRequest request, OrbTaskService? tasks) async {
     );
     response.statusCode = wait ? HttpStatus.ok : HttpStatus.created;
     response.write(jsonEncode(dispatched.toJson()));
-  } on OrbSpawnProjectError {
-    response.statusCode = HttpStatus.badRequest;
-    response.write(jsonEncode({'error': 'project_unknown'}));
-  } on OrbAmbiguousError catch (e) {
-    // The targeting argument is issue #100's; the tool reports the list.
-    response.statusCode = HttpStatus.conflict;
-    response.write(jsonEncode({'error': 'orb_ambiguous', 'orbs': e.names}));
-  } on OrbTaskNotFoundError catch (e) {
-    response.statusCode = HttpStatus.notFound;
-    response.write(jsonEncode({'error': 'not_found', 'id': e.id}));
-  } on OrbNameTakenError catch (e) {
-    response.statusCode = HttpStatus.conflict;
-    response.write(jsonEncode({'error': 'name_taken', 'name': e.name}));
-  } on OrbRefusalError catch (e) {
-    response.statusCode = HttpStatus.badRequest;
-    response.write(jsonEncode({'error': e.code, 'details': e.message}));
-  } on OrbBootError catch (e) {
-    response.statusCode = HttpStatus.badGateway;
-    response.write(
-      jsonEncode({
-        'error': 'orb_boot_failed',
-        'details': e.detail,
-        'logTail': e.logTail,
-      }),
-    );
-  } on DockerUnavailableError {
-    response.statusCode = HttpStatus.badGateway;
-    response.write(jsonEncode({'error': 'docker_unreachable'}));
-  } on OrbImageBuildError {
-    response.statusCode = HttpStatus.badGateway;
-    response.write(jsonEncode({'error': 'docker_build_failed'}));
-  } on OpencodeServiceError catch (e) {
-    _serviceError(response, e);
-  }
-  await response.close();
+    await response.close();
+  });
 }
 
 /// The spawn surface's wait (issue #99, spec §8.3): `POST` with the body
@@ -555,21 +587,15 @@ Future<void> _handleOrbWait(HttpRequest request, OrbTaskService? tasks) async {
     await _invalidBody(response);
     return;
   }
-  try {
+  await _withOrbErrorMapping(response, () async {
     final settled = await tasks.wait(
       id,
       callerSession: _stringField(body, 'session'),
     );
     response.statusCode = HttpStatus.ok;
     response.write(jsonEncode(settled.toJson()));
-  } on OrbTaskNotFoundError catch (e) {
-    response.statusCode = HttpStatus.notFound;
-    response.write(jsonEncode({'error': 'not_found', 'id': e.id}));
-  } on OrbPermissionError catch (e) {
-    response.statusCode = HttpStatus.forbidden;
-    response.write(jsonEncode({'error': 'permission_denied', 'orb': e.orb}));
-  }
-  await response.close();
+    await response.close();
+  });
 }
 
 /// The spawn surface's recent tasks (issue #143): `POST /api/orb/tasks`
@@ -597,7 +623,7 @@ Future<void> _handleOrbTasks(HttpRequest request, OrbTaskService? tasks) async {
   // The caller's own task filter (issue #147; optional — the human's read
   // carries no session and sees the whole project).
   final caller = _stringField(body, 'session');
-  try {
+  await _withOrbErrorMapping(response, () async {
     final project = await tasks.recentProject(
       project: _stringField(body, 'project'),
       directory: _stringField(body, 'directory'),
@@ -621,11 +647,8 @@ Future<void> _handleOrbTasks(HttpRequest request, OrbTaskService? tasks) async {
                   .toList(),
       }),
     );
-  } on OrbSpawnProjectError {
-    response.statusCode = HttpStatus.badRequest;
-    response.write(jsonEncode({'error': 'project_unknown'}));
-  }
-  await response.close();
+    await response.close();
+  });
 }
 
 /// The fleet-health read (issue #496): `POST /api/orb/fleet` with the body
@@ -654,7 +677,7 @@ Future<void> _handleOrbFleet(HttpRequest request, OrbTaskService? tasks) async {
   final requested = limitField is num ? limitField.toInt() : 50;
   final limit = requested < 1 || requested > 50 ? 50 : requested;
   final caller = _stringField(body, 'session');
-  try {
+  await _withOrbErrorMapping(response, () async {
     final project = await tasks.recentProject(
       project: _stringField(body, 'project'),
       directory: _stringField(body, 'directory'),
@@ -678,11 +701,8 @@ Future<void> _handleOrbFleet(HttpRequest request, OrbTaskService? tasks) async {
         'tasks': [for (final row in visible) row.toJson()],
       }),
     );
-  } on OrbSpawnProjectError {
-    response.statusCode = HttpStatus.badRequest;
-    response.write(jsonEncode({'error': 'project_unknown'}));
-  }
-  await response.close();
+    await response.close();
+  });
 }
 
 /// The spawn surface's per-orb model-availability probe (ticket #495):
@@ -727,7 +747,7 @@ Future<void> _handleOrbModelAvailability(
     await _invalidBody(response);
     return;
   }
-  try {
+  await _withOrbErrorMapping(response, () async {
     final record = await tasks.resolveOrb(
       ref,
       callerSession: _stringField(body, 'session'),
@@ -746,19 +766,8 @@ Future<void> _handleOrbModelAvailability(
         if (verdict.recovery != null) 'recovery': verdict.recovery,
       }),
     );
-  } on OrbSpawnProjectError {
-    // resolveOrb already swallowed the project error for a global lookup;
-    // a leak here is a 400 for an unresolvable caller context.
-    response.statusCode = HttpStatus.badRequest;
-    response.write(jsonEncode({'error': 'project_unknown'}));
-  } on OrbAmbiguousError catch (e) {
-    response.statusCode = HttpStatus.conflict;
-    response.write(jsonEncode({'error': 'orb_ambiguous', 'orbs': e.names}));
-  } on DockerUnavailableError {
-    response.statusCode = HttpStatus.badGateway;
-    response.write(jsonEncode({'error': 'docker_unreachable'}));
-  }
-  await response.close();
+    await response.close();
+  });
 }
 
 /// The spawn surface's agent-facing orb controls (issue #100, spec §8.4):
@@ -794,7 +803,7 @@ Future<void> _handleOrbControl(
     return;
   }
   final callerSession = _stringField(body, 'session');
-  try {
+  await _withOrbErrorMapping(response, () async {
     final record = await tasks.resolveOrb(
       ref,
       callerSession: callerSession,
@@ -824,47 +833,8 @@ Future<void> _handleOrbControl(
         response.statusCode = HttpStatus.ok;
         response.write(jsonEncode({'path': path}));
     }
-  } on OrbPermissionError catch (e) {
-    response.statusCode = HttpStatus.forbidden;
-    response.write(jsonEncode({'error': 'permission_denied', 'orb': e.orb}));
-  } on OrbSpawnProjectError {
-    response.statusCode = HttpStatus.badRequest;
-    response.write(jsonEncode({'error': 'project_unknown'}));
-  } on OrbAmbiguousError catch (e) {
-    response.statusCode = HttpStatus.conflict;
-    response.write(jsonEncode({'error': 'orb_ambiguous', 'orbs': e.names}));
-  } on OrbDeletionRefusedError catch (e) {
-    response.statusCode = HttpStatus.conflict;
-    response.write(
-      jsonEncode({
-        'error': 'deletion_refused',
-        'id': e.id,
-        'reasons': e.guard.reasons,
-        'dirty': e.guard.dirty,
-        'unpushedCount': e.guard.unpushedCount,
-      }),
-    );
-  } on OrbNotFoundError {
-    await _notFound(response);
-  } on OrbSessionsUnavailableError {
-    _unavailable(response);
-  } on OrbSessionMoveError catch (e) {
-    response.statusCode = HttpStatus.badGateway;
-    response.write(
-      jsonEncode({
-        'error': 'session_move_failed',
-        'session': e.session,
-        'details': e.detail,
-      }),
-    );
-  } on OrbRefusalError catch (e) {
-    response.statusCode = HttpStatus.badRequest;
-    response.write(jsonEncode({'error': e.code, 'details': e.message}));
-  } on DockerUnavailableError {
-    response.statusCode = HttpStatus.badGateway;
-    response.write(jsonEncode({'error': 'docker_unreachable'}));
-  }
-  await response.close();
+    await response.close();
+  });
 }
 
 /// The spawn surface's pending-question answer (issue #613, Part 2 of
@@ -926,7 +896,7 @@ Future<void> _handleOrbAnswerQuestion(
     return;
   }
   final callerSession = _stringField(body, 'session');
-  try {
+  await _withOrbErrorMapping(response, () async {
     // The orb the session lives on — the orb domain's session-ownership
     // resolver (ticket #733): transient stamp first, durable task-records
     // registry fallback second, so a pending form is answerable whenever the
@@ -959,13 +929,8 @@ Future<void> _handleOrbAnswerQuestion(
     }
     await sessions.service.answerQuestion(orbSession, formId, answers);
     response.statusCode = HttpStatus.noContent;
-  } on OrbPermissionError catch (e) {
-    response.statusCode = HttpStatus.forbidden;
-    response.write(jsonEncode({'error': 'permission_denied', 'orb': e.orb}));
-  } on OpencodeServiceError catch (e) {
-    _serviceError(response, e);
-  }
-  await response.close();
+    await response.close();
+  });
 }
 
 /// The `answers` field of an answer-question body as `List<List<String>>`
@@ -1052,7 +1017,7 @@ Future<void> _handleOrbMessage(
     return;
   }
   final callerSession = _stringField(body, 'session');
-  try {
+  await _withOrbErrorMapping(response, () async {
     // The orb the session lives on — the orb domain's session-ownership
     // resolver (ticket #733): transient stamp first, durable task-records
     // registry fallback second (issue #726 — the degraded-list window must
@@ -1076,13 +1041,8 @@ Future<void> _handleOrbMessage(
     // The sessions prompt endpoint's answer: accepted (202), not processed —
     // the service queues a mid-turn steer when the orb is running.
     response.statusCode = HttpStatus.accepted;
-  } on OrbPermissionError catch (e) {
-    response.statusCode = HttpStatus.forbidden;
-    response.write(jsonEncode({'error': 'permission_denied', 'orb': e.orb}));
-  } on OpencodeServiceError catch (e) {
-    _serviceError(response, e);
-  }
-  await response.close();
+    await response.close();
+  });
 }
 
 /// The spawn surface's orb → host notify (issue #672, the extension's
@@ -1128,20 +1088,25 @@ Future<void> _handleOrbNotify(
     await _invalidBody(response);
     return;
   }
-  final outcome = await tasks.handleNotify(session: session, message: message);
-  switch (outcome) {
-    case OrbNotifyOutcome.delivered:
-      response.statusCode = HttpStatus.noContent;
-    case OrbNotifyOutcome.notOwed:
-      await _notFound(response);
-    case OrbNotifyOutcome.injectionFailed:
-      // The caller session is unreachable (a dead session): the same
-      // service-failure shape the bridge answers a dead upstream with — the
-      // notification is dropped best-effort, the orb's run continues.
-      response.statusCode = HttpStatus.badGateway;
-      response.write(jsonEncode({'error': 'opencode_unreachable'}));
-  }
-  await response.close();
+  await _withOrbErrorMapping(response, () async {
+    final outcome = await tasks.handleNotify(
+      session: session,
+      message: message,
+    );
+    switch (outcome) {
+      case OrbNotifyOutcome.delivered:
+        response.statusCode = HttpStatus.noContent;
+      case OrbNotifyOutcome.notOwed:
+        await _notFound(response);
+      case OrbNotifyOutcome.injectionFailed:
+        // The caller session is unreachable (a dead session): the same
+        // service-failure shape the bridge answers a dead upstream with — the
+        // notification is dropped best-effort, the orb's run continues.
+        response.statusCode = HttpStatus.badGateway;
+        response.write(jsonEncode({'error': 'opencode_unreachable'}));
+    }
+    await response.close();
+  });
 }
 
 /// The spawn surface's orb-session discovery read (issue #726): `POST
@@ -1172,25 +1137,27 @@ Future<void> _handleOrbSessions(
   }
   final body = await _jsonBody(request);
   final callerSession = _stringField(body, 'session');
-  final rows = await tasks.orbSessions(callerSession: callerSession);
-  // The orb id → name map the rows' orbNames resolve through (the tool
-  // renders it once; the rows already carry the name per row).
-  final orbNames = <String, String?>{};
-  for (final row in rows) {
-    final orb = row.orb;
-    if (orb != null) orbNames.putIfAbsent(orb, () => row.orbName);
-  }
-  response.statusCode = HttpStatus.ok;
-  response.write(
-    jsonEncode({
-      'orbs': {
-        for (final entry in orbNames.entries)
-          if (entry.value != null) entry.key: entry.value,
-      },
-      'sessions': [for (final row in rows) row.toJson()],
-    }),
-  );
-  await response.close();
+  await _withOrbErrorMapping(response, () async {
+    final rows = await tasks.orbSessions(callerSession: callerSession);
+    // The orb id → name map the rows' orbNames resolve through (the tool
+    // renders it once; the rows already carry the name per row).
+    final orbNames = <String, String?>{};
+    for (final row in rows) {
+      final orb = row.orb;
+      if (orb != null) orbNames.putIfAbsent(orb, () => row.orbName);
+    }
+    response.statusCode = HttpStatus.ok;
+    response.write(
+      jsonEncode({
+        'orbs': {
+          for (final entry in orbNames.entries)
+            if (entry.value != null) entry.key: entry.value,
+        },
+        'sessions': [for (final row in rows) row.toJson()],
+      }),
+    );
+    await response.close();
+  });
 }
 
 /// (no registry file) — the labeled containers (running with their
@@ -1205,15 +1172,12 @@ Future<void> _handleOrbList(HttpRequest request, OrbService? orbs) async {
     return;
   }
   final includePr = request.uri.queryParameters['pr'] == '1';
-  try {
+  await _withOrbErrorMapping(response, () async {
     final rows = await orbs.list(includePr: includePr);
     response.statusCode = HttpStatus.ok;
     response.write(jsonEncode([for (final row in rows) row.toJson()]));
-  } on DockerUnavailableError {
-    response.statusCode = HttpStatus.badGateway;
-    response.write(jsonEncode({'error': 'docker_unreachable'}));
-  }
-  await response.close();
+    await response.close();
+  });
 }
 
 /// The per-orb session list (issue #722): `GET /api/orbs/<id>/sessions`
@@ -1231,7 +1195,7 @@ Future<void> _handleOrbList(HttpRequest request, OrbService? orbs) async {
 /// documented there.
 ///
 /// Error shape: 503 `opencode_unavailable` when no sessions backend is
-/// wired; a service failure of the list read the [_serviceError] mapping
+/// wired; a service failure of the list read the orb error adapter maps
 /// (404 / 502).
 Future<void> _handleOrbSessionsForOrb(
   HttpRequest request,
@@ -1244,7 +1208,7 @@ Future<void> _handleOrbSessionsForOrb(
     _unavailable(response);
     return;
   }
-  try {
+  await _withOrbErrorMapping(response, () async {
     final rows = await composeOrbSessionRows(
       orb: id,
       service: sessions.service,
@@ -1256,12 +1220,8 @@ Future<void> _handleOrbSessionsForOrb(
         'sessions': [for (final row in rows) row.toJson()],
       }),
     );
-  } on OpencodeServiceError catch (e) {
-    _serviceError(response, e);
     await response.close();
-    return;
-  }
-  await response.close();
+  });
 }
 
 /// The protected deletion (issue #98, spec §2.7): `DELETE /api/orbs/<id>`
@@ -1284,31 +1244,11 @@ Future<void> _handleOrbDelete(
   }
   final body = await _jsonBody(request);
   final force = body?['force'] == true;
-  try {
+  await _withOrbErrorMapping(response, () async {
     await orbs.delete(id, force: force);
     response.statusCode = HttpStatus.noContent;
-  } on OrbDeletionRefusedError catch (e) {
-    response.statusCode = HttpStatus.conflict;
-    response.write(
-      jsonEncode({
-        'error': 'deletion_refused',
-        'id': e.id,
-        'reasons': e.guard.reasons,
-        'dirty': e.guard.dirty,
-        'unpushedCount': e.guard.unpushedCount,
-      }),
-    );
-  } on OrbNotFoundError {
-    await _notFound(response);
-    return;
-  } on OrbOrphanNotFoundError {
-    await _notFound(response);
-    return;
-  } on DockerUnavailableError {
-    response.statusCode = HttpStatus.badGateway;
-    response.write(jsonEncode({'error': 'docker_unreachable'}));
-  }
-  await response.close();
+    await response.close();
+  });
 }
 
 /// The orb lifecycle actions (issues #97, #98): `stop` (the single
@@ -1330,7 +1270,7 @@ Future<void> _handleOrbDelete(
 /// 502 `orb_boot_failed` with the log tail; a missing session
 /// prerequisite (no host CLI, no host service, no checkout, no orb
 /// password) a 503 `opencode_unavailable`; a failed session move a 502
-/// `session_move_failed`; a service error the [_serviceError] mapping; a
+/// `session_move_failed`; a service error the orb error adapter maps; a
 /// daemon failure a 502 `docker_unreachable`.
 Future<void> _handleOrbAction(
   HttpRequest request,
@@ -1343,27 +1283,23 @@ Future<void> _handleOrbAction(
     _dockerUnavailable(response);
     return;
   }
-  try {
+  await _withOrbErrorMapping(response, () async {
     switch (action) {
       case 'stop':
         await orbs.stop(id);
         response.statusCode = HttpStatus.noContent;
-        break;
       case 'wake':
         final record = await orbs.wake(id);
         response.statusCode = HttpStatus.ok;
         response.write(jsonEncode(record.toJson()));
-        break;
       case 'update':
         final updated = await orbs.update(id);
         response.statusCode = HttpStatus.ok;
         response.write(jsonEncode(updated.toJson()));
-        break;
       case 'export':
         final path = await orbs.export(id);
         response.statusCode = HttpStatus.ok;
         response.write(jsonEncode({'path': path}));
-        break;
       case 'fresh-state':
         // The broken orb's start-with-fresh-state (issue #102, spec
         // §9.4): the full wake over a recreated state dir; the error
@@ -1371,46 +1307,13 @@ Future<void> _handleOrbAction(
         final fresh = await orbs.startWithFreshState(id);
         response.statusCode = HttpStatus.ok;
         response.write(jsonEncode(fresh.toJson()));
-        break;
       default: // 'sessions'
         final session = await orbs.createSessionOnOrb(id);
         response.statusCode = HttpStatus.created;
         response.write(jsonEncode(session.toJson()));
     }
-  } on OrbNotFoundError {
-    await _notFound(response);
-    return;
-  } on OrbRefusalError catch (e) {
-    response.statusCode = HttpStatus.badRequest;
-    response.write(jsonEncode({'error': e.code, 'details': e.message}));
-  } on OrbBootError catch (e) {
-    response.statusCode = HttpStatus.badGateway;
-    response.write(
-      jsonEncode({
-        'error': 'orb_boot_failed',
-        'details': e.detail,
-        'logTail': e.logTail,
-      }),
-    );
-  } on OrbSessionsUnavailableError {
-    _unavailable(response);
-    return;
-  } on OrbSessionMoveError catch (e) {
-    response.statusCode = HttpStatus.badGateway;
-    response.write(
-      jsonEncode({
-        'error': 'session_move_failed',
-        'session': e.session,
-        'details': e.detail,
-      }),
-    );
-  } on DockerUnavailableError {
-    response.statusCode = HttpStatus.badGateway;
-    response.write(jsonEncode({'error': 'docker_unreachable'}));
-  } on OpencodeServiceError catch (e) {
-    _serviceError(response, e);
-  }
-  await response.close();
+    await response.close();
+  });
 }
 
 /// The orb id behind an orb-detail path (`/api/orbs/<id>`), or `null`
