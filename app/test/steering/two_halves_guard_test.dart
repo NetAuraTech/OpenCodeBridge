@@ -31,9 +31,14 @@
 ///    services/HTTP — see the legacy-debt note below): the events domain's
 ///    shared event model `lib/bridge/events/bridge_event.dart`, the bridge
 ///    shared helper `lib/bridge/core/host_paths.dart` (its `homeDirectory()`),
-///    the root-level health wire contract `lib/bridge/health.dart`, and any
-///    `*_contract.dart` file. Today that covers the clean-base six edges to
-///    `bridge_event.dart` plus the one edge to `host_paths.dart`.
+///    the root-level health wire contract `lib/bridge/health.dart`, and the
+///    named shared-contract list `_namedContractFiles` (#738): the five
+///    `*_contract.dart` files the client half imports, each verified pure.
+///    The exemption is that list, not the `*_contract.dart` suffix — a future
+///    behavior-bearing contract file fails instead of slipping through (the
+///    #737 runner left `cli_run_contract.dart`). Today that covers the
+///    clean-base six edges to `bridge_event.dart` and the five client ->
+///    contract edges.
 /// 3. **Named legacy debt** — one entry, carried (not hidden) so the debt is
 ///    visible in this file:
 ///    - `lib/afk/model/repo_identity.dart` ->
@@ -163,6 +168,20 @@ const String _debtSessionRow = 'lib/bridge/sessions/session_row.dart';
 /// behind a contract.
 const String _debtDeliveryPolicy = 'lib/bridge/notify/delivery_policy.dart';
 
+/// The named shared-contract files (invariant 1's named list, #738): the
+/// `*_contract.dart` files the client half legitimately imports — each
+/// verified pure (types, constants, pure helpers; no behavior, the #737
+/// runner having left `cli_run_contract.dart`). The exemption is this list,
+/// not the `*_contract.dart` suffix: a contract file outside it — a future
+/// behavior-bearing one — fails the guard instead of riding the suffix.
+const Set<String> _namedContractFiles = {
+  'lib/bridge/bridge_child_contract.dart',
+  'lib/bridge/tunnel/cli_run_contract.dart',
+  'lib/bridge/tunnel/operator_denial_contract.dart',
+  'lib/bridge/tunnel/root_elevation_contract.dart',
+  'lib/bridge/tunnel/tunnel_cli_contract.dart',
+};
+
 /// The four named shared type/contract files that do not use the
 /// `*_contract.dart` suffix (invariant 2's named seam): the events domain's
 /// shared event model, the publisher contract, the orb-upstream contract, and
@@ -262,13 +281,14 @@ List<ImportEdge> _clientBridgeViolations(List<ImportEdge> edges) {
             // Shared model/contract exemption (narrow, named — not the whole
             // `core/` layer, which also holds services/HTTP): the events
             // domain's shared event model, the bridge shared helper, the
-            // root-level health wire contract, and any `*_contract.dart`
-            // file. ADR-0010: both halves import the same physical model
-            // types.
+            // root-level health wire contract, and the named shared-contract
+            // list — no `*_contract.dart` suffix match (#738): a contract
+            // file outside the list fails. ADR-0010: both halves import the
+            // same physical model types.
             !(e.target == 'lib/bridge/events/bridge_event.dart' ||
                 e.target == 'lib/bridge/core/host_paths.dart' ||
                 e.target == _rootShared ||
-                e.target.endsWith('_contract.dart')) &&
+                _namedContractFiles.contains(e.target)) &&
             // Named legacy debt (invariant 1): the one service import that
             // exists only because a model has not been extracted yet —
             // load-bearing: delete it and the clean base goes red.
@@ -409,6 +429,50 @@ void main() {
         _clientBridgeViolations([root, model, core]),
         isEmpty,
         reason: 'the documented exemptions must stay legal',
+      );
+    });
+
+    test('the shared-contract exemption is the named list, not the '
+        '`*_contract.dart` suffix (#738)', () {
+      // The membership, pinned: exactly the five `*_contract.dart` files the
+      // client half imports, each verified pure — types, constants, pure
+      // helpers, no behavior (the #737 runner left `cli_run_contract.dart`).
+      // Adding or removing an entry is a deliberate guard change.
+      expect(_namedContractFiles, {
+        'lib/bridge/bridge_child_contract.dart',
+        'lib/bridge/tunnel/cli_run_contract.dart',
+        'lib/bridge/tunnel/operator_denial_contract.dart',
+        'lib/bridge/tunnel/root_elevation_contract.dart',
+        'lib/bridge/tunnel/tunnel_cli_contract.dart',
+      }, reason: 'the named list is the five verified shared-contract files');
+
+      // Each named file stays exempt from any client file.
+      for (final target in _namedContractFiles) {
+        final named = ImportEdge(
+          'lib/tunnel/presentation/x.dart',
+          1,
+          target,
+          target.replaceFirst('lib/', '../../'),
+        );
+        expect(
+          _clientBridgeViolations([named]),
+          isEmpty,
+          reason: 'a named contract file must stay exempt: $target',
+        );
+      }
+
+      // A `*_contract.dart` file outside the named list — the shape of a
+      // future behavior-bearing contract file — fails instead of riding the
+      // suffix: the exemption is the list, nothing else.
+      const file = 'lib/tunnel/presentation/y.dart';
+      const raw = '../../bridge/tunnel/x_contract.dart';
+      final unnamed = ImportEdge(file, 1, _resolve(file, raw)!, raw);
+      expect(
+        _clientBridgeViolations([unnamed]),
+        [unnamed],
+        reason:
+            'a contract file outside the named list must fail the guard, '
+            'not slip through the `*_contract.dart` suffix',
       );
     });
 
