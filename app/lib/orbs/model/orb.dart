@@ -188,3 +188,180 @@ class OrbRecord {
       'OrbRecord(id: $id, name: $name, state: $state'
       '${bootReason == null ? '' : ', reason: $bootReason'})';
 }
+
+/// One orb session row — the single shared contract of the bridge's two
+/// orb-session reads, which both serve from [OrbSessionRow] (the client half
+/// renders it, the bridge half serves it; the bridge never imports the
+/// client, so the row lives in this shared model, not in the bridge):
+///
+/// - the **discovery read** (issue #726, `POST /api/orb/sessions`, behind the
+///   `orb_sessions` tool): a session that lives on an orb, with the orb it
+///   belongs to, whether its turn is active, and whether it is waiting — what
+///   the tool renders so the orchestrator can target `orb_message` /
+///   `orb_answer_question` at a session it can name;
+/// - the **per-orb list** (issue #722, `GET /api/orbs/{id}/sessions`, the
+///   Orbs tab's detail view): one orb's sessions, each with its health word,
+///   turn count, and token usage.
+///
+/// The fields of the two reads unify on one row: the discovery fields
+/// (`orb` / `orbName` / `active` / `waiting`) and the per-orb fields
+/// (`state` / `turns` / `tokens`). A read carries only its own — the
+/// discovery row leaves the per-orb fields at their defaults, the per-orb
+/// row leaves the discovery fields `null` (the orb is the request's subject,
+/// and the per-orb read has no waiting fact) — and [toJson] omits the
+/// omitted ones, so each read keeps its pinned wire shape.
+class OrbSessionRow {
+  const OrbSessionRow({
+    required this.session,
+    this.orb,
+    this.orbName,
+    this.active = false,
+    this.waiting = false,
+    this.state = '',
+    this.turns = 0,
+    this.tokens = const OrbSessionTokens(input: 0, output: 0, reasoning: 0),
+  });
+
+  /// The session id (`ses_…`) — the `orb_session` the message and answer
+  /// tools take, and the per-orb list's row key.
+  final String session;
+
+  /// The orb id the session lives on (`ocb.id`).
+  final String? orb;
+
+  /// The orb's user-facing name (the orb list read), `null` when the list was
+  /// unreadable at read time (docker down) — the id still names the orb.
+  final String? orbName;
+
+  /// Whether the session's turn is active (the service's active list).
+  final bool active;
+
+  /// Whether the session is waiting (a pending question form or permission).
+  final bool waiting;
+
+  /// The session's health word on its orb (issue #722): `running` (the
+  /// service lists it active), `idle` (listed, no outcome yet), `settled`
+  /// (its last turn carries an outcome), `dead` (the orb's service no longer
+  /// has the session). `''` on a discovery row (the read has no per-session
+  /// health fact — only the `active` / `waiting` booleans).
+  final String state;
+
+  /// The session's turn count (issue #722) — the `idle` markers its history
+  /// holds (each closes a turn), plus one while the history ends on an open
+  /// turn. `0` on a discovery row, and when the per-orb history cannot be
+  /// read.
+  final int turns;
+
+  /// The session's token usage (input / output / reasoning billed) (issue
+  /// #722). Zeroed on a discovery row and when the per-orb detail cannot be
+  /// read (a dead session has none to read).
+  final OrbSessionTokens tokens;
+
+  /// The wire row. The session id ([session]) is always the `session` key
+  /// (the unified id the `orb_message` / `orb_answer_question` tools target
+  /// and the per-orb list reads back). [state] is the discriminator between
+  /// the two reads: a **discovery** row (issue #726 — no per-orb health,
+  /// [state] is `''`) carries the orb it lives on plus its [active] /
+  /// [waiting] facts; a **per-orb** row (issue #722) carries its [state]
+  /// health word, [turns] count, and [tokens] usage. Each endpoint keeps its
+  /// pinned wire shape.
+  Map<String, Object?> toJson() => {
+    'session': session,
+    if (state.isEmpty) ...{
+      if (orb != null) 'orb': orb,
+      if (orbName != null) 'orbName': orbName,
+      'active': active,
+      'waiting': waiting,
+    } else ...{
+      'state': state,
+      'turns': turns,
+      'tokens': tokens.toJson(),
+    },
+  };
+
+  factory OrbSessionRow.fromJson(Object? json) {
+    final map = json is Map<String, Object?> ? json : const {};
+    return OrbSessionRow(
+      session: map['session'] as String? ?? '',
+      orb: map['orb'] as String?,
+      orbName: map['orbName'] as String?,
+      active: map['active'] == true,
+      waiting: map['waiting'] == true,
+      state: map['state'] as String? ?? '',
+      turns: (map['turns'] as num?)?.toInt() ?? 0,
+      tokens: OrbSessionTokens.fromJson(map['tokens']),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is OrbSessionRow &&
+      other.session == session &&
+      other.orb == orb &&
+      other.orbName == orbName &&
+      other.active == active &&
+      other.waiting == waiting &&
+      other.state == state &&
+      other.turns == turns &&
+      other.tokens == tokens;
+
+  @override
+  int get hashCode =>
+      Object.hash(session, orb, orbName, active, waiting, state, turns, tokens);
+
+  @override
+  String toString() =>
+      'OrbSessionRow(session: $session, orb: $orb, '
+      'orbName: $orbName, active: $active, waiting: $waiting, '
+      'state: $state, turns: $turns, tokens: $tokens)';
+}
+
+/// One orb session's token usage (issue #722): the three billed-token fields
+/// the per-orb session row carries (the detail read's `TokenUsage`, trimmed
+/// to what the detail view shows).
+class OrbSessionTokens {
+  const OrbSessionTokens({
+    required this.input,
+    required this.output,
+    required this.reasoning,
+  });
+
+  /// Input tokens billed.
+  final int input;
+
+  /// Output tokens billed.
+  final int output;
+
+  /// Reasoning tokens billed.
+  final int reasoning;
+
+  Map<String, Object?> toJson() => {
+    'input': input,
+    'output': output,
+    'reasoning': reasoning,
+  };
+
+  factory OrbSessionTokens.fromJson(Object? json) {
+    final map = json is Map<String, Object?> ? json : const {};
+    return OrbSessionTokens(
+      input: (map['input'] as num?)?.toInt() ?? 0,
+      output: (map['output'] as num?)?.toInt() ?? 0,
+      reasoning: (map['reasoning'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is OrbSessionTokens &&
+      other.input == input &&
+      other.output == output &&
+      other.reasoning == reasoning;
+
+  @override
+  int get hashCode => Object.hash(input, output, reasoning);
+
+  @override
+  String toString() =>
+      'OrbSessionTokens(input: $input, output: $output, '
+      'reasoning: $reasoning)';
+}

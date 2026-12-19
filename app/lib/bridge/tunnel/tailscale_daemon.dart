@@ -13,7 +13,7 @@
 /// the consent behind an explicit platform dialog, never a silent `sudo`.
 library;
 
-import 'cli_run_contract.dart';
+import 'cli_run_runner.dart';
 import 'root_elevation.dart';
 import 'tunnel_cli_contract.dart';
 
