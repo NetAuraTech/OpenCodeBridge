@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../model/message.dart';
 import 'markdown.dart';
+import 'orb_notification.dart';
 import 'tool_card.dart';
 
 /// One message of the history (endpoint 6): the reasoning (thinking) text,
@@ -42,11 +43,25 @@ class MessagePane extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final isUser = message.role == 'user';
-    final label = isUser
+    // The bridge-injected orb notifications (issue #754): the user-role
+    // messages whose text opens with the builders' `Orb <name> ` convention
+    // are the orb's report, not the human's — the label names the orb and
+    // the row carries the orb accent (tertiary) instead of the human's
+    // primary. Ordinary user messages and assistant messages are unchanged.
+    final orbName = isUser ? bridgeInjectedOrbName(message) : null;
+    final isOrb = orbName != null;
+    final label = isOrb
+        ? 'Orb $orbName'
+        : isUser
         ? 'You'
         : inFlight
         ? 'Assistant · working…'
         : 'Assistant';
+    final accent = isOrb
+        ? scheme.tertiary
+        : isUser
+        ? scheme.primary
+        : scheme.outline;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Column(
@@ -60,7 +75,7 @@ class MessagePane extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    color: isUser ? scheme.primary : scheme.outline,
+                    color: accent,
                   ),
                 ),
               ),
@@ -102,10 +117,8 @@ class MessagePane extends StatelessWidget {
                       vertical: 4,
                     ),
                     decoration: BoxDecoration(
-                      color: scheme.primary.withValues(alpha: 0.08),
-                      border: Border(
-                        left: BorderSide(color: scheme.primary, width: 3),
-                      ),
+                      color: accent.withValues(alpha: 0.08),
+                      border: Border(left: BorderSide(color: accent, width: 3)),
                     ),
                     child: Markdown(data: message.text!),
                   )
