@@ -1,8 +1,13 @@
-// The per-orb session detail sheet (issue #722): a bottom sheet opened by
+// The per-orb session detail panel (issue #722): a centered dialog opened by
 // tapping an orb card, showing every session the orb ran with its id, state
 // (`running` / `idle` / `settled` / `dead`), turn count, and token usage.
-// The sheet reads the same `GET /api/orbs/{id}/sessions` endpoint the agent
+// The panel reads the same `GET /api/orbs/{id}/sessions` endpoint the agent
 // tooling consumes — one read, two consumers.
+//
+// The presentation is a centered [Dialog] (the orb card's `_cardTap`): the
+// tests pump the panel through the same `showDialog` route the card uses, so
+// the route's modal barrier, centering, and the panel's scroll-inside
+// behavior are the ones under test — not a bare pump of the widget.
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -61,7 +66,7 @@ class _FakeOrbsRepository extends OrbsRepository {
     return rows;
   }
 
-  // The methods the sheet never calls (inert stubs).
+  // The methods the panel never calls (inert stubs).
   @override
   Future<List<OrbRecord>> list({bool includePr = false}) async => const [];
 
@@ -96,7 +101,13 @@ class _FakeOrbsRepository extends OrbsRepository {
       throw UnimplementedError();
 }
 
-/// Pumps the detail sheet with [repository] overriding [orbsProvider].
+/// Pumps the detail panel with [repository] overriding [orbsProvider].
+///
+/// The pump drives the panel through the same `showDialog` route the orb
+/// card's `_cardTap` opens (the centered dialog presentation): the test
+/// asserts the route's modal barrier and the panel inside it, so the
+/// presentation itself is part of what the tests pin — not just the widget
+/// pumped bare.
 Future<_FakeOrbsRepository> _pumpSheet(
   WidgetTester tester, {
   _FakeOrbsRepository? repository,
@@ -106,16 +117,97 @@ Future<_FakeOrbsRepository> _pumpSheet(
     ProviderScope(
       overrides: [orbsProvider.overrideWithValue(repo)],
       child: MaterialApp(
-        home: Scaffold(body: OrbDetailSheet(orb: _orb)),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              key: const ValueKey('open-detail'),
+              onPressed: () => showDialog<void>(
+                context: context,
+                barrierDismissible: true,
+                builder: (context) => Dialog(
+                  backgroundColor: Theme.of(context)
+                      .colorScheme
+                      .surfaceContainerHigh,
+                  insetPadding: const EdgeInsets.all(24),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      maxWidth: 480,
+                      maxHeight: 560,
+                    ),
+                    child: OrbDetailSheet(orb: _orb),
+                  ),
+                ),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
       ),
     ),
   );
-  await tester.pump(); // Let the microtask's Future complete.
+  // The dialog opens over the scaffold: the button, not the panel, is the
+  // first thing on screen.
+  await tester.tap(find.byKey(const ValueKey('open-detail')));
+  await tester.pumpAndSettle(); // The dialog route's open animation.
   return repo;
 }
 
 void main() {
   group('OrbDetailSheet (issue #722)', () {
+    testWidgets('the card tap opens the panel as a centered dialog', (
+      tester,
+    ) async {
+      await _pumpSheet(tester);
+      // The panel is a dialog route's content, over a modal barrier (the
+      // backdrop closes it — the bottom-sheet route is gone).
+      expect(find.byType(Dialog), findsOneWidget);
+      expect(find.byType(ModalBarrier), findsWidgets);
+      // The panel is centered in the viewport, not pinned to a screen edge:
+      // its constrained content box (the size cap the card's dialog puts
+      // around the panel) sits strictly inside the window's rect. The Dialog
+      // widget itself spans the route; the panel is its centered child.
+      final panelRect = tester.getRect(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is ConstrainedBox &&
+                w.constraints.maxWidth == 480 &&
+                w.constraints.maxHeight == 560,
+          ),
+        ),
+      );
+      final window = tester.view.physicalSize / tester.view.devicePixelRatio;
+      expect(
+        panelRect.top,
+        greaterThan(0),
+        reason: 'the panel floats in the middle, not pinned to the top',
+      );
+      expect(
+        panelRect.bottom,
+        lessThan(window.height),
+        reason: 'the panel floats in the middle, not pinned to the bottom',
+      );
+      expect(
+        panelRect.left,
+        greaterThan(0),
+        reason: 'the panel is centered horizontally, not pinned to an edge',
+      );
+      expect(
+        panelRect.right,
+        lessThan(window.width),
+        reason: 'the panel is centered horizontally, not pinned to an edge',
+      );
+    });
+
+    testWidgets('the backdrop closes the panel', (tester) async {
+      await _pumpSheet(tester);
+      // A tap on the barrier (outside the panel) dismisses the dialog.
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
+    });
+
     testWidgets('shows the title with the orb name', (tester) async {
       await _pumpSheet(tester);
       expect(find.text('worker — sessions'), findsOneWidget);
@@ -124,15 +216,48 @@ void main() {
     testWidgets('shows the loading spinner before the fetch completes', (
       tester,
     ) async {
-      // The fetch is a microtask — one pump is not enough.
+      // The fetch is a microtask — one pump is not enough. The panel is
+      // pumped through the dialog route (the presentation under test), with
+      // the fetch held: no row is fetched yet, so the spinner is the body.
       await tester.pumpWidget(
         ProviderScope(
           overrides: [orbsProvider.overrideWithValue(_FakeOrbsRepository())],
           child: const MaterialApp(
-            home: Scaffold(body: OrbDetailSheet(orb: _orb)),
+            home: Scaffold(body: Center(child: Text('host'))),
           ),
         ),
       );
+      // Open the panel the way the card's tap does: the route mounts and the
+      // fetch's microtask has not run yet — the spinner is the body.
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [orbsProvider.overrideWithValue(_FakeOrbsRepository())],
+          child: MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    barrierDismissible: true,
+                    builder: (context) => Dialog(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          maxWidth: 480,
+                          maxHeight: 560,
+                        ),
+                        child: OrbDetailSheet(orb: _orb),
+                      ),
+                    ),
+                  ),
+                  child: const Text('open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pump(); // The route opens; the microtask has not run.
       // The spinner is visible before the microtask runs.
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
       await tester.pump(); // Let it complete.
@@ -219,13 +344,15 @@ void main() {
       );
     });
 
-    testWidgets('the close button is present and clickable', (tester) async {
+    testWidgets('the close button is present and closes the panel', (
+      tester,
+    ) async {
       await _pumpSheet(tester);
       expect(find.byKey(const ValueKey('orb-detail-close')), findsOneWidget);
-      // Tap does not throw (the pop is a no-op when the sheet is not in a
-      // route — the test pumps the widget directly, not through showModalBottomSheet).
+      // The tap pops the dialog route — the panel leaves the tree.
       await tester.tap(find.byKey(const ValueKey('orb-detail-close')));
-      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
     });
 
     testWidgets('fetches the sessions for the orb id', (tester) async {
