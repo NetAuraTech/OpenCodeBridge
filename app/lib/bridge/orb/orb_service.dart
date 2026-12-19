@@ -36,15 +36,10 @@ export 'orb_move_contract.dart';
 // workspace export live in their own module of the orb domain; the service
 // delegates the machinery to it. The module's endpoint type (`OpencodeEndpoint`)
 // travels with it — this re-export keeps the domain's existing surface (and its
-// tests, and the composition roots) resolving it unchanged.
-export 'orb_move_cluster.dart' show OrbMoveCluster, OpencodeEndpoint;
-
-// The lifecycle-pass cluster module (spec #732 candidate 6, ticket #740):
-// the automated pass (the idle auto-stop, the stopped-TTL auto-delete with
-// its merged-PR bypass and cleanup-pending surfacing, and the mid-run gh
-// re-stage) lives in its own module of the orb domain; the service keeps
-// the shared paths the pass drives and delegates the pass to the module.
-export 'orb_lifecycle_pass_cluster.dart' show OrbLifecyclePassCluster;
+// tests, and the composition roots) resolving it unchanged. The cluster class
+// itself is not re-exported (ticket #741): its consumers import the module
+// directly.
+export 'orb_move_cluster.dart' show OpencodeEndpoint;
 
 // The task-service seam (spec #617 F1, issue #619): the task module depends
 // on the contract, not on this implementation. Same re-export rationale as
@@ -55,9 +50,9 @@ export 'orb_task_contract.dart';
 // host-token staging and the in-container gh proof live in their own module
 // of the orb domain; the service delegates to it (the CLI result/runner types
 // travel with the module — this re-export keeps the domain's existing surface
-// and its tests resolving them unchanged).
-export 'orb_gh_credential_staging.dart'
-    show GhRunner, GitCliResult, OrbGhCredentialStaging;
+// and its tests resolving them unchanged). The staging class itself is not
+// re-exported (ticket #741): its consumers import the module directly.
+export 'orb_gh_credential_staging.dart' show GhRunner, GitCliResult;
 
 // The container start path module (spec #698 candidate 2, ticket #702): the
 // `docker create` start path (create/wake/update), the re-injection order,
@@ -258,63 +253,59 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     OrbContainerStart? startPath,
     OrbMoveCluster? moveCluster,
     OrbLifecyclePassCluster? lifecyclePass,
-  }) : markers = markers ?? FileOrbMarkerStore(stateRoot),
-       ghStaging =
-           ghStaging ??
-           OrbGhCredentialStaging(
-             gh: gh,
-             run: run,
-             stateRoot: stateRoot,
-             markers: markers ?? FileOrbMarkerStore(stateRoot),
-             emit: emit,
-           ),
-       // The start-path module (ticket #702) rides the service's own seams;
-       // the raw container status read is the service's one implementation
-       // (issue #496), passed as a closure so the initializer never touches
-       // `this`.
-       startPath =
-           startPath ??
-           OrbContainerStart(
-             run: run,
-             spawn: spawn,
-             home: home,
-             stateRoot: stateRoot,
-             bridgePort: bridgePort,
-             hostIp: hostIp ?? hostDockerHostIp,
-             containerState: (String id) => _rawContainerState(run, id),
-             ghStaging:
-                 ghStaging ??
-                 OrbGhCredentialStaging(
-                   gh: gh,
-                   run: run,
-                   stateRoot: stateRoot,
-                   markers: markers ?? FileOrbMarkerStore(stateRoot),
-                   emit: emit,
-                 ),
-             emit: emit,
-             checkoutFor: checkoutFor,
-             hostCredentials: hostCredentials,
-             bootTimeout: bootTimeout,
-             pollInterval: pollInterval,
-           ),
-       // The move cluster module (ticket #739) rides the service's own seams;
-       // the raw container status read is the service's one implementation
-       // (issue #496), passed as a closure so the initializer never touches
-       // `this`.
-       moveCluster =
-           moveCluster ??
-           OrbMoveCluster(
-             run: run,
-             imageBuilder: imageBuilder,
-             containerState: (String id) => _rawContainerState(run, id),
-           ) {
+  }) : markers = markers ?? FileOrbMarkerStore(stateRoot) {
+    // The gh staging module (ticket #701) is built ONCE here (ticket #741) —
+    // the library's single default construction site: the start-path module
+    // (ticket #702) and the lifecycle-pass cluster (ticket #740) below share
+    // this one instance. The `this.` assignments are required because the
+    // constructor parameters shadow the fields in the body (the
+    // orb_task_service precedent).
+    this.ghStaging =
+        ghStaging ??
+        OrbGhCredentialStaging(
+          gh: gh,
+          run: run,
+          stateRoot: stateRoot,
+          markers: this.markers,
+          emit: emit,
+        );
+    // The start-path module (ticket #702) rides the service's own seams; the
+    // raw container status read is the service's one implementation
+    // (issue #496), passed as a closure over the runner.
+    this.startPath =
+        startPath ??
+        OrbContainerStart(
+          run: run,
+          spawn: spawn,
+          home: home,
+          stateRoot: stateRoot,
+          bridgePort: bridgePort,
+          hostIp: hostIp ?? hostDockerHostIp,
+          containerState: (String id) => _rawContainerState(run, id),
+          ghStaging: this.ghStaging,
+          emit: emit,
+          checkoutFor: checkoutFor,
+          hostCredentials: hostCredentials,
+          bootTimeout: bootTimeout,
+          pollInterval: pollInterval,
+        );
+    // The move cluster module (ticket #739) rides the service's own seams; the
+    // raw container status read is the service's one implementation
+    // (issue #496), passed as a closure over the runner.
+    this.moveCluster =
+        moveCluster ??
+        OrbMoveCluster(
+          run: run,
+          imageBuilder: imageBuilder,
+          containerState: (String id) => _rawContainerState(run, id),
+        );
     // The lifecycle-pass cluster module (ticket #740) rides the service's
-    // own seams: the marker store and the gh staging module (the fields the
-    // initializer list built), plus tear-offs of the shared paths the pass
-    // drives (the list, the stop, the unforced delete) and the thin read
-    // adapters (the busy read, the PR-state read, the last exit). The
-    // `this.` is required: the constructor parameter shadows the field in
-    // the body (the orb_task_service precedent).
+    // own seams: the marker store and the gh staging module (the fields built
+    // above), plus tear-offs of the shared paths the pass drives (the list,
+    // the stop, the unforced delete) and the thin read adapters (the busy
+    // read, the PR-state read, the last exit). The `this.` is required: the
+    // constructor parameter shadows the field in the body (the
+    // orb_task_service precedent).
     this.lifecyclePass =
         lifecyclePass ??
         OrbLifecyclePassCluster(
@@ -379,8 +370,10 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// the host-token staging and the in-container gh proof live in their own
   /// module of the orb domain; the service delegates to it at every
   /// create/wake/update/lifecycle pass. Constructed from the constructor's
-  /// own seams when not injected (tests may fake the module itself).
-  final OrbGhCredentialStaging ghStaging;
+  /// own seams when not injected (tests may fake the module itself) — once,
+  /// in the constructor body, shared with the start path and the lifecycle
+  /// pass (ticket #741).
+  late final OrbGhCredentialStaging ghStaging;
 
   /// The container start path module (spec #698 candidate 2, ticket #702):
   /// the `docker create` argv, the re-injection order, and the boot wait
@@ -388,7 +381,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// whole start sequence of create/wake/update to it. Constructed from the
   /// constructor's own seams when not injected (tests may fake the module
   /// itself).
-  final OrbContainerStart startPath;
+  late final OrbContainerStart startPath;
 
   /// The move/export/import cluster module (spec #732 candidate 6, ticket
   /// #739): the session move primitive, the staged export/import/delete
@@ -398,7 +391,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// staging and marker, the move-to-orb resolution, the export's record +
   /// checkout resolution). Constructed from the constructor's own seams when
   /// not injected (tests may fake the module itself).
-  final OrbMoveCluster moveCluster;
+  late final OrbMoveCluster moveCluster;
 
   /// The lifecycle-pass cluster module (spec #732 candidate 6, ticket #740):
   /// the automated lifecycle pass — the 60-min idle auto-stop, the 24-h
