@@ -738,151 +738,236 @@ class OrbTaskService {
       _knownAliveOrbs?.add(record.id);
     }
 
-    // The orb's busy-orb refusal (issue #351): the target orb already runs a
-    // task, and this dispatch is not its idempotent retry (checked above).
-    // The dispatch is refused up front — never stacked behind the running
-    // task (which would serialize the "parallel" work onto one orb's single
-    // `orb/<id>` branch) and never answered as a plain "running". A spawn
-    // that just created its orb (a fresh clone) has no task yet, so it is
-    // unaffected — a distinct `orb` name stays the parallel path.
-    final busy = _busyTaskOn(record.id);
-    if (busy != null) {
-      throw OrbRefusalError(
-        OrbRefusalError.orbBusy,
-        'the orb ${record.name} already runs task ${busy.id}. Dispatch with a '
-        'distinct "orb" name for parallel work, or wait for the task to '
-        'complete.',
-      );
-    }
+    // The orphan adoption (issue #757, part 2): when the targeting resolved
+    // an **existing** orb (`created` false) yet no durable record carries a
+    // creating edge into it — the orphan state (the record a failed spawn
+    // lost before it landed, or a container created outside this path) —
+    // this spawn ADOPTS it: its records carry the creating edge (this
+    // spawn's callerSession/callerOrb), so `canControl` walks back to the
+    // spawning agent instead of ending the chain at "human-created" (the
+    // orb permanently outside every spawn tree, #757's cascade). Computed
+    // once, before any record is written: an existing creating record ends
+    // the check `false`, so the edge is never fabricated over an existing
+    // one and a second spawn never duplicates it (idempotent).
+    final adopted = _creatingTask(record.id) == null;
 
-    // The orb's boot proved the agent cannot execute (issue #149, spec §6.8):
-    // an existing orb's refusal already fired in the targeting, and an orb
-    // this spawn just created can boot straight into `broken:shell`. The
-    // surface's answer is a settled `refused` record — nothing is dispatched
-    // onto it, and `orb_wait`/the card carry the boot's own reason.
-    if (OrbState.parse(record.state).isBrokenShell) {
-      final refused = OrbTask(
-        id: 'task_${_token()}',
-        orb: record.id,
-        project: record.project,
-        orbName: record.name,
-        branch: record.branch,
-        session: '',
-        callerSession: callerSession,
-        callerDirectory: callerDirectory,
-        callerOrb: await _hostOrbOf(callerSession ?? ''),
-        createdOrb: created,
-        task: task,
-        created: DateTime.now().millisecondsSinceEpoch,
-        status: 'refused',
-        summary: record.bootReason ?? 'no usable shell',
-        completed: DateTime.now().millisecondsSinceEpoch,
-        // The image's toolchain (issue #354): the answer carries it even on a
-        // refusal — it is a property of the image, not of the run.
-        toolchain: OrbEmbedded.toolchain,
-      );
-      _tasks.insert(0, refused);
-      _persist();
-      return refused;
-    }
+    // The spawn atomicity (issue #757, part 1): from here on, every throw
+    // must not leave the created orb without a record — the record IS the
+    // spawn tree's edge (an unrecorded created container is an orphan every
+    // `canControl` walk refuses forever: the #757 cascade — HTTP 200 with no
+    // task row, the orb permanently outside every spawn tree). A settled
+    // record this spawn already wrote (`refused`, `model_unavailable`) is
+    // terminal and carries its own edge; only a still-running one — the
+    // spawned record between its insert and its settle — settles `failed`
+    // here, carrying the cause, and persists.
+    OrbTask? spawnedRecord;
+    var recordSettled = false;
+    try {
+      // The orb's busy-orb refusal (issue #351): the target orb already runs a
+      // task, and this dispatch is not its idempotent retry (checked above).
+      // The dispatch is refused up front — never stacked behind the running
+      // task (which would serialize the "parallel" work onto one orb's single
+      // `orb/<id>` branch) and never answered as a plain "running". A spawn
+      // that just created its orb (a fresh clone) has no task yet, so it is
+      // unaffected — a distinct `orb` name stays the parallel path.
+      final busy = _busyTaskOn(record.id);
+      if (busy != null) {
+        throw OrbRefusalError(
+          OrbRefusalError.orbBusy,
+          'the orb ${record.name} already runs task ${busy.id}. Dispatch with a '
+          'distinct "orb" name for parallel work, or wait for the task to '
+          'complete.',
+        );
+      }
 
-    // The task's session on the orb's service (one session per task, so the
-    // turn outcome is unambiguous for completion detection).
-    final session = await orbs.createSessionOnOrb(record.id);
-
-    // The model: the caller's explicit one, else the calling session's
-    // (spec §8.2's default). A `setModel` failure used to be swallowed here
-    // (the session kept its default) — the orchestrator then found out the
-    // work ran on the wrong model, if at all. Now it settles the spawn
-    // `model_unavailable` (ticket #495): the task is never dispatched onto a
-    // model the orb's service will not run, and the summary carries the
-    // probe's own per-orb cause + recovery path, so the answer is actionable
-    // instead of a silent default-model run.
-    final effective = model ?? await _callerModel(callerSession);
-    if (effective != null) {
-      try {
-        await sessions.service.setModel(session.id, effective);
-      } catch (_) {
-        final availability = await modelAvailability(record.id, effective);
-        // The registry says the model is served but the set still failed
-        // (a transient application failure): the cause/recovery are the
-        // probe's null pair, so name the transient fact directly. The
-        // dispatch can never run on the requested model, so it still
-        // settles — never re-dispatched onto the default.
-        final cause = availability.available
-            ? 'the model could not be applied to the orb\'s session (the '
-                  'registry serves it, but the set failed)'
-            : availability.cause!;
-        final recovery = availability.available
-            ? 're-dispatch the task'
-            : availability.recovery!;
-        final unavailable = OrbTask(
+      // The orb's boot proved the agent cannot execute (issue #149, spec §6.8):
+      // an existing orb's refusal already fired in the targeting, and an orb
+      // this spawn just created can boot straight into `broken:shell`. The
+      // surface's answer is a settled `refused` record — nothing is dispatched
+      // onto it, and `orb_wait`/the card carry the boot's own reason.
+      if (OrbState.parse(record.state).isBrokenShell) {
+        final refused = OrbTask(
           id: 'task_${_token()}',
           orb: record.id,
           project: record.project,
           orbName: record.name,
           branch: record.branch,
-          // The session WAS created: it stays idle on the orb's default
-          // model (an accepted minor leak — the task is not dispatched
-          // onto it, so nothing runs).
-          session: session.id,
+          session: '',
           callerSession: callerSession,
           callerDirectory: callerDirectory,
           callerOrb: await _hostOrbOf(callerSession ?? ''),
           createdOrb: created,
           task: task,
           created: DateTime.now().millisecondsSinceEpoch,
-          status: 'model_unavailable',
-          summary: '$cause. To recover, $recovery.',
+          status: 'refused',
+          summary: record.bootReason ?? 'no usable shell',
           completed: DateTime.now().millisecondsSinceEpoch,
-          // The image's toolchain (issue #354): the answer carries it even
-          // on a refusal — it is a property of the image, not of the run.
+          // The image's toolchain (issue #354): the answer carries it even on a
+          // refusal — it is a property of the image, not of the run.
           toolchain: OrbEmbedded.toolchain,
         );
-        _tasks.insert(0, unavailable);
+        _tasks.insert(0, refused);
         _persist();
-        return unavailable;
+        return refused;
       }
-    }
 
-    final dispatched = OrbTask(
-      id: 'task_${_token()}',
-      orb: record.id,
-      project: record.project,
-      orbName: record.name,
-      branch: record.branch,
-      session: session.id,
-      callerSession: callerSession,
-      callerDirectory: callerDirectory,
-      callerOrb: await _hostOrbOf(callerSession ?? ''),
-      createdOrb: created,
-      task: task,
-      textHash: _textHash(task),
-      dispatchId: dispatchId?.trim(),
-      created: DateTime.now().millisecondsSinceEpoch,
-      // The sandbox image's toolchain (issue #354, acceptance #1): the
-      // driver reads the toolchain off the spawn answer instead of spending
-      // a probe orb. It is the image definition's own pins —
-      // `OrbEmbedded.toolchain` parses the Dockerfile's ARG defaults — so a
-      // pin that moves there moves the answer with it (never a prose copy).
-      toolchain: OrbEmbedded.toolchain,
-    );
-    _tasks.insert(0, dispatched);
-    _persist();
+      // The task's session on the orb's service (one session per task, so the
+      // turn outcome is unambiguous for completion detection).
+      final session = await orbs.createSessionOnOrb(record.id);
 
-    try {
-      await sessions.service.prompt(session.id, task);
-    } catch (e) {
-      // The dispatch itself failed: the task can never run, so it settles
-      // failed right here (and the caller sees the error).
-      dispatched.status = 'failed';
-      dispatched.summary = 'the task prompt could not be delivered: $e';
-      dispatched.completed = DateTime.now().millisecondsSinceEpoch;
+      // The model: the caller's explicit one, else the calling session's
+      // (spec §8.2's default). A `setModel` failure used to be swallowed here
+      // (the session kept its default) — the orchestrator then found out the
+      // work ran on the wrong model, if at all. Now it settles the spawn
+      // `model_unavailable` (ticket #495): the task is never dispatched onto a
+      // model the orb's service will not run, and the summary carries the
+      // probe's own per-orb cause + recovery path, so the answer is actionable
+      // instead of a silent default-model run.
+      final effective = model ?? await _callerModel(callerSession);
+      if (effective != null) {
+        try {
+          await sessions.service.setModel(session.id, effective);
+        } catch (_) {
+          final availability = await modelAvailability(record.id, effective);
+          // The registry says the model is served but the set still failed
+          // (a transient application failure): the cause/recovery are the
+          // probe's null pair, so name the transient fact directly. The
+          // dispatch can never run on the requested model, so it still
+          // settles — never re-dispatched onto the default.
+          final cause = availability.available
+              ? 'the model could not be applied to the orb\'s session (the '
+                    'registry serves it, but the set failed)'
+              : availability.cause!;
+          final recovery = availability.available
+              ? 're-dispatch the task'
+              : availability.recovery!;
+          final unavailable = OrbTask(
+            id: 'task_${_token()}',
+            orb: record.id,
+            project: record.project,
+            orbName: record.name,
+            branch: record.branch,
+            // The session WAS created: it stays idle on the orb's default
+            // model (an accepted minor leak — the task is not dispatched
+            // onto it, so nothing runs).
+            session: session.id,
+            callerSession: callerSession,
+            callerDirectory: callerDirectory,
+            callerOrb: await _hostOrbOf(callerSession ?? ''),
+            // The adoption (issue #757, part 2): the edge exists from this
+            // spawn on — the spawn targeted the orb and created its session
+            // on it, so the settled record carries the creating edge too
+            // (an orphan adopted here stays adopted when the model fails).
+            createdOrb: created || adopted,
+            task: task,
+            created: DateTime.now().millisecondsSinceEpoch,
+            status: 'model_unavailable',
+            summary: '$cause. To recover, $recovery.',
+            completed: DateTime.now().millisecondsSinceEpoch,
+            // The image's toolchain (issue #354): the answer carries it even
+            // on a refusal — it is a property of the image, not of the run.
+            toolchain: OrbEmbedded.toolchain,
+          );
+          _tasks.insert(0, unavailable);
+          _persist();
+          return unavailable;
+        }
+      }
+
+      final dispatched = OrbTask(
+        id: 'task_${_token()}',
+        orb: record.id,
+        project: record.project,
+        orbName: record.name,
+        branch: record.branch,
+        session: session.id,
+        callerSession: callerSession,
+        callerDirectory: callerDirectory,
+        callerOrb: await _hostOrbOf(callerSession ?? ''),
+        // The orphan adoption (issue #757, part 2): `created || adopted` —
+        // the create made the edge, or the spawn adopted an orphan
+        // container the targeting resolved with no creating record (the
+        // check ran once, before any record was written: an existing edge
+        // is never fabricated over, a second spawn never duplicates it).
+        createdOrb: created || adopted,
+        task: task,
+        textHash: _textHash(task),
+        dispatchId: dispatchId?.trim(),
+        created: DateTime.now().millisecondsSinceEpoch,
+        // The sandbox image's toolchain (issue #354, acceptance #1): the
+        // driver reads the toolchain off the spawn answer instead of spending
+        // a probe orb. It is the image definition's own pins —
+        // `OrbEmbedded.toolchain` parses the Dockerfile's ARG defaults — so a
+        // pin that moves there moves the answer with it (never a prose copy).
+        toolchain: OrbEmbedded.toolchain,
+      );
+      spawnedRecord = dispatched;
+      _tasks.insert(0, dispatched);
       _persist();
+
+      try {
+        await sessions.service.prompt(session.id, task);
+      } catch (e) {
+        // The dispatch itself failed: the task can never run, so it settles
+        // failed right here (and the caller sees the error).
+        spawnedRecord = null;
+        dispatched.status = 'failed';
+        dispatched.summary = 'the task prompt could not be delivered: $e';
+        dispatched.completed = DateTime.now().millisecondsSinceEpoch;
+        _persist();
+        // A record exists for this spawn (settled failed) — the outer
+        // atomicity guard must not write a second one.
+        recordSettled = true;
+        rethrow;
+      }
+      // The dispatch landed: the record is dispatched, not a spawn failure —
+      // the atomicity guard no longer owns it (the watcher settles it).
+      spawnedRecord = null;
+      _startWatching();
+      return dispatched;
+    } catch (e) {
+      // The record this spawn wrote and no settle claimed yet settles
+      // `failed` here — the edge exists (the spawn tree walks back to the
+      // spawning agent), the caller sees the failure, and a re-dispatch
+      // retries onto the recorded orb. The already-settled shapes
+      // (`refused`, `model_unavailable`) returned above and are never
+      // touched.
+      final orphan = spawnedRecord;
+      if (orphan != null) {
+        orphan.status = 'failed';
+        orphan.summary = 'the spawn failed before it dispatched the task: $e';
+        orphan.completed = DateTime.now().millisecondsSinceEpoch;
+        _persist();
+      } else if (created && !recordSettled) {
+        // The spawn's window before the record was written (the session
+        // create on the orb, the model probe): the throw left the created
+        // orb without a record — exactly the unrecorded-container state
+        // part 2's adoption repairs, but a settled record written here
+        // makes the edge exist from the start (no adoption window, no
+        // window where a concurrent `canControl` answers "human-created").
+        final failed = OrbTask(
+          id: 'task_${_token()}',
+          orb: record.id,
+          project: record.project,
+          orbName: record.name,
+          branch: record.branch,
+          session: '',
+          callerSession: callerSession,
+          callerDirectory: callerDirectory,
+          callerOrb: await _hostOrbOf(callerSession ?? ''),
+          createdOrb: true,
+          task: task,
+          created: DateTime.now().millisecondsSinceEpoch,
+          status: 'failed',
+          summary: 'the spawn failed before it dispatched the task: $e',
+          completed: DateTime.now().millisecondsSinceEpoch,
+          toolchain: OrbEmbedded.toolchain,
+        );
+        _tasks.insert(0, failed);
+        _persist();
+      }
       rethrow;
     }
-    _startWatching();
-    return dispatched;
   }
 
   /// Block until the task completes; returns the settled record (an
@@ -2615,15 +2700,44 @@ class OrbTaskService {
       for (final row in rows)
         if (row.orb != null && row.orb!.isNotEmpty) row,
     ];
-    if (stamped.isEmpty) return const [];
-    final names = <String, String>{};
+    // The discovery agreement (issue #757, part 3): the durable task
+    // registry's dispatched sessions of the orbs the orb list says are
+    // alive — the resolver's two-branch rule (transient stamp first,
+    // durable registry second, ticket #733) applied to this read's orb
+    // filtering. A degraded live-upstream window drops an orb's stamped
+    // rows while the container is alive; the registry knows the session
+    // the bridge dispatched onto it, so it must not be missed (the #757
+    // disagreement: `orb_sessions` not listing a session the registry
+    // knows as dispatched onto a live orb). The liveness gate is the orb
+    // LIST (the same truth the spawn surface's retention reads), not the
+    // stamped rows — a degraded window drops the rows but the list still
+    // names the orb; an unreadable list concludes nothing, so the
+    // registry branch stays off rather than guess. Sessions the home list
+    // already carries are not duplicated — the stamped pass keeps their
+    // live `active` / `waiting` facts.
+    final registrySessions = <(String, String)>[];
+    List<OrbRecord> orbList = const [];
     try {
-      for (final orb in await _listOrbs()) {
-        names[orb.id] = orb.name;
-      }
+      orbList = await _listOrbs();
     } catch (_) {
-      // The orb list is unreadable (docker down): the rows still answer, the
-      // names simply stay null.
+      // The orb list is unreadable (docker down): the liveness fact is
+      // unknown, the registry branch cannot conclude — the stamped pass
+      // still answers, its names stay null.
+    }
+    if (orbList.isNotEmpty) {
+      final liveOrbs = <String>{for (final orb in orbList) orb.id};
+      final listed = <String>{for (final row in rows) row.id};
+      for (final task in _tasks) {
+        if (task.isDone || task.session.isEmpty) continue;
+        if (!liveOrbs.contains(task.orb)) continue;
+        if (listed.contains(task.session)) continue;
+        registrySessions.add((task.session, task.orb));
+      }
+    }
+    if (stamped.isEmpty && registrySessions.isEmpty) return const [];
+    final names = <String, String>{};
+    for (final orb in orbList) {
+      names[orb.id] = orb.name;
     }
     final caller = callerSession?.trim();
     final hasCaller = caller != null && caller.isNotEmpty;
@@ -2640,6 +2754,26 @@ class OrbTaskService {
           orbName: names[orbId],
           active: row.active,
           waiting: row.waiting,
+        ),
+      );
+    }
+    // The registry branch's rows: a session the live list does not carry
+    // (the degraded window dropped its stamp) — its `active` / `waiting`
+    // facts are the composite's live reads the list would have carried, so
+    // they read false here ("cannot conclude", the read's own posture: the
+    // session is listed because the registry knows it dispatched, never
+    // with a guessed liveness).
+    for (final (session, orbId) in registrySessions) {
+      if (hasCaller && !await canControl(callerSession: caller, orbId: orbId)) {
+        continue; // Outside the caller's spawn tree: not its session to see.
+      }
+      result.add(
+        OrbSessionRow(
+          session: session,
+          orb: orbId,
+          orbName: names[orbId],
+          active: false,
+          waiting: false,
         ),
       );
     }
