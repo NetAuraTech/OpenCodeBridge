@@ -15,7 +15,7 @@ library;
 import 'dart:convert';
 
 import '../../tunnel/model/tunnel_report.dart';
-import 'cli_run_contract.dart';
+import 'cli_run_runner.dart';
 import 'tunnel_cli_contract.dart';
 
 /// The detected Tailscale state: the lifecycle position plus the node's

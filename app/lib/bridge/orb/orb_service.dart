@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -18,7 +17,9 @@ import '../../sessions/model/command.dart';
 import 'orb_container_start.dart';
 import 'orb_gh_credential_staging.dart';
 import 'orb_image_builder.dart';
+import 'orb_lifecycle_pass_cluster.dart';
 import 'orb_marker_store.dart';
+import 'orb_move_cluster.dart';
 import 'orb_record_composition.dart';
 import 'orb_task_contract.dart';
 import '../../orbs/model/orb_state_machine.dart';
@@ -30,6 +31,16 @@ import '../events/orb_upstream_source.dart';
 // surface (and its tests) keep resolving them through this file.
 export 'orb_move_contract.dart';
 
+// The move/export/import cluster module (spec #732 candidate 6, ticket #739):
+// the session move primitive, the staged export/import machinery, and the
+// workspace export live in their own module of the orb domain; the service
+// delegates the machinery to it. The module's endpoint type (`OpencodeEndpoint`)
+// travels with it — this re-export keeps the domain's existing surface (and its
+// tests, and the composition roots) resolving it unchanged. The cluster class
+// itself is not re-exported (ticket #741): its consumers import the module
+// directly.
+export 'orb_move_cluster.dart' show OpencodeEndpoint;
+
 // The task-service seam (spec #617 F1, issue #619): the task module depends
 // on the contract, not on this implementation. Same re-export rationale as
 // the move seam above.
@@ -39,9 +50,9 @@ export 'orb_task_contract.dart';
 // host-token staging and the in-container gh proof live in their own module
 // of the orb domain; the service delegates to it (the CLI result/runner types
 // travel with the module — this re-export keeps the domain's existing surface
-// and its tests resolving them unchanged).
-export 'orb_gh_credential_staging.dart'
-    show GhRunner, GitCliResult, OrbGhCredentialStaging;
+// and its tests resolving them unchanged). The staging class itself is not
+// re-exported (ticket #741): its consumers import the module directly.
+export 'orb_gh_credential_staging.dart' show GhRunner, GitCliResult;
 
 // The container start path module (spec #698 candidate 2, ticket #702): the
 // `docker create` start path (create/wake/update), the re-injection order,
@@ -205,19 +216,6 @@ class OrbDeletionRefusedError implements Exception {
   String toString() => 'OrbDeletionRefusedError($id: ${guard.reasons})';
 }
 
-/// One endpoint the opencode CLI talks to during a session move (issue
-/// #97): the service the session is deleted from, and the CLI's
-/// `--server` / `OPENCODE_PASSWORD` overlay for reaching it. Both `null`
-/// is the host endpoint — no `--server` flag, no password environment (the
-/// host CLI finds the shared opencode service by default).
-class OpencodeEndpoint {
-  const OpencodeEndpoint({required this.service, this.server, this.password});
-
-  final OpencodeService service;
-  final String? server;
-  final String? password;
-}
-
 /// The bridge-side orb creation and list (issue #93, spec §2.3/§2.2):
 /// [create] is the full bridge-owned creation sequence (refusals up front,
 /// image ensure, labeled volumes + state dir, `docker create` with all the
@@ -253,45 +251,74 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     OrbMarkerStore? markers,
     OrbGhCredentialStaging? ghStaging,
     OrbContainerStart? startPath,
-  }) : markers = markers ?? FileOrbMarkerStore(stateRoot),
-       ghStaging =
-           ghStaging ??
-           OrbGhCredentialStaging(
-             gh: gh,
-             run: run,
-             stateRoot: stateRoot,
-             markers: markers ?? FileOrbMarkerStore(stateRoot),
-             emit: emit,
-           ),
-       // The start-path module (ticket #702) rides the service's own seams;
-       // the raw container status read is the service's one implementation
-       // (issue #496), passed as a closure so the initializer never touches
-       // `this`.
-       startPath =
-           startPath ??
-           OrbContainerStart(
-             run: run,
-             spawn: spawn,
-             home: home,
-             stateRoot: stateRoot,
-             bridgePort: bridgePort,
-             hostIp: hostIp ?? hostDockerHostIp,
-             containerState: (String id) => _rawContainerState(run, id),
-             ghStaging:
-                 ghStaging ??
-                 OrbGhCredentialStaging(
-                   gh: gh,
-                   run: run,
-                   stateRoot: stateRoot,
-                   markers: markers ?? FileOrbMarkerStore(stateRoot),
-                   emit: emit,
-                 ),
-             emit: emit,
-             checkoutFor: checkoutFor,
-             hostCredentials: hostCredentials,
-             bootTimeout: bootTimeout,
-             pollInterval: pollInterval,
-           );
+    OrbMoveCluster? moveCluster,
+    OrbLifecyclePassCluster? lifecyclePass,
+  }) : markers = markers ?? FileOrbMarkerStore(stateRoot) {
+    // The gh staging module (ticket #701) is built ONCE here (ticket #741) —
+    // the library's single default construction site: the start-path module
+    // (ticket #702) and the lifecycle-pass cluster (ticket #740) below share
+    // this one instance. The `this.` assignments are required because the
+    // constructor parameters shadow the fields in the body (the
+    // orb_task_service precedent).
+    this.ghStaging =
+        ghStaging ??
+        OrbGhCredentialStaging(
+          gh: gh,
+          run: run,
+          stateRoot: stateRoot,
+          markers: this.markers,
+          emit: emit,
+        );
+    // The start-path module (ticket #702) rides the service's own seams; the
+    // raw container status read is the service's one implementation
+    // (issue #496), passed as a closure over the runner.
+    this.startPath =
+        startPath ??
+        OrbContainerStart(
+          run: run,
+          spawn: spawn,
+          home: home,
+          stateRoot: stateRoot,
+          bridgePort: bridgePort,
+          hostIp: hostIp ?? hostDockerHostIp,
+          containerState: (String id) => _rawContainerState(run, id),
+          ghStaging: this.ghStaging,
+          emit: emit,
+          checkoutFor: checkoutFor,
+          hostCredentials: hostCredentials,
+          bootTimeout: bootTimeout,
+          pollInterval: pollInterval,
+        );
+    // The move cluster module (ticket #739) rides the service's own seams; the
+    // raw container status read is the service's one implementation
+    // (issue #496), passed as a closure over the runner.
+    this.moveCluster =
+        moveCluster ??
+        OrbMoveCluster(
+          run: run,
+          imageBuilder: imageBuilder,
+          containerState: (String id) => _rawContainerState(run, id),
+        );
+    // The lifecycle-pass cluster module (ticket #740) rides the service's
+    // own seams: the marker store and the gh staging module (the fields built
+    // above), plus tear-offs of the shared paths the pass drives (the list,
+    // the stop, the unforced delete) and the thin read adapters (the busy
+    // read, the PR-state read, the last exit). The `this.` is required: the
+    // constructor parameter shadows the field in the body (the
+    // orb_task_service precedent).
+    this.lifecyclePass =
+        lifecyclePass ??
+        OrbLifecyclePassCluster(
+          markers: this.markers,
+          ghStaging: this.ghStaging,
+          listOrbs: list,
+          stopOrb: stop,
+          deleteOrb: _deleteAutoCandidate,
+          isBusy: _orbIsBusy,
+          isPrMerged: _prIsMerged,
+          lastExit: _lastExit,
+        );
+  }
 
   /// The in-container port opencode serves on (spec §2.9): the single
   /// constant shared by the entrypoint and the `-p` mapping. The host port
@@ -343,8 +370,10 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// the host-token staging and the in-container gh proof live in their own
   /// module of the orb domain; the service delegates to it at every
   /// create/wake/update/lifecycle pass. Constructed from the constructor's
-  /// own seams when not injected (tests may fake the module itself).
-  final OrbGhCredentialStaging ghStaging;
+  /// own seams when not injected (tests may fake the module itself) — once,
+  /// in the constructor body, shared with the start path and the lifecycle
+  /// pass (ticket #741).
+  late final OrbGhCredentialStaging ghStaging;
 
   /// The container start path module (spec #698 candidate 2, ticket #702):
   /// the `docker create` argv, the re-injection order, and the boot wait
@@ -352,7 +381,27 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// whole start sequence of create/wake/update to it. Constructed from the
   /// constructor's own seams when not injected (tests may fake the module
   /// itself).
-  final OrbContainerStart startPath;
+  late final OrbContainerStart startPath;
+
+  /// The move/export/import cluster module (spec #732 candidate 6, ticket
+  /// #739): the session move primitive, the staged export/import/delete
+  /// machinery, the parent-first ordering, and the `docker cp` workspace
+  /// export live in their own module of the orb domain; the service keeps
+  /// the orchestration (the availability checks, the stop's per-session
+  /// staging and marker, the move-to-orb resolution, the export's record +
+  /// checkout resolution). Constructed from the constructor's own seams when
+  /// not injected (tests may fake the module itself).
+  late final OrbMoveCluster moveCluster;
+
+  /// The lifecycle-pass cluster module (spec #732 candidate 6, ticket #740):
+  /// the automated lifecycle pass — the 60-min idle auto-stop, the 24-h
+  /// stopped-TTL auto-delete (merged-PR bypass, cleanup-pending surfacing),
+  /// and the mid-run gh re-stage — lives in its own module of the orb
+  /// domain; the service keeps the shared paths the pass drives (the list,
+  /// the stop, the unforced delete) and the thin read adapters. Constructed
+  /// from the constructor's own seams when not injected (tests may fake the
+  /// module itself).
+  late final OrbLifecyclePassCluster lifecyclePass;
 
   /// The post-boot in-container gh check (issue #145, spec §4): delegates to
   /// the [OrbGhCredentialStaging.verify] module (ticket #701).
@@ -1014,179 +1063,6 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     return 'http://127.0.0.1:${await startPath.hostPort(id, 'orb-$id')}';
   }
 
-  /// The CLI's `--server <url>` args for [server] (none for the host).
-  List<String> _serverArgs(String? server) =>
-      server == null ? const <String>[] : ['--server', server];
-
-  /// The CLI's environment overlay for [password] (none for the host).
-  Map<String, String>? _passwordEnv(String? password) =>
-      password == null ? null : {'OPENCODE_PASSWORD': password};
-
-  /// The detail to surface from a failed CLI call: the stderr (the CLI's
-  /// error channel), or the stdout when the stderr is empty.
-  String _cliDetail(OpencodeCliResult result) {
-    final detail = result.stderr.trim();
-    if (detail.isNotEmpty) return detail;
-    return result.stdout.trim();
-  }
-
-  /// The CLI's full output (both channels) for a failure report (issue
-  /// #137): [_cliDetail] alone hides the stdout half of a CLI that errors
-  /// on both channels.
-  String _cliOutput(OpencodeCliResult result) {
-    final out = result.stdout.trim();
-    final err = result.stderr.trim();
-    if (out.isEmpty && err.isEmpty) return '(no output)';
-    final parts = <String>[
-      if (err.isNotEmpty) 'stderr: $err',
-      if (out.isNotEmpty) 'stdout: $out',
-    ];
-    return parts.join('\n');
-  }
-
-  /// A bounded excerpt of [payload] for an error report (issue #137): the
-  /// first and last bytes with the size between them — the shape that
-  /// distinguishes an empty export from banner noise around the document.
-  String _payloadExcerpt(String payload) {
-    const edge = 192;
-    if (payload.length <= edge * 2) {
-      return '${payload.length} bytes: ${_flatText(payload)}';
-    }
-    final middle = payload.length - edge * 2;
-    return '${payload.length} bytes: first [${_flatText(payload.substring(0, edge))}] '
-        '… $middle elided … '
-        'last [${_flatText(payload.substring(payload.length - edge))}]';
-  }
-
-  /// Escapes control characters so a payload excerpt reads on one line.
-  static String _flatText(String s) =>
-      s.replaceAll('\r', r'\r').replaceAll('\n', r'\n').replaceAll('\t', r'\t');
-
-  /// The bare JSON documents the CLI's `session import` accepts: the
-  /// export stdout reduced to every document it carries (issues #137,
-  /// #144). The import schema parses its file argument as one JSON document,
-  /// and every other shape (an empty file, banner or log lines around the
-  /// document, ANSI codes, the document wrapped as one JSON string) aborts
-  /// it with a bare `SchemaError: Expected a valid JSON string`. The CLI
-  /// also emits a JSON array (the session document plus more elements):
-  /// each object element is a document of its own, the single-element array
-  /// unwrapping to the bare document. `null` when the payload carries no
-  /// document: the caller reports the payload instead of staging a file the
-  /// import can only reject.
-  List<String>? _exportDocuments(String exportStdout) {
-    final trimmed = exportStdout.trim();
-    if (trimmed.isEmpty) return null;
-    final whole = _documentsOf(_tryDecode(trimmed));
-    if (whole != null) return whole;
-    // Noise around the document (banner or log lines, ANSI included): the
-    // widest outermost `{...}` slice, or `[...]` array, that parses as the
-    // document or the array of them. A payload of several bare documents
-    // never parses as one and stays refused: which document to move is not
-    // the bridge's guess.
-    for (final (open, close) in const [('{', '}'), ('[', ']')]) {
-      final first = trimmed.indexOf(open);
-      final last = trimmed.lastIndexOf(close);
-      if (first == -1 || last <= first) continue;
-      final sliced = _documentsOf(
-        _tryDecode(trimmed.substring(first, last + 1)),
-      );
-      if (sliced != null) return sliced;
-    }
-    return null;
-  }
-
-  /// [decoded], a parsed export payload, reduced to the bare document texts
-  /// it carries (issue #144): a JSON object is one document; a JSON array is
-  /// one document per object element, its nested arrays and wrapped strings
-  /// flattened (so a nested array and a wrapped element stage their
-  /// documents too); a JSON string is the wrapped text of either. `null` for
-  /// anything else: no document to move.
-  List<String>? _documentsOf(Object? decoded) {
-    if (decoded is Map) return [jsonEncode(decoded)];
-    if (decoded is String) {
-      final inner = decoded;
-      if (inner.trim().isEmpty) return null;
-      final parsed = _tryDecode(inner);
-      if (parsed is Map) return [inner];
-      if (parsed is List) return _documentsOf(parsed);
-      return null;
-    }
-
-    if (decoded is! List) return null;
-    final documents = <String>[];
-    for (final element in decoded) {
-      if (element is Map) {
-        documents.add(jsonEncode(element));
-        continue;
-      }
-      final nested = _documentsOf(element);
-      if (nested != null) documents.addAll(nested);
-    }
-    return documents.isEmpty ? null : documents;
-  }
-
-  /// [text] parsed as JSON, or `null` when it does not parse.
-  Object? _tryDecode(String text) {
-    try {
-      return jsonDecode(text);
-    } on FormatException {
-      return null;
-    }
-  }
-
-  /// The session id the export [document] names (`info.id`), or `null` when
-  /// it names none (issue #144): an extra document of an array payload is
-  /// staged and ordered by the id it names.
-  String? _exportDocumentId(String document) {
-    final decoded = _tryDecode(document);
-    if (decoded is! Map) return null;
-    final info = decoded['info'];
-    if (info is! Map) return null;
-    final id = info['id'];
-    return id is String && id.isNotEmpty ? id : null;
-  }
-
-  /// The staged export file's shape for a failed import (issue #137): the
-  /// size and the first and last bytes, read from the file the import
-  /// actually parsed (a large export never reaches the error whole).
-  String _stagedFileSummary(File file) {
-    try {
-      final length = file.lengthSync();
-      const edge = 192;
-      final random = file.openSync();
-      try {
-        if (length <= edge * 2) {
-          final all = utf8.decode(
-            random.readSync(length),
-            allowMalformed: true,
-          );
-          return 'staged file ${file.path}: ${_payloadExcerpt(all)}';
-        }
-        final head = utf8.decode(random.readSync(edge), allowMalformed: true);
-        random.setPositionSync(length - edge);
-        final tail = utf8.decode(random.readSync(edge), allowMalformed: true);
-        return 'staged file ${file.path}: $length bytes: '
-            'first [${_flatText(head)}] '
-            '… ${length - edge * 2} elided … '
-            'last [${_flatText(tail)}]';
-      } finally {
-        random.closeSync();
-      }
-    } on FileSystemException {
-      return 'staged file ${file.path} is no longer readable';
-    }
-  }
-
-  /// Whether a failed session import is the idempotent 409 (the session
-  /// already exists on the target — a move re-run, issue #97).
-  bool _isImport409(OpencodeCliResult result) {
-    if (result.exitCode == 0) return false;
-    return RegExp(
-      r'409|conflict',
-      caseSensitive: false,
-    ).hasMatch('${result.stdout}\n${result.stderr}');
-  }
-
   /// The orb stop (issue #97, spec §2.5): the single trigger for every orb
   /// death path. It is unguarded (lossless — the guard exists only on
   /// delete): it exports every session on the orb (top-level plus
@@ -1247,7 +1123,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
         final extras = <String>[];
         try {
           extras.addAll(
-            await _exportStaged(
+            await moveCluster.exportStaged(
               cli,
               file,
               session.id,
@@ -1259,7 +1135,8 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
           files[session.id] = file;
           for (var i = 0; i < extras.length; i++) {
             final documentId =
-                _exportDocumentId(extras[i]) ?? '${session.id}-document-$i';
+                OrbMoveCluster.exportDocumentId(extras[i]) ??
+                '${session.id}-document-$i';
             if (files.containsKey(documentId)) continue;
             final documentFile = File(
               joinUnderHome(
@@ -1282,9 +1159,9 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       // session already there — a re-run), parent-first (issue #137): the
       // CLI rejects a child session whose parent is not yet on the target,
       // and the service list is newest-first — exactly backwards.
-      final ordered = _parentsFirst(order, files);
+      final ordered = OrbMoveCluster.parentsFirst(order, files);
       for (final id in ordered) {
-        await _importStaged(
+        await moveCluster.importStaged(
           cli,
           files[id]!,
           id,
@@ -1298,7 +1175,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       // its temp file left. A session already gone (404 — a cascade from
       // an earlier run, a startup reconciliation) is the move's end state.
       for (final id in ordered.reversed) {
-        await _deleteMoved(
+        await moveCluster.deleteMoved(
           service,
           id,
           'the session import succeeded but the deletion from the orb '
@@ -1315,180 +1192,6 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
         if (file.existsSync()) await file.delete();
       }
     }
-  }
-
-  /// The export of [session] staged into [file] for a later `session
-  /// import` (issue #137): the CLI's stdout reduced to the bare JSON
-  /// documents the import schema parses (banner noise stripped, a wrapped
-  /// payload unwrapped, a JSON array split per element of which the first
-  /// is [file] — issues #137, #144). The further documents are returned.
-  ///
-  /// When the CLI's stdout carries no document at all, the export is
-  /// recovered through [source]'s HTTP `exportSession` (issue #173): an
-  /// old host CLI (v2.1.4) loses data in its own stdout write once the
-  /// document exceeds a pipe buffer — it exits 0 with a stream cut
-  /// mid-document — while the service's HTTP answer of the same document
-  /// is never capped. An export neither path can read fails here, with
-  /// the payload excerpt in the error — an empty or noisy staged file
-  /// would only reach the import as a bare `SchemaError`.
-  Future<List<String>> _exportStaged(
-    OpencodeCliRunner cli,
-    File file,
-    String session, {
-    required OpencodeService source,
-    String? server,
-    String? password,
-  }) async {
-    final export = await cli([
-      'session',
-      'export',
-      session,
-      ..._serverArgs(server),
-    ], env: _passwordEnv(password));
-    if (export.exitCode != 0) {
-      throw OrbSessionMoveError(session, _cliDetail(export));
-    }
-    var documents = _exportDocuments(export.stdout);
-    Object? httpFailure;
-    if (documents == null) {
-      try {
-        documents = _exportDocuments(
-          await source.read(OpencodeRead.exportTranscript, sessionId: session),
-        );
-        if (documents == null) {
-          httpFailure = 'answered without a readable document';
-        }
-      } catch (error) {
-        httpFailure = '$error';
-      }
-    }
-    if (documents == null) {
-      throw OrbSessionMoveError(
-        session,
-        'the session export exited 0 without a bare JSON document the '
-        'import can read${_truncationNote(export.stdout)}; the service '
-        'HTTP export could not recover it ($httpFailure) — '
-        '${_payloadExcerpt(export.stdout)}\n'
-        '${_cliOutput(export)}',
-      );
-    }
-    await file.writeAsString(documents.first);
-    return documents.sublist(1);
-  }
-
-  /// The error note naming the issue #173 shape: a payload that starts a
-  /// JSON document (`{` or `[`) and closes it nowhere — the CLI's stdout
-  /// cut mid-document, not noise around a document the slicer would have
-  /// found.
-  String _truncationNote(String payload) {
-    final trimmed = payload.trim();
-    if (trimmed.isEmpty) return '';
-    return trimmed.startsWith('{') || trimmed.startsWith('[')
-        ? ' — the export stream looks truncated: it starts a JSON '
-              'document that never closes (a CLI stdout write cut '
-              'mid-document, issue #173)'
-        : '';
-  }
-
-  /// The staged [file] imported on the target CLI (issue #97: a 409 is the
-  /// session already there — a move re-run). A failed import reports the
-  /// staged file the CLI actually parsed (size, first and last bytes) next
-  /// to the CLI's own output, not the bare `SchemaError` (issue #137).
-  Future<void> _importStaged(
-    OpencodeCliRunner cli,
-    File file,
-    String session, {
-    required List<String> targetArgs,
-    String? server,
-    String? password,
-  }) async {
-    final import = await cli([
-      'session',
-      'import',
-      file.path,
-      ...targetArgs,
-      ..._serverArgs(server),
-    ], env: _passwordEnv(password));
-    if (import.exitCode != 0 && !_isImport409(import)) {
-      throw OrbSessionMoveError(
-        session,
-        '${_cliOutput(import)}\n${_stagedFileSummary(file)}',
-      );
-    }
-  }
-
-  /// The source-side delete after a successful import: the moved session is
-  /// removed from [source]. A 404 is tolerated — the session is already
-  /// gone there (the parent's delete cascades to children on the orb, or a
-  /// startup reconciliation removed it first; issue #137): the move's end
-  /// state either way.
-  Future<void> _deleteMoved(
-    OpencodeService source,
-    String session,
-    String failure,
-  ) async {
-    try {
-      await source.deleteSession(session);
-    } on OpencodeServiceError catch (error) {
-      if (error.statusCode != HttpStatus.notFound) {
-        throw OrbSessionMoveError(session, '$failure: $error');
-      }
-    } catch (error) {
-      throw OrbSessionMoveError(session, '$failure: $error');
-    }
-  }
-
-  /// Every staged id in parent-first import order (issue #137): a child
-  /// session's export document names its parent (`info.parentID`), and the
-  /// CLI's import rejects a child whose parent is not yet on the target —
-  /// while the service's session list is newest-first. All parents import
-  /// before all children, in the service's own order; a cycle (impossible in
-  /// the service's tree, cheap to defend) keeps the remaining order. Issue
-  /// #144: the ids are read from every staged file, so round-robin or grand-
-  /// child lists order correctly; a document naming no id is imported last.
-  List<String> _parentsFirst(List<String> all, Map<String, File> files) {
-    final parents = <String, String?>{};
-    for (final entry in files.entries) {
-      String? parent;
-      try {
-        final info =
-            (jsonDecode(entry.value.readAsStringSync()) as Map)['info'];
-        if (info is Map) parent = info['parentID'] as String?;
-      } on Object {
-        // Unreadable (it was staged from a parsed document, so this is not
-        // expected): no ordering constraint on it.
-      }
-      parents[entry.key] = parent;
-    }
-    final ids = all.toSet();
-    final ordered = <String>[];
-    final done = <String>{};
-    while (done.length < all.length) {
-      final ready =
-          [
-            for (final id in all)
-              if (!done.contains(id)) id,
-          ].where((id) {
-            final parent = parents[id];
-            return parent == null ||
-                !ids.contains(parent) ||
-                done.contains(parent);
-          }).toList();
-      if (ready.isEmpty) {
-        for (final id in all) {
-          if (!done.contains(id)) {
-            ordered.add(id);
-            done.add(id);
-          }
-        }
-        break;
-      }
-      for (final id in ready) {
-        ordered.add(id);
-        done.add(id);
-      }
-    }
-    return ordered;
   }
 
   /// The startup auto-wake (issue #102, spec §2.11): the bridge owns every
@@ -1600,8 +1303,9 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     }
     // The wake resets the idle clock (issue #101, spec §2.10.1): a freshly
     // woken orb starts its idle window from now — the pre-stop clock no
-    // longer describes its idleness.
-    _idleSince.remove(id);
+    // longer describes its idleness. The clocks live in the lifecycle-pass
+    // cluster module (ticket #740).
+    lifecyclePass.resetIdleClock(id);
     final container = 'orb-$id';
     // The re-injection order (host-authoritative, §6.1/§6.2/§4): the
     // checkout's `.env*` (through the `checkoutFor` seam — a missing
@@ -1650,7 +1354,10 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// (idempotent — a 409 is the session already there), and deletes it from
   /// [source] only after the import succeeded. Both directions (orb→host
   /// and host→orb) run through it; the target service must be running —
-  /// the caller guarantees it (a wake or a create).
+  /// the caller guarantees it (a wake or a create). The machinery (the
+  /// staged export/import/delete and the temp file) lives in the move
+  /// cluster module (ticket #739); the service keeps the CLI availability
+  /// check.
   Future<void> moveSession({
     required String session,
     required OpencodeEndpoint source,
@@ -1663,38 +1370,13 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
         'the host opencode CLI is not available on this bridge',
       );
     }
-    final file = File(
-      joinUnderHome(
-        Directory.systemTemp.path,
-        'ocb-move-$session-${DateTime.now().millisecondsSinceEpoch}.json',
-      ),
+    await moveCluster.moveSession(
+      cli: cli,
+      session: session,
+      source: source,
+      target: target,
+      directory: directory,
     );
-    try {
-      await _exportStaged(
-        cli,
-        file,
-        session,
-        source: source.service,
-        server: source.server,
-        password: source.password,
-      );
-      await _importStaged(
-        cli,
-        file,
-        session,
-        targetArgs: ['--directory', directory],
-        server: target.server,
-        password: target.password,
-      );
-      await _deleteMoved(
-        source.service,
-        session,
-        'the session import succeeded but the deletion from the source '
-        'failed',
-      );
-    } finally {
-      if (file.existsSync()) await file.delete();
-    }
   }
 
   /// The host→orb move (issue #97, spec §2.5): one action, entirely through
@@ -2197,25 +1879,37 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   }
 
   // ------------------------------------------------------------------------
-  // The automated lifecycle pass (issue #101, spec §2.10): the single actor
-  // of orb automation — 60-min idle auto-stop through the shared stop path,
+  // The automated lifecycle pass (issue #101, spec §2.10): the pass itself
+  // lives in the lifecycle-pass cluster module (spec #732 candidate 6,
+  // ticket #740) — the 60-min idle auto-stop through the shared stop path,
   // the 24-h stopped-TTL auto-delete with the guard re-evaluated every pass
   // (never forced), the merged-PR bypass of the TTL, the "cleanup pending"
   // surfacing of guard-blocked candidates, and the mid-run gh re-stage on
-  // `push-failed` (issue #167, spec §4).
+  // `push-failed` (issue #167, spec §4). The service keeps what the pass
+  // drives — the orb list, the shared stop, the unforced delete — and the
+  // thin read adapters the seams ride on (the busy read, the PR-state read,
+  // the container's last exit).
 
   /// The idle threshold before the pass auto-stops an orb (spec §2.10.1):
   /// no busy session for this long. A fixed constant, no knob (a future
-  /// knob = config field + UI, zero logic change, §2.10.5).
-  static const Duration idleStopAfter = Duration(minutes: 60);
+  /// knob = config field + UI, zero logic change, §2.10.5). Owned by the
+  /// lifecycle-pass cluster module (ticket #740); re-exposed here so the
+  /// domain's existing surface keeps resolving it.
+  static const Duration idleStopAfter = OrbLifecyclePassCluster.idleStopAfter;
 
   /// How long an orb stays stopped before it becomes an auto-delete
   /// candidate (spec §2.10.2), clocked from the container's last exit. A
-  /// merged PR bypasses it (§2.10.3). A fixed constant, no knob.
-  static const Duration stoppedAutoDeleteAfter = Duration(hours: 24);
+  /// merged PR bypasses it (§2.10.3). A fixed constant, no knob. Owned by
+  /// the lifecycle-pass cluster module (ticket #740); re-exposed here so
+  /// the domain's existing surface keeps resolving it.
+  static const Duration stoppedAutoDeleteAfter =
+      OrbLifecyclePassCluster.stoppedAutoDeleteAfter;
 
-  /// The pass's pace (spec §2.10): ~1 minute over all orbs.
-  static const Duration lifecyclePassInterval = Duration(minutes: 1);
+  /// The pass's pace (spec §2.10): ~1 minute over all orbs. Owned by the
+  /// lifecycle-pass cluster module (ticket #740); re-exposed here so the
+  /// domain's existing surface keeps resolving it.
+  static const Duration lifecyclePassInterval =
+      OrbLifecyclePassCluster.lifecyclePassInterval;
 
   /// The mid-run gh re-stage's backoff (issue #167, spec §4): while the
   /// `push-failed` marker persists for one generation, the re-stage +
@@ -2223,216 +1917,42 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// permanently broken host token must not hammer a `docker exec` probe
   /// every pass. A fixed constant, no knob. A fresh marker generation
   /// re-attempts promptly (the gate is per generation, not a global pace).
-  static const Duration ghRestageBackoff = Duration(minutes: 5);
-
-  /// The idle clocks (bridge memory only, spec §2.10): orb id → the instant
-  /// the pass first saw it idle after its last busy observation. A busy orb
-  /// has no entry (the clock resets); a bridge restart resets them all —
-  /// harmless, the stop is lossless.
-  final Map<String, DateTime> _idleSince = {};
-
-  /// The gh re-stage gates (bridge memory only, issue #167, spec §4): orb
-  /// id → (the `push-failed` marker's mtime at the last attempt, the
-  /// attempt's wall clock). The mtime is the marker's generation: the hook
-  /// rewrites the file on every failed push, so a fresh failure after a
-  /// clearing moves the generation and re-attempts promptly, while a
-  /// persisting marker stays within the backoff. A bridge restart resets
-  /// the gates — at most one redundant probe (like the idle clocks).
-  final Map<String, (DateTime, DateTime)> _ghRestage = {};
-
-  Timer? _lifecycleTimer;
-  bool _lifecycleRunning = false;
-
-  /// The single per-orb exemption point (spec §2.10.5): "is this orb exempt
-  /// from auto-cleanup?" — always no today. A future pin answers yes (stored
-  /// as a Docker label); the pass consults nothing else.
-  bool _isExemptFromAutoCleanup(String id) => false;
+  /// Owned by the lifecycle-pass cluster module (ticket #740); re-exposed
+  /// here so the domain's existing surface keeps resolving it.
+  static const Duration ghRestageBackoff =
+      OrbLifecyclePassCluster.ghRestageBackoff;
 
   /// Starts the periodic lifecycle pass (spec §2.10): [interval] overrides
-  /// the ~1-min pace (tests). A re-issue replaces the running pass.
-  void startLifecyclePass({Duration? interval}) {
-    _lifecycleTimer?.cancel();
-    _lifecycleTimer = Timer.periodic(
-      interval ?? lifecyclePassInterval,
-      (_) => unawaited(runLifecyclePass()),
-    );
-  }
+  /// the ~1-min pace (tests). A re-issue replaces the running pass —
+  /// delegated to the lifecycle-pass cluster module (ticket #740).
+  void startLifecyclePass({Duration? interval}) =>
+      lifecyclePass.start(interval: interval);
 
   /// Stops the periodic pass (the bridge's shutdown); the pass can still be
-  /// driven manually through [runLifecyclePass].
-  void stopLifecyclePass() {
-    _lifecycleTimer?.cancel();
-    _lifecycleTimer = null;
-  }
+  /// driven manually through [runLifecyclePass] — delegated to the
+  /// lifecycle-pass cluster module (ticket #740).
+  void stopLifecyclePass() => lifecyclePass.stopPeriodic();
 
-  /// Whether the periodic pass is armed (tests).
-  bool get lifecyclePassRunning => _lifecycleTimer != null;
+  /// Whether the periodic pass is armed (tests) — delegated to the
+  /// lifecycle-pass cluster module (ticket #740).
+  bool get lifecyclePassRunning => lifecyclePass.periodicRunning;
 
-  /// One lifecycle pass over all orbs (spec §2.10) — the single actor:
-  ///
-  /// 1. a **running** orb with no busy session (active session or pending
-  ///    permission) for [idleStopAfter] is auto-stopped through exactly the
-  ///    shared [stop] path (all sessions, in-flight included, move to the
-  ///    host; unguarded by construction);
-  /// 2. a **stopped** orb is an auto-delete candidate once the container's
-  ///    last exit is older than [stoppedAutoDeleteAfter] — or immediately,
-  ///    on the pass following its stop, when its PR is merged (§2.10.3); the
-  ///    deletion [deleteGuard] is re-evaluated on every pass and the
-  ///    candidate is deleted **without force** when it passes, kept and
-  ///    surfaced as cleanup-pending with the guard's reason when it blocks;
-  /// 3. orphans, broken orbs, and preparing orbs are left alone (no
-  ///    auto-reaping, no auto-force — §2.10.4); [delete]'s guard is the
-  ///    leak backstop: a leaked orphan's gone-from-the-remote commits read
-  ///    as unpushed and keep it alive behind the badge;
-  /// 4. a **running** orb whose `push-failed` marker is set gets a
-  ///    best-effort mid-run gh re-stage + in-container re-probe
-  ///    ([_lifecycleGhRestage], issue #167, spec §4) — the list itself stays
-  ///    probe-free, this pass is where the container probe lives.
-  ///
-  /// Every per-orb failure is swallowed (the next pass retries): one orb's
-  /// docker hiccup never cancels the pass, and the pass never throws.
-  /// [now] is the wall clock the idle and TTL comparisons run against
-  /// (tests inject a scripted one; production uses `DateTime.now()`).
-  Future<void> runLifecyclePass({DateTime? now}) async {
-    if (_lifecycleRunning) return;
-    _lifecycleRunning = true;
+  /// One lifecycle pass over all orbs (spec §2.10) — delegated to the
+  /// lifecycle-pass cluster module (ticket #740). [now] is the wall clock
+  /// the idle and TTL comparisons run against (tests inject a scripted one;
+  /// production uses `DateTime.now()`).
+  Future<void> runLifecyclePass({DateTime? now}) => lifecyclePass.run(now: now);
+
+  /// The pass's unforced-delete seam (spec §2.10.2): the shared [delete]
+  /// without force — `null` when the orb is deleted, the guard's badge
+  /// reason when the deletion guard refuses ([_autoCleanupReason] reads the
+  /// guard). The automated path never forces (§2.10.2).
+  Future<String?> _deleteAutoCandidate(String id) async {
     try {
-      final clock = now ?? DateTime.now();
-      final List<OrbRecord> records;
-      try {
-        records = await list();
-      } catch (_) {
-        return; // docker unreachable: no automation this pass.
-      }
-      final live = <String>{};
-      for (final record in records) {
-        live.add(record.id);
-        if (_isExemptFromAutoCleanup(record.id)) {
-          _idleSince.remove(record.id);
-          continue;
-        }
-        try {
-          await _lifecycleOrb(record, clock);
-        } catch (_) {
-          // A per-orb failure (docker hiccup, a failed move, a failed
-          // deletion): kept for the next pass — the pass never throws and
-          // one orb never blocks the others.
-        }
-      }
-      // Idle clocks and gh re-stage gates of orbs that are gone (deleted).
-      _idleSince.removeWhere((id, _) => !live.contains(id));
-      _ghRestage.removeWhere((id, _) => !live.contains(id));
-    } finally {
-      _lifecycleRunning = false;
-    }
-  }
-
-  /// The pass's per-orb step (see [runLifecyclePass]).
-  Future<void> _lifecycleOrb(OrbRecord record, DateTime now) async {
-    final s = OrbState.parse(record.state);
-    if (s.isRunning) {
-      var autoStopped = false;
-      final busy = await _orbIsBusy(record);
-      if (busy == null || busy) {
-        // Busy — or its busy state could not be read (degraded service,
-        // unreadable password): never stop an orb you cannot prove idle.
-        _idleSince.remove(record.id);
-      } else {
-        final idle = _idleSince.putIfAbsent(record.id, () => now);
-        if (now.difference(idle) >= idleStopAfter) {
-          // Auto-stop is exactly the shared stop path (§2.10.1). A failed
-          // stop leaves the clock set: the next pass retries.
-          await stop(record.id);
-          _idleSince.remove(record.id);
-          autoStopped = true;
-        }
-      }
-      if (!autoStopped) {
-        // The mid-run gh re-stage (issue #167, spec §4): only a
-        // still-running orb — an orb this pass is stopping gets its
-        // re-stage + re-probe on the wake's shared start path instead.
-        await _lifecycleGhRestage(record, now);
-      }
-      return;
-    }
-    // A plain `stopped` or `cleanup_pending:<reason>` orb is the same
-    // container stopped with the pass's own badge (the list already
-    // composed it): re-run the candidate rule. Anything else
-    // (preparing, broken:*, orphan) is left alone.
-    if (s.isStoppedLike) {
-      await _lifecycleStopped(record, now);
-    }
-  }
-
-  /// The mid-run gh re-stage (issue #167, spec §4): a running orb whose
-  /// post-commit push is failing (§3.1) may be pushing with a gh token that
-  /// died after staging — revoked, rotated, or an app-OAuth expiry; the boot
-  /// validation ran once, at the start (#166). The staged file lives on the
-  /// state-dir mount, which is the running container's own `GH_CONFIG_DIR`
-  /// (`/root/.local/gh`, §4), so re-writing it updates the running orb's gh
-  /// with no `docker cp` and no restart — gh re-reads `hosts.yml` on every
-  /// call. Hence: re-stage the host's current token (fixes "the token
-  /// rotated, the host has the new one"; a passing stage clears
-  /// `push-failed`), then re-run the authoritative in-container probe —
-  /// the host's token may be dead too (a full revocation, a logged-out
-  /// host), in which case the probe (or the stage's own refusal) writes the
-  /// `gh-auth-failed` cause and the card shows the real reason — no wake.
-  ///
-  /// Runs only here, never in [list] (the hot path stays probe-free,
-  /// §2.2/§2.9). Gated per marker generation (the marker's mtime): while
-  /// the marker persists, at most one re-stage + probe per
-  /// [ghRestageBackoff]; a fresh failure after a clearing re-attempts
-  /// promptly. The marker re-read is host-side (the file the hook writes);
-  /// every failure swallows to the next pass, like the rest of the per-orb
-  /// step (the pass never throws).
-  Future<void> _lifecycleGhRestage(OrbRecord record, DateTime now) async {
-    final generation = markers.pushFailedGeneration(record.id);
-    if (generation == null) {
-      // No failed push: the boot-time staging stands (or the hook's last
-      // push cleared the marker — a new failure is a new generation).
-      _ghRestage.remove(record.id);
-      return;
-    }
-    final gate = _ghRestage[record.id];
-    if (gate != null &&
-        gate.$1 == generation &&
-        now.difference(gate.$2) < ghRestageBackoff) {
-      return; // The same generation, still inside the backoff.
-    }
-    _ghRestage[record.id] = (generation, now);
-    // Best effort, in this order: the re-stage (a passing one clears
-    // `push-failed` and `gh-auth-failed`), then the probe — which
-    // early-returns when nothing is staged, so a dead host token costs
-    // exactly the host-side stage, no container probe.
-    await ghStaging.stage(record.id);
-    await ghStaging.verify(record.id, 'orb-${record.id}');
-  }
-
-  /// The stopped-orb candidate rule: merged-PR bypass first (a merged orb
-  /// dies without waiting the TTL — the pass following its stop deletes it),
-  /// then the 24-h clock from the container's last exit. A candidate whose
-  /// guard passes is deleted without force; a guard-blocked candidate is
-  /// kept and surfaced as cleanup-pending with the reason; a kept candidate
-  /// whose guard passes again later (the work got pushed) drops the badge.
-  Future<void> _lifecycleStopped(OrbRecord record, DateTime now) async {
-    _idleSince.remove(record.id);
-    final merged = await _prIsMerged(record);
-    if (!merged) {
-      final exit = await _lastExit(record.id);
-      if (exit == null || now.difference(exit) < stoppedAutoDeleteAfter) {
-        // Not yet a candidate: no badge before candidacy (§9.4 — the badge
-        // marks guard-blocked *candidates*).
-        await markers.clearCleanupPending(record.id);
-        return;
-      }
-    }
-    try {
-      // Never force — the automated path (§2.10.2): [delete] re-evaluates
-      // the deletion guard on this very pass and a blocked candidate is
-      // kept.
-      await delete(record.id);
+      await delete(id);
+      return null;
     } on OrbDeletionRefusedError catch (e) {
-      await markers.markCleanupPending(record.id, _autoCleanupReason(e.guard));
+      return _autoCleanupReason(e.guard);
     }
   }
 
@@ -2514,7 +2034,8 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// orphan use a throwaway container over the workspace volume with the
   /// target dir bind-mounted (`--entrypoint tar` overrides the image's
   /// entrypoint; the orphan runs on the current shared image). Returns the
-  /// export file's path.
+  /// export file's path. The machinery lives in the move cluster module
+  /// (ticket #739); the service keeps the record + checkout resolution.
   Future<String> export(String id) async {
     final record = await _record(id);
     if (record == null) throw OrbNotFoundError(id);
@@ -2527,132 +2048,32 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
         'cannot be exported',
       );
     }
-    final targetDir = File(checkout).parent.path;
-    final fileName = exportFileName(
-      record.name,
-      record.id,
-      DateTime.now().toUtc(),
-    );
-    final target = joinUnderHome(targetDir, fileName);
-    if (!OrbState.parse(record.state).isOrphan) {
-      final state = await _inspectState('orb-$id');
-      if (state == 'running') {
-        await _runOrThrow([
-          'exec',
-          'orb-$id',
-          'tar',
-          'czf',
-          '/tmp/$fileName',
-          '-C',
-          '/workspace',
-          '.',
-        ]);
-        await _runOrThrow(['cp', 'orb-$id:/tmp/$fileName', target]);
-        // Best-effort cleanup inside the orb (the container is disposable).
-        await run(['exec', 'orb-$id', 'rm', '-f', '/tmp/$fileName']);
-        return target;
-      }
-    }
-    // A non-running container (or none at all — the orphan): a throwaway
-    // container over the workspace volume, writing into the bind-mounted
-    // out dir.
-    await _requireWorkspaceVolume(id);
-    final image = OrbState.parse(record.state).isOrphan
-        ? await imageBuilder.ensureImage()
-        : await _containerImage(id);
-    if (image == null) {
-      throw const OrbRefusalError(
-        OrbRefusalError.missingWorkspace,
-        'the orb container image cannot be read — the workspace cannot be '
-        'exported',
-      );
-    }
-    await _runOrThrow([
-      'run',
-      '--rm',
-      '--entrypoint',
-      'tar',
-      '-v',
-      'orb-$id-workspace:/ws',
-      '-v',
-      '$targetDir:/out',
-      image,
-      '-czf',
-      '/out/$fileName',
-      '-C',
-      '/ws',
-      '.',
-    ]);
-    return target;
-  }
-
-  /// Refuses when the orb's workspace volume is missing (issue #98, spec
-  /// §3.4 — [OrbRefusalError.missingWorkspace]: there is nothing to
-  /// export).
-  Future<void> _requireWorkspaceVolume(String id) async {
-    if (await _workspaceVolumePresent(id)) return;
-    throw const OrbRefusalError(
-      OrbRefusalError.missingWorkspace,
-      'the orb workspace volume is missing — there is nothing to export',
-    );
+    return moveCluster.exportWorkspace(record, checkout);
   }
 
   /// Whether the labeled volume `orb-<id>-workspace` exists (the filter is
-  /// the id's prefix — the data volume may share it).
-  Future<bool> _workspaceVolumePresent(String id) async {
-    final result = await run([
-      'volume',
-      'ls',
-      '--filter',
-      'name=orb-$id-',
-      '--format',
-      '{{.Name}}',
-    ]);
-    if (result.exitCode != 0) {
-      throw DockerUnavailableError(result.stderr.trim());
-    }
-    return _lines(result.stdout).contains('orb-$id-workspace');
-  }
+  /// the id's prefix — the data volume may share it). The one implementation
+  /// is the move cluster's helper (ticket #739); the delete cluster shares
+  /// it through this delegating method.
+  Future<bool> _workspaceVolumePresent(String id) =>
+      OrbMoveCluster.workspaceVolumePresent(run, id);
 
   /// The image reference the orb's own container was created from (its
   /// `Config.Image`) — what a throwaway container (the guard's git, the
   /// export's tar) runs on; `null` when the container does not exist or the
-  /// image cannot be read.
-  Future<String?> _containerImage(String id) async {
-    final result = await run([
-      'inspect',
-      '--format',
-      '{{.Config.Image}}',
-      'orb-$id',
-    ]);
-    if (result.exitCode != 0) return null;
-    final image = result.stdout.trim();
-    return image.isEmpty ? null : image;
-  }
+  /// image cannot be read. The one implementation is the move cluster's
+  /// helper (ticket #739), shared through this delegating method.
+  Future<String?> _containerImage(String id) =>
+      OrbMoveCluster.containerImage(run, id);
 
   /// The export file name (issue #98, spec §3.4):
   /// `<sanitized name>-<id>-<YYYYMMDD-HHMMSS>UTC.tar.gz` — deterministic
   /// for a given (name, id, instant), pure (the lifecycle's tests pin the
-  /// format). [now] is converted to UTC.
-  static String exportFileName(String name, String id, DateTime now) {
-    final utc = now.toUtc();
-    String two(int value) => value.toString().padLeft(2, '0');
-    final stamp =
-        '${utc.year}${two(utc.month)}${two(utc.day)}-'
-        '${two(utc.hour)}${two(utc.minute)}${two(utc.second)}UTC';
-    return '${_exportNamePart(name)}-$id-$stamp.tar.gz';
-  }
-
-  /// The name part of the export file name: lowercased, every run of
-  /// characters outside `[a-z0-9._-]` collapsed to one `-`, leading and
-  /// trailing separators trimmed, `orb` when nothing is left.
-  static String _exportNamePart(String name) {
-    final cleaned = name
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9._-]+'), '-')
-        .replaceAll(RegExp(r'^[.-]+|[.-]+$'), '');
-    return cleaned.isEmpty ? 'orb' : cleaned;
-  }
+  /// format). [now] is converted to UTC. Owned by the move cluster module
+  /// (ticket #739); re-exposed here so the domain's existing surface keeps
+  /// resolving it.
+  static String exportFileName(String name, String id, DateTime now) =>
+      OrbMoveCluster.exportFileName(name, id, now);
 
   /// Whether [url] is a GitHub remote url — `https://`, `http://`, the
   /// scp-like `git@github.com:`, or `ssh://` form (spec §2.3: the push

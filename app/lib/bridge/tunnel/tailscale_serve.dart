@@ -24,7 +24,7 @@
 library;
 
 import '../../tunnel/model/tunnel_report.dart';
-import 'cli_run_contract.dart';
+import 'cli_run_runner.dart';
 import 'operator_denial_contract.dart';
 import 'root_elevation.dart';
 import 'tunnel_cli_contract.dart';
