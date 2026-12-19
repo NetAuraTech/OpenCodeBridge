@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -18,6 +17,7 @@ import '../../sessions/model/command.dart';
 import 'orb_container_start.dart';
 import 'orb_gh_credential_staging.dart';
 import 'orb_image_builder.dart';
+import 'orb_lifecycle_pass_cluster.dart';
 import 'orb_marker_store.dart';
 import 'orb_move_cluster.dart';
 import 'orb_record_composition.dart';
@@ -38,6 +38,13 @@ export 'orb_move_contract.dart';
 // travels with it — this re-export keeps the domain's existing surface (and its
 // tests, and the composition roots) resolving it unchanged.
 export 'orb_move_cluster.dart' show OrbMoveCluster, OpencodeEndpoint;
+
+// The lifecycle-pass cluster module (spec #732 candidate 6, ticket #740):
+// the automated pass (the idle auto-stop, the stopped-TTL auto-delete with
+// its merged-PR bypass and cleanup-pending surfacing, and the mid-run gh
+// re-stage) lives in its own module of the orb domain; the service keeps
+// the shared paths the pass drives and delegates the pass to the module.
+export 'orb_lifecycle_pass_cluster.dart' show OrbLifecyclePassCluster;
 
 // The task-service seam (spec #617 F1, issue #619): the task module depends
 // on the contract, not on this implementation. Same re-export rationale as
@@ -250,6 +257,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     OrbGhCredentialStaging? ghStaging,
     OrbContainerStart? startPath,
     OrbMoveCluster? moveCluster,
+    OrbLifecyclePassCluster? lifecyclePass,
   }) : markers = markers ?? FileOrbMarkerStore(stateRoot),
        ghStaging =
            ghStaging ??
@@ -299,7 +307,27 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
              run: run,
              imageBuilder: imageBuilder,
              containerState: (String id) => _rawContainerState(run, id),
-           );
+           ) {
+    // The lifecycle-pass cluster module (ticket #740) rides the service's
+    // own seams: the marker store and the gh staging module (the fields the
+    // initializer list built), plus tear-offs of the shared paths the pass
+    // drives (the list, the stop, the unforced delete) and the thin read
+    // adapters (the busy read, the PR-state read, the last exit). The
+    // `this.` is required: the constructor parameter shadows the field in
+    // the body (the orb_task_service precedent).
+    this.lifecyclePass =
+        lifecyclePass ??
+        OrbLifecyclePassCluster(
+          markers: this.markers,
+          ghStaging: this.ghStaging,
+          listOrbs: list,
+          stopOrb: stop,
+          deleteOrb: _deleteAutoCandidate,
+          isBusy: _orbIsBusy,
+          isPrMerged: _prIsMerged,
+          lastExit: _lastExit,
+        );
+  }
 
   /// The in-container port opencode serves on (spec §2.9): the single
   /// constant shared by the entrypoint and the `-p` mapping. The host port
@@ -371,6 +399,16 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// checkout resolution). Constructed from the constructor's own seams when
   /// not injected (tests may fake the module itself).
   final OrbMoveCluster moveCluster;
+
+  /// The lifecycle-pass cluster module (spec #732 candidate 6, ticket #740):
+  /// the automated lifecycle pass — the 60-min idle auto-stop, the 24-h
+  /// stopped-TTL auto-delete (merged-PR bypass, cleanup-pending surfacing),
+  /// and the mid-run gh re-stage — lives in its own module of the orb
+  /// domain; the service keeps the shared paths the pass drives (the list,
+  /// the stop, the unforced delete) and the thin read adapters. Constructed
+  /// from the constructor's own seams when not injected (tests may fake the
+  /// module itself).
+  late final OrbLifecyclePassCluster lifecyclePass;
 
   /// The post-boot in-container gh check (issue #145, spec §4): delegates to
   /// the [OrbGhCredentialStaging.verify] module (ticket #701).
@@ -1272,8 +1310,9 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     }
     // The wake resets the idle clock (issue #101, spec §2.10.1): a freshly
     // woken orb starts its idle window from now — the pre-stop clock no
-    // longer describes its idleness.
-    _idleSince.remove(id);
+    // longer describes its idleness. The clocks live in the lifecycle-pass
+    // cluster module (ticket #740).
+    lifecyclePass.resetIdleClock(id);
     final container = 'orb-$id';
     // The re-injection order (host-authoritative, §6.1/§6.2/§4): the
     // checkout's `.env*` (through the `checkoutFor` seam — a missing
@@ -1847,25 +1886,37 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   }
 
   // ------------------------------------------------------------------------
-  // The automated lifecycle pass (issue #101, spec §2.10): the single actor
-  // of orb automation — 60-min idle auto-stop through the shared stop path,
+  // The automated lifecycle pass (issue #101, spec §2.10): the pass itself
+  // lives in the lifecycle-pass cluster module (spec #732 candidate 6,
+  // ticket #740) — the 60-min idle auto-stop through the shared stop path,
   // the 24-h stopped-TTL auto-delete with the guard re-evaluated every pass
   // (never forced), the merged-PR bypass of the TTL, the "cleanup pending"
   // surfacing of guard-blocked candidates, and the mid-run gh re-stage on
-  // `push-failed` (issue #167, spec §4).
+  // `push-failed` (issue #167, spec §4). The service keeps what the pass
+  // drives — the orb list, the shared stop, the unforced delete — and the
+  // thin read adapters the seams ride on (the busy read, the PR-state read,
+  // the container's last exit).
 
   /// The idle threshold before the pass auto-stops an orb (spec §2.10.1):
   /// no busy session for this long. A fixed constant, no knob (a future
-  /// knob = config field + UI, zero logic change, §2.10.5).
-  static const Duration idleStopAfter = Duration(minutes: 60);
+  /// knob = config field + UI, zero logic change, §2.10.5). Owned by the
+  /// lifecycle-pass cluster module (ticket #740); re-exposed here so the
+  /// domain's existing surface keeps resolving it.
+  static const Duration idleStopAfter = OrbLifecyclePassCluster.idleStopAfter;
 
   /// How long an orb stays stopped before it becomes an auto-delete
   /// candidate (spec §2.10.2), clocked from the container's last exit. A
-  /// merged PR bypasses it (§2.10.3). A fixed constant, no knob.
-  static const Duration stoppedAutoDeleteAfter = Duration(hours: 24);
+  /// merged PR bypasses it (§2.10.3). A fixed constant, no knob. Owned by
+  /// the lifecycle-pass cluster module (ticket #740); re-exposed here so
+  /// the domain's existing surface keeps resolving it.
+  static const Duration stoppedAutoDeleteAfter =
+      OrbLifecyclePassCluster.stoppedAutoDeleteAfter;
 
-  /// The pass's pace (spec §2.10): ~1 minute over all orbs.
-  static const Duration lifecyclePassInterval = Duration(minutes: 1);
+  /// The pass's pace (spec §2.10): ~1 minute over all orbs. Owned by the
+  /// lifecycle-pass cluster module (ticket #740); re-exposed here so the
+  /// domain's existing surface keeps resolving it.
+  static const Duration lifecyclePassInterval =
+      OrbLifecyclePassCluster.lifecyclePassInterval;
 
   /// The mid-run gh re-stage's backoff (issue #167, spec §4): while the
   /// `push-failed` marker persists for one generation, the re-stage +
@@ -1873,216 +1924,42 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// permanently broken host token must not hammer a `docker exec` probe
   /// every pass. A fixed constant, no knob. A fresh marker generation
   /// re-attempts promptly (the gate is per generation, not a global pace).
-  static const Duration ghRestageBackoff = Duration(minutes: 5);
-
-  /// The idle clocks (bridge memory only, spec §2.10): orb id → the instant
-  /// the pass first saw it idle after its last busy observation. A busy orb
-  /// has no entry (the clock resets); a bridge restart resets them all —
-  /// harmless, the stop is lossless.
-  final Map<String, DateTime> _idleSince = {};
-
-  /// The gh re-stage gates (bridge memory only, issue #167, spec §4): orb
-  /// id → (the `push-failed` marker's mtime at the last attempt, the
-  /// attempt's wall clock). The mtime is the marker's generation: the hook
-  /// rewrites the file on every failed push, so a fresh failure after a
-  /// clearing moves the generation and re-attempts promptly, while a
-  /// persisting marker stays within the backoff. A bridge restart resets
-  /// the gates — at most one redundant probe (like the idle clocks).
-  final Map<String, (DateTime, DateTime)> _ghRestage = {};
-
-  Timer? _lifecycleTimer;
-  bool _lifecycleRunning = false;
-
-  /// The single per-orb exemption point (spec §2.10.5): "is this orb exempt
-  /// from auto-cleanup?" — always no today. A future pin answers yes (stored
-  /// as a Docker label); the pass consults nothing else.
-  bool _isExemptFromAutoCleanup(String id) => false;
+  /// Owned by the lifecycle-pass cluster module (ticket #740); re-exposed
+  /// here so the domain's existing surface keeps resolving it.
+  static const Duration ghRestageBackoff =
+      OrbLifecyclePassCluster.ghRestageBackoff;
 
   /// Starts the periodic lifecycle pass (spec §2.10): [interval] overrides
-  /// the ~1-min pace (tests). A re-issue replaces the running pass.
-  void startLifecyclePass({Duration? interval}) {
-    _lifecycleTimer?.cancel();
-    _lifecycleTimer = Timer.periodic(
-      interval ?? lifecyclePassInterval,
-      (_) => unawaited(runLifecyclePass()),
-    );
-  }
+  /// the ~1-min pace (tests). A re-issue replaces the running pass —
+  /// delegated to the lifecycle-pass cluster module (ticket #740).
+  void startLifecyclePass({Duration? interval}) =>
+      lifecyclePass.start(interval: interval);
 
   /// Stops the periodic pass (the bridge's shutdown); the pass can still be
-  /// driven manually through [runLifecyclePass].
-  void stopLifecyclePass() {
-    _lifecycleTimer?.cancel();
-    _lifecycleTimer = null;
-  }
+  /// driven manually through [runLifecyclePass] — delegated to the
+  /// lifecycle-pass cluster module (ticket #740).
+  void stopLifecyclePass() => lifecyclePass.stopPeriodic();
 
-  /// Whether the periodic pass is armed (tests).
-  bool get lifecyclePassRunning => _lifecycleTimer != null;
+  /// Whether the periodic pass is armed (tests) — delegated to the
+  /// lifecycle-pass cluster module (ticket #740).
+  bool get lifecyclePassRunning => lifecyclePass.periodicRunning;
 
-  /// One lifecycle pass over all orbs (spec §2.10) — the single actor:
-  ///
-  /// 1. a **running** orb with no busy session (active session or pending
-  ///    permission) for [idleStopAfter] is auto-stopped through exactly the
-  ///    shared [stop] path (all sessions, in-flight included, move to the
-  ///    host; unguarded by construction);
-  /// 2. a **stopped** orb is an auto-delete candidate once the container's
-  ///    last exit is older than [stoppedAutoDeleteAfter] — or immediately,
-  ///    on the pass following its stop, when its PR is merged (§2.10.3); the
-  ///    deletion [deleteGuard] is re-evaluated on every pass and the
-  ///    candidate is deleted **without force** when it passes, kept and
-  ///    surfaced as cleanup-pending with the guard's reason when it blocks;
-  /// 3. orphans, broken orbs, and preparing orbs are left alone (no
-  ///    auto-reaping, no auto-force — §2.10.4); [delete]'s guard is the
-  ///    leak backstop: a leaked orphan's gone-from-the-remote commits read
-  ///    as unpushed and keep it alive behind the badge;
-  /// 4. a **running** orb whose `push-failed` marker is set gets a
-  ///    best-effort mid-run gh re-stage + in-container re-probe
-  ///    ([_lifecycleGhRestage], issue #167, spec §4) — the list itself stays
-  ///    probe-free, this pass is where the container probe lives.
-  ///
-  /// Every per-orb failure is swallowed (the next pass retries): one orb's
-  /// docker hiccup never cancels the pass, and the pass never throws.
-  /// [now] is the wall clock the idle and TTL comparisons run against
-  /// (tests inject a scripted one; production uses `DateTime.now()`).
-  Future<void> runLifecyclePass({DateTime? now}) async {
-    if (_lifecycleRunning) return;
-    _lifecycleRunning = true;
+  /// One lifecycle pass over all orbs (spec §2.10) — delegated to the
+  /// lifecycle-pass cluster module (ticket #740). [now] is the wall clock
+  /// the idle and TTL comparisons run against (tests inject a scripted one;
+  /// production uses `DateTime.now()`).
+  Future<void> runLifecyclePass({DateTime? now}) => lifecyclePass.run(now: now);
+
+  /// The pass's unforced-delete seam (spec §2.10.2): the shared [delete]
+  /// without force — `null` when the orb is deleted, the guard's badge
+  /// reason when the deletion guard refuses ([_autoCleanupReason] reads the
+  /// guard). The automated path never forces (§2.10.2).
+  Future<String?> _deleteAutoCandidate(String id) async {
     try {
-      final clock = now ?? DateTime.now();
-      final List<OrbRecord> records;
-      try {
-        records = await list();
-      } catch (_) {
-        return; // docker unreachable: no automation this pass.
-      }
-      final live = <String>{};
-      for (final record in records) {
-        live.add(record.id);
-        if (_isExemptFromAutoCleanup(record.id)) {
-          _idleSince.remove(record.id);
-          continue;
-        }
-        try {
-          await _lifecycleOrb(record, clock);
-        } catch (_) {
-          // A per-orb failure (docker hiccup, a failed move, a failed
-          // deletion): kept for the next pass — the pass never throws and
-          // one orb never blocks the others.
-        }
-      }
-      // Idle clocks and gh re-stage gates of orbs that are gone (deleted).
-      _idleSince.removeWhere((id, _) => !live.contains(id));
-      _ghRestage.removeWhere((id, _) => !live.contains(id));
-    } finally {
-      _lifecycleRunning = false;
-    }
-  }
-
-  /// The pass's per-orb step (see [runLifecyclePass]).
-  Future<void> _lifecycleOrb(OrbRecord record, DateTime now) async {
-    final s = OrbState.parse(record.state);
-    if (s.isRunning) {
-      var autoStopped = false;
-      final busy = await _orbIsBusy(record);
-      if (busy == null || busy) {
-        // Busy — or its busy state could not be read (degraded service,
-        // unreadable password): never stop an orb you cannot prove idle.
-        _idleSince.remove(record.id);
-      } else {
-        final idle = _idleSince.putIfAbsent(record.id, () => now);
-        if (now.difference(idle) >= idleStopAfter) {
-          // Auto-stop is exactly the shared stop path (§2.10.1). A failed
-          // stop leaves the clock set: the next pass retries.
-          await stop(record.id);
-          _idleSince.remove(record.id);
-          autoStopped = true;
-        }
-      }
-      if (!autoStopped) {
-        // The mid-run gh re-stage (issue #167, spec §4): only a
-        // still-running orb — an orb this pass is stopping gets its
-        // re-stage + re-probe on the wake's shared start path instead.
-        await _lifecycleGhRestage(record, now);
-      }
-      return;
-    }
-    // A plain `stopped` or `cleanup_pending:<reason>` orb is the same
-    // container stopped with the pass's own badge (the list already
-    // composed it): re-run the candidate rule. Anything else
-    // (preparing, broken:*, orphan) is left alone.
-    if (s.isStoppedLike) {
-      await _lifecycleStopped(record, now);
-    }
-  }
-
-  /// The mid-run gh re-stage (issue #167, spec §4): a running orb whose
-  /// post-commit push is failing (§3.1) may be pushing with a gh token that
-  /// died after staging — revoked, rotated, or an app-OAuth expiry; the boot
-  /// validation ran once, at the start (#166). The staged file lives on the
-  /// state-dir mount, which is the running container's own `GH_CONFIG_DIR`
-  /// (`/root/.local/gh`, §4), so re-writing it updates the running orb's gh
-  /// with no `docker cp` and no restart — gh re-reads `hosts.yml` on every
-  /// call. Hence: re-stage the host's current token (fixes "the token
-  /// rotated, the host has the new one"; a passing stage clears
-  /// `push-failed`), then re-run the authoritative in-container probe —
-  /// the host's token may be dead too (a full revocation, a logged-out
-  /// host), in which case the probe (or the stage's own refusal) writes the
-  /// `gh-auth-failed` cause and the card shows the real reason — no wake.
-  ///
-  /// Runs only here, never in [list] (the hot path stays probe-free,
-  /// §2.2/§2.9). Gated per marker generation (the marker's mtime): while
-  /// the marker persists, at most one re-stage + probe per
-  /// [ghRestageBackoff]; a fresh failure after a clearing re-attempts
-  /// promptly. The marker re-read is host-side (the file the hook writes);
-  /// every failure swallows to the next pass, like the rest of the per-orb
-  /// step (the pass never throws).
-  Future<void> _lifecycleGhRestage(OrbRecord record, DateTime now) async {
-    final generation = markers.pushFailedGeneration(record.id);
-    if (generation == null) {
-      // No failed push: the boot-time staging stands (or the hook's last
-      // push cleared the marker — a new failure is a new generation).
-      _ghRestage.remove(record.id);
-      return;
-    }
-    final gate = _ghRestage[record.id];
-    if (gate != null &&
-        gate.$1 == generation &&
-        now.difference(gate.$2) < ghRestageBackoff) {
-      return; // The same generation, still inside the backoff.
-    }
-    _ghRestage[record.id] = (generation, now);
-    // Best effort, in this order: the re-stage (a passing one clears
-    // `push-failed` and `gh-auth-failed`), then the probe — which
-    // early-returns when nothing is staged, so a dead host token costs
-    // exactly the host-side stage, no container probe.
-    await ghStaging.stage(record.id);
-    await ghStaging.verify(record.id, 'orb-${record.id}');
-  }
-
-  /// The stopped-orb candidate rule: merged-PR bypass first (a merged orb
-  /// dies without waiting the TTL — the pass following its stop deletes it),
-  /// then the 24-h clock from the container's last exit. A candidate whose
-  /// guard passes is deleted without force; a guard-blocked candidate is
-  /// kept and surfaced as cleanup-pending with the reason; a kept candidate
-  /// whose guard passes again later (the work got pushed) drops the badge.
-  Future<void> _lifecycleStopped(OrbRecord record, DateTime now) async {
-    _idleSince.remove(record.id);
-    final merged = await _prIsMerged(record);
-    if (!merged) {
-      final exit = await _lastExit(record.id);
-      if (exit == null || now.difference(exit) < stoppedAutoDeleteAfter) {
-        // Not yet a candidate: no badge before candidacy (§9.4 — the badge
-        // marks guard-blocked *candidates*).
-        await markers.clearCleanupPending(record.id);
-        return;
-      }
-    }
-    try {
-      // Never force — the automated path (§2.10.2): [delete] re-evaluates
-      // the deletion guard on this very pass and a blocked candidate is
-      // kept.
-      await delete(record.id);
+      await delete(id);
+      return null;
     } on OrbDeletionRefusedError catch (e) {
-      await markers.markCleanupPending(record.id, _autoCleanupReason(e.guard));
+      return _autoCleanupReason(e.guard);
     }
   }
 
