@@ -64,6 +64,56 @@ void main() {
       expect(find.text('Cost \$0.0000'), findsOneWidget);
     });
 
+    testWidgets('a bridge-injected orb notification renders as the orb '
+        '(issue #754)', (tester) async {
+      final client = FakeClient(
+        details: const [detailIdle],
+        messages: const [
+          // The human's own prompt, ordinary.
+          SessionMessage(role: 'user', text: 'dispatch it'),
+          // The three bridge-injected shapes (completion / question /
+          // notify), all riding the `Orb <name> ` convention.
+          SessionMessage(
+            role: 'user',
+            text:
+                'Orb t754-author-label done — work on branch '
+                '`t754-orb-author-label`\nStatus: succeeded',
+          ),
+          SessionMessage(
+            role: 'user',
+            text:
+                'Orb detail-centering is asking: Which theme? — '
+                'answer in its session',
+          ),
+          SessionMessage(
+            role: 'user',
+            text: 'Orb ui-centering reports: the commit is done',
+          ),
+          SessionMessage(id: 'i1', role: 'idle'),
+        ],
+      );
+      await pump(tester, client: client);
+
+      // The orb rows carry the `Orb <name>` label; the human's own row
+      // still reads "You".
+      expect(find.text('You'), findsOneWidget);
+      expect(find.text('Orb t754-author-label'), findsOneWidget);
+      expect(find.text('Orb detail-centering'), findsOneWidget);
+      expect(find.text('Orb ui-centering'), findsOneWidget);
+
+      // The orb label is rendered in the orb accent (tertiary), the human's
+      // in the primary — a distinct color per attribution.
+      Color labelColor(String text) =>
+          tester.widget<Text>(find.text(text)).style!.color!;
+      final scheme = Theme.of(
+        tester.element(find.byType(StructuredSessionPanel)),
+      ).colorScheme;
+      expect(labelColor('Orb t754-author-label'), scheme.tertiary);
+      expect(labelColor('Orb detail-centering'), scheme.tertiary);
+      expect(labelColor('Orb ui-centering'), scheme.tertiary);
+      expect(labelColor('You'), scheme.primary);
+    });
+
     testWidgets('a completed turn shows its stats footer (issue #121)', (
       tester,
     ) async {
