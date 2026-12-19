@@ -5,7 +5,7 @@ import '../model/orb.dart';
 import '../orbs_providers.dart';
 import '../orbs_repository.dart';
 
-/// The orb's session detail sheet (issue #722): the per-orb session list the
+/// The orb's session detail panel (issue #722): the per-orb session list the
 /// bridge's `GET /api/orbs/{id}/sessions` serves — every session the orb ran,
 /// each with its id, state word (`running` / `idle` / `settled` / `dead`),
 /// turn count, and token usage (input / output / reasoning). One read both
@@ -13,13 +13,15 @@ import '../orbs_repository.dart';
 ///
 /// A [ConsumerStatefulWidget] reading the app-level [orbsProvider] (the same
 /// repository the tab reads): the fetch is one `Future` per open, guarded by
-/// the sheet's own `mounted` — no tab-scoped state is involved (the sheet is
-/// a bottom sheet over the grid, closed by the backdrop or the close button;
-/// its data dies with it).
+/// the panel's own `mounted` — no tab-scoped state is involved (the panel is
+/// a dialog over the grid, closed by the backdrop or the close button;
+/// its data dies with it). The panel is the [Dialog]'s content — the caller
+/// (the orb card's `_cardTap`) supplies the centered dialog route and the
+/// size constraint; the widget itself is the rounded panel's body.
 class OrbDetailSheet extends ConsumerStatefulWidget {
   const OrbDetailSheet({super.key, required this.orb});
 
-  /// The orb whose sessions the sheet lists.
+  /// The orb whose sessions the panel lists.
   final OrbRecord orb;
 
   @override
@@ -63,36 +65,34 @@ class _OrbDetailSheetState extends ConsumerState<OrbDetailSheet> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '${widget.orb.name} — sessions',
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                    ),
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${widget.orb.name} — sessions',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-                IconButton(
-                  key: const ValueKey('orb-detail-close'),
-                  icon: const Icon(Icons.close),
-                  tooltip: 'Close',
-                  onPressed: () => Navigator.of(context).pop(),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Flexible(child: _body(scheme)),
-          ],
-        ),
+              ),
+              IconButton(
+                key: const ValueKey('orb-detail-close'),
+                icon: const Icon(Icons.close),
+                tooltip: 'Close',
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Flexible(child: _body(scheme)),
+        ],
       ),
     );
   }
@@ -101,22 +101,28 @@ class _OrbDetailSheetState extends ConsumerState<OrbDetailSheet> {
     final error = _error;
     if (error != null) {
       final status = error is OrbsRepositoryError ? error.statusCode : 0;
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Text(
-            'Could not load the sessions (status $status).',
-            style: TextStyle(color: scheme.error),
+      return ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 96),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(
+              'Could not load the sessions (status $status).',
+              style: TextStyle(color: scheme.error),
+            ),
           ),
         ),
       );
     }
     final rows = _sessions;
     if (rows == null) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(24),
-          child: CircularProgressIndicator(),
+      return ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 96),
+        child: const Center(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: CircularProgressIndicator(),
+          ),
         ),
       );
     }
@@ -126,6 +132,8 @@ class _OrbDetailSheetState extends ConsumerState<OrbDetailSheet> {
         child: Center(child: Text('No sessions on this orb.')),
       );
     }
+    // A long session list scrolls inside the panel: the caller's height
+    // constraint bounds the column, and the scroll keeps the list within it.
     return SingleChildScrollView(
       child: Column(
         key: const ValueKey('orb-session-rows'),
@@ -142,7 +150,7 @@ class _OrbDetailSheetState extends ConsumerState<OrbDetailSheet> {
   }
 }
 
-/// One session row of the detail sheet (issue #722): the id, the state word,
+/// One session row of the detail panel (issue #722): the id, the state word,
 /// the turn count, and the three billed-token fields, each a small line of a
 /// tile — the read is a monitor, not an interaction surface.
 class _SessionRowTile extends StatelessWidget {

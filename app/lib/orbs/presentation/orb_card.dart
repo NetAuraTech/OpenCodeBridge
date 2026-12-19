@@ -162,16 +162,36 @@ class OrbCardState extends ConsumerState<OrbCard> {
   int _sessionCount(OrbsTabState state) =>
       state.sessionCounts[widget.orb.id] ?? 0;
 
-  /// The tap on a card (spec §9.1): the session detail sheet opens (issue
+  /// The session panel's max sizes: a rounded panel sized to the content, so
+  /// a long session list scrolls inside instead of growing past the window.
+  static const _panelMaxWidth = 480.0;
+  static const _panelMaxHeight = 560.0;
+
+  /// The tap on a card (spec §9.1): the session detail panel opens (issue
   /// #722 — the orb's sessions with their state, turn count, and token
   /// usage); a highlight on the card is cleared as before.
+  ///
+  /// The panel is a centered dialog, not a bottom sheet: on a desktop window
+  /// the session list reads as a dialog at the middle of the screen (the
+  /// rounded [Material] panel is sized to the content, capped at
+  /// [_panelMaxWidth] × [_panelMaxHeight]; a long list scrolls inside it).
   void _cardTap(OrbRecord orb) {
     final state = ref.read(orbsTabControllerProvider);
     if (state.highlight == orb.id) _controller.setHighlight(null);
-    showModalBottomSheet<void>(
+    showDialog<void>(
       context: context,
-      isScrollControlled: true,
-      builder: (context) => OrbDetailSheet(orb: orb),
+      barrierDismissible: true,
+      builder: (context) => Dialog(
+        backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+        insetPadding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            maxWidth: _panelMaxWidth,
+            maxHeight: _panelMaxHeight,
+          ),
+          child: OrbDetailSheet(orb: orb),
+        ),
+      ),
     );
   }
 
