@@ -118,7 +118,11 @@ class _Harness {
       if (error != null) throw error;
     },
     deleteOrb: (id) async {
-      deleted.add(id);
+      // Idempotent per id: a late timer tick between a test's wait loop and
+      // `stopPeriodic()` must not append a second entry for an orb the pass
+      // already deleted (the record/exit scripts stay static, so an extra
+      // tick would re-delete the same candidate).
+      if (!deleted.contains(id)) deleted.add(id);
       final error = deleteError;
       if (error != null) throw error;
       return reason(id);
