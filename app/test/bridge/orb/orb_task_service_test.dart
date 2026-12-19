@@ -4571,6 +4571,303 @@ void main() {
     });
   });
 
+  // Issue #757: the spawn atomicity and the orphan adoption — a spawn that
+  // fails after it created its orb must not leave the created orb without a
+  // record (the record IS the spawn tree's edge; an unrecorded created
+  // container is an orphan every `canControl` walk refuses forever), and a
+  // spawn onto an existing orb with no creating record ADOPTS it.
+  group('spawn atomicity and orphan adoption (issue #757)', () {
+    test('a spawn whose create fails records nothing — the create window is '
+        'the orb service\'s (it cleans up its own container)', () async {
+      orbs.listResult = const [];
+      // The create itself fails (a boot error): the service-level atomicity
+      // test pins that the container the failed create made is cleaned up,
+      // so at this layer the spawn propagates the failure untouched and
+      // writes NO record — no orphan edge to fabricate, no phantom record.
+      orbs.createError = const OrbBootError(
+        'orb757',
+        'the orb container exited during boot',
+        [],
+      );
+      scriptDispatch();
+
+      await expectLater(
+        service.spawn(
+          task: 'do the thing',
+          wait: false,
+          callerSession: 'ses_caller',
+        ),
+        throwsA(isA<OrbBootError>()),
+      );
+
+      expect(service.tasks, isEmpty);
+      expect(
+        await service.canControl(callerSession: 'ses_caller', orbId: 'orb757'),
+        isFalse,
+      );
+    });
+
+    test('a spawn whose session create fails records the created orb as '
+        'failed too (the whole post-create window)', () async {
+      orbs.listResult = const [];
+      orbs.createResult = _runningOrb(id: 'orb757', name: 'do-it');
+      // The container exists, the session create on it fails — the same
+      // window, one step further in.
+      orbs.sessionError = const OpencodeServiceError(502, 'orb unreachable');
+      scriptDispatch();
+
+      await expectLater(
+        service.spawn(
+          task: 'do the thing',
+          wait: false,
+          callerSession: 'ses_caller',
+        ),
+        throwsA(isA<OpencodeServiceError>()),
+      );
+
+      expect(service.tasks.where((t) => t.status == 'running'), isEmpty);
+      final edges = service.tasks.where((t) => t.orb == 'orb757').toList();
+      expect(edges, hasLength(1));
+      expect(edges.single.status, 'failed');
+      expect(edges.single.createdOrb, isTrue);
+      expect(
+        await service.canControl(callerSession: 'ses_caller', orbId: 'orb757'),
+        isTrue,
+      );
+    });
+
+    test(
+      'a spawn onto an orphan container adopts it — canControl answers '
+      'true for the adopting caller and false for an unrelated session',
+      () async {
+        // The orphan state: the orb exists (a container survived a failed
+        // spawn, or was created outside the spawn path) and NO durable record
+        // carries a creating edge into it.
+        orbs.listResult = [_runningOrb(id: 'orb757', name: 'do-it')];
+        scriptDispatch();
+
+        // Before the spawn: the orb is outside every agent tree (the chain
+        // ends at "human-created" — the #757 cascade).
+        expect(
+          await service.canControl(
+            callerSession: 'ses_caller',
+            orbId: 'orb757',
+          ),
+          isFalse,
+        );
+
+        final task = await service.spawn(
+          task: 'do the thing',
+          orb: 'do-it',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+
+        // The spawn adopted it: the record carries the creating edge.
+        expect(task.createdOrb, isTrue);
+        expect(
+          await service.canControl(
+            callerSession: 'ses_caller',
+            orbId: 'orb757',
+          ),
+          isTrue,
+        );
+        expect(
+          await service.canControl(
+            callerSession: 'ses_intruder',
+            orbId: 'orb757',
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'a second spawn onto the adopted orb does not duplicate the edge',
+      () async {
+        orbs.listResult = [_runningOrb(id: 'orb757', name: 'do-it')];
+        scriptDispatch();
+
+        await service.spawn(
+          task: 'do the thing',
+          orb: 'do-it',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+        // The adopting record exists; a second spawn (a different task, after
+        // the first settled) must not fabricate a second edge.
+        final first = service.tasks.single;
+        backend.opencode.detailOf = (id) => _detail(id, outcome: 'succeeded');
+        await until(() => first.isDone);
+        scriptDispatch();
+        await service.spawn(
+          task: 'another thing',
+          orb: 'do-it',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+
+        final edges = service.tasks.where((t) => t.createdOrb).toList();
+        expect(edges, hasLength(1), reason: 'the edge is written once');
+        expect(edges.single.id, first.id);
+        expect(
+          await service.canControl(
+            callerSession: 'ses_caller',
+            orbId: 'orb757',
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'the adoption is not fabricated over an existing creating record',
+      () async {
+        // The orb was created by an earlier spawn (the edge exists): a later
+        // spawn onto it records `createdOrb: false` — the edge is not
+        // duplicated, and the original edge's caller keeps control.
+        orbs.listResult = const [];
+        orbs.createResult = _runningOrb(id: 'orb757', name: 'do-it');
+        scriptDispatch();
+        final first = await service.spawn(
+          task: 'do the thing',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+        expect(first.createdOrb, isTrue);
+        backend.opencode.detailOf = (id) => _detail(id, outcome: 'succeeded');
+        await until(() => first.isDone);
+        orbs.listResult = [_runningOrb(id: 'orb757', name: 'do-it')];
+        scriptDispatch();
+        final second = await service.spawn(
+          task: 'another thing',
+          orb: 'do-it',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+        expect(second.createdOrb, isFalse);
+        expect(service.tasks.where((t) => t.createdOrb), hasLength(1));
+      },
+    );
+  });
+
+  // Issue #757: the discovery agreement — the orb-session discovery read
+  // must not miss a running orb's dispatched session when the live-upstream
+  // pass has not stamped it (the resolver's two-branch rule applied to the
+  // discovery read's orb filtering).
+  group('the discovery agreement (issue #757)', () {
+    test('a dispatched session of a live orb is listed even without the '
+        'live stamp', () async {
+      orbs.listResult = const [];
+      orbs.createResult = _runningOrb(id: 'orb757', name: 'do-it');
+      scriptDispatch();
+      final task = await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      expect(task.status, 'running');
+
+      // The degraded window: the home list carries the caller but NOT the
+      // orb's stamped session (the live-upstream pass dropped the rows
+      // while the container is alive — the #757 disagreement).
+      backend.rows = [_callerRow];
+      orbs.listResult = [_runningOrb(id: 'orb757', name: 'do-it')];
+
+      final rows = await service.orbSessions();
+
+      expect(rows, hasLength(1));
+      expect(rows.single.session, task.session);
+      expect(rows.single.orb, 'orb757');
+      expect(rows.single.orbName, 'do-it');
+    });
+
+    test(
+      'the registry fallback does not duplicate a stamped session',
+      () async {
+        orbs.listResult = const [];
+        orbs.createResult = _runningOrb(id: 'orb757', name: 'do-it');
+        scriptDispatch();
+        final task = await service.spawn(
+          task: 'do the thing',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+
+        // The stamped pass carries the session (the healthy path): the
+        // registry branch must add nothing.
+        backend.rows = [
+          _callerRow,
+          Session(
+            id: task.session,
+            title: 'orb session',
+            project: const SessionProject(id: 'prj_orb', name: 'orb'),
+            created: 200,
+            location: '/workspace',
+            active: true,
+            orb: 'orb757',
+          ),
+        ];
+        orbs.listResult = [_runningOrb(id: 'orb757', name: 'do-it')];
+
+        final rows = await service.orbSessions();
+
+        expect(rows, hasLength(1));
+        expect(rows.single.session, task.session);
+        expect(
+          rows.single.active,
+          isTrue,
+          reason:
+              'the stamped row keeps its '
+              'live facts',
+        );
+      },
+    );
+
+    test('the registry fallback never lists a session whose orb is not in '
+        'the live list', () async {
+      orbs.listResult = const [];
+      orbs.createResult = _runningOrb(id: 'orb757', name: 'do-it');
+      scriptDispatch();
+      final task = await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+
+      // The orb is gone from the live list (deleted): its dispatched
+      // session is not listed by the registry branch.
+      backend.rows = [_callerRow];
+      orbs.listResult = const [];
+
+      final rows = await service.orbSessions();
+
+      expect(rows, isEmpty);
+      expect(task.session, isNotEmpty);
+    });
+
+    test('the agent scoping still applies to the registry rows', () async {
+      orbs.listResult = const [];
+      orbs.createResult = _runningOrb(id: 'orb757', name: 'do-it');
+      scriptDispatch();
+      final task = await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+
+      // The degraded window again, but the caller is an unrelated session:
+      // the registry row is scoped out by the same canControl.
+      backend.rows = [_callerRow];
+      orbs.listResult = [_runningOrb(id: 'orb757', name: 'do-it')];
+
+      final rows = await service.orbSessions(callerSession: 'ses_intruder');
+
+      expect(rows, isEmpty);
+      expect(task.session, isNotEmpty);
+    });
+  });
+
   // Issue #726: the durable session → orb fallback — the task record carries
   // the pair the spawn recorded, so the message route resolves a running
   // orb's session even when the live list is blind (the registry-purge

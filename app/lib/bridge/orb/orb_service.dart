@@ -535,40 +535,72 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     // fully described before any file moves into it — the start-path
     // module's one argv builder (ticket #702), the create variant baking the
     // repo/identity/branch env.
-    await startPath.createContainer(
-      id: id,
-      container: container,
-      tag: tag,
-      name: name,
-      project: project,
-      branch: resolved,
-      created: created,
-      stateDirPath: stateDir.path,
-      repoUrl: remote,
-      gitIdentity: gitIdentity,
-      base: base,
-    );
+    //
+    // The spawn atomicity (issue #757, part 1): everything between here and
+    // the boot's verdict runs inside one guard — a failure there removes the
+    // container this call created (best-effort), so a spawn that fails before
+    // the orb is up never leaves an unrecorded container behind for a later
+    // spawn to trip over. The failure is rethrown untouched: the caller's
+    // answer keeps the original cause.
+    bool unbooted = true;
+    try {
+      await startPath.createContainer(
+        id: id,
+        container: container,
+        tag: tag,
+        name: name,
+        project: project,
+        branch: resolved,
+        created: created,
+        stateDirPath: stateDir.path,
+        repoUrl: remote,
+        gitIdentity: gitIdentity,
+        base: base,
+      );
 
-    // The re-injection order (host-authoritative, §6.1/§6.2/§4): the
-    // checkout's `.env*` (always before the start, so the first-start clone
-    // runs over the injected files), the staged config, the auth, and the
-    // gh credentials — the start-path module's one locality (ticket #702).
-    await startPath.reinject(id: id, container: container, checkout: checkout);
+      // The re-injection order (host-authoritative, §6.1/§6.2/§4): the
+      // checkout's `.env*` (always before the start, so the first-start clone
+      // runs over the injected files), the staged config, the auth, and the
+      // gh credentials — the start-path module's one locality (ticket #702).
+      await startPath.reinject(
+        id: id,
+        container: container,
+        checkout: checkout,
+      );
 
-    // The start: the entrypoint's first-start path (clone, hook,
-    // container-local gitconfig — spec §6.3) then `opencode serve`, and the
-    // boot wait — the start-path module's one boot (ticket #702).
-    final boot = await startPath.boot(id, container: container);
-    return OrbRecord(
-      id: id,
-      name: name,
-      project: project,
-      branch: resolved,
-      state: OrbState.runningWire,
-      created: created,
-      url: boot.url,
-      base: base,
-    );
+      // The start: the entrypoint's first-start path (clone, hook,
+      // container-local gitconfig — spec §6.3) then `opencode serve`, and the
+      // boot wait — the start-path module's one boot (ticket #702).
+      final boot = await startPath.boot(id, container: container);
+      unbooted = false;
+      return OrbRecord(
+        id: id,
+        name: name,
+        project: project,
+        branch: resolved,
+        state: OrbState.runningWire,
+        created: created,
+        url: boot.url,
+        base: base,
+      );
+    } finally {
+      if (unbooted) await _cleanupUnbooted(id);
+    }
+  }
+
+  /// The `create` path's failure-window cleanup (issue #757, part 1):
+  /// `docker rm -f orb-<id>`, every failure swallowed — a cleanup that
+  /// throws would replace the original failure the caller is answering. A
+  /// failed `docker create` leaves no container (the rm is then a no-op
+  /// docker-side); a removal that fails degrades to nothing (the container
+  /// stays for the list's own surfacing, and the adopting spawn repairs its
+  /// record — issue #757, part 2).
+  Future<void> _cleanupUnbooted(String id) async {
+    try {
+      await run(['rm', '-f', 'orb-$id']);
+    } catch (_) {
+      // Best-effort by construction (issue #757, part 1).
+    }
   }
 
   /// Resolve the `seed` of a new orb's clone (issue #100, spec §3.3): the
