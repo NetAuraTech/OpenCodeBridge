@@ -1368,76 +1368,66 @@ void main() {
       expect(docker.spawned[0].killed, isTrue);
     });
 
-    test(
-      'a create that fails after the container was created removes it — '
-      'the spawn atomicity (issue #757, part 1)',
-      () async {
-        // The boot-exit shape (the container exists, the boot fails): the
-        // create must not leave the container behind — a failed spawn's
-        // container survives as an orphan with no creating-edge record,
-        // permanently outside every spawn tree (#757's cascade).
-        docker.stateResult = const DockerCliResult(
-          exitCode: 0,
-          stdout: 'exited\n',
-          stderr: '',
-        );
-        docker.logs = 'cloning the remote\nfatal: repository not found\n';
+    test('a create that fails after the container was created removes it — '
+        'the spawn atomicity (issue #757, part 1)', () async {
+      // The boot-exit shape (the container exists, the boot fails): the
+      // create must not leave the container behind — a failed spawn's
+      // container survives as an orphan with no creating-edge record,
+      // permanently outside every spawn tree (#757's cascade).
+      docker.stateResult = const DockerCliResult(
+        exitCode: 0,
+        stdout: 'exited\n',
+        stderr: '',
+      );
+      docker.logs = 'cloning the remote\nfatal: repository not found\n';
 
-        await expectLater(
-          service().create(
-            project: 'proj-1',
-            name: 'dev',
-            checkout: checkout.path,
-          ),
-          throwsA(isA<OrbBootError>()),
-        );
-
-        // The container the create made is removed (best-effort cleanup):
-        // the `rm -f orb-<id>` ran, keyed on the same id the create minted.
-        final create = docker.runArgs.firstWhere((a) => a.first == 'create');
-        final container = create[2];
-        final id = container.substring('orb-'.length);
-        expect(
-          docker.runArgs.where((a) => a.first == 'rm').toList(),
-          [
-            ['rm', '-f', container],
-          ],
-          reason: 'the failed create removed the container it created',
-        );
-        expect(container, 'orb-$id');
-      },
-    );
-
-    test(
-      'a successful create never removes its container (the cleanup is the '
-      'failure window only, issue #757, part 1)',
-      () async {
-        checkoutEnv();
-        hostConfig();
-        const password = 'pw-secret-123';
-        final http = await HttpServer.bind('127.0.0.1', 0);
-        http.listen((request) {
-          request.response.statusCode = 200;
-          unawaited(request.response.close());
-        });
-        docker.ports =
-            '{"4096/tcp":[{"HostIp":"127.0.0.1","HostPort":"${http.port}"}]}';
-        docker.logs = 'server password $password\n';
-
-        await service().create(
+      await expectLater(
+        service().create(
           project: 'proj-1',
           name: 'dev',
           checkout: checkout.path,
-        );
-        await http.close(force: true);
+        ),
+        throwsA(isA<OrbBootError>()),
+      );
 
-        expect(
-          docker.runArgs.where((a) => a.first == 'rm'),
-          isEmpty,
-          reason: 'a booted orb is never removed by the create path',
-        );
-      },
-    );
+      // The container the create made is removed (best-effort cleanup):
+      // the `rm -f orb-<id>` ran, keyed on the same id the create minted.
+      final create = docker.runArgs.firstWhere((a) => a.first == 'create');
+      final container = create[2];
+      final id = container.substring('orb-'.length);
+      expect(docker.runArgs.where((a) => a.first == 'rm').toList(), [
+        ['rm', '-f', container],
+      ], reason: 'the failed create removed the container it created');
+      expect(container, 'orb-$id');
+    });
+
+    test('a successful create never removes its container (the cleanup is the '
+        'failure window only, issue #757, part 1)', () async {
+      checkoutEnv();
+      hostConfig();
+      const password = 'pw-secret-123';
+      final http = await HttpServer.bind('127.0.0.1', 0);
+      http.listen((request) {
+        request.response.statusCode = 200;
+        unawaited(request.response.close());
+      });
+      docker.ports =
+          '{"4096/tcp":[{"HostIp":"127.0.0.1","HostPort":"${http.port}"}]}';
+      docker.logs = 'server password $password\n';
+
+      await service().create(
+        project: 'proj-1',
+        name: 'dev',
+        checkout: checkout.path,
+      );
+      await http.close(force: true);
+
+      expect(
+        docker.runArgs.where((a) => a.first == 'rm'),
+        isEmpty,
+        reason: 'a booted orb is never removed by the create path',
+      );
+    });
 
     test('a descriptor that does not accept yet is retried until it does', () async {
       const password = 'pw';

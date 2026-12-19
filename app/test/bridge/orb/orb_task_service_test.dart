@@ -4636,101 +4636,119 @@ void main() {
       );
     });
 
-    test('a spawn onto an orphan container adopts it — canControl answers '
-        'true for the adopting caller and false for an unrelated session',
-        () async {
-      // The orphan state: the orb exists (a container survived a failed
-      // spawn, or was created outside the spawn path) and NO durable record
-      // carries a creating edge into it.
-      orbs.listResult = [_runningOrb(id: 'orb757', name: 'do-it')];
-      scriptDispatch();
+    test(
+      'a spawn onto an orphan container adopts it — canControl answers '
+      'true for the adopting caller and false for an unrelated session',
+      () async {
+        // The orphan state: the orb exists (a container survived a failed
+        // spawn, or was created outside the spawn path) and NO durable record
+        // carries a creating edge into it.
+        orbs.listResult = [_runningOrb(id: 'orb757', name: 'do-it')];
+        scriptDispatch();
 
-      // Before the spawn: the orb is outside every agent tree (the chain
-      // ends at "human-created" — the #757 cascade).
-      expect(
-        await service.canControl(callerSession: 'ses_caller', orbId: 'orb757'),
-        isFalse,
-      );
+        // Before the spawn: the orb is outside every agent tree (the chain
+        // ends at "human-created" — the #757 cascade).
+        expect(
+          await service.canControl(
+            callerSession: 'ses_caller',
+            orbId: 'orb757',
+          ),
+          isFalse,
+        );
 
-      final task = await service.spawn(
-        task: 'do the thing',
-        orb: 'do-it',
-        wait: false,
-        callerSession: 'ses_caller',
-      );
+        final task = await service.spawn(
+          task: 'do the thing',
+          orb: 'do-it',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
 
-      // The spawn adopted it: the record carries the creating edge.
-      expect(task.createdOrb, isTrue);
-      expect(
-        await service.canControl(callerSession: 'ses_caller', orbId: 'orb757'),
-        isTrue,
-      );
-      expect(
-        await service.canControl(callerSession: 'ses_intruder', orbId: 'orb757'),
-        isFalse,
-      );
-    });
+        // The spawn adopted it: the record carries the creating edge.
+        expect(task.createdOrb, isTrue);
+        expect(
+          await service.canControl(
+            callerSession: 'ses_caller',
+            orbId: 'orb757',
+          ),
+          isTrue,
+        );
+        expect(
+          await service.canControl(
+            callerSession: 'ses_intruder',
+            orbId: 'orb757',
+          ),
+          isFalse,
+        );
+      },
+    );
 
-    test('a second spawn onto the adopted orb does not duplicate the edge',
-        () async {
-      orbs.listResult = [_runningOrb(id: 'orb757', name: 'do-it')];
-      scriptDispatch();
+    test(
+      'a second spawn onto the adopted orb does not duplicate the edge',
+      () async {
+        orbs.listResult = [_runningOrb(id: 'orb757', name: 'do-it')];
+        scriptDispatch();
 
-      await service.spawn(
-        task: 'do the thing',
-        orb: 'do-it',
-        wait: false,
-        callerSession: 'ses_caller',
-      );
-      // The adopting record exists; a second spawn (a different task, after
-      // the first settled) must not fabricate a second edge.
-      final first = service.tasks.single;
-      backend.opencode.detailOf = (id) => _detail(id, outcome: 'succeeded');
-      await until(() => first.isDone);
-      scriptDispatch();
-      await service.spawn(
-        task: 'another thing',
-        orb: 'do-it',
-        wait: false,
-        callerSession: 'ses_caller',
-      );
+        await service.spawn(
+          task: 'do the thing',
+          orb: 'do-it',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+        // The adopting record exists; a second spawn (a different task, after
+        // the first settled) must not fabricate a second edge.
+        final first = service.tasks.single;
+        backend.opencode.detailOf = (id) => _detail(id, outcome: 'succeeded');
+        await until(() => first.isDone);
+        scriptDispatch();
+        await service.spawn(
+          task: 'another thing',
+          orb: 'do-it',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
 
-      final edges = service.tasks.where((t) => t.createdOrb).toList();
-      expect(edges, hasLength(1), reason: 'the edge is written once');
-      expect(edges.single.id, first.id);
-      expect(
-        await service.canControl(callerSession: 'ses_caller', orbId: 'orb757'),
-        isTrue,
-      );
-    });
+        final edges = service.tasks.where((t) => t.createdOrb).toList();
+        expect(edges, hasLength(1), reason: 'the edge is written once');
+        expect(edges.single.id, first.id);
+        expect(
+          await service.canControl(
+            callerSession: 'ses_caller',
+            orbId: 'orb757',
+          ),
+          isTrue,
+        );
+      },
+    );
 
-    test('the adoption is not fabricated over an existing creating record',
-        () async {
-      // The orb was created by an earlier spawn (the edge exists): a later
-      // spawn onto it records `createdOrb: false` — the edge is not
-      // duplicated, and the original edge's caller keeps control.
-      orbs.listResult = const [];
-      orbs.createResult = _runningOrb(id: 'orb757', name: 'do-it');
-      scriptDispatch();
-      final first = await service.spawn(
-        task: 'do the thing',
-        wait: false,
-        callerSession: 'ses_caller',
-      );
-      expect(first.createdOrb, isTrue);
-      backend.opencode.detailOf = (id) => _detail(id, outcome: 'succeeded');
-      await until(() => first.isDone);
-      orbs.listResult = [_runningOrb(id: 'orb757', name: 'do-it')];
-      scriptDispatch();
-      final second = await service.spawn(
-        task: 'another thing',
-        orb: 'do-it',
-        wait: false,
-        callerSession: 'ses_caller',
-      );
-      expect(second.createdOrb, isFalse);
-      expect(service.tasks.where((t) => t.createdOrb), hasLength(1));
-    });
+    test(
+      'the adoption is not fabricated over an existing creating record',
+      () async {
+        // The orb was created by an earlier spawn (the edge exists): a later
+        // spawn onto it records `createdOrb: false` — the edge is not
+        // duplicated, and the original edge's caller keeps control.
+        orbs.listResult = const [];
+        orbs.createResult = _runningOrb(id: 'orb757', name: 'do-it');
+        scriptDispatch();
+        final first = await service.spawn(
+          task: 'do the thing',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+        expect(first.createdOrb, isTrue);
+        backend.opencode.detailOf = (id) => _detail(id, outcome: 'succeeded');
+        await until(() => first.isDone);
+        orbs.listResult = [_runningOrb(id: 'orb757', name: 'do-it')];
+        scriptDispatch();
+        final second = await service.spawn(
+          task: 'another thing',
+          orb: 'do-it',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+        expect(second.createdOrb, isFalse);
+        expect(service.tasks.where((t) => t.createdOrb), hasLength(1));
+      },
+    );
   });
 
   // Issue #757: the discovery agreement — the orb-session discovery read
@@ -4764,40 +4782,47 @@ void main() {
       expect(rows.single.orbName, 'do-it');
     });
 
-    test('the registry fallback does not duplicate a stamped session',
-        () async {
-      orbs.listResult = const [];
-      orbs.createResult = _runningOrb(id: 'orb757', name: 'do-it');
-      scriptDispatch();
-      final task = await service.spawn(
-        task: 'do the thing',
-        wait: false,
-        callerSession: 'ses_caller',
-      );
+    test(
+      'the registry fallback does not duplicate a stamped session',
+      () async {
+        orbs.listResult = const [];
+        orbs.createResult = _runningOrb(id: 'orb757', name: 'do-it');
+        scriptDispatch();
+        final task = await service.spawn(
+          task: 'do the thing',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
 
-      // The stamped pass carries the session (the healthy path): the
-      // registry branch must add nothing.
-      backend.rows = [
-        _callerRow,
-        Session(
-          id: task.session,
-          title: 'orb session',
-          project: const SessionProject(id: 'prj_orb', name: 'orb'),
-          created: 200,
-          location: '/workspace',
-          active: true,
-          orb: 'orb757',
-        ),
-      ];
-      orbs.listResult = [_runningOrb(id: 'orb757', name: 'do-it')];
+        // The stamped pass carries the session (the healthy path): the
+        // registry branch must add nothing.
+        backend.rows = [
+          _callerRow,
+          Session(
+            id: task.session,
+            title: 'orb session',
+            project: const SessionProject(id: 'prj_orb', name: 'orb'),
+            created: 200,
+            location: '/workspace',
+            active: true,
+            orb: 'orb757',
+          ),
+        ];
+        orbs.listResult = [_runningOrb(id: 'orb757', name: 'do-it')];
 
-      final rows = await service.orbSessions();
+        final rows = await service.orbSessions();
 
-      expect(rows, hasLength(1));
-      expect(rows.single.session, task.session);
-      expect(rows.single.active, isTrue, reason: 'the stamped row keeps its '
-          'live facts');
-    });
+        expect(rows, hasLength(1));
+        expect(rows.single.session, task.session);
+        expect(
+          rows.single.active,
+          isTrue,
+          reason:
+              'the stamped row keeps its '
+              'live facts',
+        );
+      },
+    );
 
     test('the registry fallback never lists a session whose orb is not in '
         'the live list', () async {
