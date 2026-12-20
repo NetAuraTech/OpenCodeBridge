@@ -7,6 +7,7 @@ import 'afk/afk_run_service.dart';
 import 'afk/afk_wiring.dart';
 import 'afk/http/afk_http.dart';
 import '../afk/model/afk_settings.dart';
+import 'docker/docker_health_probe.dart';
 import 'docker/docker_repository.dart';
 import 'docker/http/docker_http.dart';
 import 'events/bridge_event.dart';
@@ -116,7 +117,7 @@ class BridgeServer {
 
   /// The health report served on every health request (the `start`
   /// parameter, or the scaffold default).
-  final HealthReport Function() _health;
+  final FutureOr<HealthReport> Function() _health;
 
   /// The sessions repository (spec section 5); `null` when this machine has no
   /// shared opencode service, in which case the sessions endpoints report
@@ -284,8 +285,10 @@ class BridgeServer {
   ///
   /// Pass [port] as 0 to let the OS assign a free port (tests).
   /// [health], when provided, computes the report served on every health
-  /// request; the scaffold default reports the bridge as up and the
-  /// opencode service and Docker as not configured yet.
+  /// request; the scaffold default reports the bridge as up, the opencode
+  /// service as not configured yet, and the docker component through [dockerHealthProbe]
+  /// (issue #759) — the real docker state when the CLI is present, `not_configured`
+  /// otherwise.
   /// [version], when provided, is stamped into the default health report as
   /// its `version` marker (issue #514): the standalone bridge child is
   /// compiled with `--define=opencodebridge.version=<release version>` and
@@ -305,6 +308,12 @@ class BridgeServer {
   /// [docker], when provided, serves the docker endpoints (issue #21,
   /// tests); the default builds a [DockerRepository] over the host docker CLI,
   /// its container exits re-emitted onto the event stream.
+  /// [dockerHealthProbe], when provided, is the docker component's verdict
+  /// source for the **default** health report (issue #759, tests): the
+  /// one-shot probe the report reads its `docker` status through. The default
+  /// builds the host probe over the docker CLI's run seam — `null` (no docker
+  /// CLI on this machine) keeps the report's docker component at
+  /// `not_configured`, the honest scaffold default.
   /// [orb], when provided, serves the explicit image-rebuild endpoint
   /// (issue #92, tests); the default materializes the embedded build context
   /// into the app-owned dir (the app's code re-written, the user's pins
@@ -369,7 +378,7 @@ class BridgeServer {
   static Future<BridgeServer> start({
     String host = loopbackHost,
     int port = defaultPort,
-    HealthReport Function()? health,
+    FutureOr<HealthReport> Function()? health,
     String? version,
     HostPlatformAdapter? hostPlatform,
     SessionsRepository? sessions,
@@ -377,6 +386,7 @@ class BridgeServer {
     EventHub? events,
     StepSpeedFeed? stepSpeedFeed,
     DockerRepository? docker,
+    DockerHealthProbe? dockerHealthProbe,
     OrbImageBuilder? orb,
     OrbService? orbs,
     OrbTaskService? tasks,
@@ -550,6 +560,17 @@ class BridgeServer {
     }
     final dockerBackend =
         docker ?? await BridgeServer._defaultDocker(eventHub, hostAdapter);
+    // The docker health probe (issue #759): the default health report's docker
+    // verdict, resolved through the docker CLI's run seam. Built only when the
+    // report needs one (no injected [health] — an injected report computes its
+    // own): the caller's probe wins, else the host probe over the resolved CLI
+    // (null when this machine has no docker CLI — the report then answers
+    // `not_configured`, the honest scaffold default).
+    final dockerProbe =
+        dockerHealthProbe ??
+        (health == null
+            ? await dockerHealthProbeFromHost(host: hostAdapter)
+            : null);
     // The AFK subsystem (spec #376, T1): the arming toggle, the parallel-orbs
     // cap, the model, and the AFK session's create/reuse + stored id. Built on
     // the backend (a machine without a shared opencode service has no host to
@@ -711,7 +732,8 @@ class BridgeServer {
           );
     final bridge = BridgeServer._(
       plumbing,
-      health ?? BridgeServer._defaultHealth(bootstrapOpencode, version),
+      health ??
+          BridgeServer._defaultHealth(bootstrapOpencode, version, dockerProbe),
       backend,
       fsService,
       eventHub,
@@ -1194,14 +1216,22 @@ class BridgeServer {
   /// (issue #153) — `ok` when the app reached (or attached to) a live service,
   /// `unreachable` when the boot was attempted and failed (opencode missing,
   /// no free port, boot timeout), and `not_configured` when nothing was
-  /// booted (the default/library start, and client mode). Docker stays
-  /// `not_configured` by default. [version] (issue #514) is the build marker
-  /// stamped into the report when the child was compiled with one (the
-  /// release build's `--define=opencodebridge.version=...`), `null` for an
-  /// unstamped bridge — the marker is then absent from the wire payload.
-  static HealthReport Function() _defaultHealth(
+  /// booted (the default/library start, and client mode). The docker component
+  /// resolves the real state through [dockerProbe] (issue #759): the one-shot
+  /// probe's verdict (`ok` / `unreachable` / `not_configured`), read once per
+  /// health request from the cached verdict — the endpoint stays cheap (no
+  /// shell-out per request), and the probe's failure never breaks the health
+  /// read (a throw degrades through the route's own guard). A `null` [dockerProbe]
+  /// (the default/library start with no docker wiring, or an injected [health])
+  /// keeps the docker component at `not_configured` — the honest scaffold default.
+  /// [version] (issue #514) is the build marker stamped into the report when the
+  /// child was compiled with one (the release build's
+  /// `--define=opencodebridge.version=...`), `null` for an unstamped bridge —
+  /// the marker is then absent from the wire payload.
+  static FutureOr<HealthReport> Function() _defaultHealth(
     OpencodeServiceBooter? bootstrapOpencode, [
     String? version,
+    DockerHealthProbe? dockerProbe,
   ]) {
     final ComponentStatus opencode = switch (bootstrapOpencode) {
       null => ComponentStatus.notConfigured,
@@ -1210,12 +1240,31 @@ class BridgeServer {
             ? ComponentStatus.ok
             : ComponentStatus.unreachable,
     };
-    return () => HealthReport(
-      bridge: ComponentStatus.ok,
-      opencode: opencode,
-      docker: ComponentStatus.notConfigured,
-      version: version,
-    );
+    return () async {
+      final ComponentStatus docker = await _resolveDockerStatus(dockerProbe);
+      return HealthReport(
+        bridge: ComponentStatus.ok,
+        opencode: opencode,
+        docker: docker,
+        version: version,
+      );
+    };
+  }
+
+  /// The docker component's verdict for the default health report (issue
+  /// #759): the probe's verdict, or `not_configured` when there is no probe
+  /// (the default/library start with no docker wiring — the honest scaffold
+  /// default). A failing probe never breaks the health read: the endpoint
+  /// answers the degraded component, never a 500.
+  static Future<ComponentStatus> _resolveDockerStatus(
+    DockerHealthProbe? dockerProbe,
+  ) async {
+    if (dockerProbe == null) return ComponentStatus.notConfigured;
+    try {
+      return await dockerProbe.status();
+    } catch (_) {
+      return ComponentStatus.unreachable;
+    }
   }
 
   /// The default host opencode service booter (issue #153): the server-mode

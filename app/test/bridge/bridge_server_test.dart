@@ -7,6 +7,7 @@ import 'package:opencodebridge/bridge/afk/afk_component.dart';
 import 'package:opencodebridge/afk/model/afk_settings.dart';
 import 'package:opencodebridge/bridge/afk/afk_store.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
+import 'package:opencodebridge/bridge/docker/docker_health_probe.dart';
 import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/bridge/events/event_hub.dart';
@@ -30,6 +31,7 @@ import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/notify/notify_kind.dart';
 
+import '../support/posix_skip.dart';
 import '../support/service_descriptor_skip.dart';
 
 void main() {
@@ -180,6 +182,182 @@ void main() {
 
     test('default port is the fixed bridge port', () {
       expect(BridgeServer.defaultPort, 48201);
+    });
+  });
+
+  group('BridgeServer default health docker resolution (issue #759)', () {
+    late Directory dir;
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('ocb759-health-docker');
+    });
+
+    tearDown(() async {
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    });
+
+    /// The verdict the health endpoint answers, through the endpoint seam.
+    Future<String> dockerVerdict(BridgeServer server) async {
+      final (status, body) = await _get(server.baseUri, 'api/health');
+      expect(status, 200, reason: 'a failing probe never 500s the health read');
+      return (jsonDecode(body) as Map<String, Object?>)['docker'] as String;
+    }
+
+    test('a CLI that resolves and a daemon that answers reports ok', () async {
+      // The fake seam style of the bridge server tests: a scripted
+      // DockerRunner (the same seam the docker endpoints' tests script),
+      // the probe through the injected dockerHealthProbe — the verdict
+      // source the default health report reads.
+      final probe = DockerHealthProbe(
+        run: (argv, {workingDirectory}) async {
+          expect(argv, const ['info'], reason: 'the probe is docker info');
+          return const DockerCliResult(exitCode: 0, stdout: '', stderr: '');
+        },
+      );
+      final server = await BridgeServer.start(
+        port: 0,
+        dockerHealthProbe: probe,
+      );
+      try {
+        expect(await dockerVerdict(server), 'ok');
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('a CLI that resolves and a daemon that does not answer reports '
+        'unreachable', () async {
+      final probe = DockerHealthProbe(
+        run: (argv, {workingDirectory}) async => const DockerCliResult(
+          exitCode: 1,
+          stdout: '',
+          stderr: 'Cannot connect to the Docker daemon',
+        ),
+      );
+      final server = await BridgeServer.start(
+        port: 0,
+        dockerHealthProbe: probe,
+      );
+      try {
+        expect(await dockerVerdict(server), 'unreachable');
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('no docker CLI reports not_configured', () async {
+      // The probe with no run seam (no CLI resolved): not_configured, and
+      // the shell-out never runs.
+      final noCli = DockerHealthProbe();
+      final server = await BridgeServer.start(
+        port: 0,
+        dockerHealthProbe: noCli,
+      );
+      try {
+        expect(await dockerVerdict(server), 'not_configured');
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('the probe is resolved once: the verdict is cached, the probe never '
+        're-runs per request', () async {
+      var runs = 0;
+      final probe = DockerHealthProbe(
+        run: (argv, {workingDirectory}) async {
+          runs++;
+          return const DockerCliResult(exitCode: 0, stdout: '', stderr: '');
+        },
+      );
+      final server = await BridgeServer.start(
+        port: 0,
+        dockerHealthProbe: probe,
+      );
+      try {
+        // Three health reads: the probe ran once (the first read), the
+        // verdict is the cached one after — the endpoint never shells out
+        // per request.
+        expect(await dockerVerdict(server), 'ok');
+        expect(runs, 1);
+        expect(await dockerVerdict(server), 'ok');
+        expect(await dockerVerdict(server), 'ok');
+        expect(runs, 1, reason: 'the cached verdict, never a re-probe');
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('a failing probe never breaks the health read: the endpoint answers '
+        'the degraded component, never a 500', () async {
+      // A probe whose run seam throws (a spawn failure, a vanished binary):
+      // the health read still answers 200 with the degraded docker component.
+      final probe = DockerHealthProbe(
+        run: (argv, {workingDirectory}) async {
+          throw const DockerUnavailableError('spawn failed');
+        },
+      );
+      final server = await BridgeServer.start(
+        port: 0,
+        dockerHealthProbe: probe,
+      );
+      try {
+        final (status, body) = await _get(server.baseUri, 'api/health');
+        expect(status, 200, reason: 'a failing probe never 500s');
+        final decoded = jsonDecode(body) as Map<String, Object?>;
+        expect(decoded['bridge'], 'ok');
+        expect(decoded['docker'], isNot('ok'));
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test(
+      'a hung daemon degrades on the probe timeout, never holds the read',
+      () async {
+        // The probe's timeout bounds the single `docker info` run: a daemon
+        // that never answers degrades the verdict (unreachable) instead of
+        // holding the health read open.
+        final probe = DockerHealthProbe(
+          run: (argv, {workingDirectory}) =>
+              Completer<DockerCliResult>().future,
+          timeout: const Duration(milliseconds: 50),
+        );
+        final server = await BridgeServer.start(
+          port: 0,
+          dockerHealthProbe: probe,
+        );
+        try {
+          expect(await dockerVerdict(server), 'unreachable');
+        } finally {
+          await server.stop();
+        }
+      },
+    );
+
+    test('the host probe resolves the CLI through the docker domain seam '
+        '(the default wiring)', () async {
+      // The default wiring (no injected probe): the bridge resolves the
+      // host docker CLI through the docker domain's own seam
+      // (`DockerRepository.hostCli`) and probes it. The host CLI's presence
+      // is the ambient fact: without a CLI the probe is null (the default
+      // report keeps `not_configured` — the honest scaffold default), with
+      // one the probe's verdict is the real daemon state.
+      if (skipOnNonPosixHost()) return;
+      final probe = await dockerHealthProbeFromHost();
+      if (probe == null) {
+        expect(
+          await findHostDocker(),
+          isNull,
+          reason: 'no CLI on the ambient PATH: the probe is null',
+        );
+      } else {
+        final verdict = await probe.status();
+        expect(
+          verdict,
+          anyOf(ComponentStatus.ok, ComponentStatus.unreachable),
+          reason: 'a resolved CLI probes the real daemon',
+        );
+      }
     });
   });
 

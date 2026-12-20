@@ -13,6 +13,7 @@
 /// report the composition root hands it into the response.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -28,21 +29,41 @@ const String healthPath = '/api/health';
 /// the composition root computes ([health] — the [start] parameter, or the
 /// scaffold default) and passes through unchanged, so a wiring change is
 /// visible to a running bridge without re-building the table.
-RouteTable healthRouteTable(HealthReport Function() health) => RouteTable([
-  RouteEntry.fixed(
-    'GET',
-    healthPath,
-    (request) => _handleHealth(request, health),
-  ),
-]);
+///
+/// [health] is async (issue #759): the default report resolves the docker
+/// component through a one-shot probe that may shell out once. The endpoint
+/// stays cheap — the probe runs once and its verdict is cached, never a
+/// shell-out per request — and a failing report computation never 500s the
+/// health read: a throw answers the bridge's own degraded report instead.
+RouteTable healthRouteTable(FutureOr<HealthReport> Function() health) =>
+    RouteTable([
+      RouteEntry.fixed(
+        'GET',
+        healthPath,
+        (request) => _handleHealth(request, health),
+      ),
+    ]);
 
-/// `GET /api/health`: the health report, serialized as JSON.
+/// `GET /api/health`: the health report, serialized as JSON. A failing report
+/// computation (a probe that threw despite the probe's own guard) degrades to
+/// the bridge's own report — the endpoint answers the degraded component,
+/// never a 500 (issue #759).
 Future<void> _handleHealth(
   HttpRequest request,
-  HealthReport Function() health,
+  FutureOr<HealthReport> Function() health,
 ) async {
+  HealthReport report;
+  try {
+    report = await health();
+  } catch (_) {
+    report = const HealthReport(
+      bridge: ComponentStatus.unreachable,
+      opencode: ComponentStatus.notConfigured,
+      docker: ComponentStatus.notConfigured,
+    );
+  }
   final response = request.response;
   response.statusCode = HttpStatus.ok;
-  response.write(jsonEncode(health().toJson()));
+  response.write(jsonEncode(report.toJson()));
   await response.close();
 }
