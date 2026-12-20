@@ -763,6 +763,7 @@ Future<StreamController<BridgeEvent>> pump(
   String Function()? osLabel,
   bool wireEvents = true,
   SettingsRepository? settings,
+  bool onOrb = false,
 }) async {
   final events = StreamController<BridgeEvent>.broadcast();
   await tester.pumpWidget(
@@ -788,6 +789,10 @@ Future<StreamController<BridgeEvent>> pump(
       child: MaterialApp(
         home: StructuredSessionScreen(
           sessionId: 'ses_1',
+          // The orb-session render path (issue #761): the opener that knows
+          // the home-list row's orb stamp passes it, and the panel
+          // attributes the user-role rows to the host.
+          onOrb: onOrb,
           title: 'external session',
           imageReader: imageReader,
           clock: clock,

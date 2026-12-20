@@ -76,6 +76,7 @@ class StructuredSessionPanel extends ConsumerStatefulWidget {
   const StructuredSessionPanel({
     super.key,
     required this.sessionId,
+    this.onOrb = false,
     required this.title,
     this.onNewSession,
     this.onClose,
@@ -88,6 +89,16 @@ class StructuredSessionPanel extends ConsumerStatefulWidget {
 
   /// The session to view (the bridge's `/api/sessions/{id}` family).
   final String sessionId;
+
+  /// True when the viewed session lives on an orb (issue #761): the
+  /// structured view attributes the user-role rows to the host (`Host`)
+  /// instead of the human (`You`) — the orb_spawn dispatch, the
+  /// orb_message steers, and the relayed question answers all ride the
+  /// prompt seam into an orb session as plain user text, and no human-
+  /// typing path exists inside one. The openers that know the home-list
+  /// row's orb stamp pass it here; the default `false` (a host session)
+  /// keeps the "You" label.
+  final bool onOrb;
 
   /// The session's title, shown in the app bar.
   final String title;
@@ -429,6 +440,7 @@ class _StructuredSessionPanelState
                                               final projection = projections[i];
                                               return MessageRow(
                                                 projection: projection,
+                                                onOrb: widget.onOrb,
                                                 onCopy: () =>
                                                     session.copyMessage(i),
                                               );

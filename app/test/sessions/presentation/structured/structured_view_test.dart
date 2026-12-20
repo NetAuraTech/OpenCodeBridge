@@ -114,6 +114,101 @@ void main() {
       expect(labelColor('You'), scheme.primary);
     });
 
+    testWidgets('the host-injected user rows of an orb session render as '
+        'the Host (issue #761)', (tester) async {
+      final client = FakeClient(
+        details: const [detailIdle],
+        messages: const [
+          // The orb_spawn dispatch, the orb_message steer, and a relayed
+          // question answer — all plain user text inside the orb session.
+          SessionMessage(role: 'user', text: 'implement the ticket'),
+          SessionMessage(role: 'user', text: 'CI feedback on PR #760: fix it'),
+          SessionMessage(
+            role: 'user',
+            text: 'Theme: pick the light one (relayed answer)',
+          ),
+          SessionMessage(role: 'assistant', text: 'on it'),
+          SessionMessage(id: 'i1', role: 'idle'),
+        ],
+      );
+      await pump(tester, client: client, onOrb: true);
+
+      // Every user-role row of the orb session reads "Host" — never "You".
+      expect(find.text('Host'), findsNWidgets(3));
+      expect(find.text('You'), findsNothing);
+
+      // The Host label carries the host accent (secondary): distinct from
+      // the human's primary, the orb report's tertiary, and the
+      // assistant's outline.
+      Color labelColor(Finder finder) =>
+          tester.widget<Text>(finder).style!.color!;
+      final scheme = Theme.of(
+        tester.element(find.byType(StructuredSessionPanel)),
+      ).colorScheme;
+      expect(labelColor(find.text('Host').first), scheme.secondary);
+      expect(scheme.secondary, isNot(scheme.primary));
+      expect(labelColor(find.text('Assistant')), scheme.outline);
+    });
+
+    testWidgets('an "Orb <name> " row inside an orb session keeps the orb '
+        'label (issue #761: the two rules never meet)', (tester) async {
+      final client = FakeClient(
+        details: const [detailIdle],
+        messages: const [
+          SessionMessage(role: 'user', text: 'implement the ticket'),
+          // A user row carrying the #754 prefix convention inside an orb
+          // session keeps its orb label — the prefix rule wins over the
+          // host attribution on that row.
+          SessionMessage(role: 'user', text: 'Orb t754-x reports: hi'),
+          SessionMessage(id: 'i1', role: 'idle'),
+        ],
+      );
+      await pump(tester, client: client, onOrb: true);
+
+      expect(find.text('Host'), findsOneWidget);
+      expect(find.text('Orb t754-x'), findsOneWidget);
+      expect(find.text('You'), findsNothing);
+
+      Color labelColor(String text) =>
+          tester.widget<Text>(find.text(text)).style!.color!;
+      final scheme = Theme.of(
+        tester.element(find.byType(StructuredSessionPanel)),
+      ).colorScheme;
+      expect(labelColor('Host'), scheme.secondary);
+      expect(labelColor('Orb t754-x'), scheme.tertiary);
+    });
+
+    testWidgets('a host session is unchanged: "You" + primary, an '
+        '"Orb <name> " row still the orb label (issue #761)', (tester) async {
+      final client = FakeClient(
+        details: const [detailIdle],
+        messages: const [
+          // The default (no orb stamp): a plain user row is still "You"
+          // in primary — the host attribution never leaks onto a host
+          // session.
+          SessionMessage(role: 'user', text: 'fix the tests'),
+          SessionMessage(
+            role: 'user',
+            text: 'Orb t754-author-label done — work on branch `x`',
+          ),
+          SessionMessage(id: 'i1', role: 'idle'),
+        ],
+      );
+      await pump(tester, client: client);
+
+      expect(find.text('You'), findsOneWidget);
+      expect(find.text('Host'), findsNothing);
+      expect(find.text('Orb t754-author-label'), findsOneWidget);
+
+      Color labelColor(String text) =>
+          tester.widget<Text>(find.text(text)).style!.color!;
+      final scheme = Theme.of(
+        tester.element(find.byType(StructuredSessionPanel)),
+      ).colorScheme;
+      expect(labelColor('You'), scheme.primary);
+      expect(labelColor('Orb t754-author-label'), scheme.tertiary);
+    });
+
     testWidgets('a completed turn shows its stats footer (issue #121)', (
       tester,
     ) async {

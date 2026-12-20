@@ -25,7 +25,12 @@ import 'turn_stats_footer.dart';
 /// carries them: the "Turn stopped" line, the provider retry line, the
 /// terminal failure block, and finally the turn-stats footer.
 class MessageRow extends StatelessWidget {
-  const MessageRow({super.key, required this.projection, required this.onCopy});
+  const MessageRow({
+    super.key,
+    required this.projection,
+    required this.onCopy,
+    this.onOrb = false,
+  });
 
   /// The row's projection: its kind, its in-flow lines, its footer (and its
   /// live flag), its in-flight flags, and its copy-key eligibility.
@@ -34,6 +39,11 @@ class MessageRow extends StatelessWidget {
   /// Puts the row's plain text on the clipboard (issue #198); offered to
   /// the panes only when [RowProjection.copyKey] is set.
   final Future<void> Function() onCopy;
+
+  /// True when the viewed session lives on an orb (issue #761): passed
+  /// through to the [MessagePane], which attributes the user-role rows to
+  /// the host instead of the human. The row itself classifies nothing.
+  final bool onOrb;
 
   @override
   Widget build(BuildContext context) {
@@ -85,6 +95,7 @@ class MessageRow extends StatelessWidget {
             MessagePane(
               message: projection.message,
               inFlight: projection.inFlight,
+              onOrb: onOrb,
               copyKey: copyKey,
               onCopy: copy,
             ),
