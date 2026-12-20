@@ -101,7 +101,15 @@ void main() {
     test(
       'default report: bridge ok, opencode and docker not configured',
       () async {
-        final server = await BridgeServer.start(port: 0);
+        // The docker probe seam with a fixed verdict (issue #759): the
+        // default report's docker component must not depend on the runner's
+        // real docker presence (a CI runner with the docker CLI answers
+        // `ok`) — the injected no-CLI probe keeps the verdict
+        // deterministic on any machine.
+        final server = await BridgeServer.start(
+          port: 0,
+          dockerHealthProbe: DockerHealthProbe(),
+        );
         try {
           final client = HttpClient();
           final request = await client.getUrl(
@@ -128,8 +136,14 @@ void main() {
       () async {
         // The stamped child (the release build compiles the entry with
         // --define=opencodebridge.version=... and the child passes it here):
-        // the health answer carries the version — the freshness marker.
-        final stamped = await BridgeServer.start(port: 0, version: '5.5.5');
+        // the health answer carries the version — the freshness marker. The
+        // docker probe is the fixed no-CLI verdict (issue #759): the shape
+        // stays deterministic on any runner, real docker or not.
+        final stamped = await BridgeServer.start(
+          port: 0,
+          version: '5.5.5',
+          dockerHealthProbe: DockerHealthProbe(),
+        );
         try {
           final client = HttpClient();
           final request = await client.getUrl(
@@ -150,8 +164,12 @@ void main() {
         }
 
         // The unstamped start (a dev run, the default): no `version` key —
-        // the wire shape is unchanged from before the marker existed.
-        final unstamped = await BridgeServer.start(port: 0);
+        // the wire shape is unchanged from before the marker existed. Same
+        // fixed docker verdict as the stamped start.
+        final unstamped = await BridgeServer.start(
+          port: 0,
+          dockerHealthProbe: DockerHealthProbe(),
+        );
         try {
           final client = HttpClient();
           final request = await client.getUrl(
@@ -334,29 +352,33 @@ void main() {
       },
     );
 
-    test('the host probe resolves the CLI through the docker domain seam '
-        '(the default wiring)', () async {
-      // The default wiring (no injected probe): the bridge resolves the
-      // host docker CLI through the docker domain's own seam
-      // (`DockerRepository.hostCli`) and probes it. The host CLI's presence
-      // is the ambient fact: without a CLI the probe is null (the default
-      // report keeps `not_configured` — the honest scaffold default), with
-      // one the probe's verdict is the real daemon state.
+    test('the default wiring resolves the host CLI through the docker domain '
+        'seam and probes it (issue #759)', () async {
+      // The default wiring (no injected probe): the bridge resolves the host
+      // docker CLI through the docker domain's own seam (`DockerRepository
+      // .hostCli`) and probes it through the resolved CLI's run seam. Both
+      // host facts are scripted through the fake host adapter's PATH lookup
+      // (`findOnPath`): the run seam the domain builds shells out to a fake
+      // executable (a script answering a fixed exit code), so the verdict
+      // flows CLI resolution → resolved run seam → probe → endpoint with no
+      // dependency on the runner's real docker, never a shell-out to a real
+      // `docker info`.
       if (skipOnNonPosixHost()) return;
-      final probe = await dockerHealthProbeFromHost();
-      if (probe == null) {
+      final fakeDocker = File('${dir.path}/fake-docker');
+      await fakeDocker.writeAsString('#!/bin/sh\nexit 0\n');
+      await Process.run('chmod', ['+x', fakeDocker.path]);
+      final adapter = FakeHostPlatformAdapter()
+        ..pathHits['docker'] = fakeDocker.path;
+      final server = await BridgeServer.start(port: 0, hostPlatform: adapter);
+      try {
         expect(
-          await findHostDocker(),
-          isNull,
-          reason: 'no CLI on the ambient PATH: the probe is null',
+          await dockerVerdict(server),
+          'ok',
+          reason:
+              'the resolved CLI answered 0: the probe reports the daemon ok',
         );
-      } else {
-        final verdict = await probe.status();
-        expect(
-          verdict,
-          anyOf(ComponentStatus.ok, ComponentStatus.unreachable),
-          reason: 'a resolved CLI probes the real daemon',
-        );
+      } finally {
+        await server.stop();
       }
     });
   });
@@ -448,6 +470,9 @@ void main() {
       final server = await BridgeServer.start(
         port: 0,
         bootstrapOpencode: boot.booter(),
+        // The fixed no-CLI docker verdict (issue #759): the report's docker
+        // component is the injected one, never the runner's real docker.
+        dockerHealthProbe: DockerHealthProbe(),
       );
       try {
         final (status, body) = await _get(server.baseUri, 'api/health');
@@ -512,6 +537,9 @@ void main() {
         final server = await BridgeServer.start(
           port: 0,
           bootstrapOpencode: boot.booter(),
+          // The fixed no-CLI docker verdict (issue #759): the report's docker
+          // component is the injected one, never the runner's real docker.
+          dockerHealthProbe: DockerHealthProbe(),
         );
         try {
           final (status, body) = await _get(server.baseUri, 'api/health');
