@@ -18,6 +18,7 @@ class StructuredSessionScreen extends StatelessWidget {
   const StructuredSessionScreen({
     super.key,
     required this.sessionId,
+    this.onOrb = false,
     required this.title,
     this.onNewSession,
     this.imageReader,
@@ -28,6 +29,11 @@ class StructuredSessionScreen extends StatelessWidget {
 
   /// The session to view (the bridge's `/api/sessions/{id}` family).
   final String sessionId;
+
+  /// True when the viewed session lives on an orb (issue #761): the panel
+  /// attributes the user-role rows to the host instead of the human —
+  /// see [StructuredSessionPanel.onOrb].
+  final bool onOrb;
 
   /// The session's title, shown in the header.
   final String title;
@@ -56,6 +62,7 @@ class StructuredSessionScreen extends StatelessWidget {
     return Scaffold(
       body: StructuredSessionPanel(
         sessionId: sessionId,
+        onOrb: onOrb,
         title: title,
         onNewSession: onNewSession,
         onClose: () => Navigator.of(context).pop(),

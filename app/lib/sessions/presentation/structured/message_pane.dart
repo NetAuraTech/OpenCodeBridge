@@ -21,6 +21,7 @@ class MessagePane extends StatelessWidget {
     super.key,
     required this.message,
     required this.inFlight,
+    this.onOrb = false,
     this.copyKey,
     this.onCopy,
   });
@@ -30,6 +31,13 @@ class MessagePane extends StatelessWidget {
   /// True while the session's turn is streaming into this message: the
   /// label shows it.
   final bool inFlight;
+
+  /// True when the viewed session lives on an orb (issue #761): its
+  /// user-role rows are the host's, not the human's — the panel answers it
+  /// from the home-list row's orb stamp, the only signal the view carries
+  /// for "this session lives on a running orb". `false` for a host session
+  /// (the default), which renders its user rows "You".
+  final bool onOrb;
 
   /// The row's copy button (issue #198), when the row carries content and
   /// its index is known: a stable key (from the row's index in the history,
@@ -50,15 +58,30 @@ class MessagePane extends StatelessWidget {
     // primary. Ordinary user messages and assistant messages are unchanged.
     final orbName = isUser ? bridgeInjectedOrbName(message) : null;
     final isOrb = orbName != null;
+    // The host attribution inside an orb session (issue #761, the mirror of
+    // #754): in an orb session the user-role rows are the host's — the
+    // orb_spawn dispatch, the orb_message steers, the relayed question
+    // answers all ride the prompt seam as plain user text (no author
+    // metadata travels), and the app's composer targets the host, so no
+    // human-typing path exists inside an orb session — every user row of
+    // one is the host's instruction. The label is `Host` with the host
+    // accent (secondary — the primary belongs to the human's "You", the
+    // tertiary to the orb's report, the outline to the assistant). The two
+    // rules never meet: #754's prefix rule fires on host sessions' rows,
+    // this one on orb sessions' user rows — an orb session's row that
+    // happens to carry the `Orb <name> ` prefix keeps its orb label.
+    final isHost = onOrb && isUser && !isOrb;
     final label = isOrb
         ? 'Orb $orbName'
         : isUser
-        ? 'You'
+        ? (onOrb ? 'Host' : 'You')
         : inFlight
         ? 'Assistant · working…'
         : 'Assistant';
     final accent = isOrb
         ? scheme.tertiary
+        : isHost
+        ? scheme.secondary
         : isUser
         ? scheme.primary
         : scheme.outline;

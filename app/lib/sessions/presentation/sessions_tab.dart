@@ -545,6 +545,11 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     return StructuredSessionPanel(
       key: const ValueKey('sessions-detail-panel'),
       sessionId: session.id,
+      // The home-list row's orb stamp (issue #761): an orb session's
+      // user-role rows are the host's (the dispatch / steers / relayed
+      // answers ride the prompt seam), so the panel attributes them to the
+      // Host instead of the human. A host session (null stamp) is unchanged.
+      onOrb: session.orb != null,
       title: session.title.isNotEmpty ? session.title : session.location,
       onNewSession: _newProject,
       onClose: _clearSelection,

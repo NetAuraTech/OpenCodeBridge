@@ -193,6 +193,10 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
       MaterialPageRoute<void>(
         builder: (context) => StructuredSessionScreen(
           sessionId: session.id,
+          // The row carries the orb stamp (the session lives on this card's
+          // orb): the structured view attributes its user-role rows to the
+          // host (issue #761).
+          onOrb: true,
           title: session.title.isNotEmpty ? session.title : session.location,
         ),
       ),
