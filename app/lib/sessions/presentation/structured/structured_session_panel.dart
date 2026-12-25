@@ -26,6 +26,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -34,6 +35,8 @@ import '../../../core/ui/clipboard_image.dart';
 import '../../model/row_projection.dart';
 import '../../model/turn_stats.dart';
 import 'cost_bar.dart';
+import 'find_bar.dart';
+import 'in_view_find.dart';
 import 'live_session.dart';
 import 'message_row.dart';
 import 'permission_banner.dart';
@@ -163,6 +166,124 @@ class _StructuredSessionPanelState
   /// so the prompt bar's key handling keeps the keys it always had.
   final FocusNode _selectionFocus = FocusNode(skipTraversal: true);
 
+  // ── In-view find (issue #767): searches the loaded window only ───────────
+  final TextEditingController _findController = TextEditingController();
+  final FocusNode _findFocus = FocusNode(debugLabel: 'structured-find');
+  // The Ctrl+F ancestor Focus's node: skipTraversal keeps Tab's focus
+  // navigation (and the prompt bar's Tab handling) untouched.
+  final FocusNode _findPanelFocus = FocusNode(
+    skipTraversal: true,
+    debugLabel: 'structured-find-panel',
+  );
+  bool _findOpen = false;
+  int _findOrdinal = -1;
+  int _findNavGeneration = 0;
+
+  /// Stable per-row keys so a find navigation can `ensureVisible` a row
+  /// once the lazy list has built it.
+  final Map<int, GlobalKey> _rowKeys = {};
+
+  GlobalKey _rowKeyFor(int index) => _rowKeys.putIfAbsent(index, GlobalKey.new);
+
+  LiveSession get _session =>
+      ref.read(liveSessionProvider(widget.sessionId).notifier);
+
+  List<int> _findMatches() =>
+      findMatchIndices(_session.messages, _findController.text);
+
+  void _openFind() {
+    if (_findOpen) return;
+    setState(() {
+      _findOpen = true;
+      _findOrdinal = -1;
+    });
+    _findController.clear();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _findFocus.requestFocus();
+    });
+  }
+
+  void _closeFind() {
+    _findNavGeneration++;
+    _session.setFindNavigating(false);
+    setState(() {
+      _findOpen = false;
+      _findOrdinal = -1;
+    });
+    _findController.clear();
+  }
+
+  void _onFindQueryChanged(String _) {
+    final matches = _findMatches();
+    setState(() => _findOrdinal = matches.isEmpty ? -1 : 0);
+    if (matches.isNotEmpty) _navigateToFindOrdinal(0);
+  }
+
+  void _stepFind(int step) {
+    final matches = _findMatches();
+    if (matches.isEmpty) return;
+    final next = stepFindOrdinal(matches, _findOrdinal, step);
+    if (next < 0) return;
+    setState(() => _findOrdinal = next);
+    _navigateToFindOrdinal(next);
+  }
+
+  void _navigateToFindOrdinal(int ordinal) {
+    final matches = _findMatches();
+    if (ordinal < 0 || ordinal >= matches.length) return;
+    final generation = ++_findNavGeneration;
+    _session.setFindNavigating(true);
+    // Re-anchor at the newest end first, then step upward one viewport at
+    // a time until the target row is built (the lazy list only builds what
+    // is on screen), so navigation never depends on an unbuilt row.
+    final scroll = _session.scroll;
+    if (scroll.hasClients) scroll.position.jumpTo(0.0);
+    _navigateStep(generation, matches[ordinal]);
+  }
+
+  void _navigateStep(int generation, int messageIndex) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || generation != _findNavGeneration) return;
+      final context = _rowKeys[messageIndex]?.currentContext;
+      if (context != null) {
+        await Scrollable.ensureVisible(context, alignment: 0.5);
+        if (mounted && generation == _findNavGeneration) {
+          _session.setFindNavigating(false);
+        }
+        return;
+      }
+      final scroll = _session.scroll;
+      if (!scroll.hasClients) {
+        _navigateStep(generation, messageIndex);
+        return;
+      }
+      final position = scroll.position;
+      if (position.pixels >= position.maxScrollExtent) {
+        // The whole window is built and the target is still absent: give
+        // up rather than spin.
+        _session.setFindNavigating(false);
+        return;
+      }
+      position.jumpTo(
+        (position.pixels + position.viewportDimension).clamp(
+          0.0,
+          position.maxScrollExtent,
+        ),
+      );
+      _navigateStep(generation, messageIndex);
+    });
+  }
+
+  KeyEventResult _onFindKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.keyF &&
+        HardwareKeyboard.instance.isControlPressed) {
+      if (!_findOpen) _openFind();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   @override
   void deactivate() {
     super.deactivate();
@@ -184,6 +305,9 @@ class _StructuredSessionPanelState
   @override
   void dispose() {
     _selectionFocus.dispose();
+    _findController.dispose();
+    _findFocus.dispose();
+    _findPanelFocus.dispose();
     super.dispose();
   }
 
@@ -309,260 +433,288 @@ class _StructuredSessionPanelState
       messages,
       detailOutcome: session.detail?.outcome,
     );
+    // In-view find (issue #767): computed over the loaded window only.
+    final findMatches = _findOpen
+        ? findMatchIndices(messages, _findController.text)
+        : const <int>[];
+    final findCountLabel = findMatches.isEmpty
+        ? (_findController.text.trim().isEmpty ? '0 of 0' : 'No matches')
+        : '${(_findOrdinal < 0 || _findOrdinal >= findMatches.length ? 0 : _findOrdinal) + 1} of ${findMatches.length}';
     return Material(
       color: Theme.of(context).colorScheme.surface,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          AppBar(
-            title: Text(
-              session.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+      child: Focus(
+        focusNode: _findPanelFocus,
+        onKeyEvent: _onFindKeyEvent,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            AppBar(
+              title: Text(
+                session.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              leading: widget.showCloseButton && widget.onClose != null
+                  ? IconButton(
+                      icon: const Icon(Icons.arrow_back),
+                      tooltip: 'Back',
+                      onPressed: widget.onClose,
+                    )
+                  : null,
+              automaticallyImplyLeading: !widget.showCloseButton,
             ),
-            leading: widget.showCloseButton && widget.onClose != null
-                ? IconButton(
-                    icon: const Icon(Icons.arrow_back),
-                    tooltip: 'Back',
-                    onPressed: widget.onClose,
-                  )
-                : null,
-            automaticallyImplyLeading: !widget.showCloseButton,
-          ),
-          Expanded(
-            child: session.loading
-                ? const Center(child: CircularProgressIndicator())
-                : session.loadError != null
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(
-                        session.loadError!,
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                  )
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      CostBar(
-                        detail: session.detail,
-                        contextUsed: session.contextUsed,
-                        speed: session.speed,
-                        outcome: chipOutcome,
-                      ),
-                      Expanded(
-                        // The chat list and the prompt bar share the height
-                        // left by the cost bar: with the keyboard up on
-                        // a phone, the open command menu shrinks rather
-                        // than the prompt being pushed off screen. The
-                        // prompt bar is capped at this height so its
-                        // command menu can flex to fit (a non-flex column
-                        // child otherwise gets unbounded height and its
-                        // inner Flexible would never shrink).
-                        child: LayoutBuilder(
-                          builder: (context, constraints) {
-                            // The pending panels (the question forms and the
-                            // permission requests) sit in the chat region's
-                            // layout flow, between the list and the prompt bar
-                            // (issue #205): they occupy their own space, the
-                            // list shrinks from the bottom to make room, and no
-                            // space is left behind when none is pending. Their
-                            // combined height is capped at ~half the region
-                            // (the height the LayoutBuilder measures here) so a
-                            // tall form still leaves the prompt bar and a
-                            // healthy slice of the list visible; the panel
-                            // content scrolls internally beyond the cap.
-                            final panelCap = constraints.maxHeight / 2;
-                            final panelsPending =
-                                session.questions.isNotEmpty ||
-                                session.pending.isNotEmpty;
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Expanded(
-                                  child: Stack(
-                                    children: [
-                                      Positioned.fill(
-                                        // Lazy, reversed chat list: the newest message is
-                                        // the anchor (offset 0, the bottom of the screen),
-                                        // so the open lands on the newest for free — no
-                                        // settle, no crawl. Only the visible messages
-                                        // build and lay out; the earlier ones are pulled
-                                        // in as the user scrolls up through the history.
-                                        // The history itself is the notifier's bounded
-                                        // sliding window (behavior change #3): the newest
-                                        // N parsed messages plus what the reader is
-                                        // actively reading, evicted only from the oldest
-                                        // end and only while the reader is at the newest
-                                        // end, reversibly through the cursor.
-                                        //
-                                        // Wrapped in a SelectionArea (issue #197): every
-                                        // message's text — the markdown bodies, the tool
-                                        // card's input/output, the compaction summary — is
-                                        // rendered as selectable text in one region that
-                                        // spans the whole list, so a single selection can
-                                        // run from a user message through an assistant
-                                        // answer and the tool card in the middle. The copy
-                                        // carries the rendered plain text (no markdown
-                                        // markup). The floating controls below (jump-to-end,
-                                        // the question panel, the permission banner) sit
-                                        // outside the area and keep their own gestures.
-                                        child: SelectionArea(
-                                          focusNode: _selectionFocus,
-                                          child: ListView.builder(
-                                            controller: session.scroll,
-                                            reverse: true,
-                                            padding: const EdgeInsets.fromLTRB(
-                                              16,
-                                              8,
-                                              16,
-                                              8,
-                                            ),
-                                            itemCount: messages.isEmpty
-                                                ? 1
-                                                : messages.length,
-                                            itemBuilder: (context, index) {
-                                              if (messages.isEmpty) {
-                                                return const CenteredMessage(
-                                                  text: 'No messages yet.',
-                                                );
-                                              }
-                                              // The list is reversed (newest at the anchor), so
-                                              // map the list index back to the
-                                              // chronological history index. The
-                                              // row's projection (issue #283) was
-                                              // computed once for the build: this
-                                              // builder renders it — it holds no
-                                              // role classification of its own.
-                                              final i =
-                                                  messages.length - 1 - index;
-                                              final projection = projections[i];
-                                              return MessageRow(
-                                                projection: projection,
-                                                onOrb: widget.onOrb,
-                                                onCopy: () =>
-                                                    session.copyMessage(i),
-                                              );
-                                            },
-                                          ),
-                                        ),
-                                      ),
-                                      // The user scrolled up (or the initial settle hasn't
-                                      // reached the end yet): float the jump-to-end button
-                                      // over the list, above the pending panels.
-                                      if (!session.atBottom)
-                                        Positioned(
-                                          right: 12,
-                                          bottom: 12,
-                                          child: FloatingActionButton.small(
-                                            key: const ValueKey(
-                                              'structured-jump-to-end',
-                                            ),
-                                            tooltip: 'Go to the end',
-                                            onPressed: session.jumpToEnd,
-                                            child: const Icon(
-                                              Icons.vertical_align_bottom,
-                                            ),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                                // The pending question forms (issue #50) and
-                                // permission requests (issue #62), in the chat
-                                // region's layout flow (issue #205): they occupy
-                                // their own space between the list and the
-                                // prompt bar — the list shrinks from the bottom
-                                // to make room, and no space is left behind when
-                                // none is pending. They stack with each other
-                                // (not over one another), and their combined
-                                // height is capped at ~half the region so a tall
-                                // form still leaves the prompt bar and a healthy
-                                // slice of the list visible (the panel content
-                                // scrolls internally beyond the cap).
-                                if (panelsPending)
-                                  ConstrainedBox(
-                                    key: const ValueKey(
-                                      'structured-pending-panels',
-                                    ),
-                                    constraints: BoxConstraints(
-                                      maxHeight: panelCap,
-                                    ),
-                                    child: SingleChildScrollView(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.stretch,
-                                        children: [
-                                          if (session.questions.isNotEmpty)
-                                            QuestionPanel(
-                                              pending: session.questions,
-                                              onSubmit: (form, answers) =>
-                                                  session.submitAnswers(
-                                                    form,
-                                                    answers,
-                                                  ),
-                                              onDismiss: (form) =>
-                                                  session.dismissQuestion(form),
-                                              busyId: session.answerBusyId,
-                                            ),
-                                          if (session.pending.isNotEmpty)
-                                            PermissionBanner(
-                                              pending: session.pending,
-                                              onReply: (request, reply) =>
-                                                  session.reply(request, reply),
-                                              replyBusyId: session.replyBusyId,
-                                            ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                // The prompt bar is capped so its command menu can
-                                // flex to fit (a non-flex column child otherwise
-                                // gets unbounded height and its inner Flexible
-                                // would never shrink). With the pending panels in
-                                // flow (issue #205) it is capped at the space left
-                                // after the panels' cap, so the panels + prompt bar
-                                // never exceed the region (the list absorbs the
-                                // rest); with nothing pending it is capped at the
-                                // full region, exactly as before.
-                                ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxHeight: panelsPending
-                                        ? constraints.maxHeight - panelCap
-                                        : constraints.maxHeight,
-                                  ),
-                                  child: PromptBar(
-                                    controller: session.prompt,
-                                    onSend: () => session.sendPrompt(),
-                                    menus: session.menus,
-                                    mentions: [
-                                      for (final mention in session.mentions)
-                                        mention.text,
-                                      for (final image in session.images)
-                                        '[Image ${image.label}]',
-                                    ],
-                                    onMenuOpened: session.onMenuOpened,
-                                    onToggleMode: () => session.toggleMode(),
-                                    onCycleVariant: () =>
-                                        session.cycleVariant(),
-                                    onPasteFromClipboard: () =>
-                                        session.pasteFromClipboard(),
-                                    turnActive: session.turnActive,
-                                    onStopTurn: session.stopTurn,
-                                    stopBusy: session.stopBusy,
-                                    canCancel: session.canCancel,
-                                  ),
-                                ),
-                              ],
-                            );
-                          },
+            if (_findOpen)
+              FindBar(
+                controller: _findController,
+                focusNode: _findFocus,
+                countLabel: findCountLabel,
+                onChanged: _onFindQueryChanged,
+                onNext: () => _stepFind(1),
+                onPrevious: () => _stepFind(-1),
+                onClose: _closeFind,
+              ),
+            Expanded(
+              child: session.loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : session.loadError != null
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(
+                          session.loadError!,
+                          textAlign: TextAlign.center,
                         ),
                       ),
-                    ],
-                  ),
-          ),
-        ],
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        CostBar(
+                          detail: session.detail,
+                          contextUsed: session.contextUsed,
+                          speed: session.speed,
+                          outcome: chipOutcome,
+                        ),
+                        Expanded(
+                          // The chat list and the prompt bar share the height
+                          // left by the cost bar: with the keyboard up on
+                          // a phone, the open command menu shrinks rather
+                          // than the prompt being pushed off screen. The
+                          // prompt bar is capped at this height so its
+                          // command menu can flex to fit (a non-flex column
+                          // child otherwise gets unbounded height and its
+                          // inner Flexible would never shrink).
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              // The pending panels (the question forms and the
+                              // permission requests) sit in the chat region's
+                              // layout flow, between the list and the prompt bar
+                              // (issue #205): they occupy their own space, the
+                              // list shrinks from the bottom to make room, and no
+                              // space is left behind when none is pending. Their
+                              // combined height is capped at ~half the region
+                              // (the height the LayoutBuilder measures here) so a
+                              // tall form still leaves the prompt bar and a
+                              // healthy slice of the list visible; the panel
+                              // content scrolls internally beyond the cap.
+                              final panelCap = constraints.maxHeight / 2;
+                              final panelsPending =
+                                  session.questions.isNotEmpty ||
+                                  session.pending.isNotEmpty;
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Expanded(
+                                    child: Stack(
+                                      children: [
+                                        Positioned.fill(
+                                          // Lazy, reversed chat list: the newest message is
+                                          // the anchor (offset 0, the bottom of the screen),
+                                          // so the open lands on the newest for free — no
+                                          // settle, no crawl. Only the visible messages
+                                          // build and lay out; the earlier ones are pulled
+                                          // in as the user scrolls up through the history.
+                                          // The history itself is the notifier's bounded
+                                          // sliding window (behavior change #3): the newest
+                                          // N parsed messages plus what the reader is
+                                          // actively reading, evicted only from the oldest
+                                          // end and only while the reader is at the newest
+                                          // end, reversibly through the cursor.
+                                          //
+                                          // Wrapped in a SelectionArea (issue #197): every
+                                          // message's text — the markdown bodies, the tool
+                                          // card's input/output, the compaction summary — is
+                                          // rendered as selectable text in one region that
+                                          // spans the whole list, so a single selection can
+                                          // run from a user message through an assistant
+                                          // answer and the tool card in the middle. The copy
+                                          // carries the rendered plain text (no markdown
+                                          // markup). The floating controls below (jump-to-end,
+                                          // the question panel, the permission banner) sit
+                                          // outside the area and keep their own gestures.
+                                          child: SelectionArea(
+                                            focusNode: _selectionFocus,
+                                            child: ListView.builder(
+                                              controller: session.scroll,
+                                              reverse: true,
+                                              padding:
+                                                  const EdgeInsets.fromLTRB(
+                                                    16,
+                                                    8,
+                                                    16,
+                                                    8,
+                                                  ),
+                                              itemCount: messages.isEmpty
+                                                  ? 1
+                                                  : messages.length,
+                                              itemBuilder: (context, index) {
+                                                if (messages.isEmpty) {
+                                                  return const CenteredMessage(
+                                                    text: 'No messages yet.',
+                                                  );
+                                                }
+                                                // The list is reversed (newest at the anchor), so
+                                                // map the list index back to the
+                                                // chronological history index. The
+                                                // row's projection (issue #283) was
+                                                // computed once for the build: this
+                                                // builder renders it — it holds no
+                                                // role classification of its own.
+                                                final i =
+                                                    messages.length - 1 - index;
+                                                final projection =
+                                                    projections[i];
+                                                return MessageRow(
+                                                  key: _rowKeyFor(i),
+                                                  projection: projection,
+                                                  onOrb: widget.onOrb,
+                                                  onCopy: () =>
+                                                      session.copyMessage(i),
+                                                );
+                                              },
+                                            ),
+                                          ),
+                                        ),
+                                        // The user scrolled up (or the initial settle hasn't
+                                        // reached the end yet): float the jump-to-end button
+                                        // over the list, above the pending panels.
+                                        if (!session.atBottom)
+                                          Positioned(
+                                            right: 12,
+                                            bottom: 12,
+                                            child: FloatingActionButton.small(
+                                              key: const ValueKey(
+                                                'structured-jump-to-end',
+                                              ),
+                                              tooltip: 'Go to the end',
+                                              onPressed: session.jumpToEnd,
+                                              child: const Icon(
+                                                Icons.vertical_align_bottom,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                  // The pending question forms (issue #50) and
+                                  // permission requests (issue #62), in the chat
+                                  // region's layout flow (issue #205): they occupy
+                                  // their own space between the list and the
+                                  // prompt bar — the list shrinks from the bottom
+                                  // to make room, and no space is left behind when
+                                  // none is pending. They stack with each other
+                                  // (not over one another), and their combined
+                                  // height is capped at ~half the region so a tall
+                                  // form still leaves the prompt bar and a healthy
+                                  // slice of the list visible (the panel content
+                                  // scrolls internally beyond the cap).
+                                  if (panelsPending)
+                                    ConstrainedBox(
+                                      key: const ValueKey(
+                                        'structured-pending-panels',
+                                      ),
+                                      constraints: BoxConstraints(
+                                        maxHeight: panelCap,
+                                      ),
+                                      child: SingleChildScrollView(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: [
+                                            if (session.questions.isNotEmpty)
+                                              QuestionPanel(
+                                                pending: session.questions,
+                                                onSubmit: (form, answers) =>
+                                                    session.submitAnswers(
+                                                      form,
+                                                      answers,
+                                                    ),
+                                                onDismiss: (form) => session
+                                                    .dismissQuestion(form),
+                                                busyId: session.answerBusyId,
+                                              ),
+                                            if (session.pending.isNotEmpty)
+                                              PermissionBanner(
+                                                pending: session.pending,
+                                                onReply: (request, reply) =>
+                                                    session.reply(
+                                                      request,
+                                                      reply,
+                                                    ),
+                                                replyBusyId:
+                                                    session.replyBusyId,
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  // The prompt bar is capped so its command menu can
+                                  // flex to fit (a non-flex column child otherwise
+                                  // gets unbounded height and its inner Flexible
+                                  // would never shrink). With the pending panels in
+                                  // flow (issue #205) it is capped at the space left
+                                  // after the panels' cap, so the panels + prompt bar
+                                  // never exceed the region (the list absorbs the
+                                  // rest); with nothing pending it is capped at the
+                                  // full region, exactly as before.
+                                  ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                      maxHeight: panelsPending
+                                          ? constraints.maxHeight - panelCap
+                                          : constraints.maxHeight,
+                                    ),
+                                    child: PromptBar(
+                                      controller: session.prompt,
+                                      onSend: () => session.sendPrompt(),
+                                      menus: session.menus,
+                                      mentions: [
+                                        for (final mention in session.mentions)
+                                          mention.text,
+                                        for (final image in session.images)
+                                          '[Image ${image.label}]',
+                                      ],
+                                      onMenuOpened: session.onMenuOpened,
+                                      onToggleMode: () => session.toggleMode(),
+                                      onCycleVariant: () =>
+                                          session.cycleVariant(),
+                                      onPasteFromClipboard: () =>
+                                          session.pasteFromClipboard(),
+                                      turnActive: session.turnActive,
+                                      onStopTurn: session.stopTurn,
+                                      stopBusy: session.stopBusy,
+                                      canCancel: session.canCancel,
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+            ),
+          ],
+        ),
       ),
     );
   }

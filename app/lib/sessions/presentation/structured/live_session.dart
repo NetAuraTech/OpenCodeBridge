@@ -343,6 +343,13 @@ class LiveSession extends _$LiveSession {
   /// True while a lazy older-page load is in flight (issue #124).
   bool _loadingOlder = false;
 
+  /// True while an in-view find navigation (issue #767) is moving the
+  /// viewport: the scroll listener must not pull in an older page, so the
+  /// find never expands the loaded window it searches.
+  bool _findNavigating = false;
+
+  void setFindNavigating(bool value) => _findNavigating = value;
+
   /// Bumped on each session switch (issue #131): async loads started for a
   /// previous session bail out when their token no longer matches. In the
   /// family model a session switch recreates the notifier (a fresh token), so
@@ -529,7 +536,8 @@ class LiveSession extends _$LiveSession {
     if (changed) _notify();
     // The reader has scrolled up toward the oldest loaded message: pull in the
     // next older page so the earlier Turns fill in (issue #124).
-    if (position.pixels >= position.maxScrollExtent - _olderLoadMargin) {
+    if (!_findNavigating &&
+        position.pixels >= position.maxScrollExtent - _olderLoadMargin) {
       _loadOlder();
     }
     // Behavior change #3: the reader is back at the newest end — evict the
