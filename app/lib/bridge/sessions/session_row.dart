@@ -94,6 +94,7 @@ class SessionRowComposer {
       waiting: waiting,
       pinned: pinned,
       archived: archivedOf(s),
+      model: s.model,
     );
   }
 

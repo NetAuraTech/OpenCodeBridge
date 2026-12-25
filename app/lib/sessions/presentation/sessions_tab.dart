@@ -511,6 +511,8 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
       onNewProject: _newProject,
       onCreateInProject: _createInProject,
       onToggleSurface: _toggleArchivedSurface,
+      onSearchChanged: _onSearchChanged,
+      onStatusChanged: _onStatusChanged,
       onAfkArmState: _controller.afkArmState,
       onAfkArmed: _onAfkArmed,
       onSelect: client == null ? null : _selectSession,
@@ -673,6 +675,20 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   void _toggleArchivedSurface() {
     if (!mounted) return;
     setState(() => _controller.list.toggleSurface());
+  }
+
+  /// The search query (issue #766): a client-side filter over the loaded
+  /// rows — no fetch, no bridge call.
+  void _onSearchChanged(String query) {
+    if (!mounted) return;
+    setState(() => _controller.list.setSearchQuery(query));
+  }
+
+  /// The status filter (issue #766): narrows the surface rows by live status
+  /// — no fetch, no bridge call.
+  void _onStatusChanged(HomeListStatusFilter filter) {
+    if (!mounted) return;
+    setState(() => _controller.list.setStatusFilter(filter));
   }
 
   /// The row's Archive / Unarchive (issue #235): the non-destructive exit

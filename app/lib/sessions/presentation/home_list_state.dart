@@ -97,6 +97,61 @@ class HomeListState {
     _showingArchived = !_showingArchived;
   }
 
+  /// The search query (issue #766): a client-side filter over the
+  /// already-loaded rows, matched case-insensitively against the row's title,
+  /// project name/id, and model id/provider. Empty (the default) matches
+  /// everything. Transient, like the surface: not persisted, no fetch.
+  String get searchQuery => _searchQuery;
+
+  /// Sets the search [query]; a blank query matches every row.
+  void setSearchQuery(String query) {
+    _searchQuery = query.trim();
+  }
+
+  /// The status filter (issue #766): over the surface rows, only the rows
+  /// whose live status matches. [HomeListStatusFilter.all] (the default)
+  /// matches everything. Transient, like the surface: not persisted.
+  HomeListStatusFilter get statusFilter => _statusFilter;
+
+  /// Sets the status [filter].
+  void setStatusFilter(HomeListStatusFilter filter) {
+    _statusFilter = filter;
+  }
+
+  /// Whether any search filter is active (a non-blank query or a status other
+  /// than [HomeListStatusFilter.all]): the widget's empty state distinguishes
+  /// "no sessions match" from the surface's "no sessions yet".
+  bool get isSearching =>
+      _searchQuery.isNotEmpty || _statusFilter != HomeListStatusFilter.all;
+
+  /// The rows to render: the current surface ([surfaceRows]) narrowed by the
+  /// search query and status filter (issue #766). The surface is applied
+  /// first, so archived rows never pollute Active results (and vice versa),
+  /// whatever the query or status says. Over loaded rows only — no fetch.
+  List<Session> get visibleRows => [
+    for (final session in surfaceRows)
+      if (_matchesQuery(session) && _matchesStatus(session)) session,
+  ];
+
+  bool _matchesQuery(Session session) {
+    if (_searchQuery.isEmpty) return true;
+    final query = _searchQuery.toLowerCase();
+    final model = session.model;
+    return session.title.toLowerCase().contains(query) ||
+        session.project.name.toLowerCase().contains(query) ||
+        session.project.id.toLowerCase().contains(query) ||
+        (model?.id.toLowerCase().contains(query) ?? false) ||
+        (model?.providerId.toLowerCase().contains(query) ?? false) ||
+        (model?.variant?.toLowerCase().contains(query) ?? false);
+  }
+
+  bool _matchesStatus(Session session) => switch (_statusFilter) {
+    HomeListStatusFilter.all => true,
+    HomeListStatusFilter.active => session.active,
+    HomeListStatusFilter.waiting => session.waiting,
+    HomeListStatusFilter.idle => !session.active && !session.waiting,
+  };
+
   /// A fresh read (a successful `list()` fetch): replaces the rows, clears
   /// the in-place pin positions (the read is authoritative and pre-sorted —
   /// the exact pin times learned from echoes are no longer needed), and
@@ -630,6 +685,12 @@ class HomeListState {
   /// rows, not persisted.
   bool _showingArchived = false;
 
+  /// The search query (issue #766), trimmed; empty matches everything.
+  String _searchQuery = '';
+
+  /// The status filter (issue #766); [HomeListStatusFilter.all] matches all.
+  HomeListStatusFilter _statusFilter = HomeListStatusFilter.all;
+
   /// The ids whose turn ended while they were not shown in the detail pane
   /// (the violet unread dots): in memory only, per running app instance —
   /// not persisted and not part of the sessions API contract. Driven by the
@@ -646,6 +707,13 @@ class HomeListState {
 /// their failure posture stay in the widget, which hands the result back in
 /// through [HomeListState.patchRow]).
 enum ListStateVerdict { none, reload, reDeriveWaiting }
+
+/// The home list's status filter (issue #766): a render filter over the
+/// surface rows by their live status facts — [active] (the turn is live),
+/// [waiting] (a pending permission or question), [idle] (neither), or [all]
+/// (no status narrowing). Distinct from the status dot: a waiting row that is
+/// also active matches both [active] and [waiting].
+enum HomeListStatusFilter { all, active, waiting, idle }
 
 /// The home list row's status dot (issue #209): one spot with three mutually
 /// exclusive states, in precedence order — [waiting] (orange, the row's

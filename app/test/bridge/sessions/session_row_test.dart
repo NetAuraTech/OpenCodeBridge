@@ -339,6 +339,45 @@ void main() {
       },
     );
 
+    test('carries the session model through (issue #766: the home-list '
+        'search filters by model)', () {
+      final composer = SessionRowComposer.composerFor(FakeComposerService());
+      const s = OpencodeSession(
+        id: 'ses_1',
+        title: 'one',
+        projectId: 'p1',
+        created: 100,
+        location: '/one',
+        model: ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+      );
+
+      final row = composer.row(s, const {}, const {});
+
+      expect(row.model, const ModelRef(id: 'glm-4.7', providerId: 'zhipu'));
+      // The wire round-trip keeps the model, so the client-side search sees it.
+      expect(
+        Session.fromJson(row.toJson()).model,
+        const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+      );
+    });
+
+    test('a session without a model reads as no model (older payloads)', () {
+      final composer = SessionRowComposer.composerFor(FakeComposerService());
+      const s = OpencodeSession(
+        id: 'ses_1',
+        title: 'one',
+        projectId: 'p1',
+        created: 100,
+        location: '/one',
+      );
+
+      expect(composer.row(s, const {}, const {}).model, isNull);
+      expect(
+        Session.fromJson(composer.row(s, const {}, const {}).toJson()).model,
+        isNull,
+      );
+    });
+
     test('otherwise carries the session orb fact through (the list reads)', () {
       final composer = SessionRowComposer.composerFor(FakeComposerService());
       // A composite-listed orb row already carries its orb attribution.

@@ -23,6 +23,7 @@ import 'package:opencodebridge/orbs/model/orb.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/orbs/model/project.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
+import 'package:opencodebridge/sessions/model/command.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/notify/deep_link.dart';
@@ -100,6 +101,37 @@ const _archivedB = Session(
   location: '/code/infra',
   active: false,
   archived: true,
+);
+
+/// Sessions carrying models (issue #766): searchable by model id / provider.
+const _modelA = Session(
+  id: 'ses_model_a',
+  title: 'alpha work',
+  project: SessionProject(id: 'p1', name: 'app'),
+  created: 100,
+  location: '/code/app',
+  active: false,
+  model: ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+);
+const _modelB = Session(
+  id: 'ses_model_b',
+  title: 'beta work',
+  project: SessionProject(id: 'p2', name: 'infra'),
+  created: 200,
+  location: '/code/infra',
+  active: true,
+  model: ModelRef(id: 'claude-sonnet', providerId: 'anthropic'),
+);
+
+/// A waiting session (issue #766's status filter): idle otherwise.
+const _waiting = Session(
+  id: 'ses_wait',
+  title: 'waiting work',
+  project: SessionProject(id: 'p1', name: 'app'),
+  created: 150,
+  location: '/code/app',
+  active: false,
+  waiting: true,
 );
 
 /// A session living on a running orb (spec §9.2), built per call so each test
@@ -1052,6 +1084,106 @@ void main() {
       });
     });
 
+    group('search and status filter (issue #766)', () {
+      final searchField = find.byKey(const ValueKey('sessions-search'));
+
+      testWidgets('search matches title case-insensitively', (tester) async {
+        await _pumpTab(tester, rows: [_one, _two, _three]);
+        await tester.enterText(searchField, 'REFACTOR');
+        await tester.pump();
+        expect(find.byKey(const ValueKey('session-ses_2')), findsOneWidget);
+        expect(find.byKey(const ValueKey('session-ses_1')), findsNothing);
+        expect(find.byKey(const ValueKey('session-ses_3')), findsNothing);
+      });
+
+      testWidgets('search matches project name', (tester) async {
+        await _pumpTab(tester, rows: [_one, _two, _three]);
+        await tester.enterText(searchField, 'infra');
+        await tester.pump();
+        expect(find.byKey(const ValueKey('session-ses_3')), findsOneWidget);
+        expect(find.byKey(const ValueKey('session-ses_1')), findsNothing);
+        expect(find.byKey(const ValueKey('session-ses_2')), findsNothing);
+      });
+
+      testWidgets('search matches model id and provider', (tester) async {
+        await _pumpTab(tester, rows: [_modelA, _modelB]);
+        await tester.enterText(searchField, 'glm');
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('session-ses_model_a')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('session-ses_model_b')), findsNothing);
+
+        await tester.enterText(searchField, 'anthropic');
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('session-ses_model_b')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('session-ses_model_a')), findsNothing);
+      });
+
+      testWidgets('status chips filter by live status', (tester) async {
+        await _pumpTab(tester, rows: [_two, _one, _waiting]);
+
+        await tester.tap(find.byKey(const ValueKey('sessions-status-active')));
+        await tester.pump();
+        expect(find.byKey(const ValueKey('session-ses_2')), findsOneWidget);
+        expect(find.byKey(const ValueKey('session-ses_1')), findsNothing);
+        expect(find.byKey(const ValueKey('session-ses_wait')), findsNothing);
+
+        await tester.tap(find.byKey(const ValueKey('sessions-status-waiting')));
+        await tester.pump();
+        expect(find.byKey(const ValueKey('session-ses_wait')), findsOneWidget);
+        expect(find.byKey(const ValueKey('session-ses_2')), findsNothing);
+
+        await tester.tap(find.byKey(const ValueKey('sessions-status-idle')));
+        await tester.pump();
+        expect(find.byKey(const ValueKey('session-ses_1')), findsOneWidget);
+        expect(find.byKey(const ValueKey('session-ses_wait')), findsNothing);
+        expect(find.byKey(const ValueKey('session-ses_2')), findsNothing);
+
+        await tester.tap(find.byKey(const ValueKey('sessions-status-all')));
+        await tester.pump();
+        expect(find.byKey(const ValueKey('session-ses_1')), findsOneWidget);
+        expect(find.byKey(const ValueKey('session-ses_2')), findsOneWidget);
+        expect(find.byKey(const ValueKey('session-ses_wait')), findsOneWidget);
+      });
+
+      testWidgets('search respects the Active surface', (tester) async {
+        await _pumpTab(tester, rows: [_one, _archivedA]);
+        // The archived row matches the query but is on the other surface.
+        await tester.enterText(searchField, 'archived alpha');
+        await tester.pump();
+        expect(find.byKey(const ValueKey('session-ses_arch_a')), findsNothing);
+        expect(find.text('No sessions match your search.'), findsOneWidget);
+      });
+
+      testWidgets('no match shows the distinct empty-result state', (
+        tester,
+      ) async {
+        await _pumpTab(tester, rows: [_one, _two]);
+        await tester.enterText(searchField, 'no-such-session');
+        await tester.pump();
+        expect(find.text('No sessions match your search.'), findsOneWidget);
+        expect(find.text('No sessions yet.'), findsNothing);
+        expect(find.byKey(const ValueKey('session-ses_1')), findsNothing);
+      });
+
+      testWidgets('clearing the search restores all rows', (tester) async {
+        await _pumpTab(tester, rows: [_one, _two]);
+        await tester.enterText(searchField, 'refactor');
+        await tester.pump();
+        expect(find.byKey(const ValueKey('session-ses_1')), findsNothing);
+
+        await tester.enterText(searchField, '');
+        await tester.pump();
+        expect(find.byKey(const ValueKey('session-ses_1')), findsOneWidget);
+        expect(find.byKey(const ValueKey('session-ses_2')), findsOneWidget);
+      });
+    });
+
     group('states', () {
       testWidgets('an unreachable bridge shows the error with a retry', (
         tester,
@@ -1111,10 +1243,19 @@ void main() {
         expect(events.reconnectCalls, 0);
 
         // Android suspends the app and brings it back to the foreground.
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-        tester.binding.handleAppLifecycleStateChanged(
+        // Valid transitions only (inactive → hidden → paused → hidden →
+        // inactive → resumed): the search field's EditableText registers an
+        // AppLifecycleListener, which rejects a direct paused → resumed.
+        for (final state in const [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+          AppLifecycleState.paused,
+          AppLifecycleState.hidden,
+          AppLifecycleState.inactive,
           AppLifecycleState.resumed,
-        );
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+        }
         await tester.pump();
 
         expect(client.listCalls, 2);
@@ -2343,12 +2484,19 @@ void main() {
             await tester.pumpAndSettle();
             expect(find.byKey(const ValueKey('unread-ses_1')), findsOneWidget);
 
-            tester.binding.handleAppLifecycleStateChanged(
+            // Valid transitions only (see the foreground-return test): the
+            // search field's EditableText registers an AppLifecycleListener,
+            // which rejects a direct paused → resumed.
+            for (final state in const [
+              AppLifecycleState.inactive,
+              AppLifecycleState.hidden,
               AppLifecycleState.paused,
-            );
-            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.hidden,
+              AppLifecycleState.inactive,
               AppLifecycleState.resumed,
-            );
+            ]) {
+              tester.binding.handleAppLifecycleStateChanged(state);
+            }
             await tester.pump();
 
             expect(client.listCalls, 2, reason: 'the foreground re-fetch');
@@ -3549,7 +3697,11 @@ void main() {
           expect(armToggle('p1'), findsOneWidget);
           expect(armToggle('p2'), findsOneWidget);
 
-          // Arm through one row; both rows reflect the armed state.
+          // Arm through one row; both rows reflect the armed state. Scroll
+          // the toggle into view first: the search/status controls push the
+          // second group's toggle below the fold.
+          await tester.ensureVisible(armToggle('p1'));
+          await tester.pumpAndSettle();
           await tester.tap(armToggle('p1'));
           await tester.pumpAndSettle();
           final switchA = tester.widget<Switch>(armToggle('p1'));

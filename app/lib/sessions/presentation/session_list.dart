@@ -28,6 +28,8 @@ class SessionList extends StatelessWidget {
     required this.onNewProject,
     required this.onCreateInProject,
     required this.onToggleSurface,
+    required this.onSearchChanged,
+    required this.onStatusChanged,
     required this.onAfkArmState,
     required this.onAfkArmed,
     required this.onDelete,
@@ -59,6 +61,13 @@ class SessionList extends StatelessWidget {
   /// Flips the surface between **Active** and **Archived** (issue #235): a
   /// render filter over the same fetched rows — no bridge call, no re-fetch.
   final VoidCallback onToggleSurface;
+
+  /// The search query (issue #766): a client-side filter over the loaded
+  /// rows, matched against title, project, and model.
+  final ValueChanged<String> onSearchChanged;
+
+  /// The status filter (issue #766): narrows the surface rows by live status.
+  final ValueChanged<HomeListStatusFilter> onStatusChanged;
 
   /// Resolves a project group's arm state (spec #407, T6): `null` when the
   /// group is not armable (no resolvable `origin`, or not in server mode),
@@ -111,7 +120,7 @@ class SessionList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final showingArchived = list.showingArchived;
-    final rows = list.surfaceRows;
+    final rows = list.visibleRows;
     return RefreshIndicator(
       onRefresh: onRefresh,
       child: ListView(
@@ -130,9 +139,19 @@ class SessionList extends StatelessWidget {
             showingArchived: showingArchived,
             onToggle: onToggleSurface,
           ),
+          _SearchField(
+            initialQuery: list.searchQuery,
+            onChanged: onSearchChanged,
+          ),
+          _StatusFilter(
+            selected: list.statusFilter,
+            onChanged: onStatusChanged,
+          ),
           if (rows.isEmpty)
             CenteredMessage(
-              text: showingArchived
+              text: list.isSearching
+                  ? 'No sessions match your search.'
+                  : showingArchived
                   ? 'No archived sessions yet.'
                   : 'No sessions yet.',
             ),
@@ -345,6 +364,106 @@ class _SurfaceChip extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The home list's search field (issue #766): filters the already-loaded
+/// rows by title, project, and model. Stateful so its controller survives
+/// parent rebuilds (the parent re-renders on every keystroke via the tab's
+/// `setState`, which would reset a stateless field's text and focus).
+class _SearchField extends StatefulWidget {
+  const _SearchField({required this.initialQuery, required this.onChanged});
+
+  final String initialQuery;
+  final ValueChanged<String> onChanged;
+
+  @override
+  State<_SearchField> createState() => _SearchFieldState();
+}
+
+class _SearchFieldState extends State<_SearchField> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialQuery);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SearchField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Keep the field in sync when the query changes externally; a keystroke's
+    // own echo is a no-op (same text).
+    if (_controller.text != widget.initialQuery) {
+      _controller.text = widget.initialQuery;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+    child: TextField(
+      key: const ValueKey('sessions-search'),
+      controller: _controller,
+      onChanged: widget.onChanged,
+      decoration: InputDecoration(
+        hintText: 'Search sessions',
+        prefixIcon: const Icon(Icons.search),
+        suffixIcon: _controller.text.isEmpty
+            ? null
+            : IconButton(
+                key: const ValueKey('sessions-search-clear'),
+                icon: const Icon(Icons.clear),
+                tooltip: 'Clear search',
+                onPressed: () {
+                  _controller.clear();
+                  widget.onChanged('');
+                },
+              ),
+        border: const OutlineInputBorder(),
+      ),
+    ),
+  );
+}
+
+/// The home list's status filter (issue #766): narrows the surface rows by
+/// live status — all, active, waiting, or idle. A render filter over the
+/// loaded rows: no fetch, no bridge call.
+class _StatusFilter extends StatelessWidget {
+  const _StatusFilter({required this.selected, required this.onChanged});
+
+  final HomeListStatusFilter selected;
+  final ValueChanged<HomeListStatusFilter> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    key: const ValueKey('sessions-status-filter'),
+    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+    child: Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (final entry in <(HomeListStatusFilter, String, String)>[
+          (HomeListStatusFilter.all, 'All', 'sessions-status-all'),
+          (HomeListStatusFilter.active, 'Active', 'sessions-status-active'),
+          (HomeListStatusFilter.waiting, 'Waiting', 'sessions-status-waiting'),
+          (HomeListStatusFilter.idle, 'Idle', 'sessions-status-idle'),
+        ])
+          _SurfaceChip(
+            key: ValueKey(entry.$3),
+            label: entry.$2,
+            selected: selected == entry.$1,
+            onTap: selected == entry.$1 ? null : () => onChanged(entry.$1),
+          ),
+      ],
+    ),
+  );
 }
 
 /// A project group's New session action (spec §5, fill-in †): creates a

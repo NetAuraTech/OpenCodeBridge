@@ -89,6 +89,7 @@ class CompositeOpencodeService implements OpencodeService {
               // fact must ride through or an archived orb session would
               // leak into the home list as unarchived (research Q4).
               archived: session.archived,
+              model: session.model,
             ),
         ]);
       } catch (_) {
