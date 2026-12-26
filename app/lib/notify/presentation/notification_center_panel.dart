@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/locale.dart';
+import '../../settings/settings_providers.dart';
 import '../deep_link_target.dart';
 import '../notification_center_providers.dart';
 
@@ -14,11 +16,14 @@ class NotificationCenterPanel extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations(
+      ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
+    );
     final entries = ref.watch(notificationCenterProvider).entries;
     if (entries.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.all(16),
-        child: Text('No notifications yet.'),
+      return Padding(
+        padding: const EdgeInsets.all(16),
+        child: Text(l10n.t(AppStringKey.notificationCenterEmpty)),
       );
     }
     return ListView(
@@ -30,8 +35,10 @@ class NotificationCenterPanel extends ConsumerWidget {
             title: Text(entry.title),
             subtitle: Text(
               entry.body.isEmpty
-                  ? _timeOf(entry.created)
-                  : '${entry.body} · ${_timeOf(entry.created)}',
+                  ? l10n.formatTime(
+                      DateTime.fromMillisecondsSinceEpoch(entry.created),
+                    )
+                  : '${entry.body} · ${l10n.formatTime(DateTime.fromMillisecondsSinceEpoch(entry.created))}',
             ),
             trailing: entry.hasLink ? const Icon(Icons.chevron_right) : null,
             onTap: entry.hasLink
@@ -42,12 +49,5 @@ class NotificationCenterPanel extends ConsumerWidget {
           ),
       ],
     );
-  }
-
-  static String _timeOf(int created) {
-    final time = DateTime.fromMillisecondsSinceEpoch(created);
-    final hour = time.hour.toString().padLeft(2, '0');
-    final minute = time.minute.toString().padLeft(2, '0');
-    return '$hour:$minute';
   }
 }

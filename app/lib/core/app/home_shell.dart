@@ -210,7 +210,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                       onPressed: _openNotificationCenter,
                     )
                   : Badge(
-                      label: Text('$unread'),
+                      label: Text(l10n.formatNumber(unread)),
                       child: IconButton(
                         key: const Key('notification-bell'),
                         icon: const Icon(Icons.notifications_outlined),

@@ -457,6 +457,69 @@ enum AppStringKey {
   setupInstall,
   setupSettingUpTitle,
   setupSettingUpBody,
+  // Settings domain (#787).
+  save,
+  tailscaleExplainerTitle,
+  tailscaleExplainerBody,
+  tailscaleExplainerGotIt,
+  profileRenameTitle,
+  profileNameLabel,
+  profileDeleteTitle,
+  profileDeleteBody,
+  profileSwitchFailed,
+  profileNameFieldLabel,
+  profileUrlFieldLabel,
+  profileUrlHelper,
+  profileAdd,
+  profileNone,
+  profileLastUsed,
+  profileSwitchTooltip,
+  profileMarkLastUsed,
+  profileRename,
+  profileDelete,
+  // Notify domain (#787).
+  notifyPermissionAsked,
+  notifyTurnEnded,
+  notifyDockerContainer,
+  notifyAfkRun,
+  quietHoursEnabled,
+  quietHoursFrom,
+  quietHoursTo,
+  soundEvents,
+  firebaseNotConfigured,
+  firebaseInvalid,
+  firebaseConfigured,
+  firebaseInvalidProblem,
+  firebaseHelper,
+  serviceAccountNotConfigured,
+  serviceAccountConfigured,
+  serviceAccountEmptyProblem,
+  serviceAccountInvalidProblem,
+  serviceAccountWriteProblem,
+  serviceAccountHelper,
+  notificationCenterEmpty,
+  // Center notification titles/bodies (#787).
+  centerPermissionRequested,
+  centerTurnFinished,
+  centerTurnFailed,
+  centerTurnStopped,
+  centerTurnInterrupted,
+  centerContainerCrashed,
+  centerContainerStopped,
+  centerContainerExit,
+  centerAfkPrOpened,
+  centerAfkFailed,
+  centerAfkIssueAdmitted,
+  centerAfkNeedsTriage,
+  // AFK domain (#787).
+  afkParallelOrbs,
+  afkCapRange,
+  afkModelLabel,
+  afkModelHint,
+  afkModelHelper,
+  afkCapNotWhole,
+  afkCapOutOfRange,
+  afkModelProblem,
 }
 
 const Map<AppStringKey, String> _english = {
@@ -955,6 +1018,91 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.setupSettingUpBody:
       'Installing, then the sign-in opens in your browser — '
       'sign in there and the app configures the rest.',
+  AppStringKey.save: 'Save',
+  AppStringKey.tailscaleExplainerTitle:
+      'Tailscale is required for remote access',
+  AppStringKey.tailscaleExplainerBody:
+      'This app connects to your host computer over your private '
+      'tailnet. Tailscale must be installed and signed in on that '
+      'computer — the app cannot install it on the host for you. '
+      'It must also be installed and signed in on this device to '
+      'reach the tailnet. Install Tailscale on both the host and '
+      'this device, sign them in to your tailnet, then add its '
+      'tailnet URL as a bridge profile below.',
+  AppStringKey.tailscaleExplainerGotIt: 'Got it',
+  AppStringKey.profileRenameTitle: 'Rename profile',
+  AppStringKey.profileNameLabel: 'Name',
+  AppStringKey.profileDeleteTitle: 'Delete profile?',
+  AppStringKey.profileDeleteBody:
+      'This deletes the "{name}" bridge profile. '
+      'It cannot be undone.',
+  AppStringKey.profileSwitchFailed:
+      'Could not reach "{name}" — staying on the '
+      'current profile.',
+  AppStringKey.profileNameFieldLabel: 'Profile name',
+  AppStringKey.profileUrlFieldLabel: 'Tailnet URL',
+  AppStringKey.profileUrlHelper:
+      'The serve URL of the host on your tailnet '
+      '(https://<host>.<tailnet>.ts.net). Add an existing '
+      'name to update its URL.',
+  AppStringKey.profileAdd: 'Add profile',
+  AppStringKey.profileNone: 'No bridge profiles yet.',
+  AppStringKey.profileLastUsed: 'Last used',
+  AppStringKey.profileSwitchTooltip: 'Switch to this profile',
+  AppStringKey.profileMarkLastUsed: 'Mark as last used',
+  AppStringKey.profileRename: 'Rename',
+  AppStringKey.profileDelete: 'Delete',
+  AppStringKey.notifyPermissionAsked: 'Permission requested',
+  AppStringKey.notifyTurnEnded: 'Turn ended',
+  AppStringKey.notifyDockerContainer: 'Docker container stopped or crashed',
+  AppStringKey.notifyAfkRun: 'AFK run: PR opened or failed',
+  AppStringKey.quietHoursEnabled: 'Quiet hours (suppress push)',
+  AppStringKey.quietHoursFrom: 'From (HH:mm)',
+  AppStringKey.quietHoursTo: 'To (HH:mm)',
+  AppStringKey.soundEvents: 'Sound on session events (desktop)',
+  AppStringKey.firebaseNotConfigured: 'Firebase project: not configured.',
+  AppStringKey.firebaseInvalid: 'Firebase project: saved value is not valid.',
+  AppStringKey.firebaseConfigured: 'Firebase project: {projectId}.',
+  AppStringKey.firebaseInvalidProblem:
+      'That is not a valid google-services.json.',
+  AppStringKey.firebaseHelper:
+      'Paste the JSON from the Firebase Console (Android app); '
+      'it configures push on this device only.',
+  AppStringKey.serviceAccountNotConfigured: 'Service account: not configured.',
+  AppStringKey.serviceAccountConfigured: 'Service account: {email}.',
+  AppStringKey.serviceAccountEmptyProblem:
+      'Paste the service account JSON first.',
+  AppStringKey.serviceAccountInvalidProblem:
+      'That is not a valid service account JSON.',
+  AppStringKey.serviceAccountWriteProblem:
+      'Could not write the service account file.',
+  AppStringKey.serviceAccountHelper:
+      'Paste the JSON from the Firebase Console (Project settings → '
+      'Service accounts); it is saved on this host and lets the '
+      'bridge send push.',
+  AppStringKey.notificationCenterEmpty: 'No notifications yet.',
+  AppStringKey.centerPermissionRequested: 'Permission requested',
+  AppStringKey.centerTurnFinished: 'Turn finished',
+  AppStringKey.centerTurnFailed: 'Turn failed',
+  AppStringKey.centerTurnStopped: 'Turn stopped',
+  AppStringKey.centerTurnInterrupted: 'Turn interrupted',
+  AppStringKey.centerContainerCrashed: 'Container crashed',
+  AppStringKey.centerContainerStopped: 'Container stopped',
+  AppStringKey.centerContainerExit: '{name} (exit {exitCode})',
+  AppStringKey.centerAfkPrOpened: 'AFK run: PR opened',
+  AppStringKey.centerAfkFailed: 'AFK run failed',
+  AppStringKey.centerAfkIssueAdmitted: 'AFK issue admitted',
+  AppStringKey.centerAfkNeedsTriage: '{issue} — needs-triage',
+  AppStringKey.afkParallelOrbs: 'Parallel orbs',
+  AppStringKey.afkCapRange: '1–10',
+  AppStringKey.afkModelLabel: 'Model',
+  AppStringKey.afkModelHint: 'provider/model[#variant] (empty = inherit)',
+  AppStringKey.afkModelHelper: 'Empty leaves the service default in place.',
+  AppStringKey.afkCapNotWhole: 'The cap is a whole number, 1 to 10.',
+  AppStringKey.afkCapOutOfRange: 'The cap is between {min} and {max}.',
+  AppStringKey.afkModelProblem:
+      'A model is "provider/model" (optionally with "#variant"), '
+      'or empty to inherit the default.',
 };
 
 const Map<AppStringKey, String> _french = {
@@ -1463,6 +1611,91 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.setupSettingUpBody:
       'Installation, puis la connexion s’ouvre dans votre navigateur — '
       'connectez-vous et l’application configure le reste.',
+  AppStringKey.save: 'Enregistrer',
+  AppStringKey.tailscaleExplainerTitle:
+      'Tailscale est requis pour l’accès distant',
+  AppStringKey.tailscaleExplainerBody:
+      'Cette application se connecte à votre ordinateur hôte via votre '
+      'tailnet privé. Tailscale doit être installé et connecté sur cet '
+      'ordinateur — l’application ne peut pas l’installer à votre place. '
+      'Il doit aussi être installé et connecté sur cet appareil pour '
+      'atteindre le tailnet. Installez Tailscale sur l’hôte et sur cet '
+      'appareil, connectez-les à votre tailnet, puis ajoutez l’URL de '
+      'tailnet comme profil de pont ci-dessous.',
+  AppStringKey.tailscaleExplainerGotIt: 'Compris',
+  AppStringKey.profileRenameTitle: 'Renommer le profil',
+  AppStringKey.profileNameLabel: 'Nom',
+  AppStringKey.profileDeleteTitle: 'Supprimer le profil ?',
+  AppStringKey.profileDeleteBody:
+      'Ceci supprime le profil de pont « {name} ». Irréversible.',
+  AppStringKey.profileSwitchFailed:
+      'Impossible de joindre « {name} » — on reste sur le profil actuel.',
+  AppStringKey.profileNameFieldLabel: 'Nom du profil',
+  AppStringKey.profileUrlFieldLabel: 'URL du tailnet',
+  AppStringKey.profileUrlHelper:
+      'L’URL de serve de l’hôte sur votre tailnet '
+      '(https://<hôte>.<tailnet>.ts.net). Ajoutez un nom existant pour '
+      'mettre à jour son URL.',
+  AppStringKey.profileAdd: 'Ajouter un profil',
+  AppStringKey.profileNone: 'Aucun profil de pont pour le moment.',
+  AppStringKey.profileLastUsed: 'Dernier utilisé',
+  AppStringKey.profileSwitchTooltip: 'Basculer vers ce profil',
+  AppStringKey.profileMarkLastUsed: 'Marquer comme dernier utilisé',
+  AppStringKey.profileRename: 'Renommer',
+  AppStringKey.profileDelete: 'Supprimer',
+  AppStringKey.notifyPermissionAsked: 'Permission demandée',
+  AppStringKey.notifyTurnEnded: 'Tour terminé',
+  AppStringKey.notifyDockerContainer: 'Conteneur Docker arrêté ou en échec',
+  AppStringKey.notifyAfkRun: 'AFK : PR ouverte ou échec',
+  AppStringKey.quietHoursEnabled: 'Heures de silence (supprimer les push)',
+  AppStringKey.quietHoursFrom: 'De (HH:mm)',
+  AppStringKey.quietHoursTo: 'À (HH:mm)',
+  AppStringKey.soundEvents: 'Son sur les événements de session (bureau)',
+  AppStringKey.firebaseNotConfigured: 'Projet Firebase : non configuré.',
+  AppStringKey.firebaseInvalid:
+      'Projet Firebase : la valeur enregistrée n’est pas valide.',
+  AppStringKey.firebaseConfigured: 'Projet Firebase : {projectId}.',
+  AppStringKey.firebaseInvalidProblem:
+      'Ce n’est pas un google-services.json valide.',
+  AppStringKey.firebaseHelper:
+      'Collez le JSON depuis la console Firebase (application Android) ; '
+      'il configure les push sur cet appareil uniquement.',
+  AppStringKey.serviceAccountNotConfigured:
+      'Compte de service : non configuré.',
+  AppStringKey.serviceAccountConfigured: 'Compte de service : {email}.',
+  AppStringKey.serviceAccountEmptyProblem:
+      'Collez d’abord le JSON du compte de service.',
+  AppStringKey.serviceAccountInvalidProblem:
+      'Ce n’est pas un JSON de compte de service valide.',
+  AppStringKey.serviceAccountWriteProblem:
+      'Impossible d’écrire le fichier du compte de service.',
+  AppStringKey.serviceAccountHelper:
+      'Collez le JSON depuis la console Firebase (Paramètres du projet → '
+      'Comptes de service) ; il est enregistré sur cet hôte et permet au '
+      'pont d’envoyer les push.',
+  AppStringKey.notificationCenterEmpty: 'Aucune notification pour le moment.',
+  AppStringKey.centerPermissionRequested: 'Permission demandée',
+  AppStringKey.centerTurnFinished: 'Tour terminé',
+  AppStringKey.centerTurnFailed: 'Tour en échec',
+  AppStringKey.centerTurnStopped: 'Tour arrêté',
+  AppStringKey.centerTurnInterrupted: 'Tour interrompu',
+  AppStringKey.centerContainerCrashed: 'Conteneur en échec',
+  AppStringKey.centerContainerStopped: 'Conteneur arrêté',
+  AppStringKey.centerContainerExit: '{name} (sortie {exitCode})',
+  AppStringKey.centerAfkPrOpened: 'AFK : PR ouverte',
+  AppStringKey.centerAfkFailed: 'AFK en échec',
+  AppStringKey.centerAfkIssueAdmitted: 'Issue AFK admise',
+  AppStringKey.centerAfkNeedsTriage: '{issue} — à trier',
+  AppStringKey.afkParallelOrbs: 'Orbs parallèles',
+  AppStringKey.afkCapRange: '1–10',
+  AppStringKey.afkModelLabel: 'Modèle',
+  AppStringKey.afkModelHint: 'provider/model[#variant] (vide = hériter)',
+  AppStringKey.afkModelHelper: 'Vide laisse le défaut du service en place.',
+  AppStringKey.afkCapNotWhole: 'Le plafond est un nombre entier, de 1 à 10.',
+  AppStringKey.afkCapOutOfRange: 'Le plafond est entre {min} et {max}.',
+  AppStringKey.afkModelProblem:
+      'Un modèle est « provider/model » (avec éventuellement '
+      '« #variant »), ou vide pour hériter du défaut.',
 };
 
 /// Localized lookup and formatting for one [AppLocale].

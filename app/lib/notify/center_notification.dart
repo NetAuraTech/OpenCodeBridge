@@ -1,3 +1,4 @@
+import '../core/ui/locale.dart';
 import '../bridge/events/bridge_event.dart';
 import '../sessions/model/event_frame.dart';
 import '../sessions/model/opencode_event_types.dart';
@@ -64,7 +65,10 @@ class CenterNotification {
 /// notification (text deltas, usage, turn starts, …) or carries no usable
 /// target (a session event with no session id, a Docker event with no name,
 /// an AFK PR event with no PR URL).
-CenterNotification? centerNotificationFromEvent(BridgeEvent event) {
+CenterNotification? centerNotificationFromEvent(
+  BridgeEvent event, [
+  AppLocalizations l10n = const AppLocalizations(AppLocale.english),
+]) {
   switch (event.type) {
     case OpencodeEventType.permissionAsked:
       final sessionId = event.sessionId;
@@ -72,7 +76,7 @@ CenterNotification? centerNotificationFromEvent(BridgeEvent event) {
       return CenterNotification(
         id: _identity(event, sessionId),
         kind: NotifyKind.permissionAsked,
-        title: 'Permission requested',
+        title: l10n.t(AppStringKey.centerPermissionRequested),
         body: sessionId,
         created: event.created,
         deepLink: DeepLink.session(sessionId),
@@ -84,10 +88,14 @@ CenterNotification? centerNotificationFromEvent(BridgeEvent event) {
       final sessionId = event.sessionId;
       if (sessionId == null) return null;
       final title = switch (event.type) {
-        OpencodeEventType.sessionExecutionSucceeded => 'Turn finished',
-        OpencodeEventType.sessionExecutionFailed => 'Turn failed',
-        BridgeEventType.turnCancelled => 'Turn stopped',
-        _ => 'Turn interrupted',
+        OpencodeEventType.sessionExecutionSucceeded => l10n.t(
+          AppStringKey.centerTurnFinished,
+        ),
+        OpencodeEventType.sessionExecutionFailed => l10n.t(
+          AppStringKey.centerTurnFailed,
+        ),
+        BridgeEventType.turnCancelled => l10n.t(AppStringKey.centerTurnStopped),
+        _ => l10n.t(AppStringKey.centerTurnInterrupted),
       };
       return CenterNotification(
         id: _identity(event, sessionId),
@@ -106,8 +114,15 @@ CenterNotification? centerNotificationFromEvent(BridgeEvent event) {
       return CenterNotification(
         id: _identity(event, name),
         kind: NotifyKind.dockerContainer,
-        title: crashed ? 'Container crashed' : 'Container stopped',
-        body: crashed && exitCode is int ? '$name (exit $exitCode)' : name,
+        title: crashed
+            ? l10n.t(AppStringKey.centerContainerCrashed)
+            : l10n.t(AppStringKey.centerContainerStopped),
+        body: crashed && exitCode is int
+            ? l10n.fmt(AppStringKey.centerContainerExit, {
+                'name': name,
+                'exitCode': exitCode,
+              })
+            : name,
         created: event.created,
         deepLink: DeepLink.container(name),
       );
@@ -118,7 +133,7 @@ CenterNotification? centerNotificationFromEvent(BridgeEvent event) {
       return CenterNotification(
         id: _identity(event, prUrl),
         kind: NotifyKind.afkRun,
-        title: 'AFK run: PR opened',
+        title: l10n.t(AppStringKey.centerAfkPrOpened),
         body: issue ?? '',
         created: event.created,
         deepLink: DeepLink.external(prUrl),
@@ -129,8 +144,10 @@ CenterNotification? centerNotificationFromEvent(BridgeEvent event) {
       return CenterNotification(
         id: _identity(event, _afkTarget(event)),
         kind: NotifyKind.afkRun,
-        title: 'AFK run failed',
-        body: issue == null ? _afkReason(event) : '$issue — needs-triage',
+        title: l10n.t(AppStringKey.centerAfkFailed),
+        body: issue == null
+            ? _afkReason(event)
+            : l10n.fmt(AppStringKey.centerAfkNeedsTriage, {'issue': issue}),
         created: event.created,
         deepLink: sessionId == null ? null : DeepLink.session(sessionId),
       );
@@ -140,7 +157,7 @@ CenterNotification? centerNotificationFromEvent(BridgeEvent event) {
       return CenterNotification(
         id: _identity(event, _afkTarget(event)),
         kind: NotifyKind.afkRun,
-        title: 'AFK issue admitted',
+        title: l10n.t(AppStringKey.centerAfkIssueAdmitted),
         body: issue,
         created: event.created,
       );

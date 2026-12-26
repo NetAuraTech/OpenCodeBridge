@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/core/net/connection_monitor.dart';
+import 'package:opencodebridge/core/ui/locale.dart';
 
 import '../bridge_profile_switcher.dart';
 import '../model/bridge_profile.dart';
@@ -8,9 +9,10 @@ import '../settings_repository.dart';
 /// The rename dialog: owns its controller and disposes it in [dispose],
 /// so the dialog's field never outlives its controller.
 class _RenameProfileDialog extends StatefulWidget {
-  const _RenameProfileDialog({required this.initialName});
+  const _RenameProfileDialog({required this.initialName, required this.l10n});
 
   final String initialName;
+  final AppLocalizations l10n;
 
   @override
   State<_RenameProfileDialog> createState() => _RenameProfileDialogState();
@@ -29,21 +31,23 @@ class _RenameProfileDialogState extends State<_RenameProfileDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Rename profile'),
+    title: Text(widget.l10n.t(AppStringKey.profileRenameTitle)),
     content: TextField(
       key: const ValueKey('bridge-profile-rename-field'),
       controller: _controller,
-      decoration: const InputDecoration(labelText: 'Name'),
+      decoration: InputDecoration(
+        labelText: widget.l10n.t(AppStringKey.profileNameLabel),
+      ),
     ),
     actions: [
       TextButton(
         onPressed: () => Navigator.of(context).pop(),
-        child: const Text('Cancel'),
+        child: Text(widget.l10n.t(AppStringKey.cancel)),
       ),
       FilledButton(
         key: const ValueKey('bridge-profile-rename-save'),
         onPressed: () => Navigator.of(context).pop(_controller.text),
-        child: const Text('Save'),
+        child: Text(widget.l10n.t(AppStringKey.save)),
       ),
     ],
   );
@@ -80,6 +84,8 @@ class BridgeProfilesSection extends StatefulWidget {
 }
 
 class _BridgeProfilesSectionState extends State<BridgeProfilesSection> {
+  AppLocalizations get _l10n => AppLocalizations(widget.settings.locale);
+
   final _nameController = TextEditingController();
   final _urlController = TextEditingController();
 
@@ -118,8 +124,7 @@ class _BridgeProfilesSectionState extends State<BridgeProfilesSection> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Could not reach "${profile.name}" — staying on the '
-            'current profile.',
+            _l10n.fmt(AppStringKey.profileSwitchFailed, {'name': profile.name}),
           ),
         ),
       );
@@ -129,7 +134,8 @@ class _BridgeProfilesSectionState extends State<BridgeProfilesSection> {
   Future<void> _rename(BridgeProfile profile) async {
     final result = await showDialog<String>(
       context: context,
-      builder: (_) => _RenameProfileDialog(initialName: profile.name),
+      builder: (_) =>
+          _RenameProfileDialog(initialName: profile.name, l10n: _l10n),
     );
     if (result == null || !mounted) return;
     widget.settings.renameBridgeProfile(profile.name, result);
@@ -140,20 +146,19 @@ class _BridgeProfilesSectionState extends State<BridgeProfilesSection> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Delete profile?'),
+        title: Text(_l10n.t(AppStringKey.profileDeleteTitle)),
         content: Text(
-          'This deletes the "${profile.name}" bridge profile. '
-          'It cannot be undone.',
+          _l10n.fmt(AppStringKey.profileDeleteBody, {'name': profile.name}),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
+            child: Text(_l10n.t(AppStringKey.cancel)),
           ),
           FilledButton(
             key: const ValueKey('bridge-profile-delete-confirm'),
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Delete'),
+            child: Text(_l10n.t(AppStringKey.profileDelete)),
           ),
         ],
       ),
@@ -175,20 +180,19 @@ class _BridgeProfilesSectionState extends State<BridgeProfilesSection> {
           TextField(
             key: const ValueKey('bridge-profile-name-field'),
             controller: _nameController,
-            decoration: const InputDecoration(labelText: 'Profile name'),
+            decoration: InputDecoration(
+              labelText: _l10n.t(AppStringKey.profileNameFieldLabel),
+            ),
           ),
           const SizedBox(height: 8),
           TextField(
             key: const ValueKey('bridge-profile-url-field'),
             controller: _urlController,
-            decoration: const InputDecoration(
-              labelText: 'Tailnet URL',
+            decoration: InputDecoration(
+              labelText: _l10n.t(AppStringKey.profileUrlFieldLabel),
               hintText: 'https://test-host.tailnet-test.ts.net',
               helperMaxLines: 4,
-              helperText:
-                  'The serve URL of the host on your tailnet '
-                  '(https://<host>.<tailnet>.ts.net). Add an existing '
-                  'name to update its URL.',
+              helperText: _l10n.t(AppStringKey.profileUrlHelper),
             ),
           ),
           const SizedBox(height: 8),
@@ -197,13 +201,13 @@ class _BridgeProfilesSectionState extends State<BridgeProfilesSection> {
             child: FilledButton(
               key: const ValueKey('bridge-profile-add'),
               onPressed: _add,
-              child: const Text('Add profile'),
+              child: Text(_l10n.t(AppStringKey.profileAdd)),
             ),
           ),
           if (profiles.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 8),
-              child: Text('No bridge profiles yet.'),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(_l10n.t(AppStringKey.profileNone)),
             )
           else
             for (final profile in profiles)
@@ -215,16 +219,16 @@ class _BridgeProfilesSectionState extends State<BridgeProfilesSection> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (lastUsed?.name == profile.name)
-                      const Padding(
-                        padding: EdgeInsets.only(right: 8),
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
                         child: Text(
-                          'Last used',
-                          style: TextStyle(fontWeight: FontWeight.w600),
+                          _l10n.t(AppStringKey.profileLastUsed),
+                          style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
                       ),
                     IconButton(
                       key: ValueKey('bridge-profile-switch:${profile.name}'),
-                      tooltip: 'Switch to this profile',
+                      tooltip: _l10n.t(AppStringKey.profileSwitchTooltip),
                       icon: const Icon(Icons.swap_horiz),
                       onPressed: _switching ? null : () => _switch(profile),
                     ),
@@ -232,7 +236,7 @@ class _BridgeProfilesSectionState extends State<BridgeProfilesSection> {
                       key: ValueKey(
                         'bridge-profile-mark-last-used:${profile.name}',
                       ),
-                      tooltip: 'Mark as last used',
+                      tooltip: _l10n.t(AppStringKey.profileMarkLastUsed),
                       icon: const Icon(Icons.history),
                       onPressed: () {
                         widget.settings.markBridgeProfileAsLastUsed(
@@ -243,13 +247,13 @@ class _BridgeProfilesSectionState extends State<BridgeProfilesSection> {
                     ),
                     IconButton(
                       key: ValueKey('bridge-profile-rename:${profile.name}'),
-                      tooltip: 'Rename',
+                      tooltip: _l10n.t(AppStringKey.profileRename),
                       icon: const Icon(Icons.edit),
                       onPressed: () => _rename(profile),
                     ),
                     IconButton(
                       key: ValueKey('bridge-profile-delete:${profile.name}'),
-                      tooltip: 'Delete',
+                      tooltip: _l10n.t(AppStringKey.profileDelete),
                       icon: const Icon(Icons.delete),
                       onPressed: () => _delete(profile),
                     ),

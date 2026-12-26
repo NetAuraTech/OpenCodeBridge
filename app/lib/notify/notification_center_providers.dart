@@ -2,9 +2,11 @@ import 'dart:async';
 
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import '../core/ui/locale.dart';
 import '../sessions/events_client.dart';
 import '../sessions/model/event_frame.dart';
 import '../sessions/sessions_providers.dart';
+import '../settings/settings_providers.dart';
 import 'center_notification.dart';
 
 part 'notification_center_providers.g.dart';
@@ -76,7 +78,12 @@ class NotificationCenter extends _$NotificationCenter {
   /// already carries its identity (a reconnect replay is not a duplicate).
   void ingest(BridgeEvent event) {
     if (_disposed) return;
-    final entry = centerNotificationFromEvent(event);
+    final entry = centerNotificationFromEvent(
+      event,
+      AppLocalizations(
+        ref.read(appSettingsProvider)?.locale ?? AppLocale.english,
+      ),
+    );
     if (entry == null) return;
     if (state.entries.any((e) => e.id == entry.id)) return;
     final entries = <CenterNotification>[entry, ...state.entries];

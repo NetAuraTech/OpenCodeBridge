@@ -89,6 +89,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
       children: [
         if (showTailscaleExplainer)
           _TailscaleExplainerCard(
+            l10n: l10n,
             onDismiss: () {
               setState(() => settings.tailscaleExplainerDismissed = true);
             },
@@ -272,8 +273,9 @@ class _SectionLabel extends StatelessWidget {
 /// what makes remote access work. The dismiss is persisted
 /// ([SettingsRepository.tailscaleExplainerDismissed]), so it shows once.
 class _TailscaleExplainerCard extends StatelessWidget {
-  const _TailscaleExplainerCard({required this.onDismiss});
+  const _TailscaleExplainerCard({required this.l10n, required this.onDismiss});
 
+  final AppLocalizations l10n;
   final VoidCallback onDismiss;
 
   @override
@@ -286,18 +288,12 @@ class _TailscaleExplainerCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Tailscale is required for remote access',
+            l10n.t(AppStringKey.tailscaleExplainerTitle),
             style: Theme.of(context).textTheme.titleSmall,
           ),
           const SizedBox(height: 4),
           Text(
-            'This app connects to your host computer over your private '
-            'tailnet. Tailscale must be installed and signed in on that '
-            'computer — the app cannot install it on the host for you. '
-            'It must also be installed and signed in on this device to '
-            'reach the tailnet. Install Tailscale on both the host and '
-            'this device, sign them in to your tailnet, then add its '
-            'tailnet URL as a bridge profile below.',
+            l10n.t(AppStringKey.tailscaleExplainerBody),
             style: TextStyle(
               fontSize: 12,
               color: Theme.of(context).colorScheme.outline,
@@ -308,7 +304,7 @@ class _TailscaleExplainerCard extends StatelessWidget {
             child: TextButton(
               key: const ValueKey('tailscale-explainer-dismiss'),
               onPressed: onDismiss,
-              child: const Text('Got it'),
+              child: Text(l10n.t(AppStringKey.tailscaleExplainerGotIt)),
             ),
           ),
         ],
