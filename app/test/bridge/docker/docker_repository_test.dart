@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/events/event_publisher.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
+import 'package:opencodebridge/docker/model/compose_resources.dart';
 import 'package:opencodebridge/docker/model/container.dart';
 import 'package:opencodebridge/docker/model/inspect.dart';
 import 'package:opencodebridge/docker/model/stats.dart';
@@ -1153,6 +1154,93 @@ void main() {
       try {
         await expectLater(
           repository.composePull(dir.path),
+          throwsA(isA<DockerUnavailableError>()),
+        );
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test(
+      'composeResources lists the project volumes and networks by label',
+      () async {
+        final dir = await repo();
+        final fake = _FakeDocker();
+        fake.runResults
+          ..add(
+            const DockerCliResult(
+              exitCode: 0,
+              stdout:
+                  '{"Driver": "local", "Name": "proj-data", '
+                  '"Mountpoint": "/var/lib/docker/volumes/proj-data/_data"}\n'
+                  '{"Driver": "local", "Name": "proj-cache"}\n',
+              stderr: '',
+            ),
+          )
+          ..add(
+            const DockerCliResult(
+              exitCode: 0,
+              stdout:
+                  '{"ID": "abc", "Name": "proj_default", '
+                  '"Driver": "bridge", "Scope": "local"}\n',
+              stderr: '',
+            ),
+          );
+        final repository = fake.bind();
+        try {
+          final resources = await repository.composeResources(dir.path);
+          final filter =
+              'label=com.docker.compose.project=${_basename(dir.path)}';
+          expect(fake.runArgs, [
+            ['volume', 'ls', '--filter', filter, '--format', '{{json .}}'],
+            ['network', 'ls', '--filter', filter, '--format', '{{json .}}'],
+          ]);
+          expect(
+            resources,
+            const ComposeResources(
+              volumes: ['proj-data', 'proj-cache'],
+              networks: ['proj_default'],
+            ),
+          );
+        } finally {
+          await repository.close();
+          await dir.delete(recursive: true);
+        }
+      },
+    );
+
+    test(
+      'composeResources without a compose file is ComposeNotFoundError',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('oc-compose-none');
+        final fake = _FakeDocker();
+        final repository = fake.bind();
+        try {
+          await expectLater(
+            repository.composeResources(dir.path),
+            throwsA(isA<ComposeNotFoundError>()),
+          );
+          expect(fake.runArgs, isEmpty);
+        } finally {
+          await repository.close();
+          await dir.delete(recursive: true);
+        }
+      },
+    );
+
+    test('a composeResources CLI failure is DockerUnavailableError', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Cannot connect to the Docker daemon',
+      );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composeResources(dir.path),
           throwsA(isA<DockerUnavailableError>()),
         );
       } finally {

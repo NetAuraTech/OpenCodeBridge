@@ -4024,6 +4024,98 @@ void main() {
       },
     );
 
+    String resourcesPath() =>
+        'api/docker/compose/${Uri.encodeComponent(repo.path)}/resources';
+
+    test('GET .../compose/{id}/resources lists volumes and networks', () async {
+      fake.runResults
+        ..add(
+          const DockerCliResult(
+            exitCode: 0,
+            stdout:
+                '{"Driver": "local", "Name": "composeproj-data"}\n'
+                '{"Driver": "local", "Name": "composeproj-cache"}\n',
+            stderr: '',
+          ),
+        )
+        ..add(
+          const DockerCliResult(
+            exitCode: 0,
+            stdout:
+                '{"ID": "abc", "Name": "composeproj_default", '
+                '"Driver": "bridge"}\n',
+            stderr: '',
+          ),
+        );
+
+      final (status, body) = await _get(base, resourcesPath());
+      expect(status, 200);
+      expect(jsonDecode(body), {
+        'volumes': ['composeproj-data', 'composeproj-cache'],
+        'networks': ['composeproj_default'],
+      });
+      expect(fake.runArgs, [
+        const [
+          'volume',
+          'ls',
+          '--filter',
+          'label=com.docker.compose.project=composeproj',
+          '--format',
+          '{{json .}}',
+        ],
+        const [
+          'network',
+          'ls',
+          '--filter',
+          'label=com.docker.compose.project=composeproj',
+          '--format',
+          '{{json .}}',
+        ],
+      ]);
+    });
+
+    test(
+      'GET .../compose/{id}/resources without a compose file is 404',
+      () async {
+        final (status, body) = await _get(
+          base,
+          'api/docker/compose/${Uri.encodeComponent(bare.path)}/resources',
+        );
+        expect(status, 404);
+        expect(jsonDecode(body), {'error': 'not_found'});
+        expect(fake.runArgs, isEmpty);
+      },
+    );
+
+    test('GET .../compose/{id}/resources with a CLI failure is 502', () async {
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Cannot connect to the Docker daemon',
+      );
+      final (status, body) = await _get(base, resourcesPath());
+      expect(status, 502);
+      expect(jsonDecode(body), {'error': 'docker_unreachable'});
+    });
+
+    test(
+      'GET .../compose/{id}/resources is 503 without a docker CLI',
+      () async {
+        if (await _hostHasDockerCli()) return;
+        final noDocker = await BridgeServer.start(port: 0);
+        try {
+          final (status, body) = await _get(
+            noDocker.baseUri,
+            'api/docker/compose/${Uri.encodeComponent(repo.path)}/resources',
+          );
+          expect(status, 503);
+          expect(jsonDecode(body), {'error': 'docker_unavailable'});
+        } finally {
+          await noDocker.stop();
+        }
+      },
+    );
+
     test('POST .../compose/{id}/action of an unknown action is 400', () async {
       final (status, body) = await _postRaw(
         base,

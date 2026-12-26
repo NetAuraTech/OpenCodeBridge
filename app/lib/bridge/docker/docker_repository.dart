@@ -6,6 +6,7 @@ import '../../core/host/host_binary_resolver.dart';
 import '../../core/host/host_path_join.dart';
 import '../../core/host/host_platform_adapter.dart';
 import '../../docker/model/compose_project.dart';
+import '../../docker/model/compose_resources.dart';
 import '../../docker/model/container.dart';
 import '../../docker/model/inspect.dart';
 import '../../docker/model/stats.dart';
@@ -288,6 +289,47 @@ class DockerRepository implements DockerRepositoryContract {
   @override
   Future<void> composePull(String dir, {List<String>? services}) =>
       _composeAct(dir, ['compose', 'pull', ...?services]);
+
+  /// The volumes and networks belonging to the compose project in [dir]
+  /// (issue #772), read-only: `docker volume ls` / `docker network ls`
+  /// filtered by the project's `com.docker.compose.project` label, so
+  /// only this project's resources are listed. A directory with no
+  /// compose file is [ComposeNotFoundError]; a CLI failure is
+  /// [DockerUnavailableError].
+  @override
+  Future<ComposeResources> composeResources(String dir) async {
+    if (DockerRepository.findComposeFile(dir) == null) {
+      throw ComposeNotFoundError(dir);
+    }
+    final filter =
+        'label=com.docker.compose.project=${_composeProjectName(dir)}';
+    final volumes = await _run([
+      'volume',
+      'ls',
+      '--filter',
+      filter,
+      '--format',
+      '{{json .}}',
+    ]);
+    if (volumes.exitCode != 0) {
+      throw DockerUnavailableError(volumes.stderr.trim());
+    }
+    final networks = await _run([
+      'network',
+      'ls',
+      '--filter',
+      filter,
+      '--format',
+      '{{json .}}',
+    ]);
+    if (networks.exitCode != 0) {
+      throw DockerUnavailableError(networks.stderr.trim());
+    }
+    return ComposeResources(
+      volumes: parseComposeResourceNames(volumes.stdout),
+      networks: parseComposeResourceNames(networks.stdout),
+    );
+  }
 
   Future<void> _composeAct(String dir, List<String> argv) async {
     if (DockerRepository.findComposeFile(dir) == null) {
@@ -644,6 +686,26 @@ List<ComposeService> parseComposeServices({
     for (final name in configServices)
       _composeServiceFromLive(name, live[name]),
   ];
+}
+
+/// The `Name` values of `docker volume ls` / `docker network ls`
+/// `--format '{{json .}}'` output (one JSON object per line), in CLI
+/// order. Malformed lines and rows without a name are skipped.
+List<String> parseComposeResourceNames(String output) {
+  final names = <String>[];
+  for (final line in const LineSplitter().convert(output)) {
+    if (line.trim().isEmpty) continue;
+    Object? decoded;
+    try {
+      decoded = jsonDecode(line);
+    } catch (_) {
+      continue; // A malformed line is not a resource.
+    }
+    if (decoded is! Map<String, Object?>) continue;
+    final name = decoded['Name'];
+    if (name is String && name.isNotEmpty) names.add(name);
+  }
+  return names;
 }
 
 /// One service row: [liveState] is the `ps` row when the service is created,

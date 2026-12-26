@@ -30,8 +30,9 @@ const String dockerContainersPath = '/api/docker/containers';
 const String dockerComposePath = '/api/docker/compose';
 
 /// The docker domain's route table (v1.0.0, ticket #455): the container
-/// list, the compose list, the container's log stream, the container
-/// action, and the compose action, in dispatch order. Built over the domain's
+/// list, the compose list, the compose project's volumes/networks, the
+/// container's log stream, the container action, and the compose action,
+/// in dispatch order. Built over the domain's
 /// live components — the [DockerRepositoryContract] (the narrow contract the
 /// composition root wires the concrete into, `null` when this machine has no
 /// docker CLI) and the sessions backend's project list the compose scan walks
@@ -90,6 +91,14 @@ RouteTable dockerRouteTable(
     match: (uri) => _dockerActionIn(uri.path),
     handler: (request, params) =>
         _handleDockerAction(request, params as String, docker),
+  ),
+  // The compose project's volumes and networks
+  // (`/api/docker/compose/{dir}/resources`, issue #772).
+  RouteEntry(
+    methods: {'GET'},
+    match: (uri) => _composeResourcesIn(uri.path),
+    handler: (request, params) =>
+        _handleComposeResources(request, params as String, docker),
   ),
   // The compose action (`/api/docker/compose/{dir}/action`).
   RouteEntry(
@@ -266,6 +275,34 @@ Future<void> _listComposeProjects(
   await response.close();
 }
 
+/// The compose project's volumes and networks (issue #772), read-only:
+/// `docker volume ls` / `docker network ls` scoped to the project by its
+/// `com.docker.compose.project` label. A directory with no compose file
+/// is a 404; a docker failure is a 502.
+Future<void> _handleComposeResources(
+  HttpRequest request,
+  String dir,
+  DockerRepositoryContract? docker,
+) async {
+  final response = request.response;
+  if (docker == null) {
+    _dockerUnavailable(response);
+    return;
+  }
+  try {
+    final resources = await docker.composeResources(dir);
+    response.statusCode = HttpStatus.ok;
+    response.write(jsonEncode(resources.toJson()));
+  } on ComposeNotFoundError {
+    response.statusCode = HttpStatus.notFound;
+    response.write(jsonEncode({'error': 'not_found'}));
+  } on DockerUnavailableError {
+    response.statusCode = HttpStatus.badGateway;
+    response.write(jsonEncode({'error': 'docker_unreachable'}));
+  }
+  await response.close();
+}
+
 /// The compose project action (issue #21 follow-on): the body is
 /// `{"action": "up"|"stop"|"down"|"recreate"|"pull", "service": "<name>"?}`;
 /// a `service` targets one service, its absence the whole project. Anything
@@ -329,6 +366,21 @@ Future<void> _handleComposeAction(
     response.write(jsonEncode({'error': 'docker_unreachable'}));
   }
   await response.close();
+}
+
+/// The compose resources path's directory: the percent-encoded project
+/// directory so it rides the path as a single segment; `Uri.path` keeps
+/// percent-escapes, so the extracted id is decoded back to the directory.
+String? _composeResourcesIn(String path) {
+  const prefix = '/api/docker/compose/';
+  const suffix = '/resources';
+  if (!path.startsWith(prefix) || !path.endsWith(suffix)) return null;
+  // An empty id (`.../compose/resources`) is not a resources path.
+  if (path.length < prefix.length + suffix.length) return null;
+  final id = path.substring(prefix.length, path.length - suffix.length);
+  // A raw `/` would mean the id is not the percent-encoded directory.
+  if (id.contains('/')) return null;
+  return Uri.decodeComponent(id);
 }
 
 /// The compose action path's directory: the percent-encoded project

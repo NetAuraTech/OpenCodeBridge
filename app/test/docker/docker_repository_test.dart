@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/docker/docker_repository.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
+import 'package:opencodebridge/docker/model/compose_resources.dart';
 import 'package:opencodebridge/docker/model/container.dart';
 import 'package:opencodebridge/docker/model/inspect.dart';
 import 'package:opencodebridge/docker/model/stats.dart';
@@ -18,6 +19,7 @@ void main() {
   late List<String> statsNames;
   late List<String> inspectNames;
   late List<(String, String, String?)> composeActions;
+  late List<String> composeResourceIds;
 
   setUp(() async {
     followQueries = [];
@@ -26,6 +28,7 @@ void main() {
     statsNames = [];
     inspectNames = [];
     composeActions = [];
+    composeResourceIds = [];
     server = await HttpServer.bind('127.0.0.1', 0);
     base = Uri.parse('http://127.0.0.1:${server.port}');
     client = DockerRepository(base);
@@ -199,6 +202,30 @@ void main() {
             },
           ]),
         );
+        await response.close();
+        return;
+      }
+      if (request.method == 'GET' &&
+          path.startsWith('/api/docker/compose/') &&
+          path.endsWith('/resources')) {
+        final id = path.substring(
+          '/api/docker/compose/'.length,
+          path.length - '/resources'.length,
+        );
+        composeResourceIds.add(id);
+        response.headers.contentType = ContentType.json;
+        if (Uri.decodeComponent(id) == '/repos/missing') {
+          response.statusCode = HttpStatus.notFound;
+          response.write(jsonEncode({'error': 'not_found'}));
+        } else {
+          response.statusCode = HttpStatus.ok;
+          response.write(
+            jsonEncode({
+              'volumes': ['proj-data', 'proj-cache'],
+              'networks': ['proj_default'],
+            }),
+          );
+        }
         await response.close();
         return;
       }
@@ -430,6 +457,36 @@ void main() {
         ),
       ]);
     });
+
+    test('composeResources decodes the volumes and networks', () async {
+      final resources = await client.composeResources(
+        Uri.encodeComponent('/repos/proj'),
+      );
+      expect(
+        resources,
+        const ComposeResources(
+          volumes: ['proj-data', 'proj-cache'],
+          networks: ['proj_default'],
+        ),
+      );
+      expect(composeResourceIds, [Uri.encodeComponent('/repos/proj')]);
+    });
+
+    test(
+      'composeResources throws DockerRepositoryError with the bridge status',
+      () async {
+        await expectLater(
+          client.composeResources(Uri.encodeComponent('/repos/missing')),
+          throwsA(
+            isA<DockerRepositoryError>().having(
+              (e) => e.statusCode,
+              'statusCode',
+              HttpStatus.notFound,
+            ),
+          ),
+        );
+      },
+    );
 
     test('composeAction posts the wire action for the whole project', () async {
       await client.composeAction(

@@ -25,6 +25,7 @@
 library;
 
 import '../../docker/model/compose_project.dart';
+import '../../docker/model/compose_resources.dart';
 import '../../docker/model/container.dart';
 import '../../docker/model/inspect.dart';
 import '../../docker/model/stats.dart';
@@ -200,4 +201,11 @@ abstract interface class DockerRepositoryContract {
   /// Update the images of the compose services [services] in the project
   /// [dir] (`docker compose pull`); `null` pulls the whole project.
   Future<void> composePull(String dir, {List<String>? services});
+
+  /// The volumes and networks belonging to the compose project in [dir]
+  /// (issue #772), read-only: `docker volume ls` / `docker network ls`
+  /// filtered by the project's `com.docker.compose.project` label. A
+  /// directory with no compose file surfaces as [ComposeNotFoundError]
+  /// and a daemon failure as [DockerUnavailableError].
+  Future<ComposeResources> composeResources(String dir);
 }

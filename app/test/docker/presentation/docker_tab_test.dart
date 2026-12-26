@@ -8,6 +8,7 @@ import 'package:opencodebridge/docker/docker_repository.dart';
 import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/sessions/sessions_providers.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
+import 'package:opencodebridge/docker/model/compose_resources.dart';
 import 'package:opencodebridge/docker/model/container.dart';
 import 'package:opencodebridge/docker/model/inspect.dart';
 import 'package:opencodebridge/docker/model/stats.dart';
@@ -38,6 +39,21 @@ class _FakeDockerClient extends DockerRepository {
 
   /// The compose actions taken, as (project id, action, service).
   final List<(String, ComposeAction, String?)> composeActions = [];
+
+  /// The compose resources fetched, by project id (issue #772).
+  final List<String> composeResourceIds = [];
+  ComposeResources composeResourcesResult = const ComposeResources();
+  Object? composeResourcesError;
+  var composeResourcesCalls = 0;
+
+  @override
+  Future<ComposeResources> composeResources(String id) async {
+    composeResourcesCalls++;
+    composeResourceIds.add(id);
+    final error = composeResourcesError;
+    if (error is Object) throw error;
+    return composeResourcesResult;
+  }
 
   /// The log lines the log stream yields.
   final StreamController<String> logLines =
@@ -906,6 +922,70 @@ void main() {
           find.text('The bridge could not list compose projects (status 502).'),
           findsOneWidget,
         );
+      });
+
+      testWidgets(
+        'volumes and networks are fetched only on request and rendered',
+        (tester) async {
+          final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+          client.composeResourcesResult = const ComposeResources(
+            volumes: ['demo-data', 'demo-cache'],
+            networks: ['demo_default'],
+          );
+
+          expect(client.composeResourcesCalls, 0);
+          await tester.tap(
+            find.byKey(ValueKey('compose-resources-${demo.id}')),
+          );
+          await tester.pumpAndSettle();
+
+          expect(client.composeResourceIds, [demo.id]);
+          expect(find.text('demo-data; demo-cache'), findsOneWidget);
+          expect(find.text('demo_default'), findsOneWidget);
+          // The listing is on request only: no follow-up poll.
+          await tester.pump(const Duration(seconds: 5));
+          expect(client.composeResourcesCalls, 1);
+        },
+      );
+
+      testWidgets('empty volumes and networks are shown as None', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+        client.composeResourcesResult = const ComposeResources();
+
+        await tester.tap(find.byKey(ValueKey('compose-resources-${demo.id}')));
+        await tester.pumpAndSettle();
+
+        for (final key in const [
+          'compose-resources-volumes',
+          'compose-resources-networks',
+        ]) {
+          final row = find.byKey(ValueKey('$key-${demo.id}'));
+          expect(row, findsOneWidget);
+          expect(
+            find.descendant(of: row, matching: find.text('None')),
+            findsOneWidget,
+          );
+        }
+      });
+
+      testWidgets('a volumes/networks failure shows the error', (tester) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+        client.composeResourcesError = const DockerRepositoryError(
+          502,
+          'unreachable',
+        );
+
+        await tester.tap(find.byKey(ValueKey('compose-resources-${demo.id}')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Could not load volumes and networks (status 502).'),
+          findsOneWidget,
+        );
+        // The project and its services are unaffected.
+        expect(find.text('demo'), findsOneWidget);
       });
 
       testWidgets('a compose action re-fetches the container list too', (

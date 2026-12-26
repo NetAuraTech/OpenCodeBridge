@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:opencodebridge/core/net/authenticated_http.dart';
 import 'package:opencodebridge/core/net/client_pool.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
+import 'package:opencodebridge/docker/model/compose_resources.dart';
 import 'package:opencodebridge/docker/model/container.dart';
 import 'package:opencodebridge/docker/model/inspect.dart';
 import 'package:opencodebridge/docker/model/stats.dart';
@@ -65,6 +66,28 @@ class DockerRepository {
       final decoded = jsonDecode(body);
       final list = decoded is List ? decoded : const <Object?>[];
       return [for (final item in list) ComposeProject.fromJson(item)];
+    } on DockerRepositoryError {
+      rethrow;
+    } catch (error) {
+      throw DockerRepositoryError(0, '$error');
+    }
+  }
+
+  /// The volumes and networks belonging to the compose project [id]
+  /// (its URL-encoded directory) (issue #772). Read-only: the bridge
+  /// lists them scoped to the project by its docker label.
+  Future<ComposeResources> composeResources(String id) async {
+    try {
+      final response = await bridgeRequest(
+        sharedClientPool.forBase(_base),
+        'GET',
+        _base.replace(path: 'api/docker/compose/$id/resources'),
+      );
+      final body = await response.transform(const Utf8Decoder()).join();
+      if (response.statusCode != HttpStatus.ok) {
+        throw DockerRepositoryError(response.statusCode, body);
+      }
+      return ComposeResources.fromJson(jsonDecode(body));
     } on DockerRepositoryError {
       rethrow;
     } catch (error) {

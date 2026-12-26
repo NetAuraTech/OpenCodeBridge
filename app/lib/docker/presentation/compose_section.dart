@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../docker_providers.dart';
 import '../docker_repository.dart';
 import '../model/compose_project.dart';
+import '../model/compose_resources.dart';
 import '../model/container.dart';
 
 /// One compose up/stop/down/recreate/pull decision (the project's, or one
@@ -58,6 +59,45 @@ class _DockerComposeSectionState extends ConsumerState<DockerComposeSection> {
   /// when no action is in flight. While set, all compose buttons are disabled
   /// (one compose action at a time, so they cannot race on a project).
   String? _busy;
+
+  /// The on-request volumes/networks listing per project id (issue #772);
+  /// fetched only when its button is tapped, never on load.
+  final Map<String, ComposeResources> _resources = {};
+  final Set<String> _resourcesLoading = {};
+  final Map<String, String> _resourcesErrors = {};
+
+  /// Fetches one project's volumes and networks on explicit user request
+  /// (issue #772), read-only.
+  Future<void> _loadResources(ComposeProject project) async {
+    final repository = ref.read(dockerProvider);
+    if (repository == null || _resourcesLoading.contains(project.id)) return;
+    setState(() {
+      _resourcesLoading.add(project.id);
+      _resourcesErrors.remove(project.id);
+    });
+    try {
+      final resources = await repository.composeResources(project.id);
+      if (!mounted) return;
+      setState(() {
+        _resources[project.id] = resources;
+        _resourcesLoading.remove(project.id);
+      });
+    } on DockerRepositoryError catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _resourcesErrors[project.id] = e.statusCode == 0
+            ? 'Could not load volumes and networks (status unreachable).'
+            : 'Could not load volumes and networks (status ${e.statusCode}).';
+        _resourcesLoading.remove(project.id);
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _resourcesErrors[project.id] = 'Could not load volumes and networks.';
+        _resourcesLoading.remove(project.id);
+      });
+    }
+  }
 
   Future<void> _act(
     ComposeProject project,
@@ -161,6 +201,10 @@ class _DockerComposeSectionState extends ConsumerState<DockerComposeSection> {
           _ComposeProjectCard(
             project: project,
             busy: _busy,
+            resources: _resources[project.id],
+            resourcesLoading: _resourcesLoading.contains(project.id),
+            resourcesError: _resourcesErrors[project.id],
+            onLoadResources: () => _loadResources(project),
             onAction: (action, {service}) =>
                 _act(project, action, service: service),
           ),
@@ -181,11 +225,19 @@ class _ComposeProjectCard extends StatelessWidget {
   const _ComposeProjectCard({
     required this.project,
     required this.busy,
+    required this.resources,
+    required this.resourcesLoading,
+    required this.resourcesError,
+    required this.onLoadResources,
     required this.onAction,
   });
 
   final ComposeProject project;
   final String? busy;
+  final ComposeResources? resources;
+  final bool resourcesLoading;
+  final String? resourcesError;
+  final VoidCallback onLoadResources;
   final ComposeOnAction onAction;
 
   @override
@@ -261,6 +313,47 @@ class _ComposeProjectCard extends StatelessWidget {
                 ),
               ],
             ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                OutlinedButton(
+                  key: ValueKey('compose-resources-${project.id}'),
+                  onPressed: resourcesLoading ? null : onLoadResources,
+                  child: resourcesLoading
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Text(
+                          resources == null
+                              ? 'Volumes & networks'
+                              : 'Refresh volumes & networks',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                ),
+              ],
+            ),
+            if (resourcesError != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                resourcesError!,
+                style: TextStyle(fontSize: 12, color: scheme.error),
+              ),
+            ],
+            if (resources != null) ...[
+              const SizedBox(height: 4),
+              _ComposeResourceRow(
+                key: ValueKey('compose-resources-volumes-${project.id}'),
+                label: 'Volumes',
+                value: _formatResourceList(resources!.volumes),
+              ),
+              _ComposeResourceRow(
+                key: ValueKey('compose-resources-networks-${project.id}'),
+                label: 'Networks',
+                value: _formatResourceList(resources!.networks),
+              ),
+            ],
             const SizedBox(height: 4),
             for (final service in project.services)
               _ComposeServiceRow(
@@ -398,6 +491,44 @@ class _ComposeButton extends StatelessWidget {
     );
   }
 }
+
+/// One volumes/networks row of a compose project (issue #772): the label
+/// and its names joined, `None` when Docker reported none.
+class _ComposeResourceRow extends StatelessWidget {
+  const _ComposeResourceRow({
+    super.key,
+    required this.label,
+    required this.value,
+  });
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(left: 4, top: 2, bottom: 2),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 72,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              color: Theme.of(context).colorScheme.outline,
+            ),
+          ),
+        ),
+        Expanded(child: Text(value, style: const TextStyle(fontSize: 13))),
+      ],
+    ),
+  );
+}
+
+/// A project's volume/network names, joined for display; `None` when empty.
+String _formatResourceList(List<String> values) =>
+    values.isEmpty ? 'None' : values.join('; ');
 
 /// The compose service's state as a color dot (mirrors the container list's
 /// [StateDot]; the compose service's state may be `null` for a never-created
