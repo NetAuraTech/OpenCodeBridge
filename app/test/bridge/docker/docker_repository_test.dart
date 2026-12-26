@@ -1163,6 +1163,92 @@ void main() {
     });
 
     test(
+      'prune removes only this project\'s unused volumes and networks',
+      () async {
+        final dir = await repo();
+        final fake = _FakeDocker();
+        final repository = fake.bind();
+        try {
+          await repository.composePrune(dir.path);
+          final filter =
+              'label=com.docker.compose.project=${_basename(dir.path)}';
+          expect(fake.runArgs, [
+            ['volume', 'prune', '--force', '--all', '--filter', filter],
+            ['network', 'prune', '--force', '--filter', filter],
+          ]);
+          // Both prunes carry the project label filter: no global prune.
+          expect(fake.runArgs.every((argv) => argv.contains(filter)), isTrue);
+          expect(fake.runWorkingDirs, [null, null]);
+        } finally {
+          await repository.close();
+          await dir.delete(recursive: true);
+        }
+      },
+    );
+
+    test('prune without a compose file is ComposeNotFoundError', () async {
+      final dir = await Directory.systemTemp.createTemp('oc-compose-none');
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composePrune(dir.path),
+          throwsA(isA<ComposeNotFoundError>()),
+        );
+        expect(fake.runArgs, isEmpty);
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('a volume prune failure stops before the network prune', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Cannot connect to the Docker daemon',
+      );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composePrune(dir.path),
+          throwsA(isA<DockerUnavailableError>()),
+        );
+        expect(fake.runArgs, hasLength(1));
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('a network prune failure is DockerUnavailableError', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      fake.runResults
+        ..add(const DockerCliResult(exitCode: 0, stdout: '', stderr: ''))
+        ..add(
+          const DockerCliResult(
+            exitCode: 1,
+            stdout: '',
+            stderr: 'Cannot connect to the Docker daemon',
+          ),
+        );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composePrune(dir.path),
+          throwsA(isA<DockerUnavailableError>()),
+        );
+        expect(fake.runArgs, hasLength(2));
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test(
       'composeResources lists the project volumes and networks by label',
       () async {
         final dir = await repo();

@@ -898,6 +898,82 @@ void main() {
         expect(client.composeActions, [(demo.id, ComposeAction.pull, null)]);
       });
 
+      testWidgets('prune requires confirmation before taking the action', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-proj|${demo.id}|prune')),
+        );
+        await tester.pumpAndSettle();
+
+        // The dialog is shown, but nothing has been sent yet.
+        expect(find.text('Prune this compose project?'), findsOneWidget);
+        expect(client.composeActions, isEmpty);
+
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        expect(client.composeActions, isEmpty);
+      });
+
+      testWidgets('confirming prune takes the prune action on the project', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-proj|${demo.id}|prune')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('compose-prune-confirm')));
+        await tester.pumpAndSettle();
+
+        expect(client.composeActions, [(demo.id, ComposeAction.prune, null)]);
+      });
+
+      testWidgets('prune is a project action, not a per-service one', (
+        tester,
+      ) async {
+        await _pumpTab(tester, composeProjects: [demo]);
+
+        expect(
+          find.byKey(ValueKey('compose-btn-svc|${demo.id}|web|prune')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(ValueKey('compose-btn-proj|${demo.id}|prune')),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('prune clears the cached volumes and networks listing', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+        client.composeResourcesResult = const ComposeResources(
+          volumes: ['demo-data'],
+          networks: ['demo_default'],
+        );
+
+        await tester.tap(find.byKey(ValueKey('compose-resources-${demo.id}')));
+        await tester.pumpAndSettle();
+        expect(client.composeResourcesCalls, 1);
+
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-proj|${demo.id}|prune')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('compose-prune-confirm')));
+        await tester.pumpAndSettle();
+
+        // The cached listing was pruned away: loading again re-fetches.
+        await tester.tap(find.byKey(ValueKey('compose-resources-${demo.id}')));
+        await tester.pumpAndSettle();
+        expect(client.composeResourcesCalls, 2);
+      });
+
       testWidgets('a never-created service has no down button action', (
         tester,
       ) async {

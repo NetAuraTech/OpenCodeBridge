@@ -23,7 +23,12 @@ enum ComposeAction {
   recreate('recreate'),
 
   /// Update the project's images (`docker compose pull`).
-  pull('pull');
+  pull('pull'),
+
+  /// Prune the project's unused volumes and networks, scoped to the
+  /// project (`docker volume prune` / `docker network prune` filtered by
+  /// the project's label); never a global prune.
+  prune('prune');
 
   const ComposeAction(this.wire);
 
@@ -39,10 +44,11 @@ enum ComposeAction {
     'down' => ComposeAction.down,
     'recreate' => ComposeAction.recreate,
     'pull' => ComposeAction.pull,
+    'prune' => ComposeAction.prune,
     _ => throw ArgumentError.value(
       value,
       'action',
-      'must be up, stop, down, recreate, or pull',
+      'must be up, stop, down, recreate, pull, or prune',
     ),
   };
 }

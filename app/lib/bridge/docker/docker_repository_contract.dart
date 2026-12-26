@@ -208,4 +208,12 @@ abstract interface class DockerRepositoryContract {
   /// directory with no compose file surfaces as [ComposeNotFoundError]
   /// and a daemon failure as [DockerUnavailableError].
   Future<ComposeResources> composeResources(String dir);
+
+  /// Prune the unused volumes and networks of the compose project in [dir]
+  /// (issue #773): `docker volume prune` / `docker network prune`, each
+  /// filtered by the project's `com.docker.compose.project` label — never
+  /// a global prune. A directory with no compose file surfaces as
+  /// [ComposeNotFoundError] and a daemon failure as
+  /// [DockerUnavailableError].
+  Future<void> composePrune(String dir);
 }

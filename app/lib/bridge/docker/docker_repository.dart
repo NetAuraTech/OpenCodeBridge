@@ -331,6 +331,44 @@ class DockerRepository implements DockerRepositoryContract {
     );
   }
 
+  /// Prune the unused volumes and networks of the compose project in [dir]
+  /// (issue #773), scoped to the project: `docker volume prune --all` and
+  /// `docker network prune`, each filtered by the project's
+  /// `com.docker.compose.project` label (the same scoping as
+  /// [composeResources]), so a prune never touches another project's — or
+  /// any unlabelled — resources. `--force` only suppresses the CLI's own
+  /// prompt; the UI confirms first. A directory with no compose file is
+  /// [ComposeNotFoundError]; a CLI failure is [DockerUnavailableError].
+  @override
+  Future<void> composePrune(String dir) async {
+    if (DockerRepository.findComposeFile(dir) == null) {
+      throw ComposeNotFoundError(dir);
+    }
+    final filter =
+        'label=com.docker.compose.project=${_composeProjectName(dir)}';
+    final volumes = await _run([
+      'volume',
+      'prune',
+      '--force',
+      '--all',
+      '--filter',
+      filter,
+    ]);
+    if (volumes.exitCode != 0) {
+      throw DockerUnavailableError(volumes.stderr.trim());
+    }
+    final networks = await _run([
+      'network',
+      'prune',
+      '--force',
+      '--filter',
+      filter,
+    ]);
+    if (networks.exitCode != 0) {
+      throw DockerUnavailableError(networks.stderr.trim());
+    }
+  }
+
   Future<void> _composeAct(String dir, List<String> argv) async {
     if (DockerRepository.findComposeFile(dir) == null) {
       throw ComposeNotFoundError(dir);

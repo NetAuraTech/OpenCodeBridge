@@ -247,7 +247,7 @@ void main() {
           }
         } catch (_) {}
         response.headers.contentType = ContentType.json;
-        if (action == null || !{'up', 'stop'}.contains(action)) {
+        if (action == null || !{'up', 'stop', 'prune'}.contains(action)) {
           response.statusCode = HttpStatus.badRequest;
           response.write(jsonEncode({'error': 'invalid_body'}));
         } else {
@@ -495,6 +495,17 @@ void main() {
       );
       expect(composeActions, [('/repos/proj', 'up', null)]);
     });
+
+    test(
+      'composeAction posts prune for the whole project, with no service',
+      () async {
+        await client.composeAction(
+          Uri.encodeComponent('/repos/proj'),
+          ComposeAction.prune,
+        );
+        expect(composeActions, [('/repos/proj', 'prune', null)]);
+      },
+    );
 
     test('composeAction posts the service when one is given', () async {
       await client.composeAction(

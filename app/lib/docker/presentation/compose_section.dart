@@ -7,8 +7,8 @@ import '../model/compose_project.dart';
 import '../model/compose_resources.dart';
 import '../model/container.dart';
 
-/// One compose up/stop/down/recreate/pull decision (the project's, or one
-/// service's).
+/// One compose up/stop/down/recreate/pull/prune decision (the project's, or
+/// one service's; prune is project-only).
 typedef ComposeOnAction = void Function(
   ComposeAction action, {
   String? service,
@@ -17,8 +17,9 @@ typedef ComposeOnAction = void Function(
 /// The compose section of the Docker tab (issue #21 follow-on): the
 /// docker-compose projects detected in the repos opencode lists, each a group
 /// of its creatable services. The state of each service and project, and the
-/// up/stop/down/recreate/pull actions, are the bridge's `docker compose`
-/// endpoints (`down` asks for confirmation first). Refreshes via
+/// up/stop/down/recreate/pull/prune actions, are the bridge's `docker
+/// compose` endpoints (`down` and `prune` ask for confirmation first).
+/// Refreshes via
 /// [reload] after its own actions and on pull; [reload] also re-fetches the
 /// container list, since the section and the list show the same containers.
 ///
@@ -111,11 +112,24 @@ class _DockerComposeSectionState extends ConsumerState<DockerComposeSection> {
         !(await _confirmDown(project, service: service))) {
       return;
     }
+    // `prune` removes the project's unused volumes and networks, so it
+    // always asks first too.
+    if (action == ComposeAction.prune && !(await _confirmPrune(project))) {
+      return;
+    }
     final key = _actionKey(project.id, action, service);
     setState(() => _busy = key);
     try {
       await repository.composeAction(project.id, action, service: service);
       if (!mounted) return;
+      if (action == ComposeAction.prune) {
+        // The prune may have removed the listed volumes/networks: drop the
+        // cached listing so the next load re-fetches.
+        setState(() {
+          _resources.remove(project.id);
+          _resourcesErrors.remove(project.id);
+        });
+      }
       await widget.reload();
     } on DockerRepositoryError catch (e) {
       if (!mounted) return;
@@ -161,6 +175,36 @@ class _DockerComposeSectionState extends ConsumerState<DockerComposeSection> {
             key: const ValueKey('compose-down-confirm'),
             onPressed: () => Navigator.pop(context, true),
             child: const Text('Down'),
+          ),
+        ],
+      ),
+    );
+    return confirmed ?? false;
+  }
+
+  /// The `prune` confirmation (issue #773): names what is removed (the
+  /// project's unused volumes and networks) and that the prune is scoped
+  /// to this project only — never a global prune. `false` when cancelled
+  /// or dismissed.
+  Future<bool> _confirmPrune(ComposeProject project) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Prune this compose project?'),
+        content: Text(
+          '"${project.project}"\'s unused volumes and networks will be '
+          'removed. Only this project\'s unused volumes and networks are '
+          'removed.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const ValueKey('compose-prune-confirm'),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Prune'),
           ),
         ],
       ),
@@ -331,6 +375,13 @@ class _ComposeProjectCard extends StatelessWidget {
                               : 'Refresh volumes & networks',
                           style: const TextStyle(fontSize: 12),
                         ),
+                ),
+                _ComposeButton(
+                  actionKey: _actionKey(project.id, ComposeAction.prune, null),
+                  busy: busy,
+                  label: 'Prune',
+                  enabled: true,
+                  onPressed: () => onAction(ComposeAction.prune),
                 ),
               ],
             ),

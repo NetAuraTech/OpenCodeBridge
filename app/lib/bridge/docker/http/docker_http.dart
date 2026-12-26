@@ -304,10 +304,12 @@ Future<void> _handleComposeResources(
 }
 
 /// The compose project action (issue #21 follow-on): the body is
-/// `{"action": "up"|"stop"|"down"|"recreate"|"pull", "service": "<name>"?}`;
-/// a `service` targets one service, its absence the whole project. Anything
-/// but those actions is a 400; a directory with no compose file is a 404; a
-/// docker failure is a 502.
+/// `{"action": "up"|"stop"|"down"|"recreate"|"pull"|"prune",
+/// "service": "name"?}`; a `service` targets one service, its absence
+/// the whole project. `prune` is project-scoped only (volumes/networks
+/// belong to the project, not a service), so a `service` is ignored for
+/// it. Anything but those actions is a 400; a directory with no compose
+/// file is a 404; a docker failure is a 502.
 Future<void> _handleComposeAction(
   HttpRequest request,
   String dir,
@@ -355,6 +357,8 @@ Future<void> _handleComposeAction(
         await docker.composeRecreate(dir, services: services);
       case ComposeAction.pull:
         await docker.composePull(dir, services: services);
+      case ComposeAction.prune:
+        await docker.composePrune(dir);
     }
     response.statusCode = HttpStatus.ok;
     response.write(jsonEncode({'path': dir, 'service': ?service}));

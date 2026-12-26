@@ -4,12 +4,13 @@ import 'package:opencodebridge/docker/model/container.dart';
 
 void main() {
   group('ComposeAction.fromWire', () {
-    test('parses the five actions', () {
+    test('parses the six actions', () {
       expect(ComposeAction.fromWire('up'), ComposeAction.up);
       expect(ComposeAction.fromWire('stop'), ComposeAction.stop);
       expect(ComposeAction.fromWire('down'), ComposeAction.down);
       expect(ComposeAction.fromWire('recreate'), ComposeAction.recreate);
       expect(ComposeAction.fromWire('pull'), ComposeAction.pull);
+      expect(ComposeAction.fromWire('prune'), ComposeAction.prune);
     });
 
     test('an unknown value is a client error', () {
@@ -24,6 +25,7 @@ void main() {
       expect(ComposeAction.down.wire, 'down');
       expect(ComposeAction.recreate.wire, 'recreate');
       expect(ComposeAction.pull.wire, 'pull');
+      expect(ComposeAction.prune.wire, 'prune');
     });
   });
 

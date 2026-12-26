@@ -3994,6 +3994,69 @@ void main() {
     );
 
     test(
+      'POST .../compose/{id}/action prune prunes only this project',
+      () async {
+        final (status, body) = await _postRaw(
+          base,
+          actionPath(),
+          '{"action": "prune"}',
+        );
+        expect(status, 200);
+        expect(jsonDecode(body), {'path': repo.path});
+        // Both prunes carry the project label filter: no global prune.
+        expect(fake.runArgs, [
+          const [
+            'volume',
+            'prune',
+            '--force',
+            '--all',
+            '--filter',
+            'label=com.docker.compose.project=composeproj',
+          ],
+          const [
+            'network',
+            'prune',
+            '--force',
+            '--filter',
+            'label=com.docker.compose.project=composeproj',
+          ],
+        ]);
+      },
+    );
+
+    test(
+      'POST .../compose/{id}/action prune without a compose file is 404',
+      () async {
+        final (status, body) = await _postRaw(
+          base,
+          'api/docker/compose/${Uri.encodeComponent(bare.path)}/action',
+          '{"action": "prune"}',
+        );
+        expect(status, 404);
+        expect(jsonDecode(body), {'error': 'not_found'});
+        expect(fake.runArgs, isEmpty);
+      },
+    );
+
+    test(
+      'POST .../compose/{id}/action prune with a prune failure is 502',
+      () async {
+        fake.runResult = const DockerCliResult(
+          exitCode: 1,
+          stdout: '',
+          stderr: 'cannot connect to the daemon',
+        );
+        final (status, body) = await _postRaw(
+          base,
+          actionPath(),
+          '{"action": "prune"}',
+        );
+        expect(status, 502);
+        expect(jsonDecode(body), {'error': 'docker_unreachable'});
+      },
+    );
+
+    test(
       'POST .../compose/{id}/action recreate without a compose file is 404',
       () async {
         final (status, body) = await _postRaw(
