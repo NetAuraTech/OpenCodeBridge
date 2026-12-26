@@ -43,6 +43,7 @@ class SessionList extends StatelessWidget {
     this.onExitMultiSelection,
     this.onBatchPin,
     this.onBatchArchive,
+    this.onBatchDelete,
     this.onSelect,
     this.onArchive,
     this.onUnarchive,
@@ -105,6 +106,10 @@ class SessionList extends StatelessWidget {
   /// Archives every picked session (issue #790); `null` hides the batch
   /// archive. The caller warns first when a picked session is active.
   final VoidCallback? onBatchArchive;
+
+  /// Deletes every picked session (issue #791); `null` hides the batch
+  /// delete. The caller confirms first — nothing is deleted without it.
+  final VoidCallback? onBatchDelete;
 
   /// Opens the session's structured view; `null` when the row has nothing
   /// to open (no client).
@@ -198,6 +203,7 @@ class SessionList extends StatelessWidget {
             onExitMultiSelection: onExitMultiSelection,
             onBatchPin: onBatchPin,
             onBatchArchive: onBatchArchive,
+            onBatchDelete: onBatchDelete,
           ),
           _SearchField(
             l10n: l10n,
@@ -383,6 +389,7 @@ class _SurfaceFilter extends StatelessWidget {
     this.onExitMultiSelection,
     this.onBatchPin,
     this.onBatchArchive,
+    this.onBatchDelete,
   });
 
   final AppLocalizations l10n;
@@ -404,6 +411,7 @@ class _SurfaceFilter extends StatelessWidget {
   /// at least one row is picked.
   final VoidCallback? onBatchPin;
   final VoidCallback? onBatchArchive;
+  final VoidCallback? onBatchDelete;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -456,6 +464,22 @@ class _SurfaceFilter extends StatelessWidget {
                   Icons.archive,
                   size: 20,
                   semanticLabel: l10n.t(AppStringKey.batchArchive),
+                ),
+              ),
+            ),
+          ],
+          if (selectedCount > 0 && onBatchDelete != null) ...[
+            const SizedBox(width: 4),
+            InkWell(
+              key: const ValueKey('sessions-batch-delete'),
+              onTap: onBatchDelete,
+              child: SizedBox(
+                width: 32,
+                height: 32,
+                child: Icon(
+                  Icons.delete_outline,
+                  size: 20,
+                  semanticLabel: l10n.t(AppStringKey.batchDelete),
                 ),
               ),
             ),

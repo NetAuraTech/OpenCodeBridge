@@ -1055,6 +1055,86 @@ void main() {
         });
       });
 
+      group('batch delete (issue #791)', () {
+        testWidgets('batch delete requires confirmation and deletes every '
+            'selected session only when confirmed', (tester) async {
+          final client = await _pumpTab(tester, rows: [_one, _two]);
+          await tester.tap(find.byKey(const ValueKey('sessions-select-mode')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_2')));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('sessions-batch-delete')),
+            findsOneWidget,
+          );
+
+          await tester.tap(find.byKey(const ValueKey('sessions-batch-delete')));
+          await tester.pumpAndSettle();
+
+          // Confirmation appears before any delete call.
+          expect(find.text('Delete 2 sessions?'), findsOneWidget);
+          expect(client.deleted, isEmpty);
+
+          // Cancelling deletes nothing and keeps the selection.
+          await tester.tap(find.text('Cancel'));
+          await tester.pumpAndSettle();
+          expect(client.deleted, isEmpty);
+          expect(find.text('2 selected'), findsOneWidget);
+
+          // Confirming deletes every selected session, in rows order.
+          await tester.tap(find.byKey(const ValueKey('sessions-batch-delete')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Delete'));
+          await tester.pumpAndSettle();
+          expect(client.deleted, ['ses_2', 'ses_1']);
+          expect(find.byKey(const ValueKey('session-ses_1')), findsNothing);
+          expect(find.byKey(const ValueKey('session-ses_2')), findsNothing);
+          expect(
+            find.byKey(const ValueKey('sessions-select-mode')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('sessions-batch-delete')),
+            findsNothing,
+          );
+        });
+
+        testWidgets('batch delete is hidden with no selection', (tester) async {
+          await _pumpTab(tester, rows: [_one, _two]);
+          await tester.tap(find.byKey(const ValueKey('sessions-select-mode')));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('sessions-batch-delete')),
+            findsNothing,
+          );
+        });
+
+        testWidgets('a failed batch delete shows a snackbar and keeps the '
+            'selection', (tester) async {
+          final client = await _pumpTab(tester, rows: [_one, _two]);
+          client.deleteError = const SessionsRepositoryError(500, 'boom');
+          await tester.tap(find.byKey(const ValueKey('sessions-select-mode')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+
+          await tester.tap(find.byKey(const ValueKey('sessions-batch-delete')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Delete'));
+          await tester.pumpAndSettle();
+
+          expect(client.deleted, isEmpty);
+          expect(
+            find.textContaining('Could not delete the session'),
+            findsOneWidget,
+          );
+          expect(find.text('1 selected'), findsOneWidget);
+          expect(find.byKey(const ValueKey('session-ses_1')), findsOneWidget);
+        });
+      });
+
       testWidgets(
         'tapping an external row shows the history, cost bar, and prompt in '
         'the pane (issue #131)',

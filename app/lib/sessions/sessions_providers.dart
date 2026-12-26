@@ -641,6 +641,27 @@ class SessionsTabController extends _$SessionsTabController {
     return SessionActionResult(message: firstError);
   }
 
+  /// Deletes every selected session (issue #791), reusing the row delete
+  /// per id — sequentially, in rows order. The caller confirms first: no
+  /// session is deleted without confirmation. A failure on one id does not
+  /// stop the rest; the first failure's message is returned. The picked
+  /// rows are snapshotted first, since each delete re-fetches and prunes
+  /// its id from the pick.
+  Future<SessionActionResult> batchDelete(Set<String> ids) async {
+    if (!_alive || ids.isEmpty) return const SessionActionResult();
+    final client = ref.read(sessionsProvider);
+    if (client == null) return const SessionActionResult();
+    final picked = _list.multiSelectedSessions;
+    String? firstError;
+    for (final session in picked) {
+      if (!ids.contains(session.id)) continue;
+      final result = await delete(session.id);
+      if (!_alive) return const SessionActionResult();
+      firstError ??= result.message;
+    }
+    return SessionActionResult(message: firstError);
+  }
+
   /// A project group's arm state (spec #407, T6): its resolved repo identity
   /// plus whether that identity is in the persisted `afk.armedRepos`. `null`
   /// when the group is not armable (no resolvable `origin`, or not in server

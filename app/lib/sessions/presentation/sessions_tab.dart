@@ -372,6 +372,44 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     setState(() => _controller.list.exitMultiSelection());
   }
 
+  /// Batch delete (issue #791): confirms first, always — no session is
+  /// deleted without confirmation. Cancelling deletes nothing and keeps
+  /// the selection. On success the mode is left.
+  Future<void> _batchDelete() async {
+    final ids = _controller.list.multiSelectedIds;
+    if (ids.isEmpty) return;
+    final context = this.context;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          _l10n.fmt(AppStringKey.batchDeleteTitle, {'count': ids.length}),
+        ),
+        content: Text(
+          _l10n.fmt(AppStringKey.batchDeleteBody, {'count': ids.length}),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(_l10n.t(AppStringKey.cancel)),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(_l10n.t(AppStringKey.delete)),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    final result = await _controller.batchDelete(ids);
+    if (!mounted) return;
+    if (result.message != null) {
+      _snackBar(result.message!);
+      return;
+    }
+    setState(() => _controller.list.exitMultiSelection());
+  }
+
   void _snackBar(String message) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -616,6 +654,7 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
       onExitMultiSelection: _exitMultiSelection,
       onBatchPin: client == null ? null : _batchPin,
       onBatchArchive: client == null ? null : _batchArchive,
+      onBatchDelete: client == null ? null : _batchDelete,
       onSelect: client == null ? null : _selectSession,
       onDelete: _confirmDelete,
       onArchive: client == null
