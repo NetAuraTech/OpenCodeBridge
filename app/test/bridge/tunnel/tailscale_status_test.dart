@@ -138,6 +138,21 @@ void main() {
     expect(report.tailnetIp, '100.100.100.100');
   });
 
+  test('toReport carries the serving bridge version through (#776)', () async {
+    final report = (await detectorWith(
+      FakeTailscaleCliProcess(out: connectedStatusJson()),
+    ).detect()).toReport(bridgeVersion: '1.2.3');
+    expect(report.bridgeVersion, '1.2.3');
+    expect(report.toJson()['bridge_version'], '1.2.3');
+    // Without a version the report stays version-less (existing callers).
+    expect(
+      (await detectorWith(
+        FakeTailscaleCliProcess(out: connectedStatusJson()),
+      ).detect()).toReport().bridgeVersion,
+      isNull,
+    );
+  });
+
   test('a logged-out node (BackendState NeedsLogin, populated Self) is '
       'running_not_connected — the Self block is not the signal', () async {
     // The measured 1.106.6 shape: logged out, the CLI still answers a

@@ -110,12 +110,38 @@ void main() {
       expect(none.serveGuidance, isNull);
     });
 
+    test('the serving bridge version round-trips (#776)', () {
+      const versioned = TunnelReport(
+        status: TunnelStatus.connected,
+        magicDnsName: 'test-host.tailnet-test.ts.net',
+        tailnetIp: '100.100.100.100',
+        bridgeVersion: '1.2.3',
+      );
+      expect(versioned.toJson()['bridge_version'], '1.2.3');
+      expect(TunnelReport.fromJson(versioned.toJson()), versioned);
+      expect(versioned.bridgeVersion, '1.2.3');
+    });
+
+    test('a report without bridge_version reads as no version (#776)', () {
+      final decoded = TunnelReport.fromJson({
+        'status': 'not_configured',
+        'bridge_version': null,
+      });
+      expect(decoded.bridgeVersion, isNull);
+      expect(
+        TunnelReport(status: TunnelStatus.notConfigured)
+            .toJson()['bridge_version'],
+        isNull,
+      );
+    });
+
     test('a non-map body is an empty not_installed report', () {
       final decoded = TunnelReport.fromJson('nope');
       expect(decoded.status, TunnelStatus.notInstalled);
       expect(decoded.magicDnsName, isNull);
       expect(decoded.tailnetIp, isNull);
       expect(decoded.serve, TunnelServeState.inactive);
+      expect(decoded.bridgeVersion, isNull);
     });
 
     test('a report without the serve fields reads as inactive (#655: an old '
@@ -142,6 +168,7 @@ void main() {
           'serve',
           'serve_url',
           'serve_guidance',
+          'bridge_version',
         ]),
       );
       // The old cloudflared report fields are gone from the shape (#654).

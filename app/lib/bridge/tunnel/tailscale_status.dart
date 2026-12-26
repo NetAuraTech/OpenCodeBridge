@@ -46,6 +46,7 @@ class TailscaleState {
     TunnelServeState serve = TunnelServeState.inactive,
     String? serveUrl,
     String? serveGuidance,
+    String? bridgeVersion,
   }) => TunnelReport(
     status: status,
     magicDnsName: magicDnsName,
@@ -53,6 +54,7 @@ class TailscaleState {
     serve: serve,
     serveUrl: serveUrl,
     serveGuidance: serveGuidance,
+    bridgeVersion: bridgeVersion,
   );
 }
 

@@ -314,9 +314,25 @@ class _TunnelSectionState extends ConsumerState<TunnelSection> {
       );
     }
     if (report.status == TunnelStatus.notConfigured) {
-      return const Padding(
-        padding: EdgeInsets.all(16),
-        child: Text('This host does not run a tunnel.'),
+      return Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('This host does not run a tunnel.'),
+            if (report.bridgeVersion != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Bridge version: ${report.bridgeVersion}',
+                key: const ValueKey('tunnel-bridge-version'),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.outline,
+                ),
+              ),
+            ],
+          ],
+        ),
       );
     }
     // The tailnet lifecycle state (ADR-0014, ticket #654): the states along
@@ -390,6 +406,44 @@ class _TunnelSectionState extends ConsumerState<TunnelSection> {
               color: Theme.of(context).colorScheme.outline,
             ),
           ),
+          // Diagnostics (#776): every lifecycle state shows the same
+          // diagnostic fields — MagicDNS name and tailnet IP (when the node
+          // is connected, `—` otherwise), the serve state, and the serving
+          // bridge version (when the bridge reported one).
+          const SizedBox(height: 4),
+          Text(
+            'MagicDNS: ${report.magicDnsName ?? '—'}',
+            key: const ValueKey('tunnel-magic-dns'),
+            style: TextStyle(
+              fontSize: 12,
+              color: Theme.of(context).colorScheme.outline,
+            ),
+          ),
+          Text(
+            'Tailnet IP: ${report.tailnetIp ?? '—'}',
+            key: const ValueKey('tunnel-tailnet-ip'),
+            style: TextStyle(
+              fontSize: 12,
+              color: Theme.of(context).colorScheme.outline,
+            ),
+          ),
+          Text(
+            'Serve: ${report.serve.toWire()}',
+            key: const ValueKey('tunnel-serve-state'),
+            style: TextStyle(
+              fontSize: 12,
+              color: Theme.of(context).colorScheme.outline,
+            ),
+          ),
+          if (report.bridgeVersion != null)
+            Text(
+              'Bridge version: ${report.bridgeVersion}',
+              key: const ValueKey('tunnel-bridge-version'),
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.outline,
+              ),
+            ),
           // The serve state (ADR-0014, ticket #655): the remote-access URL
           // when serve fronts the bridge's port, the one-time-fix guidance
           // when the Linux operator gating denied the config, or the

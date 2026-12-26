@@ -81,7 +81,8 @@ extension TunnelServeStateJson on TunnelServeState {
 /// the tailnet lifecycle state, and — when connected — the node's MagicDNS
 /// name and tailnet IP (the raw material for the serve URL, ADR-0014 /
 /// #654), plus the `tailscale serve` state (inactive / active + the tailnet
-/// HTTPS URL / denied + the operator-elevation guidance, ADR-0014 / #655).
+/// HTTPS URL / denied + the operator-elevation guidance, ADR-0014 / #655),
+/// and the version of the bridge serving the report (#776).
 class TunnelReport {
   const TunnelReport({
     required this.status,
@@ -90,6 +91,7 @@ class TunnelReport {
     this.serve = TunnelServeState.inactive,
     this.serveUrl,
     this.serveGuidance,
+    this.bridgeVersion,
   });
 
   /// The tailnet lifecycle state.
@@ -117,6 +119,11 @@ class TunnelReport {
   /// unless [serve] is [TunnelServeState.denied].
   final String? serveGuidance;
 
+  /// The version of the bridge serving this report (the `version:` passed to
+  /// `BridgeServer.start`, #776), `null` when the bridge was started without
+  /// one. Carried on every lifecycle state, including `notConfigured`.
+  final String? bridgeVersion;
+
   Map<String, Object?> toJson() => {
     'status': status.toWire(),
     'magic_dns_name': magicDnsName,
@@ -124,6 +131,7 @@ class TunnelReport {
     'serve': serve.toWire(),
     'serve_url': serveUrl,
     'serve_guidance': serveGuidance,
+    'bridge_version': bridgeVersion,
   };
 
   factory TunnelReport.fromJson(Object? json) {
@@ -141,6 +149,9 @@ class TunnelReport {
       serveGuidance: map['serve_guidance'] is String
           ? map['serve_guidance'] as String
           : null,
+      bridgeVersion: map['bridge_version'] is String
+          ? map['bridge_version'] as String
+          : null,
     );
   }
 
@@ -152,7 +163,8 @@ class TunnelReport {
       other.tailnetIp == tailnetIp &&
       other.serve == serve &&
       other.serveUrl == serveUrl &&
-      other.serveGuidance == serveGuidance;
+      other.serveGuidance == serveGuidance &&
+      other.bridgeVersion == bridgeVersion;
 
   @override
   int get hashCode => Object.hash(
@@ -162,11 +174,13 @@ class TunnelReport {
     serve,
     serveUrl,
     serveGuidance,
+    bridgeVersion,
   );
 
   @override
   String toString() =>
       'TunnelReport(${status.toWire()}, magicDnsName: $magicDnsName, '
       'tailnetIp: $tailnetIp, serve: ${serve.toWire()}, '
-      'serveUrl: $serveUrl, serveGuidance: $serveGuidance)';
+      'serveUrl: $serveUrl, serveGuidance: $serveGuidance, '
+      'bridgeVersion: $bridgeVersion)';
 }

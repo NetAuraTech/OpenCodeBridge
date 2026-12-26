@@ -95,6 +95,14 @@ const TunnelReport _kDownReport = TunnelReport(
   status: TunnelStatus.installedNotRunning,
 );
 
+/// The connected report carrying the serving bridge version (#776).
+const TunnelReport _kVersionedUpReport = TunnelReport(
+  status: TunnelStatus.connected,
+  magicDnsName: 'test-host.tailnet-test.ts.net.',
+  tailnetIp: '100.100.100.100',
+  bridgeVersion: '1.2.3',
+);
+
 void main() {
   Future<void> pumpSettings(
     WidgetTester tester, {
@@ -362,6 +370,76 @@ void main() {
       expect(find.byKey(const ValueKey('tunnel-setup')), findsNothing);
       expect(find.text('Set up the tunnel'), findsNothing);
       expect(find.text('Re-configure'), findsOneWidget);
+    });
+
+    testWidgets('diagnostics show MagicDNS, IP, serve state and bridge '
+        'version (#776)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final tunnel = FakeTunnelClient()..reportValue = _kVersionedUpReport;
+      await pumpSettings(
+        tester,
+        mode: AppMode.server,
+        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
+        tunnelClient: tunnel,
+      );
+      await scrollSettings(tester, find.byKey(const ValueKey('tunnel-status')));
+      expect(find.byKey(const ValueKey('tunnel-magic-dns')), findsOneWidget);
+      expect(
+        find.text('MagicDNS: test-host.tailnet-test.ts.net.'),
+        findsOneWidget,
+      );
+      expect(find.text('Tailnet IP: 100.100.100.100'), findsOneWidget);
+      expect(find.byKey(const ValueKey('tunnel-serve-state')), findsOneWidget);
+      expect(find.text('Serve: inactive'), findsOneWidget);
+      expect(find.text('Bridge version: 1.2.3'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('tunnel-bridge-version')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('diagnostics for a not-connected state show unavailable '
+        'identity fields and the bridge version (#776)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final tunnel = FakeTunnelClient()
+        ..reportValue = const TunnelReport(
+          status: TunnelStatus.runningNotConnected,
+          bridgeVersion: '1.2.3',
+        );
+      await pumpSettings(
+        tester,
+        mode: AppMode.server,
+        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
+        tunnelClient: tunnel,
+      );
+      await scrollSettings(tester, find.byKey(const ValueKey('tunnel-status')));
+      expect(find.text('Tailscale running, not connected'), findsOneWidget);
+      expect(find.text('MagicDNS: —'), findsOneWidget);
+      expect(find.text('Tailnet IP: —'), findsOneWidget);
+      expect(find.text('Serve: inactive'), findsOneWidget);
+      expect(find.text('Bridge version: 1.2.3'), findsOneWidget);
+    });
+
+    testWidgets('not_configured shows the bridge version when present '
+        '(#776)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final tunnel = FakeTunnelClient()
+        ..reportValue = const TunnelReport(
+          status: TunnelStatus.notConfigured,
+          bridgeVersion: '1.2.3',
+        );
+      await pumpSettings(
+        tester,
+        mode: AppMode.server,
+        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
+        tunnelClient: tunnel,
+      );
+      await scrollSettings(
+        tester,
+        find.text('This host does not run a tunnel.'),
+      );
+      expect(find.text('This host does not run a tunnel.'), findsOneWidget);
+      expect(find.text('Bridge version: 1.2.3'), findsOneWidget);
     });
 
     testWidgets('a bridge without a tunnel says so', (tester) async {

@@ -290,7 +290,26 @@ void main() {
         'serve': 'inactive',
         'serve_url': null,
         'serve_guidance': null,
+        'bridge_version': null,
       });
+    });
+
+    test('GET /api/tunnel carries the serving bridge version (#776)', () async {
+      final versioned = await BridgeServer.start(
+        port: 0,
+        version: '1.2.3-test',
+        tailscale: tailscale,
+        tailscaleServe: tailscaleServe,
+      );
+      addTearDown(versioned.stop);
+      final (status, reported) = await request(
+        versioned.baseUri,
+        'GET',
+        '/api/tunnel',
+      );
+      expect(status, HttpStatus.ok);
+      expect(reported['status'], 'connected');
+      expect(reported['bridge_version'], '1.2.3-test');
     });
 
     group('the four lifecycle states (#654)', () {
@@ -305,6 +324,7 @@ void main() {
           'serve': 'inactive',
           'serve_url': null,
           'serve_guidance': null,
+          'bridge_version': null,
         });
         // Restore the fake's defaults for the tests that follow.
         fakeTailscale.spawnFails = false;
@@ -826,8 +846,29 @@ void main() {
         'serve': 'inactive',
         'serve_url': null,
         'serve_guidance': null,
+        'bridge_version': null,
       });
     });
+
+    test(
+      'not_configured still carries the serving bridge version (#776)',
+      () async {
+        final versioned = await BridgeServer.start(
+          port: 0,
+          tunnelEnabled: false,
+          version: '9.9.9-test',
+        );
+        addTearDown(versioned.stop);
+        final (status, reported) = await request(
+          versioned.baseUri,
+          'GET',
+          '/api/tunnel',
+        );
+        expect(status, HttpStatus.ok);
+        expect(reported['status'], 'not_configured');
+        expect(reported['bridge_version'], '9.9.9-test');
+      },
+    );
 
     test(
       'the serve and daemon actions answer 404 tunnel_not_configured',
