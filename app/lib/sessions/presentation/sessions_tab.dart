@@ -18,6 +18,7 @@ import '../events_client.dart';
 import '../model/session.dart';
 import '../sessions_providers.dart';
 import '../sessions_repository.dart';
+import 'cost_aggregates_panel.dart';
 import 'home_list_state.dart';
 import 'move_to_orb_dialog.dart';
 import 'new_project_dialog.dart';
@@ -532,6 +533,7 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
           ref.read(homeNavigationProvider.notifier).orbChipTapped(orbId),
       onStop: client == null ? null : _stopTurn,
       onPin: client == null ? null : _setPin,
+      onShowCosts: client == null ? null : _showCosts,
       onRefresh: _controller.load,
     );
   }
@@ -730,6 +732,45 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
       // The in-place patch moved the row: re-render from the module's state.
       setState(() {});
     }
+  }
+
+  /// Opens the cost-aggregates view (issue #780) over the loaded rows.
+  Future<void> _showCosts() async {
+    final client = _client;
+    if (client == null) return;
+    final rows = _controller.list.rows ?? const <Session>[];
+    await showDialog<void>(
+      context: context,
+      builder: (context) => Dialog(
+        key: const ValueKey('cost-aggregates-dialog'),
+        child: SizedBox(
+          width: 560,
+          height: 520,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(child: Text('Session costs')),
+                    IconButton(
+                      key: const ValueKey('cost-aggregates-close'),
+                      icon: const Icon(Icons.close),
+                      onPressed: () => Navigator.pop(context),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: CostAggregatesPanel(client: client, rows: rows),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   /// Flips a project group's arming (spec #407, T6): the controller persists

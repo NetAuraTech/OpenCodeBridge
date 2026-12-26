@@ -42,6 +42,7 @@ class SessionList extends StatelessWidget {
     this.onOrbChipTapped,
     this.onStop,
     this.onPin,
+    this.onShowCosts,
   });
 
   /// The tab's per-tab state: the busy flags the rows render from.
@@ -117,6 +118,10 @@ class SessionList extends StatelessWidget {
   /// The pull-to-refresh's load.
   final Future<void> Function() onRefresh;
 
+  /// Opens the cost-aggregates view (issue #780); `null` when there is no
+  /// client to fetch session details from.
+  final VoidCallback? onShowCosts;
+
   @override
   Widget build(BuildContext context) {
     final showingArchived = list.showingArchived;
@@ -129,9 +134,27 @@ class SessionList extends StatelessWidget {
         padding: const EdgeInsets.only(top: 8),
         children: [
           if (!showingArchived)
-            _NewSessionButton(
-              busy: state.newSessionBusy,
-              onPressed: onNewProject,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _NewSessionButton(
+                      busy: state.newSessionBusy,
+                      onPressed: onNewProject,
+                    ),
+                  ),
+                  if (onShowCosts != null) ...[
+                    const SizedBox(width: 8),
+                    TextButton.icon(
+                      key: const ValueKey('sessions-costs'),
+                      onPressed: onShowCosts,
+                      icon: const Icon(Icons.attach_money, size: 18),
+                      label: const Text('Costs'),
+                    ),
+                  ],
+                ],
+              ),
             ),
           // The Active / Archived surfaces (issue #235): a render filter over
           // the same rows, so the toggle re-renders only (no fetch).
@@ -272,20 +295,17 @@ class _NewSessionButton extends StatelessWidget {
   final VoidCallback onPressed;
 
   @override
-  Widget build(BuildContext context) => Padding(
+  Widget build(BuildContext context) => FilledButton.icon(
     key: const ValueKey('sessions-new'),
-    padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-    child: FilledButton.icon(
-      onPressed: busy ? null : onPressed,
-      icon: busy
-          ? const SizedBox(
-              width: 14,
-              height: 14,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : const Icon(Icons.add),
-      label: busy ? const Text('Creating…') : const Text('New project'),
-    ),
+    onPressed: busy ? null : onPressed,
+    icon: busy
+        ? const SizedBox(
+            width: 14,
+            height: 14,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        : const Icon(Icons.add),
+    label: busy ? const Text('Creating…') : const Text('New project'),
   );
 }
 
