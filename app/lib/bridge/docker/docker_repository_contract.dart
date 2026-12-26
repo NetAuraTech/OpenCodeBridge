@@ -26,6 +26,7 @@ library;
 
 import '../../docker/model/compose_project.dart';
 import '../../docker/model/container.dart';
+import '../../docker/model/stats.dart';
 
 /// The result of one short docker CLI invocation (the list and the
 /// start/stop/restart actions).
@@ -150,6 +151,12 @@ abstract interface class DockerRepositoryContract {
 
   /// Restart the container named [name] (issue #21).
   Future<void> restart(String name);
+
+  /// One on-request CPU/memory/network snapshot for the container named
+  /// [name] (issue #768), from `docker stats --no-stream`. Missing metrics are
+  /// `null` in the result; an unknown container surfaces as
+  /// [DockerNotFoundError] and a daemon failure as [DockerUnavailableError].
+  Future<DockerStats> stats(String name);
 
   /// The container's log lines, one per line (issue #21). With [follow] the
   /// stream stays open and keeps yielding the container's new output; without

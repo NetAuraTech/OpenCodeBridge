@@ -3460,6 +3460,100 @@ void main() {
       expect(jsonDecode(body), {'error': 'docker_unreachable'});
     });
 
+    test('GET .../stats returns the metrics snapshot', () async {
+      fake.runResult = DockerCliResult(
+        exitCode: 0,
+        stdout:
+            '${jsonEncode({'CPUPerc': '0.15%', 'MemPerc': '0.59%', 'MemUsage': '12MiB / 2GiB', 'NetIO': '1.2kB / 3.4kB'})}\n',
+        stderr: '',
+      );
+
+      final (status, body) = await _get(
+        base,
+        'api/docker/containers/web/stats',
+      );
+      expect(status, 200);
+      expect(jsonDecode(body), {
+        'cpuPercent': 0.15,
+        'memoryUsageBytes': 12582912,
+        'memoryLimitBytes': 2147483648,
+        'memoryPercent': 0.59,
+        'networkRxBytes': 1200,
+        'networkTxBytes': 3400,
+      });
+      expect(fake.runArgs, [
+        const ['stats', '--no-stream', '--format', '{{json .}}', 'web'],
+      ]);
+    });
+
+    test('GET .../stats reports unknown metrics as explicit nulls', () async {
+      fake.runResult = DockerCliResult(
+        exitCode: 0,
+        stdout:
+            '${jsonEncode({'CPUPerc': 'N/A', 'MemPerc': 'N/A', 'MemUsage': 'N/A / N/A', 'NetIO': 'N/A / N/A'})}\n',
+        stderr: '',
+      );
+
+      final (status, body) = await _get(
+        base,
+        'api/docker/containers/web/stats',
+      );
+      expect(status, 200);
+      expect(jsonDecode(body), {
+        'cpuPercent': null,
+        'memoryUsageBytes': null,
+        'memoryLimitBytes': null,
+        'memoryPercent': null,
+        'networkRxBytes': null,
+        'networkTxBytes': null,
+      });
+    });
+
+    test('GET .../stats of an unknown container is 404', () async {
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Error response from daemon: No such container: web',
+      );
+
+      final (status, body) = await _get(
+        base,
+        'api/docker/containers/web/stats',
+      );
+      expect(status, 404);
+      expect(jsonDecode(body), {'error': 'not_found'});
+    });
+
+    test('GET .../stats with a daemon failure is 502', () async {
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Cannot connect to the Docker daemon',
+      );
+
+      final (status, body) = await _get(
+        base,
+        'api/docker/containers/web/stats',
+      );
+      expect(status, 502);
+      expect(jsonDecode(body), {'error': 'docker_unreachable'});
+    });
+
+    test('GET .../stats is 503 without a docker CLI on the host', () async {
+      if (await _hostHasDockerCli()) return;
+      final bare = await BridgeServer.start(port: 0);
+      try {
+        final (status, body) = await _get(
+          bare.baseUri,
+          'api/docker/containers/web/stats',
+        );
+        expect(status, 503);
+        expect(jsonDecode(body), {'error': 'docker_unavailable'});
+      } finally {
+        await bare.stop();
+      }
+    });
+
     test('the docker paths do not swallow other routes', () async {
       final (statusA, _) = await _get(base, 'api/docker/containers/web/action');
       expect(statusA, 404); // GET is not the action route
@@ -3476,6 +3570,15 @@ void main() {
         'api/docker/containers/web/logs/extra',
       );
       expect(statusC, 404);
+
+      final (statusD, _) = await _get(
+        base,
+        'api/docker/containers/web/stats/extra',
+      );
+      expect(statusD, 404);
+
+      final (statusE, _) = await _get(base, 'api/docker/containers/stats');
+      expect(statusE, 404);
     });
 
     test('a container exit is re-emitted on GET /api/events', () async {

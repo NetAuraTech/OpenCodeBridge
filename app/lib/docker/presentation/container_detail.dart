@@ -6,6 +6,7 @@ import '../../bridge/events/bridge_event.dart';
 import '../../sessions/events_client.dart';
 import '../docker_repository.dart';
 import '../model/container.dart';
+import '../model/stats.dart';
 import 'log_view.dart';
 
 /// The detail for one container (issue #21): the state, the
@@ -45,6 +46,17 @@ class _DockerContainerDetailScreenState
 
   /// The action in flight, if any (its button shows progress).
   DockerAction? _busy;
+
+  /// The last on-request metrics snapshot; `null` until the user asks for it
+  /// (issue #768). Never polled.
+  DockerStats? _stats;
+
+  /// True while the on-request metrics snapshot is in flight.
+  bool _statsLoading = false;
+
+  /// The last metrics snapshot failure, if any; state and live logs stay
+  /// available regardless.
+  String? _statsError;
 
   StreamSubscription<BridgeEvent>? _sub;
 
@@ -112,6 +124,38 @@ class _DockerContainerDetailScreenState
     }
   }
 
+  /// Fetches one metrics snapshot on explicit user request (issue #768).
+  Future<void> _loadStats() async {
+    final repository = widget.repository;
+    if (_statsLoading) return;
+    setState(() {
+      _statsLoading = true;
+      _statsError = null;
+    });
+    try {
+      final stats = await repository.stats(_container.name);
+      if (!mounted) return;
+      setState(() {
+        _stats = stats;
+        _statsLoading = false;
+      });
+    } on DockerRepositoryError catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _statsError = e.statusCode == 0
+            ? 'Cannot reach the bridge.'
+            : 'Could not load metrics (status ${e.statusCode}).';
+        _statsLoading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _statsError = 'Could not load metrics.';
+        _statsLoading = false;
+      });
+    }
+  }
+
   bool _can(DockerAction action) => switch (action) {
     DockerAction.start => _container.state != DockerState.running,
     DockerAction.stop => _container.state == DockerState.running,
@@ -172,6 +216,52 @@ class _DockerContainerDetailScreenState
             ],
           ),
           const SizedBox(height: 24),
+          const Text('Metrics'),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              OutlinedButton(
+                key: const ValueKey('docker-stats-load'),
+                onPressed: _statsLoading ? null : _loadStats,
+                child: _statsLoading
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Text(_stats == null ? 'Load metrics' : 'Refresh metrics'),
+              ),
+            ],
+          ),
+          if (_statsError != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _statsError!,
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.error,
+              ),
+            ),
+          ],
+          if (_stats != null) ...[
+            const SizedBox(height: 8),
+            _StatsRow(
+              key: const ValueKey('docker-stats-cpu'),
+              label: 'CPU',
+              value: _formatPercent(_stats!.cpuPercent),
+            ),
+            _StatsRow(
+              key: const ValueKey('docker-stats-memory'),
+              label: 'Memory',
+              value: _formatMemory(_stats!),
+            ),
+            _StatsRow(
+              key: const ValueKey('docker-stats-network'),
+              label: 'Network',
+              value: _formatNetwork(_stats!),
+            ),
+          ],
+          const SizedBox(height: 24),
           const Text('Logs'),
           const SizedBox(height: 8),
           DockerLogView(repository: widget.repository, name: _container.name),
@@ -214,6 +304,84 @@ class _ActionButton extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// One metric row in the container detail (issue #768): the label and its
+/// value, with `Unknown` when Docker did not report the metric.
+class _StatsRow extends StatelessWidget {
+  const _StatsRow({super.key, required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 2),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 72,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              color: Theme.of(context).colorScheme.outline,
+            ),
+          ),
+        ),
+        Expanded(child: Text(value, style: const TextStyle(fontSize: 13))),
+      ],
+    ),
+  );
+}
+
+/// A percentage metric, or `Unknown` when absent (never a fabricated zero).
+String _formatPercent(double? value) {
+  if (value == null) return 'Unknown';
+  final fixed = value.toStringAsFixed(2);
+  final trimmed = fixed.contains('.')
+      ? fixed.replaceFirst(RegExp(r'\.?0+$'), '')
+      : fixed;
+  return '$trimmed%';
+}
+
+/// If Docker reported none of the memory fields the whole value is `Unknown`;
+/// a partially reported memory snapshot names each unknown part explicitly.
+String _formatMemory(DockerStats stats) {
+  if (stats.memoryUsageBytes == null &&
+      stats.memoryLimitBytes == null &&
+      stats.memoryPercent == null) {
+    return 'Unknown';
+  }
+  return '${_formatBytes(stats.memoryUsageBytes)} / '
+      '${_formatBytes(stats.memoryLimitBytes)} '
+      '(${_formatPercent(stats.memoryPercent)})';
+}
+
+String _formatNetwork(DockerStats stats) {
+  if (stats.networkRxBytes == null && stats.networkTxBytes == null) {
+    return 'Unknown';
+  }
+  return '↓ ${_formatBytes(stats.networkRxBytes)} · '
+      '↑ ${_formatBytes(stats.networkTxBytes)}';
+}
+
+String _formatBytes(int? bytes) {
+  if (bytes == null) return 'Unknown';
+  if (bytes < 1024) return '$bytes B';
+  const units = ['KiB', 'MiB', 'GiB', 'TiB'];
+  var value = bytes.toDouble();
+  var unit = -1;
+  do {
+    value /= 1024;
+    unit++;
+  } while (value >= 1024 && unit < units.length - 1);
+  final fixed = value.toStringAsFixed(value >= 100 ? 0 : 2);
+  final trimmed = fixed.contains('.')
+      ? fixed.replaceFirst(RegExp(r'\.?0+$'), '')
+      : fixed;
+  return '$trimmed ${units[unit]}';
 }
 
 /// The container's state as a color dot: green while running, amber paused,

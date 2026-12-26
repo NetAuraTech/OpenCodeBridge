@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/docker/docker_repository.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
+import 'package:opencodebridge/docker/model/stats.dart';
 
 void main() {
   late HttpServer server;
@@ -13,12 +14,14 @@ void main() {
   late List<String?> followQueries;
   late List<(String, String)> actions;
   late List<String> logNames;
+  late List<String> statsNames;
   late List<(String, String, String?)> composeActions;
 
   setUp(() async {
     followQueries = [];
     actions = [];
     logNames = [];
+    statsNames = [];
     composeActions = [];
     server = await HttpServer.bind('127.0.0.1', 0);
     base = Uri.parse('http://127.0.0.1:${server.port}');
@@ -75,6 +78,45 @@ void main() {
           actions.add((name, action));
           response.statusCode = HttpStatus.ok;
           response.write(jsonEncode({'name': name}));
+        }
+        await response.close();
+        return;
+      }
+      if (request.method == 'GET' &&
+          path.startsWith('/api/docker/containers/') &&
+          path.endsWith('/stats')) {
+        final name = path.substring(
+          '/api/docker/containers/'.length,
+          path.length - '/stats'.length,
+        );
+        statsNames.add(name);
+        response.headers.contentType = ContentType.json;
+        if (name == 'missing') {
+          response.statusCode = HttpStatus.notFound;
+          response.write(jsonEncode({'error': 'not_found'}));
+        } else {
+          response.statusCode = HttpStatus.ok;
+          response.write(
+            jsonEncode(
+              name == 'idle'
+                  ? {
+                      'cpuPercent': null,
+                      'memoryUsageBytes': null,
+                      'memoryLimitBytes': null,
+                      'memoryPercent': null,
+                      'networkRxBytes': null,
+                      'networkTxBytes': null,
+                    }
+                  : {
+                      'cpuPercent': 0.15,
+                      'memoryUsageBytes': 12582912,
+                      'memoryLimitBytes': 2147483648,
+                      'memoryPercent': 0.59,
+                      'networkRxBytes': 1200,
+                      'networkTxBytes': 3400,
+                    },
+            ),
+          );
         }
         await response.close();
         return;
@@ -234,6 +276,41 @@ void main() {
         );
       },
     );
+
+    test('stats decodes the metrics snapshot', () async {
+      final stats = await client.stats('web');
+      expect(
+        stats,
+        const DockerStats(
+          cpuPercent: 0.15,
+          memoryUsageBytes: 12582912,
+          memoryLimitBytes: 2147483648,
+          memoryPercent: 0.59,
+          networkRxBytes: 1200,
+          networkTxBytes: 3400,
+        ),
+      );
+      expect(statsNames, ['web']);
+    });
+
+    test('stats decodes explicit nulls as unknown metrics', () async {
+      final stats = await client.stats('idle');
+      expect(stats, DockerStats.unknown);
+      expect(statsNames, ['idle']);
+    });
+
+    test('stats throws DockerRepositoryError with the bridge status', () async {
+      await expectLater(
+        client.stats('missing'),
+        throwsA(
+          isA<DockerRepositoryError>().having(
+            (e) => e.statusCode,
+            'statusCode',
+            HttpStatus.notFound,
+          ),
+        ),
+      );
+    });
 
     test(
       'logs streams the data payloads and sends follow=1 by default',

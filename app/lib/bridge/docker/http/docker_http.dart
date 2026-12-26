@@ -68,6 +68,14 @@ RouteTable dockerRouteTable(
       );
     },
   ),
+  // The container's metrics snapshot
+  // (`/api/docker/containers/{name}/stats`, issue #768).
+  RouteEntry(
+    methods: {'GET'},
+    match: (uri) => _dockerStatsIn(uri.path),
+    handler: (request, params) =>
+        _handleDockerStats(request, params as String, docker),
+  ),
   // The container action (`/api/docker/containers/{name}/action`).
   RouteEntry(
     methods: {'POST'},
@@ -99,6 +107,33 @@ Future<void> _listDockerContainers(
     final rows = await docker.list();
     response.statusCode = HttpStatus.ok;
     response.write(jsonEncode([for (final c in rows) c.toJson()]));
+  } on DockerNotFoundError {
+    response.statusCode = HttpStatus.notFound;
+    response.write(jsonEncode({'error': 'not_found'}));
+  } on DockerUnavailableError {
+    response.statusCode = HttpStatus.badGateway;
+    response.write(jsonEncode({'error': 'docker_unreachable'}));
+  }
+  await response.close();
+}
+
+/// The container's on-request metrics snapshot (issue #768): CPU, memory, and
+/// network from `docker stats --no-stream`, with unknown metrics as explicit
+/// JSON nulls. An unknown container is a 404; a daemon failure is a 502.
+Future<void> _handleDockerStats(
+  HttpRequest request,
+  String name,
+  DockerRepositoryContract? docker,
+) async {
+  final response = request.response;
+  if (docker == null) {
+    _dockerUnavailable(response);
+    return;
+  }
+  try {
+    final stats = await docker.stats(name);
+    response.statusCode = HttpStatus.ok;
+    response.write(jsonEncode(stats.toJson()));
   } on DockerNotFoundError {
     response.statusCode = HttpStatus.notFound;
     response.write(jsonEncode({'error': 'not_found'}));
@@ -325,6 +360,19 @@ String? _dockerActionIn(String path) {
   const suffix = '/action';
   if (!path.startsWith(prefix) || !path.endsWith(suffix)) return null;
   // An empty name (`.../containers/action`) is not a container path.
+  if (path.length < prefix.length + suffix.length) return null;
+  final name = path.substring(prefix.length, path.length - suffix.length);
+  if (name.contains('/')) return null;
+  return Uri.decodeComponent(name);
+}
+
+/// The single container name in a stats path
+/// (`/api/docker/containers/{name}/stats`), or `null` when [path] is not that
+/// shape.
+String? _dockerStatsIn(String path) {
+  const prefix = '/api/docker/containers/';
+  const suffix = '/stats';
+  if (!path.startsWith(prefix) || !path.endsWith(suffix)) return null;
   if (path.length < prefix.length + suffix.length) return null;
   final name = path.substring(prefix.length, path.length - suffix.length);
   if (name.contains('/')) return null;

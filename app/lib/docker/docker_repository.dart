@@ -5,6 +5,7 @@ import 'package:opencodebridge/core/net/authenticated_http.dart';
 import 'package:opencodebridge/core/net/client_pool.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
+import 'package:opencodebridge/docker/model/stats.dart';
 import 'package:opencodebridge/core/net/sse.dart';
 
 /// The app-side data layer of the bridge's docker endpoints (issue #21). The
@@ -115,6 +116,30 @@ class DockerRepository {
       if (response.statusCode != HttpStatus.ok) {
         throw DockerRepositoryError(response.statusCode, body);
       }
+    } on DockerRepositoryError {
+      rethrow;
+    } catch (error) {
+      throw DockerRepositoryError(0, '$error');
+    }
+  }
+
+  /// One on-request CPU/memory/network snapshot for the container named
+  /// [name] (issue #768). The bridge takes a single `docker stats --no-stream`
+  /// snapshot; missing metrics decode as explicit unknowns (`null`).
+  Future<DockerStats> stats(String name) async {
+    try {
+      final response = await bridgeRequest(
+        sharedClientPool.forBase(_base),
+        'GET',
+        _base.replace(
+          path: 'api/docker/containers/${Uri.encodeComponent(name)}/stats',
+        ),
+      );
+      final body = await response.transform(const Utf8Decoder()).join();
+      if (response.statusCode != HttpStatus.ok) {
+        throw DockerRepositoryError(response.statusCode, body);
+      }
+      return DockerStats.fromJson(jsonDecode(body));
     } on DockerRepositoryError {
       rethrow;
     } catch (error) {

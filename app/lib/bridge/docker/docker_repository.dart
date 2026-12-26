@@ -7,6 +7,7 @@ import '../../core/host/host_path_join.dart';
 import '../../core/host/host_platform_adapter.dart';
 import '../../docker/model/compose_project.dart';
 import '../../docker/model/container.dart';
+import '../../docker/model/stats.dart';
 import '../events/bridge_event.dart';
 import '../events/event_publisher.dart';
 import 'docker_repository_contract.dart';
@@ -132,6 +133,25 @@ class DockerRepository implements DockerRepositoryContract {
   /// Restart the container named [name] (issue #21).
   @override
   Future<void> restart(String name) => _act(['restart', name], name);
+
+  /// One on-request CPU/memory/network snapshot for the container named
+  /// [name] (issue #768), from `docker stats --no-stream`. Missing metrics are
+  /// `null` in the result; an unknown container surfaces as
+  /// [DockerNotFoundError] and a daemon failure as [DockerUnavailableError].
+  @override
+  Future<DockerStats> stats(String name) async {
+    final result = await _run([
+      'stats',
+      '--no-stream',
+      '--format',
+      '{{json .}}',
+      name,
+    ]);
+    if (result.exitCode != 0) {
+      throw _cliError(name, result.stderr);
+    }
+    return parseDockerStats(result.stdout);
+  }
 
   /// The container's log lines, one per line (issue #21). With [follow] the
   /// stream stays open and keeps yielding the container's new output; without
@@ -353,6 +373,85 @@ List<DockerContainer> parseContainerList(String output) {
   }
   return rows;
 }
+
+/// Parses one `docker stats --no-stream --format '{{json .}}'` output line
+/// into the metrics snapshot (issue #768). Missing, `N/A`, or malformed
+/// fields stay `null` (explicit unknowns), never zero; a genuine zero reported
+/// by Docker is kept as zero.
+DockerStats parseDockerStats(String output) {
+  for (final line in const LineSplitter().convert(output)) {
+    if (line.trim().isEmpty) continue;
+    Object? decoded;
+    try {
+      decoded = jsonDecode(line);
+    } catch (_) {
+      continue; // A malformed line is not a stats row.
+    }
+    if (decoded is! Map<String, Object?>) continue;
+    final memory = _splitMetricPair(decoded['MemUsage']);
+    final network = _splitMetricPair(decoded['NetIO']);
+    return DockerStats(
+      cpuPercent: _parsePercent(decoded['CPUPerc']),
+      memoryUsageBytes: _parseBytes(memory.$1),
+      memoryLimitBytes: _parseBytes(memory.$2),
+      memoryPercent: _parsePercent(decoded['MemPerc']),
+      networkRxBytes: _parseBytes(network.$1),
+      networkTxBytes: _parseBytes(network.$2),
+    );
+  }
+  return DockerStats.unknown;
+}
+
+/// Splits a `"a / b"` metric pair (`MemUsage`, `NetIO`) into its two trimmed
+/// halves; a missing or malformed value yields `(null, null)`.
+(String?, String?) _splitMetricPair(Object? value) {
+  if (value is! String) return (null, null);
+  final parts = value.split('/');
+  if (parts.length < 2) return (parts.first.trim(), null);
+  return (parts[0].trim(), parts[1].trim());
+}
+
+/// Parses a percentage such as `"0.15%"`; `N/A`, blank, or malformed values
+/// are `null`.
+double? _parsePercent(Object? value) {
+  if (value is! String) return null;
+  var raw = value.trim();
+  if (raw.isEmpty) return null;
+  if (raw.endsWith('%')) raw = raw.substring(0, raw.length - 1).trim();
+  final parsed = double.tryParse(raw);
+  if (parsed == null || !parsed.isFinite) return null;
+  return parsed;
+}
+
+/// Parses a Docker human-readable byte size (`"512KiB"`, `"1.2kB"`, `"0B"`,
+/// `"2MiB"`), or `null` when the value is not a size (`N/A`, blank,
+/// malformed).
+int? _parseBytes(Object? value) {
+  if (value is! String) return null;
+  final raw = value.trim();
+  if (raw.isEmpty) return null;
+  final match = RegExp(r'^([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]*)$')
+      .firstMatch(raw);
+  if (match == null) return null;
+  final number = double.tryParse(match.group(1)!);
+  if (number == null || !number.isFinite) return null;
+  final factor = _byteUnits[match.group(2)!.toLowerCase()];
+  if (factor == null) return null;
+  return (number * factor).round();
+}
+
+const Map<String, num> _byteUnits = {
+  '': 1,
+  'b': 1,
+  'kb': 1000,
+  'mb': 1000 * 1000,
+  'gb': 1000 * 1000 * 1000,
+  'tb': 1000 * 1000 * 1000 * 1000,
+  'kib': 1024,
+  'mib': 1024 * 1024,
+  'gib': 1024 * 1024 * 1024,
+  'tib': 1024 * 1024 * 1024 * 1024,
+};
 
 /// Merges the creatable service names (from `docker compose config
 /// --services`) with their live state (from `docker compose ps --all --format

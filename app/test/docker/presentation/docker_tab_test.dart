@@ -9,6 +9,7 @@ import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/sessions/sessions_providers.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
+import 'package:opencodebridge/docker/model/stats.dart';
 import 'package:opencodebridge/docker/presentation/docker_tab.dart';
 
 /// A scripted [DockerRepository] for the tab tests.
@@ -25,6 +26,10 @@ class _FakeDockerClient extends DockerRepository {
 
   final List<(String, DockerAction)> actions = [];
   final List<String> logNames = [];
+  final List<String> statsNames = [];
+  DockerStats statsResult = DockerStats.unknown;
+  Object? statsError;
+  var statsCalls = 0;
 
   /// The compose actions taken, as (project id, action, service).
   final List<(String, ComposeAction, String?)> composeActions = [];
@@ -71,6 +76,15 @@ class _FakeDockerClient extends DockerRepository {
   Stream<String> logs(String name, {bool follow = true}) {
     logNames.add(name);
     return logLines.stream;
+  }
+
+  @override
+  Future<DockerStats> stats(String name) async {
+    statsCalls++;
+    statsNames.add(name);
+    final error = statsError;
+    if (error is Object) throw error;
+    return statsResult;
   }
 
   @override
@@ -364,6 +378,88 @@ void main() {
         // shows, so it re-fetches alongside the list.
         expect(client.listCalls, 2);
         expect(client.composeCalls, 2);
+      });
+    });
+
+    group('metrics snapshot (issue #768)', () {
+      testWidgets('metrics are fetched only on request and rendered', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, rows: [_web]);
+        client.statsResult = const DockerStats(
+          cpuPercent: 0.15,
+          memoryUsageBytes: 12582912,
+          memoryLimitBytes: 2147483648,
+          memoryPercent: 0.59,
+          networkRxBytes: 1024,
+          networkTxBytes: 2048,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('container-web')));
+        await tester.pumpAndSettle();
+        expect(find.text('Metrics'), findsOneWidget);
+        expect(client.statsCalls, 0);
+        await tester.pump(const Duration(seconds: 5));
+        expect(client.statsCalls, 0);
+
+        await tester.tap(find.byKey(const ValueKey('docker-stats-load')));
+        await tester.pumpAndSettle();
+
+        expect(client.statsNames, ['web']);
+        expect(find.text('0.15%'), findsOneWidget);
+        expect(find.text('12 MiB / 2 GiB (0.59%)'), findsOneWidget);
+        expect(find.text('↓ 1 KiB · ↑ 2 KiB'), findsOneWidget);
+        // The snapshot is on request only: no follow-up poll.
+        await tester.pump(const Duration(seconds: 5));
+        expect(client.statsCalls, 1);
+      });
+
+      testWidgets('unknown metrics are shown explicitly, never zero', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, rows: [_web]);
+        client.statsResult = DockerStats.unknown;
+
+        await tester.tap(find.byKey(const ValueKey('container-web')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('docker-stats-load')));
+        await tester.pumpAndSettle();
+
+        for (final key in const [
+          'docker-stats-cpu',
+          'docker-stats-memory',
+          'docker-stats-network',
+        ]) {
+          final row = find.byKey(ValueKey(key));
+          expect(row, findsOneWidget);
+          expect(
+            find.descendant(of: row, matching: find.textContaining('Unknown')),
+            findsOneWidget,
+          );
+        }
+      });
+
+      testWidgets('a metrics failure leaves state and live logs available', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, rows: [_web]);
+        client.statsError = const DockerRepositoryError(502, 'unreachable');
+
+        await tester.tap(find.byKey(const ValueKey('container-web')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('docker-stats-load')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Could not load metrics (status 502).'),
+          findsOneWidget,
+        );
+        // State and the live log stream are unaffected.
+        expect(find.byKey(const ValueKey('state-exited')), findsOneWidget);
+        client.logLines.add('still alive');
+        await tester.pump();
+        await tester.pump();
+        expect(find.text('still alive'), findsOneWidget);
       });
     });
 

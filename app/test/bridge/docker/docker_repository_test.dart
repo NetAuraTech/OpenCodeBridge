@@ -8,6 +8,7 @@ import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/events/event_publisher.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
+import 'package:opencodebridge/docker/model/stats.dart';
 
 import '../../support/posix_skip.dart';
 
@@ -323,6 +324,100 @@ void main() {
     });
   });
 
+  group('DockerRepository stats', () {
+    test('fetches a no-stream snapshot for the container', () async {
+      final fake = _FakeDocker();
+      fake.runResult = DockerCliResult(
+        exitCode: 0,
+        stdout:
+            '${jsonEncode({'BlockIO': '0B / 0B', 'CPUPerc': '0.15%', 'Container': 'abc', 'ID': 'abc', 'MemPerc': '0.59%', 'MemUsage': '12MiB / 2GiB', 'Name': 'web', 'NetIO': '1.2kB / 3.4kB', 'PIDs': '4'})}\n',
+        stderr: '',
+      );
+      final repository = fake.bind();
+      try {
+        final stats = await repository.stats('web');
+        expect(fake.runArgs.single, const [
+          'stats',
+          '--no-stream',
+          '--format',
+          '{{json .}}',
+          'web',
+        ]);
+        expect(
+          stats,
+          const DockerStats(
+            cpuPercent: 0.15,
+            memoryUsageBytes: 12582912,
+            memoryLimitBytes: 2147483648,
+            memoryPercent: 0.59,
+            networkRxBytes: 1200,
+            networkTxBytes: 3400,
+          ),
+        );
+      } finally {
+        await repository.close();
+      }
+    });
+
+    test('missing or N/A metrics stay unknown, never zero', () async {
+      final fake = _FakeDocker();
+      fake.runResult = DockerCliResult(
+        exitCode: 0,
+        stdout:
+            '${jsonEncode({'CPUPerc': 'N/A', 'MemPerc': '', 'MemUsage': '1.5MiB / N/A', 'NetIO': 'N/A / N/A'})}\n',
+        stderr: '',
+      );
+      final repository = fake.bind();
+      try {
+        final stats = await repository.stats('web');
+        expect(stats.cpuPercent, isNull);
+        expect(stats.memoryPercent, isNull);
+        expect(stats.memoryUsageBytes, 1572864);
+        expect(stats.memoryLimitBytes, isNull);
+        expect(stats.networkRxBytes, isNull);
+        expect(stats.networkTxBytes, isNull);
+      } finally {
+        await repository.close();
+      }
+    });
+
+    test('an unknown container is DockerNotFoundError', () async {
+      final fake = _FakeDocker();
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Error response from daemon: No such container: web',
+      );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.stats('web'),
+          throwsA(isA<DockerNotFoundError>()),
+        );
+      } finally {
+        await repository.close();
+      }
+    });
+
+    test('a daemon failure is DockerUnavailableError', () async {
+      final fake = _FakeDocker();
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Cannot connect to the Docker daemon',
+      );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.stats('web'),
+          throwsA(isA<DockerUnavailableError>()),
+        );
+      } finally {
+        await repository.close();
+      }
+    });
+  });
+
   group('DockerRepository event watch', () {
     test('a clean die emits docker.container.stopped', () async {
       final fake = _FakeDocker();
@@ -575,6 +670,36 @@ void main() {
         // `cache` is creatable but never created: no live row.
         const ComposeService(name: 'cache', state: null),
       ]);
+    });
+  });
+
+  group('parseDockerStats', () {
+    test('parses decimal and binary byte units and percents', () {
+      final stats = parseDockerStats(
+        '{"CPUPerc": "0.00%", "MemPerc": "1.5%", '
+        '"MemUsage": "512KiB / 1GiB", "NetIO": "0B / 2MB"}\n',
+      );
+      expect(
+        stats,
+        const DockerStats(
+          cpuPercent: 0,
+          memoryUsageBytes: 524288,
+          memoryLimitBytes: 1073741824,
+          memoryPercent: 1.5,
+          networkRxBytes: 0,
+          networkTxBytes: 2000000,
+        ),
+      );
+    });
+
+    test('malformed or empty output is all unknowns', () {
+      const unknown = DockerStats();
+      expect(parseDockerStats(''), unknown);
+      expect(parseDockerStats('not json'), unknown);
+      expect(
+        parseDockerStats('{"CPUPerc": "garbage", "MemUsage": "???"}'),
+        unknown,
+      );
     });
   });
 
