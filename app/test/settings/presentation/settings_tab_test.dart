@@ -65,7 +65,16 @@ void main() {
     VoidCallback? onServiceAccountCommitted,
     String? serviceAccountPath,
     VoidCallback? onTailscaleReconfigure,
+    bool tallViewport = false,
   }) async {
+    if (tallViewport) {
+      // A tall viewport keeps the whole Host connection section (the
+      // bridge profiles form, issue #774) on screen without scrolling
+      // while a TextField holds focus.
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+    }
     final settings = await SettingsRepository.load();
     if (tunnelUrl != null) settings.tunnelUrl = tunnelUrl;
     // The tab now reads its domain inputs from the app-level kept-alive
@@ -131,21 +140,137 @@ void main() {
   }
 
   group('SettingsTab', () {
-    testWidgets('client mode: shows and persists the tunnel url', (
-      tester,
-    ) async {
+    testWidgets('client mode: creates a named bridge profile and persists '
+        'it (issue #774)', (tester) async {
       SharedPreferences.setMockInitialValues({});
-      final settings = await pumpSettings(tester, mode: AppMode.client);
-
-      final field = find.byKey(const ValueKey('tunnel-url-field'));
-      expect(field, findsOneWidget);
-
-      await tester.enterText(field, 'https://bridge.example.com');
-      expect(settings.tunnelUrl, 'https://bridge.example.com');
-      expect(
-        (await SettingsRepository.load()).tunnelUrl,
-        'https://bridge.example.com',
+      final settings = await pumpSettings(
+        tester,
+        mode: AppMode.client,
+        tallViewport: true,
       );
+
+      await tester.enterText(
+        find.byKey(const ValueKey('bridge-profile-name-field')),
+        'Home',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('bridge-profile-url-field')),
+        'https://home.ts.net',
+      );
+      await tester.tap(find.byKey(const ValueKey('bridge-profile-add')));
+      await tester.pump();
+
+      expect(find.text('Home'), findsOneWidget);
+      expect(find.text('https://home.ts.net'), findsOneWidget);
+      final reloaded = await SettingsRepository.load();
+      expect(reloaded.bridgeProfiles.single.name, 'Home');
+      expect(reloaded.bridgeProfiles.single.url, 'https://home.ts.net');
+      // Creating alone does not mark the profile last-used.
+      expect(reloaded.lastUsedBridgeProfile, isNull);
+      expect(settings.lastUsedBridgeProfile, isNull);
+    });
+
+    testWidgets('client mode: the last-used profile is remembered '
+        '(issue #774)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final settings = await pumpSettings(
+        tester,
+        mode: AppMode.client,
+        tallViewport: true,
+      );
+
+      await tester.enterText(
+        find.byKey(const ValueKey('bridge-profile-name-field')),
+        'Home',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('bridge-profile-url-field')),
+        'https://home.ts.net',
+      );
+      await tester.tap(find.byKey(const ValueKey('bridge-profile-add')));
+      await tester.pump();
+
+      await tester.tap(
+        find.byKey(const ValueKey('bridge-profile-mark-last-used:Home')),
+      );
+      await tester.pump();
+
+      expect(find.text('Last used'), findsOneWidget);
+      final reloaded = await SettingsRepository.load();
+      expect(reloaded.lastUsedBridgeProfile?.name, 'Home');
+      expect(reloaded.tunnelUrl, 'https://home.ts.net');
+      expect(settings.lastUsedBridgeProfile?.name, 'Home');
+    });
+
+    testWidgets('client mode: renames a profile and persists it '
+        '(issue #774)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await pumpSettings(tester, mode: AppMode.client, tallViewport: true);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('bridge-profile-name-field')),
+        'Home',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('bridge-profile-url-field')),
+        'https://home.ts.net',
+      );
+      await tester.tap(find.byKey(const ValueKey('bridge-profile-add')));
+      await tester.pump();
+
+      await tester.tap(
+        find.byKey(const ValueKey('bridge-profile-rename:Home')),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('bridge-profile-rename-field')),
+        'House',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('bridge-profile-rename-save')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('House'), findsOneWidget);
+      expect(find.text('Home'), findsNothing);
+      final reloaded = await SettingsRepository.load();
+      expect(reloaded.bridgeProfiles.single.name, 'House');
+      expect(reloaded.bridgeProfiles.single.url, 'https://home.ts.net');
+    });
+
+    testWidgets('client mode: deletes a profile after confirmation and '
+        'persists it (issue #774)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await pumpSettings(tester, mode: AppMode.client, tallViewport: true);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('bridge-profile-name-field')),
+        'Home',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('bridge-profile-url-field')),
+        'https://home.ts.net',
+      );
+      await tester.tap(find.byKey(const ValueKey('bridge-profile-add')));
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey('bridge-profile-mark-last-used:Home')),
+      );
+      await tester.pump();
+
+      await tester.tap(
+        find.byKey(const ValueKey('bridge-profile-delete:Home')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('bridge-profile-delete-confirm')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Home'), findsNothing);
+      final reloaded = await SettingsRepository.load();
+      expect(reloaded.bridgeProfiles, isEmpty);
+      expect(reloaded.lastUsedBridgeProfile, isNull);
     });
 
     testWidgets('the Tailnet URL helper text wraps (issue #678, bug 3)', (
@@ -156,10 +281,10 @@ void main() {
       // on a phone) — the push-setup prior art (issue #656) fixed exactly
       // this for the Firebase field.
       SharedPreferences.setMockInitialValues({});
-      await pumpSettings(tester, mode: AppMode.client);
+      await pumpSettings(tester, mode: AppMode.client, tallViewport: true);
 
       final field = tester.widget<TextField>(
-        find.byKey(const ValueKey('tunnel-url-field')),
+        find.byKey(const ValueKey('bridge-profile-url-field')),
       );
       expect(field.decoration?.helperMaxLines, 4);
       expect(field.decoration?.helperText, isNotNull);
@@ -173,6 +298,9 @@ void main() {
       await pumpSettings(tester, mode: AppMode.server, localBridgeUri: uri);
 
       expect(find.byKey(const ValueKey('tunnel-url-field')), findsNothing);
+      // Bridge profiles are client-mode only (issue #774): server mode
+      // stays loopback-only and shows no profile management.
+      expect(find.byKey(const ValueKey('bridge-profile-add')), findsNothing);
       expect(find.textContaining('http://127.0.0.1:48201/'), findsOneWidget);
     });
 

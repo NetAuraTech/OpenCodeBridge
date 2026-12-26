@@ -5,11 +5,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/app/app_mode.dart';
 import '../afk/model/afk_settings.dart';
+import 'model/bridge_profile.dart';
 
 /// Persisted app settings, backed by [SharedPreferences].
 ///
 /// The scaffold persists: the last launch mode (so it is preselected at the
-/// next desktop launch), the client-mode tunnel URL, the theme choice
+/// next desktop launch), the client-mode bridge profiles (issue #774: a
+/// persisted list of named profiles plus a last-used marker, replacing the
+/// single tunnel URL), the theme choice
 /// (issue #49), the sessions sidebar's collapsed choice (issue #132), the
 /// push-event toggles (which become live with the push ticket), and the
 /// AFK agent's settings (spec #407, T1: the per-repo arming set, the
@@ -20,6 +23,16 @@ class SettingsRepository {
   /// Preference key for the last launch mode. Exposed so tests can seed it.
   static const String keyLastMode = 'app.lastMode';
   static const String keyThemeMode = 'app.themeMode';
+
+  /// The persisted named bridge profiles (issue #774), as a JSON list of
+  /// `{name, url}` entries under `client.bridgeProfiles`. Exposed so tests
+  /// can seed it.
+  static const String keyBridgeProfiles = 'client.bridgeProfiles';
+
+  /// The last-used bridge profile's name (issue #774), under
+  /// `client.lastUsedProfile`. Exposed so tests can seed it.
+  static const String keyLastUsedProfile = 'client.lastUsedProfile';
+
   static const String _keyTunnelUrl = 'host.tunnelUrl';
   static const String _keySidebarCollapsed = 'sessions.sidebarCollapsed';
   static const String _keyNotifyPermission = 'notify.permissionAsked';
@@ -37,9 +50,22 @@ class SettingsRepository {
   final SharedPreferences _prefs;
 
   /// Loads settings from the platform [SharedPreferences] store.
+  ///
+  /// One-time migration (issue #774): a legacy single tunnel URL
+  /// (`host.tunnelUrl`) becomes a single `Default` profile marked last-used,
+  /// so an existing install keeps connecting to the same host.
   static Future<SettingsRepository> load() async {
     final prefs = await SharedPreferences.getInstance();
-    return SettingsRepository._(prefs);
+    final settings = SettingsRepository._(prefs);
+    if (prefs.getString(keyBridgeProfiles) == null) {
+      final legacy = prefs.getString(_keyTunnelUrl)?.trim() ?? '';
+      if (legacy.isNotEmpty) {
+        settings._writeProfiles([BridgeProfile(name: 'Default', url: legacy)]);
+        settings._writeLastUsedProfile('Default');
+        prefs.remove(_keyTunnelUrl);
+      }
+    }
+    return settings;
   }
 
   /// The mode selected at the previous desktop launch, for preselection.
@@ -76,10 +102,143 @@ class SettingsRepository {
   set sessionsSidebarCollapsed(bool collapsed) =>
       _prefs.setBool(_keySidebarCollapsed, collapsed);
 
-  /// The tunnel URL the client mode connects to (spec: Settings).
-  String get tunnelUrl => _prefs.getString(_keyTunnelUrl) ?? '';
+  /// The tunnel URL the client mode connects to (spec: Settings): since
+  /// issue #774, the last-used profile's url (`''` when none is marked).
+  /// Kept as the single-URL view the app root reads at entry; switching
+  /// between profiles lands in #775.
+  String get tunnelUrl => lastUsedBridgeProfile?.url ?? '';
 
-  set tunnelUrl(String url) => _prefs.setString(_keyTunnelUrl, url);
+  set tunnelUrl(String url) {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return;
+    final lastUsed = lastUsedBridgeProfile;
+    if (lastUsed != null) {
+      addBridgeProfile(lastUsed.copyWith(url: trimmed));
+      return;
+    }
+    // No last-used profile yet: the legacy single URL becomes a `Default`
+    // profile marked last-used.
+    addBridgeProfile(BridgeProfile(name: 'Default', url: trimmed));
+    markBridgeProfileAsLastUsed('Default');
+  }
+
+  // --- Bridge profiles (issue #774, client mode only) ---------------------
+  //
+  // The named profiles the client mode connects through, persisted as a
+  // JSON list under `client.bridgeProfiles` (names are the identity,
+  // trimmed, unique), plus the last-used marker under
+  // `client.lastUsedProfile`. Server mode never reads them: it stays
+  // loopback-only. Reads are tolerant — corrupt or malformed entries
+  // degrade, never throw.
+
+  /// The persisted named bridge profiles, in stored order. A corrupt or
+  /// non-list value degrades to empty; malformed entries are skipped and
+  /// duplicate names keep the first entry.
+  List<BridgeProfile> get bridgeProfiles {
+    final raw = _prefs.getString(keyBridgeProfiles);
+    if (raw == null) return [];
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } catch (_) {
+      return [];
+    }
+    if (decoded is! List) return [];
+    final seen = <String>{};
+    final profiles = <BridgeProfile>[];
+    for (final entry in decoded) {
+      final profile = BridgeProfile.fromJson(entry);
+      if (profile == null || !seen.add(profile.name)) continue;
+      profiles.add(profile);
+    }
+    return profiles;
+  }
+
+  void _writeProfiles(List<BridgeProfile> profiles) {
+    if (profiles.isEmpty) {
+      _prefs.remove(keyBridgeProfiles);
+    } else {
+      _prefs.setString(
+        keyBridgeProfiles,
+        jsonEncode([for (final profile in profiles) profile.toJson()]),
+      );
+    }
+  }
+
+  void _writeLastUsedProfile(String? name) {
+    if (name == null) {
+      _prefs.remove(keyLastUsedProfile);
+    } else {
+      _prefs.setString(keyLastUsedProfile, name);
+    }
+  }
+
+  /// The last-used profile, or `null` when no profile is marked or the
+  /// marked one no longer exists.
+  BridgeProfile? get lastUsedBridgeProfile {
+    final name = _prefs.getString(keyLastUsedProfile);
+    if (name == null) return null;
+    for (final profile in bridgeProfiles) {
+      if (profile.name == name) return profile;
+    }
+    return null;
+  }
+
+  /// Creates a profile, or updates the url of the existing profile with the
+  /// same (trimmed) name. Blank names or urls are ignored. Creating a
+  /// profile does not mark it last-used.
+  void addBridgeProfile(BridgeProfile profile) {
+    final trimmed = BridgeProfile(
+      name: profile.name.trim(),
+      url: profile.url.trim(),
+    );
+    if (trimmed.name.isEmpty || trimmed.url.isEmpty) return;
+    final profiles = bridgeProfiles;
+    final index = profiles.indexWhere((p) => p.name == trimmed.name);
+    if (index >= 0) {
+      profiles[index] = trimmed;
+    } else {
+      profiles.add(trimmed);
+    }
+    _writeProfiles(profiles);
+  }
+
+  /// Marks the named profile as last-used, so the next client entry
+  /// remembers it. Unknown names are a no-op.
+  void markBridgeProfileAsLastUsed(String name) {
+    final trimmed = name.trim();
+    if (!bridgeProfiles.any((p) => p.name == trimmed)) return;
+    _writeLastUsedProfile(trimmed);
+  }
+
+  /// Renames a profile, keeping its url and moving the last-used marker
+  /// when the renamed profile was last-used. Renaming a missing profile,
+  /// to a blank name, or to a name another profile already has is a no-op.
+  void renameBridgeProfile(String oldName, String newName) {
+    final trimmedNew = newName.trim();
+    final profiles = bridgeProfiles;
+    final index = profiles.indexWhere((p) => p.name == oldName.trim());
+    if (index < 0 || trimmedNew.isEmpty || trimmedNew == oldName.trim()) {
+      return;
+    }
+    if (profiles.any((p) => p.name == trimmedNew)) return;
+    profiles[index] = profiles[index].copyWith(name: trimmedNew);
+    _writeProfiles(profiles);
+    if (_prefs.getString(keyLastUsedProfile) == oldName.trim()) {
+      _writeLastUsedProfile(trimmedNew);
+    }
+  }
+
+  /// Deletes a profile. Deleting the last-used profile clears the marker.
+  void deleteBridgeProfile(String name) {
+    final trimmed = name.trim();
+    final profiles = bridgeProfiles.where((p) => p.name != trimmed).toList();
+    if (profiles.length == bridgeProfiles.length) return;
+    _writeProfiles(profiles);
+    if (_prefs.getString(keyLastUsedProfile) == trimmed) {
+      _writeLastUsedProfile(null);
+    }
+  }
 
   /// Push toggle: permission requested.
   bool get notifyPermissionAsked =>

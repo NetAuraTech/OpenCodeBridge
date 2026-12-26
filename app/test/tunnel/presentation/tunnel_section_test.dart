@@ -539,6 +539,13 @@ void main() {
       final tunnel = FakeTunnelClient()..reportValue = _kDownReport;
       await pumpSettings(tester, mode: AppMode.client, tunnelClient: tunnel);
 
+      // The bridge profiles form (issue #774) sits above the Tunnel
+      // section: scroll it into view before asserting on it.
+      await scrollSettings(
+        tester,
+        find.byKey(const ValueKey('tunnel-reconfigure')),
+      );
+
       // The not-connected lifecycle state, with the daemon start control
       // (issue #656) AND the re-configure control (issue #670: the flow is
       // mode-agnostic — it drives the bridge's endpoints through the seeded

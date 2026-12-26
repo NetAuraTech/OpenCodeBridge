@@ -10,11 +10,12 @@ import '../../notify/presentation/notify_section.dart';
 import '../../tunnel/presentation/tunnel_section.dart';
 import '../settings_providers.dart';
 import '../settings_repository.dart';
+import 'bridge_profiles_section.dart';
 
 /// The Settings tab (spec: section 13, reshaped for the Tailscale pivot —
 /// ADR-0014, issue #656), now the settings domain's presentation: the theme
 /// choice (issue #49: Light, Dark, or System), host connection (client mode:
-/// the tailnet URL), the AFK agent section — the afk domain's own
+/// the named bridge profiles, issue #774), the AFK agent section — the afk domain's own
 /// presentation ([AfkSection], issue #711: the parallel-orbs cap and the
 /// model, server mode only), the tunnel section — the tunnel domain's own
 /// presentation ([TunnelSection], issue #709: the Tailscale lifecycle state,
@@ -50,29 +51,10 @@ class SettingsTab extends ConsumerStatefulWidget {
 /// The Settings tab reads its persisted settings from the app-level kept-alive
 /// [appSettingsProvider] (ADR-0011) instead of receiving them down the shell's
 /// callback chain: `ref.watch` re-reads the repository live, so a change made
-/// in the tab (the tunnel URL, the toggles, the theme) is what the next build
-/// shows. `null` until the app root seeds it (the settings still loading).
+/// in the tab (the bridge profiles, the toggles, the theme) is what the next
+/// build shows. `null` until the app root seeds it (the settings still
+/// loading).
 class _SettingsTabState extends ConsumerState<SettingsTab> {
-  late final TextEditingController _urlController;
-
-  @override
-  void initState() {
-    super.initState();
-    // Seed the controller's initial text from the app-level settings provider
-    // (ADR-0011): read once at mount. The provider is seeded by the app root
-    // before the shell (and this tab) is built; an unseeded provider reads
-    // as null, which the client-mode field then fills in on the first edit.
-    _urlController = TextEditingController(
-      text: ref.read(appSettingsProvider)?.tunnelUrl ?? '',
-    );
-  }
-
-  @override
-  void dispose() {
-    _urlController.dispose();
-    super.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
     // The tab's persisted settings, read live from the app-level kept-alive
@@ -116,29 +98,11 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
         ),
         const SizedBox(height: 8),
         const _SectionLabel('Host connection'),
+        // Bridge profiles (issue #774): client mode only, managed by the
+        // settings domain's [BridgeProfilesSection]; server mode stays
+        // loopback-only and shows the local bridge below.
         if (mode == AppMode.client)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: TextField(
-              controller: _urlController,
-              key: const ValueKey('tunnel-url-field'),
-              decoration: const InputDecoration(
-                labelText: 'Tailnet URL',
-                hintText: 'https://test-host.tailnet-test.ts.net',
-                // Without helperMaxLines the SDK truncates a helperText
-                // wider than the field with an ellipsis (one line, cropped
-                // on a phone); 4 lines keeps the whole sentence with
-                // text-scale headroom (the push-setup prior art above).
-                helperMaxLines: 4,
-                helperText:
-                    'The serve URL of the host on your tailnet '
-                    '(https://<host>.<tailnet>.ts.net).',
-              ),
-              onChanged: (value) => settings.tunnelUrl = value.trim(),
-              onSubmitted: (_) => actions.onTunnelUrlCommitted?.call(),
-              onEditingComplete: () => actions.onTunnelUrlCommitted?.call(),
-            ),
-          )
+          BridgeProfilesSection(settings: settings)
         else
           Padding(
             padding: const EdgeInsets.all(16),
@@ -263,8 +227,8 @@ class _TailscaleExplainerCard extends StatelessWidget {
             'computer — the app cannot install it on the host for you. '
             'It must also be installed and signed in on this device to '
             'reach the tailnet. Install Tailscale on both the host and '
-            'this device, sign them in to your tailnet, then paste its '
-            'tailnet URL above.',
+            'this device, sign them in to your tailnet, then add its '
+            'tailnet URL as a bridge profile below.',
             style: TextStyle(
               fontSize: 12,
               color: Theme.of(context).colorScheme.outline,
