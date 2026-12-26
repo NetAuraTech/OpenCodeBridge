@@ -254,6 +254,17 @@ class LiveSession extends _$LiveSession {
   /// Uniqueness suffix for queued prompt ids (paired with the timestamp).
   int _pendingPromptSeq = 0;
 
+  /// True while a pending-prompt replay (issue #779) is in flight: a second
+  /// reconnection signal during a replay must not re-send the same queue.
+  bool _replayingPendingPrompts = false;
+
+  /// A durable-seq gap for this session was seen (the event stream's
+  /// reconnect evidence): the next successful authoritative read
+  /// ([_normalize]) is a proof the bridge answers again, so the pending
+  /// queue replays after it. Stays set across failed reads until one
+  /// succeeds.
+  bool _replayPendingAfterGap = false;
+
   /// Loads this session's persisted pending prompts from the settings store.
   void _loadPendingPrompts() {
     _pendingPrompts = _settings?.pendingPromptsFor(id) ?? const [];
@@ -497,8 +508,21 @@ class LiveSession extends _$LiveSession {
     // The shared source may be re-bound (a reconnect re-seeds the app-level
     // provider): re-subscribe to the new source rather than listening to a
     // dead one (the former didUpdateWidget streamsChanged branch).
+    // A re-bound bridge (the base moved, null -> a repository) is a
+    // reconnection (issue #779): replay any queued prompts through the
+    // existing send path. The initial bind does not fire this listener, so
+    // opening a session never replays on its own.
+    ref.listen(sessionsProvider, (previous, next) {
+      if (previous == null && next != null) {
+        unawaited(replayPendingPrompts());
+      }
+    });
     ref.listen(eventsSourceProvider, (previous, next) {
-      if (previous != next) _listenToStreams();
+      if (previous != next) {
+        _listenToStreams();
+        // A new event source is the stream reconnecting (issue #779).
+        if (next != null) unawaited(replayPendingPrompts());
+      }
     });
     _listenToStreams();
     // The initial load is a side effect, not build work: its synchronous

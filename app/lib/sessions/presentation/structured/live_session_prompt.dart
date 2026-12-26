@@ -108,11 +108,88 @@ extension LiveSessionPrompt on LiveSession {
   /// pending list and from the persisted store, before any replay.
   void cancelPendingPrompt(String promptId) {
     if (!_pendingPrompts.any((prompt) => prompt.id == promptId)) return;
+    _removePendingPrompt(promptId);
+    _notify();
+  }
+
+  /// Removes one pending prompt from this session's list and from the
+  /// persisted store (shared by cancellation and a successful replay).
+  void _removePendingPrompt(String promptId) {
     _pendingPrompts = _pendingPrompts
         .where((prompt) => prompt.id != promptId)
         .toList();
     _settings?.cancelPendingPrompt(promptId);
-    _notify();
+  }
+
+  /// Replays the queued prompts (issue #779) through the existing prompt
+  /// send path, in queue order, when the bridge answers again. Idempotent:
+  /// a replay already in flight is not started again, a prompt removed from
+  /// the queue (cancelled, or already delivered) is never re-sent, and a
+  /// prompt whose send fails stays queued for the next reconnection instead
+  /// of being re-enqueued. A prompt the bridge already accepted — the
+  /// authoritative history's newest message is that user prompt — is
+  /// dropped from the queue without a second send.
+  Future<void> replayPendingPrompts() async {
+    if (_promptBusy || _replayingPendingPrompts || _pendingPrompts.isEmpty) {
+      return;
+    }
+    final client = _client;
+    if (client == null) return;
+    _replayingPendingPrompts = true;
+    try {
+      final sessionId = id;
+      final queue = [..._pendingPrompts];
+      final last = messages.isNotEmpty ? messages.last : null;
+      final alreadyAccepted = last != null && last.role == 'user'
+          ? last.text
+          : null;
+      var alreadyAcceptedConsumed = false;
+      for (final pending in queue) {
+        if (!_alive) return;
+        // Cancelled (or already replayed) while this replay ran.
+        if (!_pendingPrompts.any((prompt) => prompt.id == pending.id)) {
+          continue;
+        }
+        if (!alreadyAcceptedConsumed && pending.text == alreadyAccepted) {
+          alreadyAcceptedConsumed = true;
+          _removePendingPrompt(pending.id);
+          continue;
+        }
+        try {
+          await client.prompt(
+            sessionId,
+            pending.text,
+            files: pending.files,
+            skills: pending.skills,
+          );
+        } on SessionsRepositoryError catch (e) {
+          if (e.statusCode == 0) break; // Still unreachable: keep the rest.
+          continue; // Keep this one queued; try the next.
+        } catch (_) {
+          continue;
+        }
+        if (!_alive) return;
+        _removePendingPrompt(pending.id);
+        // Show the delivered prompt at once, as a live send does.
+        final oldScroll = _scroll.hasClients ? _scroll.position.pixels : 0.0;
+        final oldMax = _scroll.hasClients
+            ? _scroll.position.maxScrollExtent
+            : 0.0;
+        _window.append(
+          SessionMessage(
+            role: 'user',
+            text: pending.text,
+            created: DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
+        _notify();
+        _compensateGrow(oldScroll, oldMax);
+        if (_atBottom) _window.evict();
+      }
+    } finally {
+      _replayingPendingPrompts = false;
+    }
+    if (_alive) _notify();
   }
 
   /// The prompt's committed attachments, in text order.
