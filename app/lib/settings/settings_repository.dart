@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/app/app_mode.dart';
 import '../afk/model/afk_settings.dart';
+import '../sessions/model/pending_prompt.dart';
 import 'model/bridge_profile.dart';
 
 /// Persisted app settings, backed by [SharedPreferences].
@@ -32,6 +33,10 @@ class SettingsRepository {
   /// The last-used bridge profile's name (issue #774), under
   /// `client.lastUsedProfile`. Exposed so tests can seed it.
   static const String keyLastUsedProfile = 'client.lastUsedProfile';
+
+  /// The persisted pending (undelivered) prompts (issue #778), as a JSON
+  /// list under `sessions.pendingPrompts`. Exposed so tests can seed it.
+  static const String keyPendingPrompts = 'sessions.pendingPrompts';
 
   static const String _keyTunnelUrl = 'host.tunnelUrl';
   static const String _keySidebarCollapsed = 'sessions.sidebarCollapsed';
@@ -239,6 +244,64 @@ class SettingsRepository {
     if (_prefs.getString(keyLastUsedProfile) == trimmed) {
       _writeLastUsedProfile(null);
     }
+  }
+
+  // --- Pending (offline) prompts (issue #778) -----------------------------
+  //
+  // Prompts sent while the bridge is unreachable, persisted client-side as a
+  // JSON list under `sessions.pendingPrompts` (per session, in queue order).
+  // Reads are tolerant — corrupt or malformed entries degrade, never throw.
+  // Replay on reconnection is #779; this store only persists, lists, and
+  // cancels.
+
+  /// Every persisted pending prompt, in stored (queue) order. A corrupt or
+  /// non-list value degrades to empty; malformed entries are skipped.
+  List<PendingPrompt> get pendingPrompts {
+    final raw = _prefs.getString(keyPendingPrompts);
+    if (raw == null) return [];
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } catch (_) {
+      return [];
+    }
+    if (decoded is! List) return [];
+    final prompts = <PendingPrompt>[];
+    for (final entry in decoded) {
+      final prompt = PendingPrompt.fromJson(entry);
+      if (prompt != null) prompts.add(prompt);
+    }
+    return prompts;
+  }
+
+  /// The persisted pending prompts for one session, in queue order.
+  List<PendingPrompt> pendingPromptsFor(String sessionId) =>
+      pendingPrompts.where((prompt) => prompt.sessionId == sessionId).toList();
+
+  void _writePendingPrompts(List<PendingPrompt> prompts) {
+    if (prompts.isEmpty) {
+      _prefs.remove(keyPendingPrompts);
+    } else {
+      _prefs.setString(
+        keyPendingPrompts,
+        jsonEncode([for (final prompt in prompts) prompt.toJson()]),
+      );
+    }
+  }
+
+  /// Queues a prompt the bridge could not be reached for (issue #778).
+  void enqueuePendingPrompt(PendingPrompt prompt) {
+    _writePendingPrompts([...pendingPrompts, prompt]);
+  }
+
+  /// Cancels a pending prompt by id, before any replay. Returns whether a
+  /// prompt was removed.
+  bool cancelPendingPrompt(String id) {
+    final prompts = pendingPrompts;
+    final next = prompts.where((prompt) => prompt.id != id).toList();
+    if (next.length == prompts.length) return false;
+    _writePendingPrompts(next);
+    return true;
   }
 
   /// Push toggle: permission requested.

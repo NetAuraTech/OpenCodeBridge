@@ -74,6 +74,7 @@ import '../../../sessions/events_decode.dart';
 import '../../../sessions/model/command.dart';
 import '../../../sessions/model/message.dart';
 import '../../../sessions/model/opencode_event_types.dart';
+import '../../../sessions/model/pending_prompt.dart';
 import '../../../sessions/model/permission.dart';
 import '../../../sessions/model/question.dart';
 import '../../../sessions/model/row_projection.dart';
@@ -242,6 +243,21 @@ class LiveSession extends _$LiveSession {
   /// `question` tool.
   List<QuestionForm> _questions = const [];
   List<QuestionForm> get questions => _questions;
+
+  /// This session's undelivered prompts (issue #778): sent while the bridge
+  /// was unreachable, persisted client-side, shown as pending until
+  /// cancelled or replayed (#779). Only this session's entries — the store
+  /// holds every session's, filtered on load.
+  List<PendingPrompt> _pendingPrompts = const [];
+  List<PendingPrompt> get pendingPrompts => _pendingPrompts;
+
+  /// Uniqueness suffix for queued prompt ids (paired with the timestamp).
+  int _pendingPromptSeq = 0;
+
+  /// Loads this session's persisted pending prompts from the settings store.
+  void _loadPendingPrompts() {
+    _pendingPrompts = _settings?.pendingPromptsFor(id) ?? const [];
+  }
 
   /// The question form whose answer (or dismissal) is in flight.
   String? _answerBusyId;
@@ -474,6 +490,7 @@ class LiveSession extends _$LiveSession {
   @override
   int build(String sessionId) {
     ref.onDispose(_dispose);
+    _loadPendingPrompts();
     _buildMenus();
     _prompt.addListener(_onPromptCleared);
     _scroll.addListener(_onScroll);
@@ -574,6 +591,9 @@ class LiveSession extends _$LiveSession {
 
   // ── The initial state ─────────────────────────────────────────────────────
   Future<void> _loadInitial() async {
+    // Pending prompts (issue #778) show even when the bridge is unreachable
+    // and the initial load below fails — they are client-side state.
+    _loadPendingPrompts();
     final token = _sessionLoadToken;
     final sessionId = id;
     final client = _client;

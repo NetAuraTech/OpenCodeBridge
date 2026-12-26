@@ -28,8 +28,12 @@ extension LiveSessionPrompt on LiveSession {
     final token = _sessionLoadToken;
     final sessionId = id;
     final client = _client;
-    if (client == null) return;
     final (files, skills) = _attachments(raw);
+    if (client == null) {
+      // No bridge bound (issue #778): queue instead of dropping the prompt.
+      _queuePendingPrompt(sessionId, text, files, skills);
+      return;
+    }
     _promptBusy = true;
     _notify();
     try {
@@ -52,10 +56,15 @@ extension LiveSessionPrompt on LiveSession {
       if (_atBottom) _window.evict();
     } on SessionsRepositoryError catch (e) {
       if (_alive && token == _sessionLoadToken) {
-        _snackBar(
-          'Could not send the message '
-          '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
-        );
+        if (e.statusCode == 0) {
+          // Bridge unreachable (issue #778): persist the prompt as pending
+          // instead of losing it — the delivery (steer) semantics on a
+          // reachable bridge are unchanged. Other failures keep the text
+          // in the field for a retry, as before.
+          _queuePendingPrompt(sessionId, text, files, skills);
+          return;
+        }
+        _snackBar('Could not send the message (status ${e.statusCode}).');
       }
     } catch (_) {
       if (_alive && token == _sessionLoadToken) {
@@ -67,6 +76,43 @@ extension LiveSessionPrompt on LiveSession {
         _notify();
       }
     }
+  }
+
+  /// Queues an undelivered prompt (issue #778): persists it client-side,
+  /// shows it as pending for this session, and clears the field — the
+  /// pending panel now carries the prompt, so a retry is a cancel-and-retype
+  /// or the #779 replay, not a duplicate send.
+  void _queuePendingPrompt(
+    String sessionId,
+    String text,
+    List<Map<String, Object?>>? files,
+    List<Map<String, Object?>>? skills,
+  ) {
+    final queuedAt = DateTime.now().millisecondsSinceEpoch;
+    final queued = PendingPrompt(
+      id: '$queuedAt-${++_pendingPromptSeq}',
+      sessionId: sessionId,
+      text: text,
+      queuedAt: queuedAt,
+      files: files,
+      skills: skills,
+    );
+    _pendingPrompts = [..._pendingPrompts, queued];
+    _settings?.enqueuePendingPrompt(queued);
+    _prompt.clear();
+    _snackBar('Bridge unreachable — prompt queued.');
+    _notify();
+  }
+
+  /// Cancels a pending prompt (issue #778): removes it from this session's
+  /// pending list and from the persisted store, before any replay.
+  void cancelPendingPrompt(String promptId) {
+    if (!_pendingPrompts.any((prompt) => prompt.id == promptId)) return;
+    _pendingPrompts = _pendingPrompts
+        .where((prompt) => prompt.id != promptId)
+        .toList();
+    _settings?.cancelPendingPrompt(promptId);
+    _notify();
   }
 
   /// The prompt's committed attachments, in text order.

@@ -39,6 +39,7 @@ import 'find_bar.dart';
 import 'in_view_find.dart';
 import 'live_session.dart';
 import 'message_row.dart';
+import 'pending_prompt_panel.dart';
 import 'permission_banner.dart';
 import 'pick_dialog.dart';
 import 'prompt_bar.dart';
@@ -667,6 +668,15 @@ class _StructuredSessionPanelState
                                           ],
                                         ),
                                       ),
+                                    ),
+                                  // The pending (undelivered) prompts (issue
+                                  // #778): persisted client-side, shown per
+                                  // session above the prompt bar, cancellable
+                                  // before replay.
+                                  if (session.pendingPrompts.isNotEmpty)
+                                    PendingPromptPanel(
+                                      pending: session.pendingPrompts,
+                                      onCancel: session.cancelPendingPrompt,
                                     ),
                                   // The prompt bar is capped so its command menu can
                                   // flex to fit (a non-flex column child otherwise
