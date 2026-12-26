@@ -214,6 +214,7 @@ class DockerTabState extends ConsumerState<DockerTab>
         message: state.error ?? _l10n.t(AppStringKey.dockerCouldNotLoadList),
         onRetry: () => ref.read(dockerTabControllerProvider.notifier).load(),
         retryKey: const ValueKey('docker-retry'),
+        l10n: _l10n,
       );
     }
     final rows = state.rows!;

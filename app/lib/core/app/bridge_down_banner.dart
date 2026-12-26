@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/app_providers.dart';
+import '../../settings/settings_providers.dart';
+import '../ui/locale.dart';
 
 /// The visible bridge-down error surface (issue #513, ADR-0013's crash
 /// policy): the banner the shell shows when the app-owned bridge child
@@ -25,6 +27,9 @@ class BridgeDownBanner extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final error = ref.watch(bridgeStatusProvider);
     if (error == null) return const SizedBox.shrink();
+    final l10n = AppLocalizations(
+      ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
+    );
     final scheme = Theme.of(context).colorScheme;
     return Material(
       color: scheme.errorContainer,
@@ -48,7 +53,7 @@ class BridgeDownBanner extends ConsumerWidget {
                 onPressed: error.onRelaunch == null
                     ? null
                     : () => unawaited(error.onRelaunch!()),
-                child: const Text('Relaunch bridge'),
+                child: Text(l10n.t(AppStringKey.relaunchBridge)),
               ),
             ],
           ),

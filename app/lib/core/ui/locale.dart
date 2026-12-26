@@ -520,6 +520,25 @@ enum AppStringKey {
   afkCapNotWhole,
   afkCapOutOfRange,
   afkModelProblem,
+  // Shell / root surfaces (#788).
+  modeChoiceHeading,
+  modeChoiceSubtitle,
+  modeServer,
+  modeClient,
+  modeServerSubtitle,
+  modeClientSubtitle,
+  modeStart,
+  bridgeDownStopped,
+  bridgeDownRelaunchFailed,
+  relaunchBridge,
+  connectionConnected,
+  connectionDisconnected,
+  connectionConnecting,
+  clipboardWindowsUnsupported,
+  clipboardNeedsWlPaste,
+  clipboardNeedsXclip,
+  helpAlso,
+  tailscaleInstallReason,
 }
 
 const Map<AppStringKey, String> _english = {
@@ -1103,6 +1122,35 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.afkModelProblem:
       'A model is "provider/model" (optionally with "#variant"), '
       'or empty to inherit the default.',
+  AppStringKey.modeChoiceHeading: 'How do you want to run?',
+  AppStringKey.modeChoiceSubtitle:
+      'Your choice is preselected at the next launch.',
+  AppStringKey.modeServer: 'Server',
+  AppStringKey.modeClient: 'Client',
+  AppStringKey.modeServerSubtitle:
+      'Host the bridge on this machine (localhost only, remote through the '
+      'tunnel).',
+  AppStringKey.modeClientSubtitle:
+      'Connect to a bridge at the tunnel URL from Settings.',
+  AppStringKey.modeStart: 'Start',
+  AppStringKey.bridgeDownStopped:
+      'The bridge stopped answering. Relaunch it to continue.',
+  AppStringKey.bridgeDownRelaunchFailed:
+      'The bridge could not be relaunched: {error}',
+  AppStringKey.relaunchBridge: 'Relaunch bridge',
+  AppStringKey.connectionConnected: 'Bridge connected',
+  AppStringKey.connectionDisconnected: 'Bridge disconnected',
+  AppStringKey.connectionConnecting: 'Connecting to bridge',
+  AppStringKey.clipboardWindowsUnsupported:
+      'Image paste is not supported on Windows yet — attach the image '
+      'as a file instead.',
+  AppStringKey.clipboardNeedsWlPaste:
+      'Clipboard image paste needs wl-paste (sudo apt install wl-clipboard).',
+  AppStringKey.clipboardNeedsXclip:
+      'Clipboard image paste needs xclip (sudo apt install xclip).',
+  AppStringKey.helpAlso: ' (also {aliases})',
+  AppStringKey.tailscaleInstallReason:
+      'install Tailscale (the tailscale system service)',
 };
 
 const Map<AppStringKey, String> _french = {
@@ -1696,6 +1744,37 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.afkModelProblem:
       'Un modèle est « provider/model » (avec éventuellement '
       '« #variant »), ou vide pour hériter du défaut.',
+  AppStringKey.modeChoiceHeading: 'Comment voulez-vous démarrer ?',
+  AppStringKey.modeChoiceSubtitle:
+      'Votre choix sera présélectionné au prochain lancement.',
+  AppStringKey.modeServer: 'Serveur',
+  AppStringKey.modeClient: 'Client',
+  AppStringKey.modeServerSubtitle:
+      'Héberger le pont sur cette machine (localhost uniquement, accès '
+      'distant via le tunnel).',
+  AppStringKey.modeClientSubtitle:
+      'Se connecter à un pont à l’URL du tunnel depuis Paramètres.',
+  AppStringKey.modeStart: 'Démarrer',
+  AppStringKey.bridgeDownStopped:
+      'Le pont a cessé de répondre. Relancez-le pour continuer.',
+  AppStringKey.bridgeDownRelaunchFailed:
+      'Le pont n’a pas pu être relancé : {error}',
+  AppStringKey.relaunchBridge: 'Relancer le pont',
+  AppStringKey.connectionConnected: 'Pont connecté',
+  AppStringKey.connectionDisconnected: 'Pont déconnecté',
+  AppStringKey.connectionConnecting: 'Connexion au pont…',
+  AppStringKey.clipboardWindowsUnsupported:
+      'Le collage d’image n’est pas encore pris en charge sous Windows — '
+      'joignez l’image comme fichier.',
+  AppStringKey.clipboardNeedsWlPaste:
+      'Le collage d’image du presse-papiers nécessite wl-paste '
+      '(sudo apt install wl-clipboard).',
+  AppStringKey.clipboardNeedsXclip:
+      'Le collage d’image du presse-papiers nécessite xclip '
+      '(sudo apt install xclip).',
+  AppStringKey.helpAlso: ' (aussi {aliases})',
+  AppStringKey.tailscaleInstallReason:
+      'installer Tailscale (le service système tailscale)',
 };
 
 /// Localized lookup and formatting for one [AppLocale].
@@ -1703,6 +1782,12 @@ class AppLocalizations {
   const AppLocalizations(this.locale);
 
   final AppLocale locale;
+
+  /// The key set covered by the English table (issue #788 parity audit).
+  static Set<AppStringKey> get englishKeys => _english.keys.toSet();
+
+  /// The key set covered by the French table (issue #788 parity audit).
+  static Set<AppStringKey> get frenchKeys => _french.keys.toSet();
 
   /// The string for [key] in [locale], falling back to English when the
   /// locale has no entry (English itself is the complete table).

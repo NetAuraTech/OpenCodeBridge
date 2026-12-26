@@ -191,7 +191,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
               child: AnimatedBuilder(
                 animation: monitor,
                 builder: (context, _) =>
-                    ConnectionIndicator(state: monitor.state),
+                    ConnectionIndicator(state: monitor.state, l10n: l10n),
               ),
             ),
           ),

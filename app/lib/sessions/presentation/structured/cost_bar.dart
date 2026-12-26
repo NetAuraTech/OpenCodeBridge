@@ -86,7 +86,7 @@ class CostBar extends StatelessWidget {
             children: [
               Text(
                 l10n.fmt(AppStringKey.costLabel, {
-                  'value': '\$${detail.cost.toStringAsFixed(4)}',
+                  'value': '\$${l10n.money(detail.cost)}',
                 }),
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
@@ -107,7 +107,7 @@ class CostBar extends StatelessWidget {
                   const ValueKey('structured-context'),
                   limit == null
                       ? '${l10n.t(AppStringKey.contextLabel)} ${l10n.formatNumber(used)}'
-                      : '${l10n.t(AppStringKey.contextLabel)} ${l10n.formatNumber(used)} / ${l10n.formatNumber(limit)} · ${_percent(used, limit)}',
+                      : '${l10n.t(AppStringKey.contextLabel)} ${l10n.formatNumber(used)} / ${l10n.formatNumber(limit)} · ${l10n.formatPercent(used / limit * 100)}',
                 ),
               if (chipOutcome != null)
                 _chip(
@@ -284,11 +284,5 @@ class CostBar extends StatelessWidget {
       );
     }
     return parts.isEmpty ? null : parts.join(' · ');
-  }
-
-  static String _percent(int used, int limit) {
-    final pct = used / limit * 100;
-    final text = pct < 10 ? pct.toStringAsFixed(1) : pct.toStringAsFixed(0);
-    return '$text%';
   }
 }

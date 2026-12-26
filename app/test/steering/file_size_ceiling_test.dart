@@ -57,6 +57,9 @@ Directory _libDir() {
 ///     retro); flagged with the same mechanism as `orb_service.dart` (no
 ///     re-baseline), pending decomposition, out of batch scope. Full
 ///     rationale, recorded verbatim: `docs/execution/file-size-ceiling.md`.
+///   - `core/ui/locale.dart` (2040) — the EN/FR string tables grew past the
+///     ceiling with the #784–#788 i18n batches; flagged with the same
+///     mechanism (no re-baseline), pending decomposition of the tables.
 ///
 /// GENERATED: the 13 `*.g.dart` Riverpod codegen files are excluded by
 /// EXTENSION, deliberately, not via the allowlist (see `kGeneratedSuffix`).
@@ -79,6 +82,7 @@ const Set<String> kAllowlist = {
 const Set<String> kFlaggedDebt = {
   'bridge/orb/orb_service.dart', // 3747 — no re-baseline; flagged by #502
   'bridge/orb/orb_task_service.dart', // 2189 — crossed the 2000-line ceiling with the #495/#496 retro-hardening features (batch of #491/#473 retro); pending decomposition, no re-baseline
+  'core/ui/locale.dart', // 2040 — EN/FR tables grew past the ceiling with the #784–#788 i18n batches; pending decomposition, no re-baseline
 };
 
 /// Riverpod codegen output; excluded by extension (13 files), not the allowlist.

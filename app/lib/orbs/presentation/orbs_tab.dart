@@ -265,6 +265,7 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
         message: state.error ?? l10n.t(AppStringKey.couldNotLoadOrbList),
         onRetry: () => _controller.load(),
         retryKey: const ValueKey('orbs-retry'),
+        l10n: l10n,
       );
     }
     return Scaffold(

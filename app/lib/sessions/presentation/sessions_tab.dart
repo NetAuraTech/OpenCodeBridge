@@ -361,6 +361,7 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
         message: error,
         onRetry: () => unawaited(_controller.load()),
         retryKey: const ValueKey('sessions-retry'),
+        l10n: _l10n,
       );
     }
     return LayoutBuilder(

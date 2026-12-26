@@ -264,7 +264,7 @@ extension LiveSessionPrompt on LiveSession {
   Future<void> pasteFromClipboard() async {
     ClipboardImageRead read;
     try {
-      read = await (_imageReader ?? readClipboardImage)();
+      read = await (_imageReader ?? () => readClipboardImage(l10n: _l10n))();
     } catch (_) {
       read = const ClipboardImageRead();
     }

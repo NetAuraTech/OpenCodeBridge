@@ -35,6 +35,7 @@ import '../../notify/deep_link_target.dart';
 import 'home_shell.dart';
 import 'mode_choice_screen.dart';
 
+import '../ui/locale.dart';
 import '../ui/theme.dart';
 
 /// The app root.
@@ -446,7 +447,8 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     if (_monitor.state == LinkState.disconnected) {
       status.report(
         BridgeDownError(
-          message: 'The bridge stopped answering. Relaunch it to continue.',
+          message: AppLocalizations(_settings?.locale ?? AppLocale.english)
+              .t(AppStringKey.bridgeDownStopped),
           onRelaunch: relaunchBridge,
         ),
       );
@@ -506,7 +508,8 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
           .read(bridgeStatusProvider.notifier)
           .report(
             BridgeDownError(
-              message: 'The bridge could not be relaunched: $error',
+              message: AppLocalizations(_settings?.locale ?? AppLocale.english)
+                  .fmt(AppStringKey.bridgeDownRelaunchFailed, {'error': error}),
               onRelaunch: relaunchBridge,
             ),
           );

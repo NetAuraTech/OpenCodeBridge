@@ -718,7 +718,7 @@ class CommandMenu {
         final lines = [
           for (final command in _commands)
             '/${command.name}'
-                '${command.aliases.isEmpty ? '' : ' (also ${command.aliases.join(', ')})'}'
+                '${command.aliases.isEmpty ? '' : l10n.fmt(AppStringKey.helpAlso, {'aliases': command.aliases.join(', ')})}'
                 ' — ${command.subtitle}',
         ];
         ports.dialog(l10n.t(AppStringKey.commandsTitle), lines.join('\n'));

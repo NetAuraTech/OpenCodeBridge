@@ -321,7 +321,7 @@ class TailscaleSetupFlow {
       // the elevator's two-minute default on a slow link.
       final result = await elevator.request(
         RootElevationRequest(
-          reason: 'install Tailscale (the tailscale system service)',
+          reason: l10n.t(AppStringKey.tailscaleInstallReason),
           argv: _installArgv,
           timeout: _installTimeout,
         ),
