@@ -7,7 +7,10 @@
 /// Client-half only (ADR-0011): the bridge stays plain Dart and never
 /// localizes. Presentation migration beyond the shell and main screens
 /// belongs to #785–#787; this module is the seam they build on.
+import '../../docker/model/compose_project.dart';
+import '../../docker/model/container.dart';
 import '../../sessions/model/cost_aggregate.dart';
+import '../../tunnel/model/tunnel_report.dart';
 
 enum AppLocale {
   english('en', 'English'),
@@ -333,6 +336,127 @@ enum AppStringKey {
   workingDirectory,
   switchTheme,
   statusLabel,
+  // Docker domain (#786).
+  dockerNoContainers,
+  dockerCouldNotLoadList,
+  dockerCouldNotListContainers,
+  dockerCouldNotListCompose,
+  dockerCouldNotLoadCompose,
+  dockerLoadingCompose,
+  dockerNoComposeProjects,
+  dockerStateCreated,
+  dockerStateRunning,
+  dockerStatePaused,
+  dockerStateRestarting,
+  dockerStateExited,
+  dockerStateRemoving,
+  dockerStateDead,
+  dockerActionStart,
+  dockerActionStop,
+  dockerActionRestart,
+  dockerActionVerbStart,
+  dockerActionVerbStop,
+  dockerActionVerbRestart,
+  dockerNotRunning,
+  dockerMetrics,
+  dockerLoadMetrics,
+  dockerRefreshMetrics,
+  dockerCpu,
+  dockerMemory,
+  dockerNetwork,
+  dockerInspect,
+  dockerLoadInspect,
+  dockerRefreshInspect,
+  dockerPorts,
+  dockerVolumes,
+  dockerNetworks,
+  dockerEnvironment,
+  dockerCommand,
+  dockerLogs,
+  dockerUnknown,
+  dockerNone,
+  dockerCouldNotLoadMetrics,
+  dockerCouldNotLoadMetricsStatus,
+  dockerCouldNotLoadInspect,
+  dockerCouldNotLoadInspectStatus,
+  dockerCouldNotAction,
+  dockerCouldNotActionStatus,
+  composeStartAll,
+  composeStopAll,
+  composeDownAll,
+  composePullAll,
+  composeVolumesNetworks,
+  composeRefreshVolumesNetworks,
+  composeUpCount,
+  composeDownTitleProject,
+  composeDownTitleService,
+  composeDownBodyProject,
+  composeDownBodyService,
+  composePruneTitle,
+  composePruneBody,
+  composeCouldNotLoadResources,
+  composeCouldNotLoadResourcesStatus,
+  composeCouldNotAction,
+  composeCouldNotActionStatus,
+  composeActionVerbUp,
+  composeActionVerbStop,
+  composeActionVerbDown,
+  composeActionVerbRecreate,
+  composeActionVerbPull,
+  composeActionVerbPrune,
+  dockerFilterLogs,
+  dockerNoLogOutput,
+  dockerLogsUnavailable,
+  dockerLogsUnavailableStatus,
+  // Tunnel domain (#786).
+  tunnelNoBridge,
+  tunnelLoading,
+  tunnelCouldNotLoad,
+  tunnelCouldNotReport,
+  tunnelCouldNotRecheck,
+  tunnelCouldNotRecheckStatus,
+  tunnelCouldNotDaemon,
+  tunnelCouldNotDaemonStatus,
+  tunnelNotConfigured,
+  tunnelStatusUp,
+  tunnelStatusNotInstalled,
+  tunnelStatusInstalledNotRunning,
+  tunnelStatusRunningNotConnected,
+  tunnelStatusDown,
+  tunnelHintConnected,
+  tunnelHintNotInstalled,
+  tunnelHintInstalledNotRunning,
+  tunnelHintRunningNotConnected,
+  tunnelMagicDns,
+  tunnelTailnetIp,
+  tunnelServe,
+  tunnelBridgeVersion,
+  tunnelRemoteAccess,
+  tunnelServeInactive,
+  tunnelCheckNow,
+  tunnelStart,
+  tunnelStop,
+  tunnelReconfigure,
+  tunnelStopTitle,
+  tunnelStopBody,
+  tunnelDiagnosticCliMissing,
+  tunnelDiagnosticMalformed,
+  tunnelDiagnosticNonzero,
+  tunnelDiagnosticTimedOut,
+  setupCannotReachBridge,
+  setupInstallFailed,
+  setupSignInFailed,
+  setupGenericFailure,
+  setupDidNotSettle,
+  setupRemoteAccessLive,
+  setupOpenOnPhone,
+  setupTailnetConfigured,
+  setupInstallTitle,
+  setupInstallBody,
+  setupLater,
+  setupInstall,
+  setupSettingUpTitle,
+  setupSettingUpBody,
 }
 
 const Map<AppStringKey, String> _english = {
@@ -657,6 +781,180 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.workingDirectory: 'Working directory: {dir}.',
   AppStringKey.switchTheme: 'Switch theme',
   AppStringKey.statusLabel: 'status {status}',
+  AppStringKey.dockerNoContainers: 'No containers.',
+  AppStringKey.dockerCouldNotLoadList: 'Could not load the container list.',
+  AppStringKey.dockerCouldNotListContainers:
+      'The bridge could not list containers (status {status}).',
+  AppStringKey.dockerCouldNotListCompose:
+      'The bridge could not list compose projects (status {status}).',
+  AppStringKey.dockerCouldNotLoadCompose:
+      'Could not load the compose projects.',
+  AppStringKey.dockerLoadingCompose: 'Loading compose projects…',
+  AppStringKey.dockerNoComposeProjects: 'No compose projects detected.',
+  AppStringKey.dockerStateCreated: 'created',
+  AppStringKey.dockerStateRunning: 'running',
+  AppStringKey.dockerStatePaused: 'paused',
+  AppStringKey.dockerStateRestarting: 'restarting',
+  AppStringKey.dockerStateExited: 'exited',
+  AppStringKey.dockerStateRemoving: 'removing',
+  AppStringKey.dockerStateDead: 'dead',
+  AppStringKey.dockerActionStart: 'Start',
+  AppStringKey.dockerActionStop: 'Stop',
+  AppStringKey.dockerActionRestart: 'Restart',
+  AppStringKey.dockerActionVerbStart: 'start',
+  AppStringKey.dockerActionVerbStop: 'stop',
+  AppStringKey.dockerActionVerbRestart: 'restart',
+  AppStringKey.dockerNotRunning: 'Not running',
+  AppStringKey.dockerMetrics: 'Metrics',
+  AppStringKey.dockerLoadMetrics: 'Load metrics',
+  AppStringKey.dockerRefreshMetrics: 'Refresh metrics',
+  AppStringKey.dockerCpu: 'CPU',
+  AppStringKey.dockerMemory: 'Memory',
+  AppStringKey.dockerNetwork: 'Network',
+  AppStringKey.dockerInspect: 'Inspect',
+  AppStringKey.dockerLoadInspect: 'Load inspect',
+  AppStringKey.dockerRefreshInspect: 'Refresh inspect',
+  AppStringKey.dockerPorts: 'Ports',
+  AppStringKey.dockerVolumes: 'Volumes',
+  AppStringKey.dockerNetworks: 'Networks',
+  AppStringKey.dockerEnvironment: 'Environment',
+  AppStringKey.dockerCommand: 'Command',
+  AppStringKey.dockerLogs: 'Logs',
+  AppStringKey.dockerUnknown: 'Unknown',
+  AppStringKey.dockerNone: 'None',
+  AppStringKey.dockerCouldNotLoadMetrics: 'Could not load metrics.',
+  AppStringKey.dockerCouldNotLoadMetricsStatus:
+      'Could not load metrics (status {status}).',
+  AppStringKey.dockerCouldNotLoadInspect: 'Could not load inspect.',
+  AppStringKey.dockerCouldNotLoadInspectStatus:
+      'Could not load inspect (status {status}).',
+  AppStringKey.dockerCouldNotAction: 'Could not {verb} the container.',
+  AppStringKey.dockerCouldNotActionStatus:
+      'Could not {verb} the container (status {status})',
+  AppStringKey.composeStartAll: 'Start all',
+  AppStringKey.composeStopAll: 'Stop all',
+  AppStringKey.composeDownAll: 'Down all',
+  AppStringKey.composePullAll: 'Pull all',
+  AppStringKey.composeVolumesNetworks: 'Volumes & networks',
+  AppStringKey.composeRefreshVolumesNetworks: 'Refresh volumes & networks',
+  AppStringKey.composeUpCount: '{running}/{total} up',
+  AppStringKey.composeDownTitleProject: 'Down this compose project?',
+  AppStringKey.composeDownTitleService: 'Down service "{service}"?',
+  AppStringKey.composeDownBodyProject:
+      '"{project}" will be stopped and its containers and networks removed. '
+      'Volumes are kept.',
+  AppStringKey.composeDownBodyService:
+      'Service "{service}" will be stopped and its containers and networks '
+      'removed. Volumes are kept.',
+  AppStringKey.composePruneTitle: 'Prune this compose project?',
+  AppStringKey.composePruneBody:
+      '"{project}"\'s unused volumes and networks will be removed. Only this '
+      'project\'s unused volumes and networks are removed.',
+  AppStringKey.composeCouldNotLoadResources:
+      'Could not load volumes and networks.',
+  AppStringKey.composeCouldNotLoadResourcesStatus:
+      'Could not load volumes and networks (status {status}).',
+  AppStringKey.composeCouldNotAction: 'Could not {verb}{service}.',
+  AppStringKey.composeCouldNotActionStatus:
+      'Could not {verb}{service} (status {status})',
+  AppStringKey.composeActionVerbUp: 'start',
+  AppStringKey.composeActionVerbStop: 'stop',
+  AppStringKey.composeActionVerbDown: 'down',
+  AppStringKey.composeActionVerbRecreate: 'recreate',
+  AppStringKey.composeActionVerbPull: 'pull',
+  AppStringKey.composeActionVerbPrune: 'prune',
+  AppStringKey.dockerFilterLogs: 'Filter logs…',
+  AppStringKey.dockerNoLogOutput: 'No log output.',
+  AppStringKey.dockerLogsUnavailable: 'Logs unavailable',
+  AppStringKey.dockerLogsUnavailableStatus:
+      'Logs unavailable (status {status})',
+  AppStringKey.tunnelNoBridge: 'No bridge configured.',
+  AppStringKey.tunnelLoading: 'Loading the tunnel status…',
+  AppStringKey.tunnelCouldNotLoad: 'Could not load the tunnel status.',
+  AppStringKey.tunnelCouldNotReport:
+      'The bridge could not report the tunnel (status {status}).',
+  AppStringKey.tunnelCouldNotRecheck: 'Could not recheck the tunnel.',
+  AppStringKey.tunnelCouldNotRecheckStatus:
+      'Could not recheck the tunnel (status {status}).',
+  AppStringKey.tunnelCouldNotDaemon: 'Could not {verb} Tailscale.',
+  AppStringKey.tunnelCouldNotDaemonStatus:
+      'Could not {verb} Tailscale (status {status}).',
+  AppStringKey.tunnelNotConfigured: 'This host does not run a tunnel.',
+  AppStringKey.tunnelStatusUp: 'Tunnel up',
+  AppStringKey.tunnelStatusNotInstalled: 'Tailscale not installed',
+  AppStringKey.tunnelStatusInstalledNotRunning:
+      'Tailscale installed, daemon not running',
+  AppStringKey.tunnelStatusRunningNotConnected:
+      'Tailscale running, not connected',
+  AppStringKey.tunnelStatusDown: 'Tunnel down',
+  AppStringKey.tunnelHintConnected: 'connected to the tailnet',
+  AppStringKey.tunnelHintNotInstalled:
+      'install Tailscale to enable remote access',
+  AppStringKey.tunnelHintInstalledNotRunning:
+      'start the Tailscale daemon to enable remote access',
+  AppStringKey.tunnelHintRunningNotConnected:
+      'sign in to the tailnet to enable remote access',
+  AppStringKey.tunnelMagicDns: 'MagicDNS: {value}',
+  AppStringKey.tunnelTailnetIp: 'Tailnet IP: {value}',
+  AppStringKey.tunnelServe: 'Serve: {state}',
+  AppStringKey.tunnelBridgeVersion: 'Bridge version: {version}',
+  AppStringKey.tunnelRemoteAccess: 'Remote access: {url} (serve active)',
+  AppStringKey.tunnelServeInactive:
+      'Remote access is not fronted yet — configure the serve edge '
+      'with Re-configure.',
+  AppStringKey.tunnelCheckNow: 'Check now',
+  AppStringKey.tunnelStart: 'Start Tailscale',
+  AppStringKey.tunnelStop: 'Stop Tailscale',
+  AppStringKey.tunnelReconfigure: 'Re-configure',
+  AppStringKey.tunnelStopTitle: 'Stop Tailscale?',
+  AppStringKey.tunnelStopBody:
+      'This stops only the Tailscale daemon — the bridge and the app '
+      'keep running, and local mode is unaffected. The tailnet goes '
+      'down with the daemon: remote access stops until Tailscale is '
+      'started again. Stopping may ask for elevation.',
+  AppStringKey.tunnelDiagnosticCliMissing:
+      'Tailscale CLI not found. Install Tailscale, then check again.',
+  AppStringKey.tunnelDiagnosticMalformed:
+      'The Tailscale probe returned output that could not be understood. '
+      'Check the Tailscale installation, then check again.',
+  AppStringKey.tunnelDiagnosticNonzero:
+      'The Tailscale probe failed. Start Tailscale, then check again.',
+  AppStringKey.tunnelDiagnosticTimedOut:
+      'The Tailscale probe timed out. Check that Tailscale is running, '
+      'then check again.',
+  AppStringKey.setupCannotReachBridge:
+      'Cannot reach the bridge — start the server first, then run the '
+      'Tailscale setup again.',
+  AppStringKey.setupInstallFailed:
+      'The Tailscale installation did not complete. Install Tailscale '
+      'from tailscale.com/download (or your distribution\'s package '
+      'manager), then run the setup again.',
+  AppStringKey.setupSignInFailed:
+      'The Tailscale sign-in did not complete. Finish it in the browser '
+      '(or run `tailscale up` in a terminal), then run the setup again. '
+      'If the tailscale CLI denies access, run the one-time fix: '
+      '{command}',
+  AppStringKey.setupGenericFailure: 'The Tailscale setup could not complete.',
+  AppStringKey.setupDidNotSettle: 'The setup did not settle.',
+  AppStringKey.setupRemoteAccessLive: 'Remote access is live',
+  AppStringKey.setupOpenOnPhone: 'Open this on your phone:',
+  AppStringKey.setupTailnetConfigured:
+      'The tailnet is configured; open the bridge from your phone '
+      'through its tailnet URL.',
+  AppStringKey.setupInstallTitle: 'Install Tailscale?',
+  AppStringKey.setupInstallBody:
+      'Tailscale was not detected on this machine. Remote access '
+      'runs on your private tailnet: the app can install it, '
+      'open the sign-in in your browser, and configure the rest '
+      'automatically. You can also skip — the app stays fully '
+      'usable in local mode, and you can set this up later from '
+      'Settings.',
+  AppStringKey.setupLater: 'Later',
+  AppStringKey.setupInstall: 'Install',
+  AppStringKey.setupSettingUpTitle: 'Setting up Tailscale',
+  AppStringKey.setupSettingUpBody:
+      'Installing, then the sign-in opens in your browser — '
+      'sign in there and the app configures the rest.',
 };
 
 const Map<AppStringKey, String> _french = {
@@ -990,6 +1288,181 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.workingDirectory: 'Répertoire de travail : {dir}.',
   AppStringKey.switchTheme: 'Changer de thème',
   AppStringKey.statusLabel: 'statut {status}',
+  AppStringKey.dockerNoContainers: 'Aucun conteneur.',
+  AppStringKey.dockerCouldNotLoadList:
+      'Impossible de charger la liste des conteneurs.',
+  AppStringKey.dockerCouldNotListContainers:
+      'Le pont n’a pas pu lister les conteneurs (statut {status}).',
+  AppStringKey.dockerCouldNotListCompose:
+      'Le pont n’a pas pu lister les projets compose (statut {status}).',
+  AppStringKey.dockerCouldNotLoadCompose:
+      'Impossible de charger les projets compose.',
+  AppStringKey.dockerLoadingCompose: 'Chargement des projets compose…',
+  AppStringKey.dockerNoComposeProjects: 'Aucun projet compose détecté.',
+  AppStringKey.dockerStateCreated: 'créé',
+  AppStringKey.dockerStateRunning: 'en cours',
+  AppStringKey.dockerStatePaused: 'en pause',
+  AppStringKey.dockerStateRestarting: 'redémarrage',
+  AppStringKey.dockerStateExited: 'arrêté',
+  AppStringKey.dockerStateRemoving: 'suppression',
+  AppStringKey.dockerStateDead: 'mort',
+  AppStringKey.dockerActionStart: 'Démarrer',
+  AppStringKey.dockerActionStop: 'Arrêter',
+  AppStringKey.dockerActionRestart: 'Redémarrer',
+  AppStringKey.dockerActionVerbStart: 'démarrer',
+  AppStringKey.dockerActionVerbStop: 'arrêter',
+  AppStringKey.dockerActionVerbRestart: 'redémarrer',
+  AppStringKey.dockerNotRunning: 'Non démarré',
+  AppStringKey.dockerMetrics: 'Métriques',
+  AppStringKey.dockerLoadMetrics: 'Charger les métriques',
+  AppStringKey.dockerRefreshMetrics: 'Actualiser les métriques',
+  AppStringKey.dockerCpu: 'CPU',
+  AppStringKey.dockerMemory: 'Mémoire',
+  AppStringKey.dockerNetwork: 'Réseau',
+  AppStringKey.dockerInspect: 'Inspect',
+  AppStringKey.dockerLoadInspect: 'Charger l’inspect',
+  AppStringKey.dockerRefreshInspect: 'Actualiser l’inspect',
+  AppStringKey.dockerPorts: 'Ports',
+  AppStringKey.dockerVolumes: 'Volumes',
+  AppStringKey.dockerNetworks: 'Réseaux',
+  AppStringKey.dockerEnvironment: 'Environnement',
+  AppStringKey.dockerCommand: 'Commande',
+  AppStringKey.dockerLogs: 'Journaux',
+  AppStringKey.dockerUnknown: 'Inconnu',
+  AppStringKey.dockerNone: 'Aucun',
+  AppStringKey.dockerCouldNotLoadMetrics:
+      'Impossible de charger les métriques.',
+  AppStringKey.dockerCouldNotLoadMetricsStatus:
+      'Impossible de charger les métriques (statut {status}).',
+  AppStringKey.dockerCouldNotLoadInspect: 'Impossible de charger l’inspect.',
+  AppStringKey.dockerCouldNotLoadInspectStatus:
+      'Impossible de charger l’inspect (statut {status}).',
+  AppStringKey.dockerCouldNotAction: 'Impossible de {verb} le conteneur.',
+  AppStringKey.dockerCouldNotActionStatus:
+      'Impossible de {verb} le conteneur (statut {status})',
+  AppStringKey.composeStartAll: 'Tout démarrer',
+  AppStringKey.composeStopAll: 'Tout arrêter',
+  AppStringKey.composeDownAll: 'Tout down',
+  AppStringKey.composePullAll: 'Tout récupérer',
+  AppStringKey.composeVolumesNetworks: 'Volumes et réseaux',
+  AppStringKey.composeRefreshVolumesNetworks: 'Actualiser volumes et réseaux',
+  AppStringKey.composeUpCount: '{running}/{total} démarrés',
+  AppStringKey.composeDownTitleProject: 'Down de ce projet compose ?',
+  AppStringKey.composeDownTitleService: 'Down du service « {service} » ?',
+  AppStringKey.composeDownBodyProject:
+      '« {project} » sera arrêté et ses conteneurs et réseaux retirés. '
+      'Les volumes sont conservés.',
+  AppStringKey.composeDownBodyService:
+      'Le service « {service} » sera arrêté et ses conteneurs et réseaux '
+      'retirés. Les volumes sont conservés.',
+  AppStringKey.composePruneTitle: 'Nettoyer ce projet compose ?',
+  AppStringKey.composePruneBody:
+      'Les volumes et réseaux inutilisés de « {project} » seront retirés. '
+      'Seuls les volumes et réseaux inutilisés de ce projet sont retirés.',
+  AppStringKey.composeCouldNotLoadResources:
+      'Impossible de charger les volumes et réseaux.',
+  AppStringKey.composeCouldNotLoadResourcesStatus:
+      'Impossible de charger les volumes et réseaux (statut {status}).',
+  AppStringKey.composeCouldNotAction: 'Impossible de {verb}{service}.',
+  AppStringKey.composeCouldNotActionStatus:
+      'Impossible de {verb}{service} (statut {status})',
+  AppStringKey.composeActionVerbUp: 'démarrer',
+  AppStringKey.composeActionVerbStop: 'arrêter',
+  AppStringKey.composeActionVerbDown: 'down',
+  AppStringKey.composeActionVerbRecreate: 'recréer',
+  AppStringKey.composeActionVerbPull: 'récupérer',
+  AppStringKey.composeActionVerbPrune: 'nettoyer',
+  AppStringKey.dockerFilterLogs: 'Filtrer les journaux…',
+  AppStringKey.dockerNoLogOutput: 'Aucune sortie de journal.',
+  AppStringKey.dockerLogsUnavailable: 'Journaux indisponibles',
+  AppStringKey.dockerLogsUnavailableStatus:
+      'Journaux indisponibles (statut {status})',
+  AppStringKey.tunnelNoBridge: 'Aucun pont configuré.',
+  AppStringKey.tunnelLoading: 'Chargement du statut du tunnel…',
+  AppStringKey.tunnelCouldNotLoad: 'Impossible de charger le statut du tunnel.',
+  AppStringKey.tunnelCouldNotReport:
+      'Le pont n’a pas pu signaler le tunnel (statut {status}).',
+  AppStringKey.tunnelCouldNotRecheck: 'Impossible de revérifier le tunnel.',
+  AppStringKey.tunnelCouldNotRecheckStatus:
+      'Impossible de revérifier le tunnel (statut {status}).',
+  AppStringKey.tunnelCouldNotDaemon: 'Impossible de {verb} Tailscale.',
+  AppStringKey.tunnelCouldNotDaemonStatus:
+      'Impossible de {verb} Tailscale (statut {status}).',
+  AppStringKey.tunnelNotConfigured: 'Cet hôte n’exécute pas de tunnel.',
+  AppStringKey.tunnelStatusUp: 'Tunnel actif',
+  AppStringKey.tunnelStatusNotInstalled: 'Tailscale non installé',
+  AppStringKey.tunnelStatusInstalledNotRunning:
+      'Tailscale installé, daemon non démarré',
+  AppStringKey.tunnelStatusRunningNotConnected:
+      'Tailscale démarré, non connecté',
+  AppStringKey.tunnelStatusDown: 'Tunnel arrêté',
+  AppStringKey.tunnelHintConnected: 'connecté au tailnet',
+  AppStringKey.tunnelHintNotInstalled:
+      'installez Tailscale pour activer l’accès distant',
+  AppStringKey.tunnelHintInstalledNotRunning:
+      'démarrez le daemon Tailscale pour activer l’accès distant',
+  AppStringKey.tunnelHintRunningNotConnected:
+      'connectez-vous au tailnet pour activer l’accès distant',
+  AppStringKey.tunnelMagicDns: 'MagicDNS : {value}',
+  AppStringKey.tunnelTailnetIp: 'IP du tailnet : {value}',
+  AppStringKey.tunnelServe: 'Serve : {state}',
+  AppStringKey.tunnelBridgeVersion: 'Version du pont : {version}',
+  AppStringKey.tunnelRemoteAccess: 'Accès distant : {url} (serve actif)',
+  AppStringKey.tunnelServeInactive:
+      'L’accès distant n’est pas encore fronté — configurez la bordure '
+      'serve avec Reconfigurer.',
+  AppStringKey.tunnelCheckNow: 'Vérifier maintenant',
+  AppStringKey.tunnelStart: 'Démarrer Tailscale',
+  AppStringKey.tunnelStop: 'Arrêter Tailscale',
+  AppStringKey.tunnelReconfigure: 'Reconfigurer',
+  AppStringKey.tunnelStopTitle: 'Arrêter Tailscale ?',
+  AppStringKey.tunnelStopBody:
+      'Cela n’arrête que le daemon Tailscale — le pont et l’application '
+      'continuent de fonctionner, et le mode local n’est pas affecté. Le '
+      'tailnet tombe avec le daemon : l’accès distant s’arrête jusqu’à ce '
+      'que Tailscale redémarre. L’arrêt peut demander une élévation.',
+  AppStringKey.tunnelDiagnosticCliMissing: 'CLI Tailscale introuvable. Installez Tailscale, puis vérifiez de nouveau.',
+  AppStringKey.tunnelDiagnosticMalformed:
+      'La sonde Tailscale a renvoyé une sortie incompréhensible. Vérifiez '
+      'l’installation de Tailscale, puis vérifiez de nouveau.',
+  AppStringKey.tunnelDiagnosticNonzero: 'La sonde Tailscale a échoué. Démarrez Tailscale, puis vérifiez de nouveau.',
+  AppStringKey.tunnelDiagnosticTimedOut:
+      'La sonde Tailscale a expiré. Vérifiez que Tailscale fonctionne, '
+      'puis vérifiez de nouveau.',
+  AppStringKey.setupCannotReachBridge:
+      'Impossible de joindre le pont — démarrez le serveur d’abord, puis '
+      'relancez la configuration Tailscale.',
+  AppStringKey.setupInstallFailed:
+      'L’installation de Tailscale n’a pas été achevée. Installez '
+      'Tailscale depuis tailscale.com/download (ou le gestionnaire de '
+      'paquets de votre distribution), puis relancez la configuration.',
+  AppStringKey.setupSignInFailed:
+      'La connexion Tailscale n’a pas été achevée. Terminez-la dans le '
+      'navigateur (ou exécutez `tailscale up` dans un terminal), puis '
+      'relancez la configuration. Si le CLI Tailscale refuse l’accès, '
+      'exécutez la correction unique : {command}',
+  AppStringKey.setupGenericFailure:
+      'La configuration de Tailscale n’a pas pu être achevée.',
+  AppStringKey.setupDidNotSettle: 'La configuration n’a pas abouti.',
+  AppStringKey.setupRemoteAccessLive: 'Accès distant actif',
+  AppStringKey.setupOpenOnPhone: 'Ouvrez ceci sur votre téléphone :',
+  AppStringKey.setupTailnetConfigured:
+      'Le tailnet est configuré ; ouvrez le pont depuis votre téléphone '
+      'via son URL de tailnet.',
+  AppStringKey.setupInstallTitle: 'Installer Tailscale ?',
+  AppStringKey.setupInstallBody:
+      'Tailscale n’a pas été détecté sur cette machine. L’accès distant '
+      'fonctionne sur votre tailnet privé : l’application peut '
+      'l’installer, ouvrir la connexion dans votre navigateur et '
+      'configurer le reste automatiquement. Vous pouvez aussi passer — '
+      'l’application reste entièrement utilisable en mode local, et vous '
+      'pourrez configurer cela plus tard depuis Paramètres.',
+  AppStringKey.setupLater: 'Plus tard',
+  AppStringKey.setupInstall: 'Installer',
+  AppStringKey.setupSettingUpTitle: 'Configuration de Tailscale',
+  AppStringKey.setupSettingUpBody:
+      'Installation, puis la connexion s’ouvre dans votre navigateur — '
+      'connectez-vous et l’application configure le reste.',
 };
 
 /// Localized lookup and formatting for one [AppLocale].
@@ -1088,6 +1561,128 @@ class AppLocalizations {
         'output': formatNumber(output),
         'reasoning': formatNumber(reasoning),
       });
+
+  String dockerState(DockerState state) => switch (state) {
+    DockerState.created => t(AppStringKey.dockerStateCreated),
+    DockerState.running => t(AppStringKey.dockerStateRunning),
+    DockerState.paused => t(AppStringKey.dockerStatePaused),
+    DockerState.restarting => t(AppStringKey.dockerStateRestarting),
+    DockerState.exited => t(AppStringKey.dockerStateExited),
+    DockerState.removing => t(AppStringKey.dockerStateRemoving),
+    DockerState.dead => t(AppStringKey.dockerStateDead),
+  };
+
+  String dockerActionLabel(DockerAction action) => switch (action) {
+    DockerAction.start => t(AppStringKey.dockerActionStart),
+    DockerAction.stop => t(AppStringKey.dockerActionStop),
+    DockerAction.restart => t(AppStringKey.dockerActionRestart),
+  };
+
+  String dockerActionVerb(DockerAction action) => switch (action) {
+    DockerAction.start => t(AppStringKey.dockerActionVerbStart),
+    DockerAction.stop => t(AppStringKey.dockerActionVerbStop),
+    DockerAction.restart => t(AppStringKey.dockerActionVerbRestart),
+  };
+
+  String composeActionVerb(ComposeAction action) => switch (action) {
+    ComposeAction.up => t(AppStringKey.composeActionVerbUp),
+    ComposeAction.stop => t(AppStringKey.composeActionVerbStop),
+    ComposeAction.down => t(AppStringKey.composeActionVerbDown),
+    ComposeAction.recreate => t(AppStringKey.composeActionVerbRecreate),
+    ComposeAction.pull => t(AppStringKey.composeActionVerbPull),
+    ComposeAction.prune => t(AppStringKey.composeActionVerbPrune),
+  };
+
+  String composeActionLabel(ComposeAction action) => switch (action) {
+    ComposeAction.up => isFrench ? 'Démarrer' : 'Start',
+    ComposeAction.stop => isFrench ? 'Arrêter' : 'Stop',
+    ComposeAction.down => 'Down',
+    ComposeAction.recreate => isFrench ? 'Recréer' : 'Recreate',
+    ComposeAction.pull => isFrench ? 'Récupérer' : 'Pull',
+    ComposeAction.prune => isFrench ? 'Nettoyer' : 'Prune',
+  };
+
+  String composeUpCount(int running, int total) => fmt(
+    AppStringKey.composeUpCount,
+    {'running': formatNumber(running), 'total': formatNumber(total)},
+  );
+
+  /// A percentage metric, or `Unknown` when absent (never a fabricated zero).
+  String formatPercent(double? value) {
+    if (value == null) return t(AppStringKey.dockerUnknown);
+    final fixed = value.toStringAsFixed(2);
+    final trimmed = fixed.contains('.')
+        ? fixed.replaceFirst(RegExp(r'\.?0+$'), '')
+        : fixed;
+    return '${formatNumber(double.parse(trimmed))}${isFrench ? ' %' : '%'}';
+  }
+
+  String formatBytes(int? bytes) {
+    if (bytes == null) return t(AppStringKey.dockerUnknown);
+    if (bytes < 1024) return '${formatNumber(bytes)} B';
+    const units = ['KiB', 'MiB', 'GiB', 'TiB'];
+    var value = bytes.toDouble();
+    var unit = -1;
+    do {
+      value /= 1024;
+      unit++;
+    } while (value >= 1024 && unit < units.length - 1);
+    final fixed = value.toStringAsFixed(value >= 100 ? 0 : 2);
+    final trimmed = fixed.contains('.')
+        ? fixed.replaceFirst(RegExp(r'\.?0+$'), '')
+        : fixed;
+    return '${formatNumber(double.parse(trimmed))} ${units[unit]}';
+  }
+
+  String formatInspectList(List<String> values, [String separator = '; ']) =>
+      values.isEmpty ? t(AppStringKey.dockerNone) : values.join(separator);
+
+  String tunnelStatusLabel(TunnelStatus status) => switch (status) {
+    TunnelStatus.connected => t(AppStringKey.tunnelStatusUp),
+    TunnelStatus.notInstalled => t(AppStringKey.tunnelStatusNotInstalled),
+    TunnelStatus.installedNotRunning => t(
+      AppStringKey.tunnelStatusInstalledNotRunning,
+    ),
+    TunnelStatus.runningNotConnected => t(
+      AppStringKey.tunnelStatusRunningNotConnected,
+    ),
+    TunnelStatus.notConfigured => t(AppStringKey.tunnelStatusDown),
+  };
+
+  String tunnelHint(TunnelStatus status, String? tailnetIp) => switch (status) {
+    TunnelStatus.connected => fmt(
+      AppStringKey.tunnelHintConnected,
+      {},
+    ).replaceFirst(RegExp(r'\s*$'), tailnetIp == null ? '' : ' ($tailnetIp)'),
+    TunnelStatus.notInstalled => t(AppStringKey.tunnelHintNotInstalled),
+    TunnelStatus.installedNotRunning => t(
+      AppStringKey.tunnelHintInstalledNotRunning,
+    ),
+    TunnelStatus.runningNotConnected => t(
+      AppStringKey.tunnelHintRunningNotConnected,
+    ),
+    TunnelStatus.notConfigured => '',
+  };
+
+  String daemonVerb(bool start) => start
+      ? t(AppStringKey.dockerActionVerbStart)
+      : t(AppStringKey.dockerActionVerbStop);
+
+  String diagnosticGuidance(TunnelDiagnosticCategory category) =>
+      switch (category) {
+        TunnelDiagnosticCategory.cliMissing => t(
+          AppStringKey.tunnelDiagnosticCliMissing,
+        ),
+        TunnelDiagnosticCategory.malformedOutput => t(
+          AppStringKey.tunnelDiagnosticMalformed,
+        ),
+        TunnelDiagnosticCategory.nonzeroExit => t(
+          AppStringKey.tunnelDiagnosticNonzero,
+        ),
+        TunnelDiagnosticCategory.timedOut => t(
+          AppStringKey.tunnelDiagnosticTimedOut,
+        ),
+      };
 
   String _pad(int value) => value.toString().padLeft(2, '0');
 

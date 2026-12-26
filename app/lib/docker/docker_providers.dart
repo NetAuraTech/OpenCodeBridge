@@ -1,6 +1,8 @@
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../core/net/bridge_base_providers.dart';
+import '../core/ui/locale.dart';
+import '../settings/settings_providers.dart';
 import 'docker_repository.dart';
 import 'model/compose_project.dart';
 import 'model/container.dart';
@@ -77,6 +79,10 @@ class DockerTabController extends _$DockerTabController {
 
   bool get _alive => !_disposed;
 
+  AppLocalizations get _l10n => AppLocalizations(
+    ref.read(appSettingsProvider)?.locale ?? AppLocale.english,
+  );
+
   void _update(DockerTabState Function(DockerTabState) update) {
     if (!_alive) return;
     state = update(state);
@@ -100,8 +106,10 @@ class DockerTabController extends _$DockerTabController {
       _update(
         (s) => s.copyWith(
           error: e.statusCode == 0
-              ? 'Cannot reach the bridge.'
-              : 'The bridge could not list containers (status ${e.statusCode}).',
+              ? _l10n.t(AppStringKey.cannotReachBridge)
+              : _l10n.fmt(AppStringKey.dockerCouldNotListContainers, {
+                  'status': e.statusCode,
+                }),
           loading: false,
         ),
       );
@@ -109,7 +117,7 @@ class DockerTabController extends _$DockerTabController {
       if (!_alive) return;
       _update(
         (s) => s.copyWith(
-          error: 'Could not load the container list.',
+          error: _l10n.t(AppStringKey.dockerCouldNotLoadList),
           loading: false,
         ),
       );
@@ -135,9 +143,10 @@ class DockerTabController extends _$DockerTabController {
       _update(
         (s) => s.copyWith(
           composeError: e.statusCode == 0
-              ? 'Cannot reach the bridge.'
-              : 'The bridge could not list compose projects '
-                    '(status ${e.statusCode}).',
+              ? _l10n.t(AppStringKey.cannotReachBridge)
+              : _l10n.fmt(AppStringKey.dockerCouldNotListCompose, {
+                  'status': e.statusCode,
+                }),
           composeLoading: false,
         ),
       );
@@ -145,7 +154,7 @@ class DockerTabController extends _$DockerTabController {
       if (!_alive) return;
       _update(
         (s) => s.copyWith(
-          composeError: 'Could not load the compose projects.',
+          composeError: _l10n.t(AppStringKey.dockerCouldNotLoadCompose),
           composeLoading: false,
         ),
       );

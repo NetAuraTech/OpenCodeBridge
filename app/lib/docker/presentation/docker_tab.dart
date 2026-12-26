@@ -52,6 +52,10 @@ class DockerTab extends ConsumerStatefulWidget {
 
 class DockerTabState extends ConsumerState<DockerTab>
     with WidgetsBindingObserver {
+  AppLocalizations get _l10n => AppLocalizations(
+    ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
+  );
+
   /// The shared event stream source (spec §8, issue #467): the app-level
   /// kept-alive [eventsSourceProvider] — the one SSE connection the whole app
   /// listens to — `null` when there is no bridge to listen on. The provider
@@ -132,6 +136,7 @@ class DockerTabState extends ConsumerState<DockerTab>
           repository: repository,
           container: row,
           events: _events?.events,
+          l10n: _l10n,
         ),
       ),
     );
@@ -199,18 +204,14 @@ class DockerTabState extends ConsumerState<DockerTab>
       });
     }
     if (repository == null) {
-      return CenteredMessage(
-        text: AppLocalizations(
-          ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
-        ).t(AppStringKey.noBridgeConfigured),
-      );
+      return CenteredMessage(text: _l10n.t(AppStringKey.noBridgeConfigured));
     }
     if (state.loading && state.rows == null) {
       return const Center(child: CircularProgressIndicator());
     }
     if (state.rows == null) {
       return ErrorState(
-        message: state.error ?? 'Could not load the container list.',
+        message: state.error ?? _l10n.t(AppStringKey.dockerCouldNotLoadList),
         onRetry: () => ref.read(dockerTabControllerProvider.notifier).load(),
         retryKey: const ValueKey('docker-retry'),
       );
@@ -223,9 +224,14 @@ class DockerTabState extends ConsumerState<DockerTab>
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.only(top: 8),
         children: [
-          if (rows.isEmpty) const CenteredMessage(text: 'No containers.'),
+          if (rows.isEmpty)
+            CenteredMessage(text: _l10n.t(AppStringKey.dockerNoContainers)),
           for (final row in rows)
-            DockerContainerRow(container: row, onTap: () => _openDetail(row)),
+            DockerContainerRow(
+              container: row,
+              onTap: () => _openDetail(row),
+              l10n: _l10n,
+            ),
           const SizedBox(height: 12),
           DockerComposeSection(
             projects: state.composeProjects,

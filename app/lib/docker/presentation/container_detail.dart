@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../bridge/events/bridge_event.dart';
+import '../../core/ui/locale.dart';
 import '../../sessions/events_client.dart';
 import '../docker_repository.dart';
 import '../model/container.dart';
@@ -26,6 +27,7 @@ class DockerContainerDetailScreen extends StatefulWidget {
     required this.repository,
     required this.container,
     this.events,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   final DockerRepository repository;
@@ -36,6 +38,8 @@ class DockerContainerDetailScreen extends StatefulWidget {
   /// source); `null` when there is no bridge to listen on.
   final Stream<BridgeEvent>? events;
 
+  final AppLocalizations l10n;
+
   @override
   State<DockerContainerDetailScreen> createState() =>
       _DockerContainerDetailScreenState();
@@ -43,6 +47,8 @@ class DockerContainerDetailScreen extends StatefulWidget {
 
 class _DockerContainerDetailScreenState
     extends State<DockerContainerDetailScreen> {
+  AppLocalizations get _l10n => widget.l10n;
+
   late DockerContainer _container = widget.container;
 
   /// The action in flight, if any (its button shows progress).
@@ -125,12 +131,18 @@ class _DockerContainerDetailScreenState
     } on DockerRepositoryError catch (e) {
       if (!mounted) return;
       _snackBar(
-        'Could not ${action.wire} the container '
-        '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'})',
+        _l10n.fmt(AppStringKey.dockerCouldNotActionStatus, {
+          'verb': _l10n.dockerActionVerb(action),
+          'status': _l10n.unreachableOrStatus(e.statusCode),
+        }),
       );
     } catch (_) {
       if (!mounted) return;
-      _snackBar('Could not ${action.wire} the container.');
+      _snackBar(
+        _l10n.fmt(AppStringKey.dockerCouldNotAction, {
+          'verb': _l10n.dockerActionVerb(action),
+        }),
+      );
     } finally {
       if (mounted) setState(() => _busy = null);
     }
@@ -155,14 +167,16 @@ class _DockerContainerDetailScreenState
       if (!mounted) return;
       setState(() {
         _statsError = e.statusCode == 0
-            ? 'Cannot reach the bridge.'
-            : 'Could not load metrics (status ${e.statusCode}).';
+            ? _l10n.t(AppStringKey.cannotReachBridge)
+            : _l10n.fmt(AppStringKey.dockerCouldNotLoadMetricsStatus, {
+                'status': e.statusCode,
+              });
         _statsLoading = false;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _statsError = 'Could not load metrics.';
+        _statsError = _l10n.t(AppStringKey.dockerCouldNotLoadMetrics);
         _statsLoading = false;
       });
     }
@@ -188,14 +202,16 @@ class _DockerContainerDetailScreenState
       if (!mounted) return;
       setState(() {
         _inspectError = e.statusCode == 0
-            ? 'Cannot reach the bridge.'
-            : 'Could not load inspect (status ${e.statusCode}).';
+            ? _l10n.t(AppStringKey.cannotReachBridge)
+            : _l10n.fmt(AppStringKey.dockerCouldNotLoadInspectStatus, {
+                'status': e.statusCode,
+              });
         _inspectLoading = false;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _inspectError = 'Could not load inspect.';
+        _inspectError = _l10n.t(AppStringKey.dockerCouldNotLoadInspect);
         _inspectLoading = false;
       });
     }
@@ -233,11 +249,11 @@ class _DockerContainerDetailScreenState
           const SizedBox(height: 16),
           Row(
             children: [
-              _StateBadge(state: _container.state),
+              _StateBadge(state: _container.state, l10n: _l10n),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  uptime ?? 'Not running',
+                  uptime ?? _l10n.t(AppStringKey.dockerNotRunning),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -257,11 +273,12 @@ class _DockerContainerDetailScreenState
                   busy: _busy == action,
                   enabled: _can(action),
                   onPressed: () => _act(action),
+                  l10n: _l10n,
                 ),
             ],
           ),
           const SizedBox(height: 24),
-          const Text('Metrics'),
+          Text(_l10n.t(AppStringKey.dockerMetrics)),
           const SizedBox(height: 8),
           Row(
             children: [
@@ -274,7 +291,11 @@ class _DockerContainerDetailScreenState
                         height: 16,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : Text(_stats == null ? 'Load metrics' : 'Refresh metrics'),
+                    : Text(
+                        _stats == null
+                            ? _l10n.t(AppStringKey.dockerLoadMetrics)
+                            : _l10n.t(AppStringKey.dockerRefreshMetrics),
+                      ),
               ),
             ],
           ),
@@ -292,22 +313,22 @@ class _DockerContainerDetailScreenState
             const SizedBox(height: 8),
             _StatsRow(
               key: const ValueKey('docker-stats-cpu'),
-              label: 'CPU',
-              value: _formatPercent(_stats!.cpuPercent),
+              label: _l10n.t(AppStringKey.dockerCpu),
+              value: _l10n.formatPercent(_stats!.cpuPercent),
             ),
             _StatsRow(
               key: const ValueKey('docker-stats-memory'),
-              label: 'Memory',
-              value: _formatMemory(_stats!),
+              label: _l10n.t(AppStringKey.dockerMemory),
+              value: _formatMemory(_l10n, _stats!),
             ),
             _StatsRow(
               key: const ValueKey('docker-stats-network'),
-              label: 'Network',
-              value: _formatNetwork(_stats!),
+              label: _l10n.t(AppStringKey.dockerNetwork),
+              value: _formatNetwork(_l10n, _stats!),
             ),
           ],
           const SizedBox(height: 24),
-          const Text('Inspect'),
+          Text(_l10n.t(AppStringKey.dockerInspect)),
           const SizedBox(height: 8),
           Row(
             children: [
@@ -321,7 +342,9 @@ class _DockerContainerDetailScreenState
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     : Text(
-                        _inspect == null ? 'Load inspect' : 'Refresh inspect',
+                        _inspect == null
+                            ? _l10n.t(AppStringKey.dockerLoadInspect)
+                            : _l10n.t(AppStringKey.dockerRefreshInspect),
                       ),
               ),
             ],
@@ -340,34 +363,38 @@ class _DockerContainerDetailScreenState
             const SizedBox(height: 8),
             _StatsRow(
               key: const ValueKey('docker-inspect-ports'),
-              label: 'Ports',
-              value: _formatInspectList(_inspect!.ports),
+              label: _l10n.t(AppStringKey.dockerPorts),
+              value: _l10n.formatInspectList(_inspect!.ports),
             ),
             _StatsRow(
               key: const ValueKey('docker-inspect-volumes'),
-              label: 'Volumes',
-              value: _formatInspectList(_inspect!.volumes),
+              label: _l10n.t(AppStringKey.dockerVolumes),
+              value: _l10n.formatInspectList(_inspect!.volumes),
             ),
             _StatsRow(
               key: const ValueKey('docker-inspect-networks'),
-              label: 'Networks',
-              value: _formatInspectList(_inspect!.networks),
+              label: _l10n.t(AppStringKey.dockerNetworks),
+              value: _l10n.formatInspectList(_inspect!.networks),
             ),
             _StatsRow(
               key: const ValueKey('docker-inspect-environment'),
-              label: 'Environment',
-              value: _formatInspectList(_inspect!.environment),
+              label: _l10n.t(AppStringKey.dockerEnvironment),
+              value: _l10n.formatInspectList(_inspect!.environment),
             ),
             _StatsRow(
               key: const ValueKey('docker-inspect-command'),
-              label: 'Command',
-              value: _formatInspectList(_inspect!.command, ' '),
+              label: _l10n.t(AppStringKey.dockerCommand),
+              value: _l10n.formatInspectList(_inspect!.command, ' '),
             ),
           ],
           const SizedBox(height: 24),
-          const Text('Logs'),
+          Text(_l10n.t(AppStringKey.dockerLogs)),
           const SizedBox(height: 8),
-          DockerLogView(repository: widget.repository, name: _container.name),
+          DockerLogView(
+            repository: widget.repository,
+            name: _container.name,
+            l10n: _l10n,
+          ),
         ],
       ),
     );
@@ -383,12 +410,14 @@ class _ActionButton extends StatelessWidget {
     required this.busy,
     required this.enabled,
     required this.onPressed,
+    required this.l10n,
   });
 
   final DockerAction action;
   final bool busy;
   final bool enabled;
   final VoidCallback onPressed;
+  final AppLocalizations l10n;
 
   @override
   Widget build(BuildContext context) => Expanded(
@@ -403,7 +432,7 @@ class _ActionButton extends StatelessWidget {
                 height: 16,
                 child: CircularProgressIndicator(strokeWidth: 2),
               )
-            : Text(action.wire[0].toUpperCase() + action.wire.substring(1)),
+            : Text(l10n.dockerActionLabel(action)),
       ),
     ),
   );
@@ -439,56 +468,25 @@ class _StatsRow extends StatelessWidget {
   );
 }
 
-/// A percentage metric, or `Unknown` when absent (never a fabricated zero).
-String _formatPercent(double? value) {
-  if (value == null) return 'Unknown';
-  final fixed = value.toStringAsFixed(2);
-  final trimmed = fixed.contains('.')
-      ? fixed.replaceFirst(RegExp(r'\.?0+$'), '')
-      : fixed;
-  return '$trimmed%';
-}
-
 /// If Docker reported none of the memory fields the whole value is `Unknown`;
 /// a partially reported memory snapshot names each unknown part explicitly.
-String _formatMemory(DockerStats stats) {
+String _formatMemory(AppLocalizations l10n, DockerStats stats) {
   if (stats.memoryUsageBytes == null &&
       stats.memoryLimitBytes == null &&
       stats.memoryPercent == null) {
-    return 'Unknown';
+    return l10n.t(AppStringKey.dockerUnknown);
   }
-  return '${_formatBytes(stats.memoryUsageBytes)} / '
-      '${_formatBytes(stats.memoryLimitBytes)} '
-      '(${_formatPercent(stats.memoryPercent)})';
+  return '${l10n.formatBytes(stats.memoryUsageBytes)} / '
+      '${l10n.formatBytes(stats.memoryLimitBytes)} '
+      '(${l10n.formatPercent(stats.memoryPercent)})';
 }
 
-String _formatNetwork(DockerStats stats) {
+String _formatNetwork(AppLocalizations l10n, DockerStats stats) {
   if (stats.networkRxBytes == null && stats.networkTxBytes == null) {
-    return 'Unknown';
+    return l10n.t(AppStringKey.dockerUnknown);
   }
-  return '↓ ${_formatBytes(stats.networkRxBytes)} · '
-      '↑ ${_formatBytes(stats.networkTxBytes)}';
-}
-
-/// An inspect list, joined for display; `None` when Docker reported none.
-String _formatInspectList(List<String> values, [String separator = '; ']) =>
-    values.isEmpty ? 'None' : values.join(separator);
-
-String _formatBytes(int? bytes) {
-  if (bytes == null) return 'Unknown';
-  if (bytes < 1024) return '$bytes B';
-  const units = ['KiB', 'MiB', 'GiB', 'TiB'];
-  var value = bytes.toDouble();
-  var unit = -1;
-  do {
-    value /= 1024;
-    unit++;
-  } while (value >= 1024 && unit < units.length - 1);
-  final fixed = value.toStringAsFixed(value >= 100 ? 0 : 2);
-  final trimmed = fixed.contains('.')
-      ? fixed.replaceFirst(RegExp(r'\.?0+$'), '')
-      : fixed;
-  return '$trimmed ${units[unit]}';
+  return '↓ ${l10n.formatBytes(stats.networkRxBytes)} · '
+      '↑ ${l10n.formatBytes(stats.networkTxBytes)}';
 }
 
 /// The container's state as a color dot: green while running, amber paused,
@@ -504,9 +502,10 @@ Color _stateColor(DockerState state) => switch (state) {
 /// The state badge of the detail: the dot plus the state word on a tinted
 /// background.
 class _StateBadge extends StatelessWidget {
-  const _StateBadge({required this.state});
+  const _StateBadge({required this.state, required this.l10n});
 
   final DockerState state;
+  final AppLocalizations l10n;
 
   @override
   Widget build(BuildContext context) {
@@ -528,7 +527,7 @@ class _StateBadge extends StatelessWidget {
           ),
           const SizedBox(width: 6),
           Text(
-            state.wire,
+            l10n.dockerState(state),
             style: TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w600,

@@ -40,6 +40,8 @@ import '../../bridge/tunnel/operator_denial_contract.dart';
 import '../../bridge/tunnel/root_elevation_contract.dart';
 import '../../bridge/tunnel/tunnel_cli_contract.dart';
 import '../../core/net/browser_opener.dart';
+import '../../core/ui/locale.dart';
+import '../../settings/settings_providers.dart';
 import '../model/tunnel_report.dart';
 import '../tunnel_providers.dart';
 import '../tunnel_repository.dart';
@@ -157,6 +159,7 @@ class TailscaleSetupFlow {
     required this.repository,
     this.loginTimeout,
     this.currentUser,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   /// The host-process seams (spawner, elevation, timeout).
@@ -176,6 +179,8 @@ class TailscaleSetupFlow {
   /// (`$USER`, then `LOGNAME`, then `USERNAME`). Tests inject a fixed name
   /// (the environment is not theirs to pin).
   final String? Function()? currentUser;
+
+  final AppLocalizations l10n;
 
   /// Runs one pass of the flow.
   ///
@@ -201,10 +206,7 @@ class TailscaleSetupFlow {
     try {
       current = await repository.report();
     } on TunnelRepositoryError {
-      return const FlowOutcome.failed(
-        'Cannot reach the bridge — start the server first, then run the '
-        'Tailscale setup again.',
-      );
+      return FlowOutcome.failed(l10n.t(AppStringKey.setupCannotReachBridge));
     }
     if (_isFinished(current)) return FlowOutcome.completed(current);
 
@@ -213,11 +215,7 @@ class TailscaleSetupFlow {
     if (current.status == TunnelStatus.notInstalled) {
       final installed = await _install();
       if (!installed) {
-        return const FlowOutcome.failed(
-          'The Tailscale installation did not complete. Install Tailscale '
-          'from tailscale.com/download (or your distribution\'s package '
-          'manager), then run the setup again.',
-        );
+        return FlowOutcome.failed(l10n.t(AppStringKey.setupInstallFailed));
       }
     }
 
@@ -226,10 +224,7 @@ class TailscaleSetupFlow {
     try {
       afterInstall = await repository.report();
     } on TunnelRepositoryError {
-      return const FlowOutcome.failed(
-        'Cannot reach the bridge — start the server first, then run the '
-        'Tailscale setup again.',
-      );
+      return FlowOutcome.failed(l10n.t(AppStringKey.setupCannotReachBridge));
     }
     if (afterInstall.status == TunnelStatus.runningNotConnected ||
         afterInstall.status == TunnelStatus.installedNotRunning) {
@@ -241,10 +236,9 @@ class TailscaleSetupFlow {
         // guidance answers the browser sign-in's own failure — mirroring
         // the serve controller's denial guidance (#655).
         return FlowOutcome.failed(
-          'The Tailscale sign-in did not complete. Finish it in the browser '
-          '(or run `tailscale up` in a terminal), then run the setup again. '
-          'If the tailscale CLI denies access, run the one-time fix: '
-          '$kOperatorFixCommand',
+          l10n.fmt(AppStringKey.setupSignInFailed, {
+            'command': kOperatorFixCommand,
+          }),
         );
       }
     }
@@ -258,10 +252,7 @@ class TailscaleSetupFlow {
     try {
       connected = await repository.report();
     } on TunnelRepositoryError {
-      return const FlowOutcome.failed(
-        'Cannot reach the bridge — start the server first, then run the '
-        'Tailscale setup again.',
-      );
+      return FlowOutcome.failed(l10n.t(AppStringKey.setupCannotReachBridge));
     }
     if (connected.status == TunnelStatus.connected &&
         connected.serve != TunnelServeState.active) {
@@ -278,10 +269,7 @@ class TailscaleSetupFlow {
     try {
       return FlowOutcome.completed(await repository.report());
     } on TunnelRepositoryError {
-      return const FlowOutcome.failed(
-        'Cannot reach the bridge — start the server first, then run the '
-        'Tailscale setup again.',
-      );
+      return FlowOutcome.failed(l10n.t(AppStringKey.setupCannotReachBridge));
     }
   }
 
@@ -611,6 +599,10 @@ class TailscaleSetupDialog extends ConsumerStatefulWidget {
 }
 
 class _TailscaleSetupDialogState extends ConsumerState<TailscaleSetupDialog> {
+  AppLocalizations get _l10n => AppLocalizations(
+    ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
+  );
+
   /// The user accepted the prompt (or the re-triggered path is running):
   /// `null` until the answer on the prompt shape.
   bool _accepted = false;
@@ -671,7 +663,7 @@ class _TailscaleSetupDialogState extends ConsumerState<TailscaleSetupDialog> {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = 'The Tailscale setup could not complete.';
+        _error = _l10n.t(AppStringKey.setupGenericFailure);
       });
     }
   }
@@ -693,24 +685,21 @@ class _TailscaleSetupDialogState extends ConsumerState<TailscaleSetupDialog> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Remote access is live',
+                  _l10n.t(AppStringKey.setupRemoteAccessLive),
                   key: const ValueKey('tailscale-setup-done-title'),
                   style: Theme.of(context).textTheme.titleMedium
                       ?.copyWith(fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 12),
                 if (url != null) ...[
-                  const Text('Open this on your phone:'),
+                  Text(_l10n.t(AppStringKey.setupOpenOnPhone)),
                   const SizedBox(height: 4),
                   SelectableText(
                     url,
                     key: const ValueKey('tailscale-setup-url'),
                   ),
                 ] else ...[
-                  const Text(
-                    'The tailnet is configured; open the bridge from your '
-                    'phone through its tailnet URL.',
-                  ),
+                  Text(_l10n.t(AppStringKey.setupTailnetConfigured)),
                 ],
                 const SizedBox(height: 16),
                 Align(
@@ -718,7 +707,7 @@ class _TailscaleSetupDialogState extends ConsumerState<TailscaleSetupDialog> {
                   child: FilledButton(
                     key: const ValueKey('tailscale-setup-close'),
                     onPressed: () => Navigator.of(context).pop(outcome),
-                    child: const Text('Done'),
+                    child: Text(_l10n.t(AppStringKey.done)),
                   ),
                 ),
               ],
@@ -740,20 +729,13 @@ class _TailscaleSetupDialogState extends ConsumerState<TailscaleSetupDialog> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Install Tailscale?',
+                  _l10n.t(AppStringKey.setupInstallTitle),
                   key: const ValueKey('tailscale-prompt-title'),
                   style: Theme.of(context).textTheme.titleMedium
                       ?.copyWith(fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 12),
-                const Text(
-                  'Tailscale was not detected on this machine. Remote access '
-                  'runs on your private tailnet: the app can install it, '
-                  'open the sign-in in your browser, and configure the rest '
-                  'automatically. You can also skip — the app stays fully '
-                  'usable in local mode, and you can set this up later from '
-                  'Settings.',
-                ),
+                Text(_l10n.t(AppStringKey.setupInstallBody)),
                 const SizedBox(height: 16),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.end,
@@ -761,7 +743,7 @@ class _TailscaleSetupDialogState extends ConsumerState<TailscaleSetupDialog> {
                     TextButton(
                       key: const ValueKey('tailscale-prompt-skip'),
                       onPressed: _busy ? null : _skip,
-                      child: const Text('Later'),
+                      child: Text(_l10n.t(AppStringKey.setupLater)),
                     ),
                     const SizedBox(width: 8),
                     FilledButton(
@@ -773,7 +755,7 @@ class _TailscaleSetupDialogState extends ConsumerState<TailscaleSetupDialog> {
                               height: 14,
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
-                          : const Text('Install'),
+                          : Text(_l10n.t(AppStringKey.setupInstall)),
                     ),
                   ],
                 ),
@@ -796,17 +778,14 @@ class _TailscaleSetupDialogState extends ConsumerState<TailscaleSetupDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Setting up Tailscale',
+                _l10n.t(AppStringKey.setupSettingUpTitle),
                 key: const ValueKey('tailscale-progress-title'),
                 style: Theme.of(context).textTheme.titleMedium
                     ?.copyWith(fontWeight: FontWeight.w600),
               ),
               const SizedBox(height: 12),
               if (_busy) ...[
-                const Text(
-                  'Installing, then the sign-in opens in your browser — '
-                  'sign in there and the app configures the rest.',
-                ),
+                Text(_l10n.t(AppStringKey.setupSettingUpBody)),
                 const SizedBox(height: 16),
                 const Center(
                   child: SizedBox(
@@ -817,7 +796,7 @@ class _TailscaleSetupDialogState extends ConsumerState<TailscaleSetupDialog> {
                 ),
               ] else ...[
                 Text(
-                  _error ?? 'The setup did not settle.',
+                  _error ?? _l10n.t(AppStringKey.setupDidNotSettle),
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
                 const SizedBox(height: 16),
@@ -827,13 +806,13 @@ class _TailscaleSetupDialogState extends ConsumerState<TailscaleSetupDialog> {
                     TextButton(
                       key: const ValueKey('tailscale-progress-cancel'),
                       onPressed: () => Navigator.of(context).pop(),
-                      child: const Text('Close'),
+                      child: Text(_l10n.t(AppStringKey.close)),
                     ),
                     const SizedBox(width: 8),
                     FilledButton(
                       key: const ValueKey('tailscale-progress-retry'),
                       onPressed: _run,
-                      child: const Text('Retry'),
+                      child: Text(_l10n.t(AppStringKey.retry)),
                     ),
                   ],
                 ),
@@ -938,6 +917,9 @@ class TailscaleSetupController extends Notifier<TailscaleSetupState> {
       TailscaleSetupFlow(
         seams: _seams ?? const TailscaleSetupSeams(),
         repository: repository,
+        l10n: AppLocalizations(
+          ref.read(appSettingsProvider)?.locale ?? AppLocale.english,
+        ),
       );
 }
 

@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/locale.dart';
+import '../../settings/settings_providers.dart';
 import '../docker_providers.dart';
 import '../docker_repository.dart';
 import '../model/compose_project.dart';
@@ -56,6 +58,10 @@ class DockerComposeSection extends ConsumerStatefulWidget {
 }
 
 class _DockerComposeSectionState extends ConsumerState<DockerComposeSection> {
+  AppLocalizations get _l10n => AppLocalizations(
+    ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
+  );
+
   /// The key of the in-flight action (so its button shows progress); `null`
   /// when no action is in flight. While set, all compose buttons are disabled
   /// (one compose action at a time, so they cannot race on a project).
@@ -87,14 +93,20 @@ class _DockerComposeSectionState extends ConsumerState<DockerComposeSection> {
       if (!mounted) return;
       setState(() {
         _resourcesErrors[project.id] = e.statusCode == 0
-            ? 'Could not load volumes and networks (status unreachable).'
-            : 'Could not load volumes and networks (status ${e.statusCode}).';
+            ? _l10n.fmt(AppStringKey.composeCouldNotLoadResourcesStatus, {
+                'status': _l10n.unreachableOrStatus(e.statusCode),
+              })
+            : _l10n.fmt(AppStringKey.composeCouldNotLoadResourcesStatus, {
+                'status': e.statusCode,
+              });
         _resourcesLoading.remove(project.id);
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _resourcesErrors[project.id] = 'Could not load volumes and networks.';
+        _resourcesErrors[project.id] = _l10n.t(
+          AppStringKey.composeCouldNotLoadResources,
+        );
         _resourcesLoading.remove(project.id);
       });
     }
@@ -134,13 +146,19 @@ class _DockerComposeSectionState extends ConsumerState<DockerComposeSection> {
     } on DockerRepositoryError catch (e) {
       if (!mounted) return;
       _snackBar(
-        'Could not ${action.wire}${service == null ? '' : ' $service'} '
-        '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'})',
+        _l10n.fmt(AppStringKey.composeCouldNotActionStatus, {
+          'verb': _l10n.composeActionVerb(action),
+          'service': service == null ? '' : ' $service',
+          'status': _l10n.unreachableOrStatus(e.statusCode),
+        }),
       );
     } catch (_) {
       if (!mounted) return;
       _snackBar(
-        'Could not ${action.wire}${service == null ? '' : ' $service'}.',
+        _l10n.fmt(AppStringKey.composeCouldNotAction, {
+          'verb': _l10n.composeActionVerb(action),
+          'service': service == null ? '' : ' $service',
+        }),
       );
     } finally {
       if (mounted) setState(() => _busy = null);
@@ -156,25 +174,29 @@ class _DockerComposeSectionState extends ConsumerState<DockerComposeSection> {
       builder: (context) => AlertDialog(
         title: Text(
           service == null
-              ? 'Down this compose project?'
-              : 'Down service "$service"?',
+              ? _l10n.t(AppStringKey.composeDownTitleProject)
+              : _l10n.fmt(AppStringKey.composeDownTitleService, {
+                  'service': service,
+                }),
         ),
         content: Text(
           service == null
-              ? '"${project.project}" will be stopped and its containers '
-                    'and networks removed. Volumes are kept.'
-              : 'Service "$service" will be stopped and its containers '
-                    'and networks removed. Volumes are kept.',
+              ? _l10n.fmt(AppStringKey.composeDownBodyProject, {
+                  'project': project.project,
+                })
+              : _l10n.fmt(AppStringKey.composeDownBodyService, {
+                  'service': service,
+                }),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(_l10n.t(AppStringKey.cancel)),
           ),
           FilledButton(
             key: const ValueKey('compose-down-confirm'),
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Down'),
+            child: Text(_l10n.composeActionLabel(ComposeAction.down)),
           ),
         ],
       ),
@@ -190,21 +212,21 @@ class _DockerComposeSectionState extends ConsumerState<DockerComposeSection> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Prune this compose project?'),
+        title: Text(_l10n.t(AppStringKey.composePruneTitle)),
         content: Text(
-          '"${project.project}"\'s unused volumes and networks will be '
-          'removed. Only this project\'s unused volumes and networks are '
-          'removed.',
+          _l10n.fmt(AppStringKey.composePruneBody, {
+            'project': project.project,
+          }),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(_l10n.t(AppStringKey.cancel)),
           ),
           FilledButton(
             key: const ValueKey('compose-prune-confirm'),
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Prune'),
+            child: Text(_l10n.composeActionLabel(ComposeAction.prune)),
           ),
         ],
       ),
@@ -222,9 +244,9 @@ class _DockerComposeSectionState extends ConsumerState<DockerComposeSection> {
   Widget build(BuildContext context) {
     final projects = widget.projects;
     if (widget.loading && projects == null) {
-      return const Padding(
-        padding: EdgeInsets.all(16),
-        child: Center(child: Text('Loading compose projects…')),
+      return Padding(
+        padding: const EdgeInsets.all(16),
+        child: Center(child: Text(_l10n.t(AppStringKey.dockerLoadingCompose))),
       );
     }
     if (projects == null) {
@@ -234,15 +256,18 @@ class _DockerComposeSectionState extends ConsumerState<DockerComposeSection> {
           : Padding(padding: const EdgeInsets.all(16), child: Text(error));
     }
     if (projects.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.all(16),
-        child: Center(child: Text('No compose projects detected.')),
+      return Padding(
+        padding: const EdgeInsets.all(16),
+        child: Center(
+          child: Text(_l10n.t(AppStringKey.dockerNoComposeProjects)),
+        ),
       );
     }
     return Column(
       children: [
         for (final project in projects)
           _ComposeProjectCard(
+            l10n: _l10n,
             project: project,
             busy: _busy,
             resources: _resources[project.id],
@@ -267,6 +292,7 @@ String _actionKey(String projectId, ComposeAction action, String? service) =>
 /// and one row per creatable service.
 class _ComposeProjectCard extends StatelessWidget {
   const _ComposeProjectCard({
+    required this.l10n,
     required this.project,
     required this.busy,
     required this.resources,
@@ -276,6 +302,7 @@ class _ComposeProjectCard extends StatelessWidget {
     required this.onAction,
   });
 
+  final AppLocalizations l10n;
   final ComposeProject project;
   final String? busy;
   final ComposeResources? resources;
@@ -323,35 +350,35 @@ class _ComposeProjectCard extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  '$running/$total up',
+                  l10n.composeUpCount(running, total),
                   style: TextStyle(fontSize: 12, color: scheme.outline),
                 ),
                 const SizedBox(width: 8),
                 _ComposeButton(
                   actionKey: _actionKey(project.id, ComposeAction.up, null),
                   busy: busy,
-                  label: 'Start all',
+                  label: l10n.t(AppStringKey.composeStartAll),
                   enabled: project.anyNotRunning,
                   onPressed: () => onAction(ComposeAction.up),
                 ),
                 _ComposeButton(
                   actionKey: _actionKey(project.id, ComposeAction.stop, null),
                   busy: busy,
-                  label: 'Stop all',
+                  label: l10n.t(AppStringKey.composeStopAll),
                   enabled: project.anyRunning,
                   onPressed: () => onAction(ComposeAction.stop),
                 ),
                 _ComposeButton(
                   actionKey: _actionKey(project.id, ComposeAction.down, null),
                   busy: busy,
-                  label: 'Down all',
+                  label: l10n.t(AppStringKey.composeDownAll),
                   enabled: project.anyCreated,
                   onPressed: () => onAction(ComposeAction.down),
                 ),
                 _ComposeButton(
                   actionKey: _actionKey(project.id, ComposeAction.pull, null),
                   busy: busy,
-                  label: 'Pull all',
+                  label: l10n.t(AppStringKey.composePullAll),
                   enabled: project.services.isNotEmpty,
                   onPressed: () => onAction(ComposeAction.pull),
                 ),
@@ -371,15 +398,17 @@ class _ComposeProjectCard extends StatelessWidget {
                         )
                       : Text(
                           resources == null
-                              ? 'Volumes & networks'
-                              : 'Refresh volumes & networks',
+                              ? l10n.t(AppStringKey.composeVolumesNetworks)
+                              : l10n.t(
+                                  AppStringKey.composeRefreshVolumesNetworks,
+                                ),
                           style: const TextStyle(fontSize: 12),
                         ),
                 ),
                 _ComposeButton(
                   actionKey: _actionKey(project.id, ComposeAction.prune, null),
                   busy: busy,
-                  label: 'Prune',
+                  label: l10n.composeActionLabel(ComposeAction.prune),
                   enabled: true,
                   onPressed: () => onAction(ComposeAction.prune),
                 ),
@@ -396,18 +425,19 @@ class _ComposeProjectCard extends StatelessWidget {
               const SizedBox(height: 4),
               _ComposeResourceRow(
                 key: ValueKey('compose-resources-volumes-${project.id}'),
-                label: 'Volumes',
-                value: _formatResourceList(resources!.volumes),
+                label: l10n.t(AppStringKey.dockerVolumes),
+                value: l10n.formatInspectList(resources!.volumes),
               ),
               _ComposeResourceRow(
                 key: ValueKey('compose-resources-networks-${project.id}'),
-                label: 'Networks',
-                value: _formatResourceList(resources!.networks),
+                label: l10n.t(AppStringKey.dockerNetworks),
+                value: l10n.formatInspectList(resources!.networks),
               ),
             ],
             const SizedBox(height: 4),
             for (final service in project.services)
               _ComposeServiceRow(
+                l10n: l10n,
                 project: project,
                 service: service,
                 busy: busy,
@@ -424,12 +454,14 @@ class _ComposeProjectCard extends StatelessWidget {
 /// image (when known), and its own start / stop / down / recreate.
 class _ComposeServiceRow extends StatelessWidget {
   const _ComposeServiceRow({
+    required this.l10n,
     required this.project,
     required this.service,
     required this.busy,
     required this.onAction,
   });
 
+  final AppLocalizations l10n;
   final ComposeProject project;
   final ComposeService service;
   final String? busy;
@@ -466,14 +498,14 @@ class _ComposeServiceRow extends StatelessWidget {
           _ComposeButton(
             actionKey: _actionKey(project.id, ComposeAction.up, service.name),
             busy: busy,
-            label: 'Start',
+            label: l10n.composeActionLabel(ComposeAction.up),
             enabled: !service.isRunning,
             onPressed: () => onAction(ComposeAction.up, service: service.name),
           ),
           _ComposeButton(
             actionKey: _actionKey(project.id, ComposeAction.stop, service.name),
             busy: busy,
-            label: 'Stop',
+            label: l10n.composeActionLabel(ComposeAction.stop),
             enabled: service.isRunning,
             onPressed: () =>
                 onAction(ComposeAction.stop, service: service.name),
@@ -481,7 +513,7 @@ class _ComposeServiceRow extends StatelessWidget {
           _ComposeButton(
             actionKey: _actionKey(project.id, ComposeAction.down, service.name),
             busy: busy,
-            label: 'Down',
+            label: l10n.composeActionLabel(ComposeAction.down),
             enabled: service.isCreated,
             onPressed: () =>
                 onAction(ComposeAction.down, service: service.name),
@@ -493,7 +525,7 @@ class _ComposeServiceRow extends StatelessWidget {
               service.name,
             ),
             busy: busy,
-            label: 'Recreate',
+            label: l10n.composeActionLabel(ComposeAction.recreate),
             enabled: service.isCreated,
             onPressed: () =>
                 onAction(ComposeAction.recreate, service: service.name),
@@ -576,10 +608,6 @@ class _ComposeResourceRow extends StatelessWidget {
     ),
   );
 }
-
-/// A project's volume/network names, joined for display; `None` when empty.
-String _formatResourceList(List<String> values) =>
-    values.isEmpty ? 'None' : values.join('; ');
 
 /// The compose service's state as a color dot (mirrors the container list's
 /// [StateDot]; the compose service's state may be `null` for a never-created
