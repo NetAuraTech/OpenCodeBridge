@@ -12,6 +12,8 @@ import 'package:opencodebridge/tunnel/presentation/tunnel_section.dart';
 import 'package:opencodebridge/tunnel/tunnel_providers.dart';
 import 'package:opencodebridge/tunnel/tunnel_repository.dart';
 import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
+import 'package:opencodebridge/core/net/connection_monitor.dart';
+import 'package:opencodebridge/settings/model/bridge_profile.dart';
 import 'package:opencodebridge/settings/settings_providers.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:opencodebridge/settings/presentation/settings_tab.dart';
@@ -65,6 +67,8 @@ void main() {
     VoidCallback? onServiceAccountCommitted,
     String? serviceAccountPath,
     VoidCallback? onTailscaleReconfigure,
+    HealthProbe? healthProbe,
+    void Function(BridgeProfile)? onBridgeProfileSwitched,
     bool tallViewport = false,
   }) async {
     if (tallViewport) {
@@ -103,6 +107,8 @@ void main() {
               onPushProjectCommitted: onPushProjectCommitted,
               onServiceAccountCommitted: onServiceAccountCommitted,
               onTailscaleReconfigure: onTailscaleReconfigure,
+              bridgeProfileHealthProbe: healthProbe,
+              onBridgeProfileSwitched: onBridgeProfileSwitched,
             ),
           ),
         ],
@@ -200,6 +206,110 @@ void main() {
       expect(reloaded.lastUsedBridgeProfile?.name, 'Home');
       expect(reloaded.tunnelUrl, 'https://home.ts.net');
       expect(settings.lastUsedBridgeProfile?.name, 'Home');
+    });
+
+    testWidgets('switching to a profile whose test fails does not switch '
+        '(issue #775)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final switched = <BridgeProfile>[];
+      final probed = <Uri>[];
+      final settings = await pumpSettings(
+        tester,
+        mode: AppMode.client,
+        tallViewport: true,
+        healthProbe: (uri) async {
+          probed.add(uri);
+          return false;
+        },
+        onBridgeProfileSwitched: switched.add,
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('bridge-profile-name-field')),
+        'Home',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('bridge-profile-url-field')),
+        'https://home.ts.net',
+      );
+      await tester.tap(find.byKey(const ValueKey('bridge-profile-add')));
+      await tester.pump();
+      await tester.enterText(
+        find.byKey(const ValueKey('bridge-profile-name-field')),
+        'Work',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('bridge-profile-url-field')),
+        'https://work.ts.net',
+      );
+      await tester.tap(find.byKey(const ValueKey('bridge-profile-add')));
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey('bridge-profile-mark-last-used:Home')),
+      );
+      await tester.pump();
+
+      await tester.tap(
+        find.byKey(const ValueKey('bridge-profile-switch:Work')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(probed, [Uri.parse('https://work.ts.net/api/health')]);
+      expect(switched, isEmpty);
+      expect(settings.lastUsedBridgeProfile?.name, 'Home');
+      expect(settings.tunnelUrl, 'https://home.ts.net');
+    });
+
+    testWidgets('switching to a reachable profile rebinds to its base '
+        '(issue #775)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final switched = <BridgeProfile>[];
+      final probed = <Uri>[];
+      final settings = await pumpSettings(
+        tester,
+        mode: AppMode.client,
+        tallViewport: true,
+        healthProbe: (uri) async {
+          probed.add(uri);
+          return true;
+        },
+        onBridgeProfileSwitched: switched.add,
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('bridge-profile-name-field')),
+        'Home',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('bridge-profile-url-field')),
+        'https://home.ts.net',
+      );
+      await tester.tap(find.byKey(const ValueKey('bridge-profile-add')));
+      await tester.pump();
+      await tester.enterText(
+        find.byKey(const ValueKey('bridge-profile-name-field')),
+        'Work',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('bridge-profile-url-field')),
+        'https://work.ts.net',
+      );
+      await tester.tap(find.byKey(const ValueKey('bridge-profile-add')));
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey('bridge-profile-mark-last-used:Home')),
+      );
+      await tester.pump();
+
+      await tester.tap(
+        find.byKey(const ValueKey('bridge-profile-switch:Work')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(probed, [Uri.parse('https://work.ts.net/api/health')]);
+      expect(switched, [
+        const BridgeProfile(name: 'Work', url: 'https://work.ts.net'),
+      ]);
+      expect(settings.lastUsedBridgeProfile?.name, 'Work');
+      expect(settings.tunnelUrl, 'https://work.ts.net');
     });
 
     testWidgets('client mode: renames a profile and persists it '

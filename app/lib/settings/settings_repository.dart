@@ -104,8 +104,9 @@ class SettingsRepository {
 
   /// The tunnel URL the client mode connects to (spec: Settings): since
   /// issue #774, the last-used profile's url (`''` when none is marked).
-  /// Kept as the single-URL view the app root reads at entry; switching
-  /// between profiles lands in #775.
+  /// Kept as the single-URL view the app root reads at entry; a switch
+  /// (issue #775) marks the tested profile last-used and re-enters
+  /// client mode, so this view moves to the switched profile's base.
   String get tunnelUrl => lastUsedBridgeProfile?.url ?? '';
 
   set tunnelUrl(String url) {

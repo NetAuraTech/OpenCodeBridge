@@ -11,6 +11,7 @@ import 'app_providers.dart';
 import '../../afk/afk_client.dart';
 import '../../afk/model/afk_settings.dart';
 import 'bridge_launcher.dart';
+import '../../settings/model/bridge_profile.dart';
 import '../../bridge/core/http/health_http.dart';
 import '../../bridge/tunnel/root_elevation.dart';
 import '../net/bridge_base_providers.dart';
@@ -241,6 +242,21 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
               // Settings tab or the structured view's /themes); the rebuild
               // re-themes from the same settings (issue #49).
               if (mounted) setState(() {});
+            },
+            bridgeProfileHealthProbe: ConnectionMonitor.probeHealth,
+            onBridgeProfileSwitched: (BridgeProfile profile) {
+              // Issue #775: the profile already passed its connection test
+              // and is marked last-used; re-enter client mode so the
+              // repositories rebind to its base. Client mode only — a
+              // switch in server mode would change the loopback binding.
+              if (_container.read(appModeProvider).mode !=
+                  mode.AppMode.client) {
+                return;
+              }
+              final settings = _settings;
+              if (settings != null) {
+                unawaited(_enter(settings, mode.AppMode.client));
+              }
             },
           ),
         );

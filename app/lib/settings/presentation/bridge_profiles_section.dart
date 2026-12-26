@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:opencodebridge/core/net/connection_monitor.dart';
 
+import '../bridge_profile_switcher.dart';
 import '../model/bridge_profile.dart';
 import '../settings_repository.dart';
 
@@ -51,14 +53,27 @@ class _RenameProfileDialogState extends State<_RenameProfileDialog> {
 /// client mode only): a persisted list of named bridge profiles with a
 /// last-used marker, replacing the single tunnel URL field.
 ///
-/// Management only — creating, renaming, deleting, and marking the
-/// last-used profile. Switching the client to a profile with a
-/// connection test is #775; this section never rebinds the client.
+/// Management — creating, renaming, deleting, and marking the last-used
+/// profile — plus switching (issue #775): a Switch action tests the
+/// profile's health endpoint first and only then marks it last-used and
+/// rebinds the client ([onSwitched]); a failed test switches nothing.
 /// Server mode never renders this section (it stays loopback-only).
 class BridgeProfilesSection extends StatefulWidget {
-  const BridgeProfilesSection({super.key, required this.settings});
+  const BridgeProfilesSection({
+    super.key,
+    required this.settings,
+    this.healthProbe,
+    this.onSwitched,
+  });
 
   final SettingsRepository settings;
+
+  /// The connection test run before switching; defaults to the existing
+  /// health probe ([ConnectionMonitor.probeHealth]).
+  final HealthProbe? healthProbe;
+
+  /// Rebinds the client to a profile that passed its test.
+  final void Function(BridgeProfile profile)? onSwitched;
 
   @override
   State<BridgeProfilesSection> createState() => _BridgeProfilesSectionState();
@@ -85,6 +100,30 @@ class _BridgeProfilesSectionState extends State<BridgeProfilesSection> {
     _nameController.clear();
     _urlController.clear();
     setState(() {});
+  }
+
+  bool _switching = false;
+
+  Future<void> _switch(BridgeProfile profile) async {
+    if (_switching) return;
+    setState(() => _switching = true);
+    final ok = await BridgeProfileSwitcher(
+      settings: widget.settings,
+      probe: widget.healthProbe ?? ConnectionMonitor.probeHealth,
+      onSwitched: widget.onSwitched,
+    ).switchTo(profile);
+    if (!mounted) return;
+    setState(() => _switching = false);
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Could not reach "${profile.name}" — staying on the '
+            'current profile.',
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _rename(BridgeProfile profile) async {
@@ -183,6 +222,12 @@ class _BridgeProfilesSectionState extends State<BridgeProfilesSection> {
                           style: TextStyle(fontWeight: FontWeight.w600),
                         ),
                       ),
+                    IconButton(
+                      key: ValueKey('bridge-profile-switch:${profile.name}'),
+                      tooltip: 'Switch to this profile',
+                      icon: const Icon(Icons.swap_horiz),
+                      onPressed: _switching ? null : () => _switch(profile),
+                    ),
                     IconButton(
                       key: ValueKey(
                         'bridge-profile-mark-last-used:${profile.name}',

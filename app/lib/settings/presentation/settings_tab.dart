@@ -102,7 +102,11 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
         // settings domain's [BridgeProfilesSection]; server mode stays
         // loopback-only and shows the local bridge below.
         if (mode == AppMode.client)
-          BridgeProfilesSection(settings: settings)
+          BridgeProfilesSection(
+            settings: settings,
+            healthProbe: actions.bridgeProfileHealthProbe,
+            onSwitched: actions.onBridgeProfileSwitched,
+          )
         else
           Padding(
             padding: const EdgeInsets.all(16),

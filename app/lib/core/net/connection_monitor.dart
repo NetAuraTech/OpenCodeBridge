@@ -72,7 +72,7 @@ class ConnectionMonitor extends ChangeNotifier {
       // (the bridge's healthUri getter after its server closed) reads as
       // unreachable, exactly as a failed probe does.
       target = targetProvider();
-      final probe = _probe ?? _defaultProbe;
+      final probe = _probe ?? probeHealth;
       reachable = await probe(target);
     } catch (_) {
       reachable = false;
@@ -89,8 +89,9 @@ class ConnectionMonitor extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The default probe: a `GET` on the health URI.
-  static Future<bool> _defaultProbe(Uri healthUri) async {
+  /// The default probe: a `GET` on the health URI. Also the connection
+  /// test a profile switch runs before rebinding (issue #775).
+  static Future<bool> probeHealth(Uri healthUri) async {
     final client = sharedClientPool.forBase(healthUri);
     try {
       final response = await bridgeRequest(
