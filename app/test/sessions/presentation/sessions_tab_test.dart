@@ -813,6 +813,154 @@ void main() {
         },
       );
 
+      group('multi-selection mode (issue #789)', () {
+        testWidgets('the Select button enters the mode; taps pick rows '
+            'without opening the detail pane', (tester) async {
+          await _pumpTab(tester, rows: [_one, _two]); // _two is active.
+          expect(
+            find.byKey(const ValueKey('sessions-select-mode')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('sessions-done-selection')),
+            findsNothing,
+          );
+
+          await tester.tap(find.byKey(const ValueKey('sessions-select-mode')));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('sessions-select-mode')),
+            findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey('sessions-done-selection')),
+            findsOneWidget,
+          );
+          expect(find.text('0 selected'), findsOneWidget);
+          // Row actions are hidden in the mode.
+          expect(find.byKey(const ValueKey('stop-ses_2')), findsNothing);
+          expect(find.byKey(const ValueKey('pin-ses_1')), findsNothing);
+          expect(find.byKey(const ValueKey('menu-ses_1')), findsNothing);
+
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_2')));
+          await tester.pumpAndSettle();
+          expect(find.text('2 selected'), findsOneWidget);
+          // Taps picked rows; the detail pane did not open.
+          expect(
+            find.byKey(const ValueKey('sessions-detail-empty')),
+            findsOneWidget,
+          );
+          expect(find.byType(StructuredSessionPanel), findsNothing);
+          expect(
+            find.byKey(const ValueKey('multi-select-ses_1')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('multi-select-ses_2')),
+            findsOneWidget,
+          );
+
+          // Tapping a picked row toggles it off.
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          expect(find.text('1 selected'), findsOneWidget);
+        });
+
+        testWidgets('a long-press enters the mode picking that row', (
+          tester,
+        ) async {
+          await _pumpTab(tester, rows: [_one, _two]);
+
+          await tester.longPress(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('sessions-done-selection')),
+            findsOneWidget,
+          );
+          expect(find.text('1 selected'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('multi-select-ses_1')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('sessions-detail-empty')),
+            findsOneWidget,
+          );
+        });
+
+        testWidgets('Done leaves the mode and a tap opens the detail again', (
+          tester,
+        ) async {
+          await _pumpTab(tester, rows: [_one, _two]);
+          await tester.tap(find.byKey(const ValueKey('sessions-select-mode')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          expect(find.text('1 selected'), findsOneWidget);
+
+          await tester.tap(
+            find.byKey(const ValueKey('sessions-done-selection')),
+          );
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('sessions-select-mode')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('sessions-done-selection')),
+            findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey('multi-select-ses_1')),
+            findsNothing,
+          );
+
+          // Single-selection behaviour is restored.
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          expect(find.byType(StructuredSessionPanel), findsOneWidget);
+        });
+
+        testWidgets('the pick survives a refresh for still-present rows', (
+          tester,
+        ) async {
+          final events = _FakeEventsSource();
+          final client = await _pumpTab(
+            tester,
+            rows: [_one, _two],
+            events: events,
+          );
+          await tester.tap(find.byKey(const ValueKey('sessions-select-mode')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          expect(find.text('1 selected'), findsOneWidget);
+
+          events.emit(
+            BridgeEvent(
+              id: 'evt_created',
+              created: 0,
+              type: 'session.created',
+              data: const {},
+              durable: const Durable(aggregateID: 'ses_1', seq: 1),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(client.listCalls, 2); // The refresh ran.
+          expect(
+            find.byKey(const ValueKey('sessions-done-selection')),
+            findsOneWidget,
+          );
+          expect(find.text('1 selected'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('multi-select-ses_1')),
+            findsOneWidget,
+          );
+        });
+      });
+
       testWidgets(
         'tapping an external row shows the history, cost bar, and prompt in '
         'the pane (issue #131)',

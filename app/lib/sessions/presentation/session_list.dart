@@ -37,6 +37,10 @@ class SessionList extends StatelessWidget {
     required this.onMoveToOrb,
     required this.onExportWorkspace,
     required this.onRefresh,
+    this.onEnterMultiSelection,
+    this.onEnterMultiSelectionWith,
+    this.onToggleMultiSelection,
+    this.onExitMultiSelection,
     this.onSelect,
     this.onArchive,
     this.onUnarchive,
@@ -80,6 +84,18 @@ class SessionList extends StatelessWidget {
   /// Flips a project group's arming (spec #407, T6): persists the set and
   /// hands the fresh settings to the in-process bridge.
   final Future<void> Function(String projectId, bool armed) onAfkArmed;
+
+  /// Enters multi-selection mode (issue #789) with an empty pick.
+  final VoidCallback? onEnterMultiSelection;
+
+  /// Enters multi-selection mode picking [session] (a row long-press).
+  final ValueChanged<Session>? onEnterMultiSelectionWith;
+
+  /// Toggles [session] in the multi-selection pick.
+  final ValueChanged<Session>? onToggleMultiSelection;
+
+  /// Leaves multi-selection mode (Done), clearing the pick.
+  final VoidCallback? onExitMultiSelection;
 
   /// Opens the session's structured view; `null` when the row has nothing
   /// to open (no client).
@@ -167,6 +183,10 @@ class SessionList extends StatelessWidget {
             l10n: l10n,
             showingArchived: showingArchived,
             onToggle: onToggleSurface,
+            multiSelectionMode: list.multiSelectionMode,
+            selectedCount: list.multiSelectedIds.length,
+            onEnterMultiSelection: onEnterMultiSelection,
+            onExitMultiSelection: onExitMultiSelection,
           ),
           _SearchField(
             l10n: l10n,
@@ -223,7 +243,18 @@ class SessionList extends StatelessWidget {
                     moving: state.movingId == s.id,
                     exporting: state.exportingId == s.id,
                     dot: list.dotFor(s),
-                    onTap: onSelect == null ? null : () => onSelect!(s),
+                    multiSelectionMode: list.multiSelectionMode,
+                    multiSelected: list.isMultiSelected(s.id),
+                    onLongPress: onEnterMultiSelectionWith == null
+                        ? null
+                        : () => onEnterMultiSelectionWith!(s),
+                    onTap: list.multiSelectionMode
+                        ? (onToggleMultiSelection == null
+                              ? null
+                              : () => onToggleMultiSelection!(s))
+                        : onSelect == null
+                        ? null
+                        : () => onSelect!(s),
                     onDelete: onDelete,
                     onArchive: onArchive == null ? null : () => onArchive!(s),
                     onUnarchive: onUnarchive == null
@@ -335,6 +366,10 @@ class _SurfaceFilter extends StatelessWidget {
     required this.l10n,
     required this.showingArchived,
     required this.onToggle,
+    this.multiSelectionMode = false,
+    this.selectedCount = 0,
+    this.onEnterMultiSelection,
+    this.onExitMultiSelection,
   });
 
   final AppLocalizations l10n;
@@ -344,25 +379,64 @@ class _SurfaceFilter extends StatelessWidget {
 
   final VoidCallback onToggle;
 
+  /// Multi-selection mode (issue #789): a Select button outside the mode,
+  /// a Done button plus the pick count inside it — in this row (not a new
+  /// one) so the list's layout height does not change between states.
+  final bool multiSelectionMode;
+  final int selectedCount;
+  final VoidCallback? onEnterMultiSelection;
+  final VoidCallback? onExitMultiSelection;
+
   @override
   Widget build(BuildContext context) => Padding(
     key: const ValueKey('sessions-surface-filter'),
     padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
     child: Row(
       children: [
-        _SurfaceChip(
-          key: const ValueKey('sessions-surface-active'),
-          label: l10n.t(AppStringKey.active),
-          selected: !showingArchived,
-          onTap: showingArchived ? onToggle : null,
-        ),
-        const SizedBox(width: 8),
-        _SurfaceChip(
-          key: const ValueKey('sessions-surface-archived'),
-          label: l10n.t(AppStringKey.archived),
-          selected: showingArchived,
-          onTap: showingArchived ? null : onToggle,
-        ),
+        if (multiSelectionMode) ...[
+          // The pick count and Done take the chips' place while picking
+          // (the 320-wide pane cannot hold both) — exit restores them.
+          Text(
+            l10n.fmt(AppStringKey.selectedCount, {'count': selectedCount}),
+            style: const TextStyle(fontSize: 12),
+          ),
+          const SizedBox(width: 4),
+          InkWell(
+            key: const ValueKey('sessions-done-selection'),
+            onTap: onExitMultiSelection,
+            child: const SizedBox(
+              width: 32,
+              height: 32,
+              child: Icon(Icons.check, size: 20),
+            ),
+          ),
+        ] else ...[
+          _SurfaceChip(
+            key: const ValueKey('sessions-surface-active'),
+            label: l10n.t(AppStringKey.active),
+            selected: !showingArchived,
+            onTap: showingArchived ? onToggle : null,
+          ),
+          const SizedBox(width: 8),
+          _SurfaceChip(
+            key: const ValueKey('sessions-surface-archived'),
+            label: l10n.t(AppStringKey.archived),
+            selected: showingArchived,
+            onTap: showingArchived ? null : onToggle,
+          ),
+          if (onEnterMultiSelection != null) ...[
+            const SizedBox(width: 8),
+            InkWell(
+              key: const ValueKey('sessions-select-mode'),
+              onTap: onEnterMultiSelection,
+              child: const SizedBox(
+                width: 32,
+                height: 32,
+                child: Icon(Icons.checklist, size: 20),
+              ),
+            ),
+          ],
+        ],
       ],
     ),
   );

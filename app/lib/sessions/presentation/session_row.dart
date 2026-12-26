@@ -36,6 +36,9 @@ class SessionRow extends StatelessWidget {
     this.stopping = false,
     this.onPin,
     this.pinning = false,
+    this.multiSelectionMode = false,
+    this.multiSelected = false,
+    this.onLongPress,
     this.l10n = const AppLocalizations(AppLocale.english),
   });
 
@@ -120,6 +123,17 @@ class SessionRow extends StatelessWidget {
   /// busy spinner and ignores further presses (one request per tap).
   final bool pinning;
 
+  /// Multi-selection mode (issue #789): rows show a selection indicator and
+  /// hide the Stop / pin / menu controls; a long-press enters the mode with
+  /// this row picked ([onLongPress]).
+  final bool multiSelectionMode;
+
+  /// Whether this row is picked in multi-selection mode.
+  final bool multiSelected;
+
+  /// Enters multi-selection mode picking this row (long-press).
+  final VoidCallback? onLongPress;
+
   final AppLocalizations l10n;
 
   /// The status dot's color for its current state (issue #209): orange while
@@ -189,11 +203,23 @@ class SessionRow extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         child: Padding(
           key: ValueKey('session-${session.id}'),
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Row(
             children: [
+              if (multiSelectionMode) ...[
+                Icon(
+                  key: ValueKey('multi-select-${session.id}'),
+                  multiSelected ? Icons.check_circle : Icons.circle_outlined,
+                  size: 20,
+                  color: multiSelected
+                      ? Theme.of(context).colorScheme.primary
+                      : Theme.of(context).colorScheme.outline,
+                ),
+                const SizedBox(width: 8),
+              ],
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -271,7 +297,7 @@ class SessionRow extends StatelessWidget {
               // out on the bridge's `session.turn.cancelled` (in place, no
               // refetch) or the service's terminal `session.execution.interrupted`.
               // Busy (spinner, ignores presses) while the cancel is in flight.
-              if (session.active && onStop != null) ...[
+              if (session.active && onStop != null && !multiSelectionMode) ...[
                 IconButton(
                   key: ValueKey('stop-${session.id}'),
                   tooltip: l10n.t(AppStringKey.stopTurn),
@@ -294,7 +320,11 @@ class SessionRow extends StatelessWidget {
               // move preserves); gone while the row shows a progress spinner
               // (delete, archive, move, export); busy (spinner, ignores
               // presses) while the order write is in flight.
-              if (onPin != null && !deleting && !moving && !exporting) ...[
+              if (onPin != null &&
+                  !deleting &&
+                  !moving &&
+                  !exporting &&
+                  !multiSelectionMode) ...[
                 IconButton(
                   key: ValueKey('pin-${session.id}'),
                   tooltip: session.pinned
@@ -316,7 +346,9 @@ class SessionRow extends StatelessWidget {
                 ),
                 const SizedBox(width: 4),
               ],
-              deleting || archiving || moving || exporting
+              multiSelectionMode
+                  ? const SizedBox.shrink()
+                  : deleting || archiving || moving || exporting
                   ? const SizedBox(
                       width: 20,
                       height: 20,

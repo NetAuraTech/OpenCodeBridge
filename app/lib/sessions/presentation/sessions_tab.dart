@@ -292,6 +292,30 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     setState(() {});
   }
 
+  // Multi-selection mode (issue #789): the pick lives in [HomeListState],
+  // independent of the detail pane's [selected]; leaving it does not change
+  // the single selection.
+
+  void _enterMultiSelection() {
+    if (!mounted) return;
+    setState(() => _controller.list.enterMultiSelection());
+  }
+
+  void _enterMultiSelectionWith(Session session) {
+    if (!mounted) return;
+    setState(() => _controller.list.enterMultiSelectionWith(session.id));
+  }
+
+  void _toggleMultiSelection(Session session) {
+    if (!mounted) return;
+    setState(() => _controller.list.toggleMultiSelection(session.id));
+  }
+
+  void _exitMultiSelection() {
+    if (!mounted) return;
+    setState(() => _controller.list.exitMultiSelection());
+  }
+
   void _snackBar(String message) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -530,6 +554,10 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
       onStatusChanged: _onStatusChanged,
       onAfkArmState: _controller.afkArmState,
       onAfkArmed: _onAfkArmed,
+      onEnterMultiSelection: _enterMultiSelection,
+      onEnterMultiSelectionWith: _enterMultiSelectionWith,
+      onToggleMultiSelection: _toggleMultiSelection,
+      onExitMultiSelection: _exitMultiSelection,
       onSelect: client == null ? null : _selectSession,
       onDelete: _confirmDelete,
       onArchive: client == null

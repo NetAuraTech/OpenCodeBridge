@@ -165,6 +165,7 @@ class HomeListState {
     _positions.clear();
     _reconcileSelection(rows);
     _reconcileUnread(rows);
+    _reconcileMultiSelection(rows);
   }
 
   /// The home list's reaction to one decoded event from the bridge's
@@ -336,6 +337,7 @@ class HomeListState {
       _positions.remove(id);
       if (_selected?.id == id) _selected = null;
       _unread.remove(id);
+      _multiSelected.remove(id);
       return;
     }
     _rows = [
@@ -437,6 +439,50 @@ class HomeListState {
   void select(Session? session) {
     _selected = session;
     _unread.remove(session?.id ?? '');
+  }
+
+  // ── Multi-selection mode (issue #789) ────────────────────────────────────
+  //
+  // A transient batch-selection mode over the home list, independent of the
+  // single-detail [selected]: entering it (the Select button, or a long-press
+  // on a row) lets the user pick several rows; leaving it (Done) clears the
+  // pick and deactivates the mode without touching [selected]. Row taps in
+  // the mode toggle the pick instead of opening the detail pane. The pick
+  // survives a refresh for rows still present and is pruned as rows leave
+  // (like the unread marks).
+
+  /// True while multi-selection mode is active.
+  bool get multiSelectionMode => _multiSelectionMode;
+
+  /// The ids picked in multi-selection mode.
+  Set<String> get multiSelectedIds => Set<String>.of(_multiSelected);
+
+  /// True when [id] is picked in multi-selection mode.
+  bool isMultiSelected(String id) => _multiSelected.contains(id);
+
+  /// Enters multi-selection mode with an empty pick.
+  void enterMultiSelection() {
+    if (_multiSelectionMode) return;
+    _multiSelectionMode = true;
+    _multiSelected.clear();
+  }
+
+  /// Enters multi-selection mode and picks [id] (a long-press on a row).
+  void enterMultiSelectionWith(String id) {
+    enterMultiSelection();
+    _multiSelected.add(id);
+  }
+
+  /// Leaves multi-selection mode, clearing the pick. [selected] is untouched.
+  void exitMultiSelection() {
+    _multiSelectionMode = false;
+    _multiSelected.clear();
+  }
+
+  /// Toggles [id] in the multi-selection pick; a no-op outside the mode.
+  void toggleMultiSelection(String id) {
+    if (!_multiSelectionMode) return;
+    if (!_multiSelected.remove(id)) _multiSelected.add(id);
   }
 
   // ── Reload coalescing (issue #268) ────────────────────────────────────────
@@ -644,6 +690,14 @@ class HomeListState {
     _selected = rows.where((s) => s.id == selected.id).firstOrNull;
   }
 
+  /// Drops the multi-selection pick for rows that are no longer in the list;
+  /// the surviving pick stays and the mode stays active. Called from
+  /// [applyRead] after the rows are in place.
+  void _reconcileMultiSelection(List<Session> rows) {
+    final present = rows.map((session) => session.id).toSet();
+    _multiSelected.removeWhere((id) => !present.contains(id));
+  }
+
   /// Drops the unread marks for rows that are no longer in the list (a
   /// deleted session); the surviving marks stay. Called from [applyRead]
   /// after the rows are in place, so event-driven and foreground re-fetches
@@ -698,6 +752,11 @@ class HomeListState {
   /// itself) and pruned from the rows by [applyRead], so a session that
   /// leaves the list (deleted) drops its mark.
   final Set<String> _unread = <String>{};
+
+  /// Multi-selection mode (issue #789): whether the batch pick is active and
+  /// which ids are picked. Transient, like the surface: not persisted.
+  bool _multiSelectionMode = false;
+  final Set<String> _multiSelected = <String>{};
 }
 
 /// What [HomeListState.applyEvent] asks the caller (the widget) to do:

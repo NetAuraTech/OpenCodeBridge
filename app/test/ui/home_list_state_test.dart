@@ -993,6 +993,92 @@ void main() {
     });
   });
 
+  group('multi-selection mode (issue #789)', () {
+    test('defaults off with no multi-selection', () {
+      readFresh();
+      expect(list.multiSelectionMode, isFalse);
+      expect(list.multiSelectedIds, isEmpty);
+      expect(list.isMultiSelected('ses_1'), isFalse);
+    });
+
+    test('entering via the button activates mode with an empty selection', () {
+      readFresh();
+      list.enterMultiSelection();
+      expect(list.multiSelectionMode, isTrue);
+      expect(list.multiSelectedIds, isEmpty);
+    });
+
+    test('entering via long-press activates mode and selects that row', () {
+      readFresh();
+      list.enterMultiSelectionWith('ses_1');
+      expect(list.multiSelectionMode, isTrue);
+      expect(list.multiSelectedIds, {'ses_1'});
+      expect(list.isMultiSelected('ses_1'), isTrue);
+      expect(list.isMultiSelected('ses_2'), isFalse);
+    });
+
+    test('toggle adds then removes a row in multi mode', () {
+      readFresh();
+      list.enterMultiSelection();
+      list.toggleMultiSelection('ses_1');
+      list.toggleMultiSelection('ses_2');
+      expect(list.multiSelectedIds, {'ses_1', 'ses_2'});
+      list.toggleMultiSelection('ses_1');
+      expect(list.multiSelectedIds, {'ses_2'});
+    });
+
+    test('toggle is a no-op outside multi mode', () {
+      readFresh();
+      list.toggleMultiSelection('ses_1');
+      expect(list.multiSelectionMode, isFalse);
+      expect(list.multiSelectedIds, isEmpty);
+    });
+
+    test('exiting via Done clears the selection and deactivates mode', () {
+      readFresh();
+      list.enterMultiSelectionWith('ses_1');
+      list.toggleMultiSelection('ses_2');
+      list.exitMultiSelection();
+      expect(list.multiSelectionMode, isFalse);
+      expect(list.multiSelectedIds, isEmpty);
+    });
+
+    test('multi-selection is independent of the single detail selection', () {
+      readFresh();
+      list.select(list.rows!.first); // ses_2 in the detail pane.
+      list.enterMultiSelectionWith('ses_1');
+      expect(list.selected?.id, 'ses_2');
+      expect(list.multiSelectedIds, {'ses_1'});
+      list.exitMultiSelection();
+      expect(list.selected?.id, 'ses_2'); // Leaving does not touch it.
+      expect(list.multiSelectedIds, isEmpty);
+    });
+
+    test('a refresh keeps still-present multi-selected rows and prunes gone '
+        'ones, keeping the mode', () {
+      readFresh();
+      list.enterMultiSelection();
+      list.toggleMultiSelection('ses_1');
+      list.toggleMultiSelection('ses_2');
+      list.applyRead([
+        _row('ses_2', created: 300, title: 'renamed'),
+        _row('ses_3', created: 400),
+      ]);
+      expect(list.multiSelectionMode, isTrue);
+      expect(list.multiSelectedIds, {'ses_2'}); // ses_1 pruned, ses_2 kept.
+    });
+
+    test('patchRow(drop) removes the dropped id from multi-selection', () {
+      readFresh();
+      list.enterMultiSelection();
+      list.toggleMultiSelection('ses_1');
+      list.toggleMultiSelection('ses_2');
+      list.patchRow('ses_1', drop: true);
+      expect(list.multiSelectionMode, isTrue);
+      expect(list.multiSelectedIds, {'ses_2'});
+    });
+  });
+
   group('the reload coalescing state machine (issue #268)', () {
     test('a single request starts exactly one load', () {
       // requestReload → true (start the loop). The driver runs one load.
