@@ -35,6 +35,10 @@ class FakeTunnelClient extends TunnelRepository {
   TunnelReport? reportValue;
   Object? reportError;
 
+  /// How many times [report] was fetched (initial load, explicit refresh,
+  /// post-action re-fetch) — pins the no-polling refresh contract (#777).
+  int reportCalls = 0;
+
   /// The daemon-control value the start/stop calls answer with (issue
   /// #656); defaults to [reportValue] when `null`.
   TunnelReport? daemonReportValue;
@@ -42,6 +46,7 @@ class FakeTunnelClient extends TunnelRepository {
 
   @override
   Future<TunnelReport> report() async {
+    reportCalls++;
     final error = reportError;
     if (error is Object) throw error;
     return reportValue!;
@@ -170,10 +175,10 @@ void main() {
       // The connected node's MagicDNS name (the serve-URL raw material).
       expect(find.text('test-host.tailnet-test.ts.net.'), findsOneWidget);
       expect(find.textContaining('connected to the tailnet'), findsOneWidget);
-      // An up tunnel needs no recheck or daemon start; it carries the
-      // daemon stop (issue #656) and the re-configure control (issue
-      // #670: both modes).
-      expect(find.text('Check now'), findsNothing);
+      // An up tunnel carries the explicit refresh (#777: available in
+      // every state), no daemon start, the daemon stop (issue #656) and
+      // the re-configure control (issue #670: both modes).
+      expect(find.text('Check now'), findsOneWidget);
       expect(find.text('Start Tailscale'), findsNothing);
       expect(find.byKey(const ValueKey('tunnel-daemon-stop')), findsOneWidget);
       expect(find.byKey(const ValueKey('tunnel-reconfigure')), findsOneWidget);
@@ -224,7 +229,8 @@ void main() {
 
       expect(tunnel.actions, ['daemon-start']);
       expect(find.text('Tunnel up'), findsOneWidget);
-      expect(find.text('Check now'), findsNothing);
+      // The explicit refresh stays available after the action (#777).
+      expect(find.text('Check now'), findsOneWidget);
     });
 
     testWidgets('the daemon stop confirms first, then stops only the '
@@ -420,6 +426,76 @@ void main() {
       expect(find.text('Bridge version: 1.2.3'), findsOneWidget);
     });
 
+    testWidgets('a failing probe renders the bounded diagnostic guidance '
+        '(#777)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final tunnel = FakeTunnelClient()
+        ..reportValue = TunnelReport(
+          status: TunnelStatus.notInstalled,
+          diagnosticCategory: TunnelDiagnosticCategory.cliMissing,
+          diagnosticGuidance: TunnelDiagnosticCategory.cliMissing.guidance,
+        );
+      await pumpSettings(
+        tester,
+        mode: AppMode.server,
+        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
+        tunnelClient: tunnel,
+      );
+      await scrollSettings(tester, find.byKey(const ValueKey('tunnel-status')));
+      expect(
+        find.byKey(const ValueKey('tunnel-diagnostic-guidance')),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          'Tailscale CLI not found. Install Tailscale, '
+          'then check again.',
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('Check now is available when connected and re-fetches '
+        '(#777)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final tunnel = FakeTunnelClient()..reportValue = _kUpReport;
+      await pumpSettings(
+        tester,
+        mode: AppMode.server,
+        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
+        tunnelClient: tunnel,
+      );
+      await scrollSettings(tester, find.byKey(const ValueKey('tunnel-status')));
+      expect(tunnel.reportCalls, 1);
+      // The state moved while the section was shown: the explicit refresh
+      // adopts the fresh report.
+      tunnel.reportValue = _kDownReport;
+      await tester.tap(find.byKey(const ValueKey('tunnel-check')));
+      await tester.pump();
+      expect(tunnel.reportCalls, 2);
+      expect(
+        find.text('Tailscale installed, daemon not running'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('the report does not poll: only the initial load fetches '
+        '(#777)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final tunnel = FakeTunnelClient()..reportValue = _kUpReport;
+      await pumpSettings(
+        tester,
+        mode: AppMode.server,
+        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
+        tunnelClient: tunnel,
+      );
+      await scrollSettings(tester, find.byKey(const ValueKey('tunnel-status')));
+      expect(tunnel.reportCalls, 1);
+      // Time passing alone must not re-fetch.
+      await tester.pump(const Duration(seconds: 5));
+      expect(tunnel.reportCalls, 1);
+    });
+
     testWidgets('not_configured shows the bridge version when present '
         '(#776)', (tester) async {
       SharedPreferences.setMockInitialValues({});
@@ -561,6 +637,27 @@ void main() {
       expect(find.text('Install Tailscale?'), findsNothing);
       await tester.pumpAndSettle();
       expect(find.textContaining('sign-in did not complete'), findsOneWidget);
+    });
+
+    testWidgets('a non-completed re-configure re-fetches the report '
+        '(#777)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final tunnel = FakeTunnelClient()..reportValue = _kDownReport;
+      await pumpSettings(
+        tester,
+        mode: AppMode.server,
+        localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
+        tunnelClient: tunnel,
+      );
+      await scrollSettings(
+        tester,
+        find.byKey(const ValueKey('tunnel-reconfigure')),
+      );
+      await tester.tap(find.byKey(const ValueKey('tunnel-reconfigure')));
+      await tester.pumpAndSettle();
+      // The unbound flow fails (no `tailscale` in the fake zone), so the
+      // section re-fetches instead of adopting a flow report.
+      expect(tunnel.reportCalls, greaterThan(1));
     });
 
     testWidgets('client mode has the re-configure control too (issue #670)', (

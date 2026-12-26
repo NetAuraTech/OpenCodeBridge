@@ -255,6 +255,11 @@ class _TunnelSectionState extends ConsumerState<TunnelSection> {
         : null;
     if (report != null && mounted) {
       setState(() => _report = report);
+    } else if (mounted) {
+      // A non-completed flow may still have changed the tailnet state:
+      // re-fetch the report (#777 — refresh after lifecycle actions, never
+      // polling).
+      await _load();
     }
   }
 
@@ -444,6 +449,20 @@ class _TunnelSectionState extends ConsumerState<TunnelSection> {
                 color: Theme.of(context).colorScheme.outline,
               ),
             ),
+          // Diagnostics (#777): the bounded, sanitized guidance for a
+          // failing probe (a fixed sentence per category — never raw CLI
+          // output), when the report carries one.
+          if (report.diagnosticGuidance != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              report.diagnosticGuidance!,
+              key: const ValueKey('tunnel-diagnostic-guidance'),
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.error,
+              ),
+            ),
+          ],
           // The serve state (ADR-0014, ticket #655): the remote-access URL
           // when serve fronts the bridge's port, the one-time-fix guidance
           // when the Linux operator gating denied the config, or the
@@ -482,21 +501,25 @@ class _TunnelSectionState extends ConsumerState<TunnelSection> {
               ),
             ),
           ],
-          if (!connected)
-            Row(
-              children: [
-                OutlinedButton(
-                  key: const ValueKey('tunnel-check'),
-                  onPressed: _checking || _daemonBusy ? null : _act,
-                  child: _checking
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Text('Check now'),
-                ),
-                const SizedBox(width: 8),
+          // Explicit refresh (#777): "Check now" is available in every
+          // lifecycle state (connected included); the daemon control follows
+          // the state (start when down, stop when up). No polling: the
+          // report re-fetches only on this tap or after a lifecycle action.
+          Row(
+            children: [
+              OutlinedButton(
+                key: const ValueKey('tunnel-check'),
+                onPressed: _checking || _daemonBusy ? null : _act,
+                child: _checking
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('Check now'),
+              ),
+              const SizedBox(width: 8),
+              if (!connected)
                 OutlinedButton(
                   key: const ValueKey('tunnel-daemon-start'),
                   onPressed: _checking || _daemonBusy
@@ -510,20 +533,22 @@ class _TunnelSectionState extends ConsumerState<TunnelSection> {
                         )
                       : const Text('Start Tailscale'),
                 ),
-              ],
-            ),
-          if (connected)
-            OutlinedButton(
-              key: const ValueKey('tunnel-daemon-stop'),
-              onPressed: _checking || _daemonBusy ? null : () => _daemon(false),
-              child: _daemonBusy
-                  ? const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Text('Stop Tailscale'),
-            ),
+              if (connected)
+                OutlinedButton(
+                  key: const ValueKey('tunnel-daemon-stop'),
+                  onPressed: _checking || _daemonBusy
+                      ? null
+                      : () => _daemon(false),
+                  child: _daemonBusy
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Stop Tailscale'),
+                ),
+            ],
+          ),
           // The re-configure control (issue #670): available in both modes —
           // the flow drives the bridge's endpoints through the seeded
           // repository, mode-agnostic (a client device re-runs it when the

@@ -129,6 +129,8 @@ Future<TunnelReport> _currentReport(
     serveUrl: view.serveUrl,
     serveGuidance: view.guidance,
     bridgeVersion: bridgeVersion,
+    diagnosticCategory: view.diagnosticCategory,
+    diagnosticGuidance: view.diagnosticGuidance,
   );
 }
 
@@ -185,7 +187,8 @@ Future<void> _tunnelDaemon(
     response.write(
       jsonEncode({
         'error': 'daemon_${start ? 'start' : 'stop'}_failed',
-        'details': e.message,
+        'diagnostic_category': e.category?.toWire(),
+        'diagnostic_guidance': e.message,
       }),
     );
     await response.close();
@@ -226,7 +229,11 @@ Future<void> _tunnelServe(
   } on TailscaleServeError catch (e) {
     response.statusCode = HttpStatus.internalServerError;
     response.write(
-      jsonEncode({'error': 'serve_configure_failed', 'details': e.message}),
+      jsonEncode({
+        'error': 'serve_configure_failed',
+        'diagnostic_category': e.category?.toWire(),
+        'diagnostic_guidance': e.message,
+      }),
     );
     await response.close();
     return;
@@ -264,7 +271,11 @@ Future<void> _tunnelServeReset(
   } on TailscaleServeError catch (e) {
     response.statusCode = HttpStatus.internalServerError;
     response.write(
-      jsonEncode({'error': 'serve_reset_failed', 'details': e.message}),
+      jsonEncode({
+        'error': 'serve_reset_failed',
+        'diagnostic_category': e.category?.toWire(),
+        'diagnostic_guidance': e.message,
+      }),
     );
     await response.close();
     return;

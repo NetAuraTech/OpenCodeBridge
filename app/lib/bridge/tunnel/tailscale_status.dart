@@ -13,6 +13,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:io';
 
 import '../../tunnel/model/tunnel_report.dart';
 import 'cli_run_runner.dart';
@@ -25,6 +26,8 @@ class TailscaleState {
     required this.status,
     this.magicDnsName,
     this.tailnetIp,
+    this.diagnosticCategory,
+    this.diagnosticGuidance,
   });
 
   /// The lifecycle state.
@@ -38,6 +41,12 @@ class TailscaleState {
   /// [status] is [TunnelStatus.connected].
   final String? tailnetIp;
 
+  /// The stable category of a failing probe (#777), `null` on success.
+  final TunnelDiagnosticCategory? diagnosticCategory;
+
+  /// The bounded, sanitized guidance for [diagnosticCategory] (#777).
+  final String? diagnosticGuidance;
+
   /// The report shape the bridge's tunnel endpoints answer. The serve
   /// fields (ADR-0014, #655) are applied by the caller that holds the serve
   /// state (the tunnel HTTP layer's report composition); the defaults are
@@ -47,6 +56,8 @@ class TailscaleState {
     String? serveUrl,
     String? serveGuidance,
     String? bridgeVersion,
+    TunnelDiagnosticCategory? diagnosticCategory,
+    String? diagnosticGuidance,
   }) => TunnelReport(
     status: status,
     magicDnsName: magicDnsName,
@@ -55,6 +66,8 @@ class TailscaleState {
     serveUrl: serveUrl,
     serveGuidance: serveGuidance,
     bridgeVersion: bridgeVersion,
+    diagnosticCategory: diagnosticCategory ?? this.diagnosticCategory,
+    diagnosticGuidance: diagnosticGuidance ?? this.diagnosticGuidance,
   );
 }
 
@@ -105,18 +118,38 @@ class TailscaleStatusDetector {
     CliRun run;
     try {
       run = await _run(['tailscale', 'status', '--json']);
-    } catch (_) {
+    } on ProcessException {
       // The binary is not on the PATH or cannot be spawned: not installed.
-      return const TailscaleState(status: TunnelStatus.notInstalled);
+      return TailscaleState(
+        status: TunnelStatus.notInstalled,
+        diagnosticCategory: TunnelDiagnosticCategory.cliMissing,
+        diagnosticGuidance: TunnelDiagnosticCategory.cliMissing.guidance,
+      );
+    } on CliError {
+      // The probe timed out: bounded guidance, no raw output.
+      return TailscaleState(
+        status: TunnelStatus.notInstalled,
+        diagnosticCategory: TunnelDiagnosticCategory.timedOut,
+        diagnosticGuidance: TunnelDiagnosticCategory.timedOut.guidance,
+      );
+    } catch (_) {
+      return TailscaleState(
+        status: TunnelStatus.notInstalled,
+        diagnosticCategory: TunnelDiagnosticCategory.cliMissing,
+        diagnosticGuidance: TunnelDiagnosticCategory.cliMissing.guidance,
+      );
     }
 
     // A non-zero exit means the daemon is not running or unreachable.
     if (!run.success) {
       final hasOutput = run.firstOutputLine.isNotEmpty;
-      if (!hasOutput) {
-        return const TailscaleState(status: TunnelStatus.notInstalled);
-      }
-      return const TailscaleState(status: TunnelStatus.installedNotRunning);
+      return TailscaleState(
+        status: hasOutput
+            ? TunnelStatus.installedNotRunning
+            : TunnelStatus.notInstalled,
+        diagnosticCategory: TunnelDiagnosticCategory.nonzeroExit,
+        diagnosticGuidance: TunnelDiagnosticCategory.nonzeroExit.guidance,
+      );
     }
 
     // Parse the JSON output.
@@ -124,12 +157,21 @@ class TailscaleStatusDetector {
     try {
       final value = jsonDecode(run.stdout);
       if (value is! Map<String, Object?>) {
-        return const TailscaleState(status: TunnelStatus.notInstalled);
+        return TailscaleState(
+          status: TunnelStatus.notInstalled,
+          diagnosticCategory: TunnelDiagnosticCategory.malformedOutput,
+          diagnosticGuidance: TunnelDiagnosticCategory.malformedOutput.guidance,
+        );
       }
       decoded = value;
     } catch (_) {
-      // Malformed JSON: treat as not-installed (a conservative fallback).
-      return const TailscaleState(status: TunnelStatus.notInstalled);
+      // Malformed JSON: treat as not-installed (a conservative fallback),
+      // with bounded, sanitized guidance instead of the raw output.
+      return TailscaleState(
+        status: TunnelStatus.notInstalled,
+        diagnosticCategory: TunnelDiagnosticCategory.malformedOutput,
+        diagnosticGuidance: TunnelDiagnosticCategory.malformedOutput.guidance,
+      );
     }
 
     // The backend state is the lifecycle signal. `Stopped` is the daemon

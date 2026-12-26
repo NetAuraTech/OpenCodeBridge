@@ -9,6 +9,7 @@ import 'package:opencodebridge/bridge/tunnel/tailscale_daemon.dart';
 import 'package:opencodebridge/bridge/tunnel/tailscale_serve.dart';
 import 'package:opencodebridge/bridge/tunnel/tailscale_status.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_cli_contract.dart';
+import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 
 /// A fake CLI child: exits with [code], carrying [out] on stdout and [err]
 /// on stderr (the tailscale detector reads stdout; the elevation run reads
@@ -291,6 +292,8 @@ void main() {
         'serve_url': null,
         'serve_guidance': null,
         'bridge_version': null,
+        'diagnostic_category': null,
+        'diagnostic_guidance': null,
       });
     });
 
@@ -325,6 +328,8 @@ void main() {
           'serve_url': null,
           'serve_guidance': null,
           'bridge_version': null,
+          'diagnostic_category': 'cli_missing',
+          'diagnostic_guidance': TunnelDiagnosticCategory.cliMissing.guidance,
         });
         // Restore the fake's defaults for the tests that follow.
         fakeTailscale.spawnFails = false;
@@ -542,7 +547,12 @@ void main() {
         );
         expect(status, HttpStatus.internalServerError);
         expect(reported['error'], 'serve_configure_failed');
-        expect(reported['details'], contains('invalid argument format'));
+        expect(reported['diagnostic_category'], 'nonzero_exit');
+        expect(
+          reported['diagnostic_guidance'],
+          TunnelDiagnosticCategory.nonzeroExit.guidance,
+        );
+        expect(reported.containsKey('details'), isFalse);
       });
 
       test('POST /api/tunnel/serve/reset clears the config and the report '
@@ -583,7 +593,8 @@ void main() {
         );
         expect(status, HttpStatus.internalServerError);
         expect(reported['error'], 'serve_reset_failed');
-        expect(reported['details'], contains('boom'));
+        expect(reported['diagnostic_category'], 'nonzero_exit');
+        expect(reported.containsKey('details'), isFalse);
       });
     });
 
@@ -787,7 +798,8 @@ void main() {
         );
         expect(status, HttpStatus.internalServerError);
         expect(reported['error'], 'daemon_start_failed');
-        expect(reported['details'], contains('login required'));
+        expect(reported['diagnostic_category'], 'nonzero_exit');
+        expect(reported.containsKey('details'), isFalse);
         await strictServer.stop();
       });
 
@@ -812,7 +824,8 @@ void main() {
         );
         expect(status, HttpStatus.internalServerError);
         expect(reported['error'], 'daemon_stop_failed');
-        expect(reported['details'], contains('cannot connect to tailscaled'));
+        expect(reported['diagnostic_category'], 'nonzero_exit');
+        expect(reported.containsKey('details'), isFalse);
         await strictServer.stop();
       });
     });
@@ -847,6 +860,8 @@ void main() {
         'serve_url': null,
         'serve_guidance': null,
         'bridge_version': null,
+        'diagnostic_category': null,
+        'diagnostic_guidance': null,
       });
     });
 

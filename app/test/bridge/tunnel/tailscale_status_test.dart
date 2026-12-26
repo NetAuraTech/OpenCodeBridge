@@ -271,4 +271,59 @@ void main() {
 
     expect(state.status, TunnelStatus.notInstalled);
   });
+
+  test('a spawn failure carries the cli_missing diagnostic (#777)', () async {
+    final detector = TailscaleStatusDetector(
+      spawner: (List<String> argv) async {
+        throw const ProcessException('tailscale', <String>[], 'not found', 2);
+      },
+    );
+
+    final state = await detector.detect();
+    expect(state.status, TunnelStatus.notInstalled);
+    expect(state.diagnosticCategory, TunnelDiagnosticCategory.cliMissing);
+    expect(
+      state.diagnosticGuidance,
+      TunnelDiagnosticCategory.cliMissing.guidance,
+    );
+    final report = state.toReport();
+    expect(report.diagnosticCategory, TunnelDiagnosticCategory.cliMissing);
+    expect(report.toJson()['diagnostic_category'], 'cli_missing');
+  });
+
+  test(
+    'malformed output carries the malformed_output diagnostic (#777)',
+    () async {
+      final state = await detectorWith(
+        FakeTailscaleCliProcess(out: 'token=SECRET123 not json'),
+      ).detect();
+
+      expect(state.status, TunnelStatus.notInstalled);
+      expect(
+        state.diagnosticCategory,
+        TunnelDiagnosticCategory.malformedOutput,
+      );
+      // Credentials in the raw output never reach the guidance.
+      expect(state.diagnosticGuidance, isNot(contains('SECRET123')));
+    },
+  );
+
+  test('a non-zero exit carries the nonzero_exit diagnostic (#777)', () async {
+    final state = await detectorWith(
+      FakeTailscaleCliProcess(code: 1, err: 'Error: token=SECRET123'),
+    ).detect();
+
+    expect(state.status, TunnelStatus.installedNotRunning);
+    expect(state.diagnosticCategory, TunnelDiagnosticCategory.nonzeroExit);
+    expect(state.diagnosticGuidance, isNot(contains('SECRET123')));
+  });
+
+  test('a healthy probe carries no diagnostic (#777)', () async {
+    final state = await detectorWith(
+      FakeTailscaleCliProcess(out: connectedStatusJson()),
+    ).detect();
+
+    expect(state.diagnosticCategory, isNull);
+    expect(state.diagnosticGuidance, isNull);
+  });
 }

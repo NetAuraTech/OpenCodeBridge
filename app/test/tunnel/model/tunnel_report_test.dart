@@ -65,6 +65,82 @@ void main() {
     });
   });
 
+  group('TunnelDiagnosticCategory (#777)', () {
+    test('wire values and fixed guidance are stable', () {
+      expect(TunnelDiagnosticCategory.cliMissing.toWire(), 'cli_missing');
+      expect(
+        TunnelDiagnosticCategory.malformedOutput.toWire(),
+        'malformed_output',
+      );
+      expect(TunnelDiagnosticCategory.nonzeroExit.toWire(), 'nonzero_exit');
+      expect(TunnelDiagnosticCategory.timedOut.toWire(), 'probe_timeout');
+      expect(
+        TunnelDiagnosticCategoryJson.fromWire('cli_missing'),
+        TunnelDiagnosticCategory.cliMissing,
+      );
+      expect(
+        TunnelDiagnosticCategoryJson.fromWire('malformed_output'),
+        TunnelDiagnosticCategory.malformedOutput,
+      );
+      expect(
+        TunnelDiagnosticCategoryJson.fromWire('nonzero_exit'),
+        TunnelDiagnosticCategory.nonzeroExit,
+      );
+      expect(
+        TunnelDiagnosticCategoryJson.fromWire('probe_timeout'),
+        TunnelDiagnosticCategory.timedOut,
+      );
+      expect(TunnelDiagnosticCategoryJson.fromWire('weird'), isNull);
+      expect(TunnelDiagnosticCategoryJson.fromWire(null), isNull);
+      expect(
+        TunnelDiagnosticCategory.cliMissing.guidance,
+        'Tailscale CLI not found. Install Tailscale, then check again.',
+      );
+      expect(
+        TunnelDiagnosticCategory.malformedOutput.guidance,
+        'The Tailscale probe returned output that could not be understood. '
+        'Check the Tailscale installation, then check again.',
+      );
+      expect(
+        TunnelDiagnosticCategory.nonzeroExit.guidance,
+        'The Tailscale probe failed. Start Tailscale, then check again.',
+      );
+      expect(
+        TunnelDiagnosticCategory.timedOut.guidance,
+        'The Tailscale probe timed out. Check that Tailscale is running, '
+        'then check again.',
+      );
+    });
+
+    test('diagnostic fields round-trip through the wire format', () {
+      const report = TunnelReport(
+        status: TunnelStatus.notInstalled,
+        diagnosticCategory: TunnelDiagnosticCategory.cliMissing,
+        diagnosticGuidance:
+            'Tailscale CLI not found. Install Tailscale, '
+            'then check again.',
+      );
+      expect(report.toJson()['diagnostic_category'], 'cli_missing');
+      expect(
+        report.toJson()['diagnostic_guidance'],
+        'Tailscale CLI not found. Install Tailscale, then check again.',
+      );
+      expect(TunnelReport.fromJson(report.toJson()), report);
+    });
+
+    test('a missing guidance derives from the category on decode', () {
+      final decoded = TunnelReport.fromJson({
+        'status': 'not_installed',
+        'diagnostic_category': 'nonzero_exit',
+      });
+      expect(decoded.diagnosticCategory, TunnelDiagnosticCategory.nonzeroExit);
+      expect(
+        decoded.diagnosticGuidance,
+        TunnelDiagnosticCategory.nonzeroExit.guidance,
+      );
+    });
+  });
+
   group('TunnelReport', () {
     const report = TunnelReport(
       status: TunnelStatus.connected,
@@ -169,6 +245,8 @@ void main() {
           'serve_url',
           'serve_guidance',
           'bridge_version',
+          'diagnostic_category',
+          'diagnostic_guidance',
         ]),
       );
       // The old cloudflared report fields are gone from the shape (#654).
