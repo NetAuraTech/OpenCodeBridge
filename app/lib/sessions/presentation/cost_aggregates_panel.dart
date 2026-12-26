@@ -4,9 +4,15 @@
 // details are fetched once, when the panel opens, over the loaded [rows];
 // switching period only re-buckets those served values, never refetches
 // and never recomputes provider billing.
+//
+// Issue #781 adds the most expensive sessions (ranked through
+// [topExpensiveSessions] over the same loaded details) and a CSV export
+// of the aggregate rows ([costAggregatesCsv]); exporting is a pure
+// projection and never changes the aggregates on screen.
 
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/centered_message.dart';
@@ -20,6 +26,7 @@ class CostAggregatesPanel extends StatefulWidget {
     super.key,
     required this.client,
     required this.rows,
+    this.onCsvExport,
   });
 
   /// The bridge sessions repository: the source of every served cost and
@@ -28,6 +35,11 @@ class CostAggregatesPanel extends StatefulWidget {
 
   /// The loaded home-list rows to aggregate.
   final List<Session> rows;
+
+  /// Sink for the CSV export (issue #781): receives the exported
+  /// [costAggregatesCsv] string. When null, the export copies the CSV
+  /// to the clipboard instead. Tests inject a capture here.
+  final void Function(String csv)? onCsvExport;
 
   @override
   State<CostAggregatesPanel> createState() => _CostAggregatesPanelState();
@@ -68,6 +80,22 @@ class _CostAggregatesPanelState extends State<CostAggregatesPanel> {
     });
   }
 
+  /// Exports the current aggregates as CSV (issue #781). Pure
+  /// projection over [aggregates]: the on-screen aggregates are
+  /// unchanged and nothing is refetched.
+  void _exportCsv(List<CostAggregate> aggregates) {
+    final csv = costAggregatesCsv(aggregates, _period);
+    final exporter = widget.onCsvExport;
+    if (exporter != null) {
+      exporter(csv);
+      return;
+    }
+    unawaited(Clipboard.setData(ClipboardData(text: csv)));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Cost aggregates CSV copied to clipboard.')),
+    );
+  }
+
   Future<SessionDetail?> _detailFor(String id) async {
     try {
       return await widget.client.getDetail(id);
@@ -97,6 +125,7 @@ class _CostAggregatesPanelState extends State<CostAggregatesPanel> {
       return const CenteredMessage(text: 'Could not load session costs.');
     }
     final aggregates = aggregateCosts(_entries, _period);
+    final top = topExpensiveSessions(_entries);
     final totalCost = aggregates.fold<double>(0, (sum, a) => sum + a.cost);
     final totalSessions = aggregates.fold<int>(
       0,
@@ -157,6 +186,36 @@ class _CostAggregatesPanelState extends State<CostAggregatesPanel> {
               'be loaded and ${_skipped == 1 ? 'is' : 'are'} excluded.',
               style: TextStyle(color: Theme.of(context).colorScheme.outline),
             ),
+          ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            key: const ValueKey('cost-export-csv'),
+            onPressed: () => _exportCsv(aggregates),
+            child: const Text('Export CSV'),
+          ),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Top expensive sessions',
+          style: TextStyle(fontWeight: FontWeight.w600),
+        ),
+        for (var i = 0; i < top.length; i++)
+          ListTile(
+            key: ValueKey('cost-top-${top[i].sessionId}'),
+            dense: true,
+            title: Text(
+              '${i + 1}. ${top[i].title} · ${top[i].projectName} · '
+              '${top[i].modelLabel}',
+            ),
+            subtitle: Text(
+              '${periodKeyFor(top[i].created, CostPeriod.day)} · '
+              '${top[i].tokens.input} in · ${top[i].tokens.output} out · '
+              '${top[i].tokens.reasoning} reasoning · '
+              '${top[i].tokens.cacheRead} cache read · '
+              '${top[i].tokens.cacheWrite} cache write',
+            ),
+            trailing: Text('\$${top[i].cost.toStringAsFixed(4)}'),
           ),
         Expanded(
           child: ListView(

@@ -4,6 +4,10 @@
 // recomputed here: every figure is a sum of served [SessionDetail]
 // values, keyed only by the loaded [Session] row's project and created
 // time (and the detail's, then the row's, model).
+//
+// Issue #781 adds the ranking of the most expensive sessions and the
+// CSV export of the aggregate rows, both pure projections of the same
+// served values: neither recomputes billing nor mutates its input.
 
 import 'session.dart';
 import 'session_detail.dart';
@@ -134,6 +138,163 @@ List<CostAggregate> aggregateCosts(
     return a.modelLabel.compareTo(b.modelLabel);
   });
   return aggregates;
+}
+
+/// One session ranked by its served cost (issue #781): the per-session
+/// values behind a [CostAggregateInput], without grouping.
+class ExpensiveSession {
+  const ExpensiveSession({
+    required this.sessionId,
+    required this.title,
+    required this.projectId,
+    required this.projectName,
+    required this.modelId,
+    required this.modelProviderId,
+    required this.created,
+    required this.cost,
+    required this.tokens,
+  });
+
+  final String sessionId;
+  final String title;
+  final String projectId;
+  final String projectName;
+
+  /// The model's id (empty when neither the detail nor the row carries one).
+  final String modelId;
+
+  /// The model's provider id (empty when neither carries one).
+  final String modelProviderId;
+
+  /// Epoch millis, from the session row's `created`.
+  final int created;
+
+  /// The session's served cost.
+  final double cost;
+
+  /// The session's served token usage.
+  final TokenUsage tokens;
+
+  /// `providerID/modelID`, or `unknown` when no model is served.
+  String get modelLabel => modelId.isEmpty
+      ? 'unknown'
+      : modelProviderId.isEmpty
+      ? modelId
+      : '$modelProviderId/$modelId';
+
+  @override
+  bool operator ==(Object other) =>
+      other is ExpensiveSession &&
+      other.sessionId == sessionId &&
+      other.title == title &&
+      other.projectId == projectId &&
+      other.projectName == projectName &&
+      other.modelId == modelId &&
+      other.modelProviderId == modelProviderId &&
+      other.created == created &&
+      other.cost == cost &&
+      other.tokens == tokens;
+
+  @override
+  int get hashCode => Object.hash(
+    sessionId,
+    title,
+    projectId,
+    projectName,
+    modelId,
+    modelProviderId,
+    created,
+    cost,
+    tokens,
+  );
+
+  @override
+  String toString() =>
+      'ExpensiveSession(session: $sessionId, project: $projectName, '
+      'model: $modelLabel, cost: $cost, tokens: $tokens)';
+}
+
+/// Ranks [inputs] by their served cost, descending (issue #781). Cost
+/// ties break by newer [ExpensiveSession.created], then session id
+/// ascending, so the ranking is deterministic. Returns at most [limit]
+/// entries (default 10); a non-positive limit returns none. The input
+/// list is not mutated. The title and model follow the aggregate
+/// precedence: the detail when present, then the row.
+List<ExpensiveSession> topExpensiveSessions(
+  List<CostAggregateInput> inputs, {
+  int limit = 10,
+}) {
+  if (limit <= 0) return const [];
+  final ranked = <ExpensiveSession>[
+    for (final input in inputs)
+      ExpensiveSession(
+        sessionId: input.row.id,
+        title: input.detail.title.isEmpty
+            ? input.row.title
+            : input.detail.title,
+        projectId: input.row.project.id,
+        projectName: input.row.project.name,
+        modelId: (input.detail.model ?? input.row.model)?.id ?? '',
+        modelProviderId:
+            (input.detail.model ?? input.row.model)?.providerId ?? '',
+        created: input.row.created,
+        cost: input.detail.cost,
+        tokens: input.detail.tokens,
+      ),
+  ];
+  ranked.sort((a, b) {
+    final byCost = b.cost.compareTo(a.cost);
+    if (byCost != 0) return byCost;
+    final byCreated = b.created.compareTo(a.created);
+    if (byCreated != 0) return byCreated;
+    return a.sessionId.compareTo(b.sessionId);
+  });
+  return ranked.length <= limit ? ranked : ranked.sublist(0, limit);
+}
+
+/// The CSV export of [aggregates] (issue #781): a header row plus one
+/// row per aggregate, in the order given, at the given [period]. Pure:
+/// the aggregates are read only, never changed, and exporting twice
+/// yields the same string. Fields containing a comma, quote, or newline
+/// are quoted (RFC 4180, embedded quotes doubled); costs use four
+/// decimals, as in the panel.
+String costAggregatesCsv(List<CostAggregate> aggregates, CostPeriod period) {
+  final lines = <String>[
+    'project_id,project_name,model_provider_id,model_id,model_label,'
+        'period,period_key,session_count,cost,input_tokens,output_tokens,'
+        'reasoning_tokens,cache_read_tokens,cache_write_tokens',
+  ];
+  for (final aggregate in aggregates) {
+    lines.add(
+      [
+        _csvField(aggregate.projectId),
+        _csvField(aggregate.projectName),
+        _csvField(aggregate.modelProviderId),
+        _csvField(aggregate.modelId),
+        _csvField(aggregate.modelLabel),
+        period.name,
+        _csvField(aggregate.periodKey),
+        '${aggregate.sessionCount}',
+        aggregate.cost.toStringAsFixed(4),
+        '${aggregate.tokens.input}',
+        '${aggregate.tokens.output}',
+        '${aggregate.tokens.reasoning}',
+        '${aggregate.tokens.cacheRead}',
+        '${aggregate.tokens.cacheWrite}',
+      ].join(','),
+    );
+  }
+  return '${lines.join('\n')}\n';
+}
+
+String _csvField(String value) {
+  if (!value.contains(',') &&
+      !value.contains('"') &&
+      !value.contains('\n') &&
+      !value.contains('\r')) {
+    return value;
+  }
+  return '"${value.replaceAll('"', '""')}"';
 }
 
 TokenUsage _sumTokens(TokenUsage? previous, TokenUsage next) => TokenUsage(
