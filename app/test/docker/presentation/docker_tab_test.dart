@@ -9,6 +9,7 @@ import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/sessions/sessions_providers.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
+import 'package:opencodebridge/docker/model/inspect.dart';
 import 'package:opencodebridge/docker/model/stats.dart';
 import 'package:opencodebridge/docker/presentation/docker_tab.dart';
 
@@ -30,6 +31,10 @@ class _FakeDockerClient extends DockerRepository {
   DockerStats statsResult = DockerStats.unknown;
   Object? statsError;
   var statsCalls = 0;
+  final List<String> inspectNames = [];
+  DockerInspect inspectResult = const DockerInspect();
+  Object? inspectError;
+  var inspectCalls = 0;
 
   /// The compose actions taken, as (project id, action, service).
   final List<(String, ComposeAction, String?)> composeActions = [];
@@ -85,6 +90,15 @@ class _FakeDockerClient extends DockerRepository {
     final error = statsError;
     if (error is Object) throw error;
     return statsResult;
+  }
+
+  @override
+  Future<DockerInspect> inspect(String name) async {
+    inspectCalls++;
+    inspectNames.add(name);
+    final error = inspectError;
+    if (error is Object) throw error;
+    return inspectResult;
   }
 
   @override
@@ -452,6 +466,89 @@ void main() {
 
         expect(
           find.text('Could not load metrics (status 502).'),
+          findsOneWidget,
+        );
+        // State and the live log stream are unaffected.
+        expect(find.byKey(const ValueKey('state-exited')), findsOneWidget);
+        client.logLines.add('still alive');
+        await tester.pump();
+        await tester.pump();
+        expect(find.text('still alive'), findsOneWidget);
+      });
+    });
+
+    group('inspect snapshot (issue #769)', () {
+      testWidgets('inspect is fetched only on request and rendered', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, rows: [_web]);
+        client.inspectResult = const DockerInspect(
+          ports: ['80/tcp -> 0.0.0.0:8080', '443/tcp'],
+          volumes: ['web_data -> /data'],
+          networks: ['bridge (172.17.0.2)'],
+          environment: ['FOO=bar', 'PATH=/usr/bin'],
+          command: ['docker-entrypoint.sh', 'nginx'],
+        );
+
+        await tester.tap(find.byKey(const ValueKey('container-web')));
+        await tester.pumpAndSettle();
+        expect(find.text('Inspect'), findsOneWidget);
+        expect(client.inspectCalls, 0);
+        await tester.pump(const Duration(seconds: 5));
+        expect(client.inspectCalls, 0);
+
+        await tester.tap(find.byKey(const ValueKey('docker-inspect-load')));
+        await tester.pumpAndSettle();
+
+        expect(client.inspectNames, ['web']);
+        expect(find.text('80/tcp -> 0.0.0.0:8080; 443/tcp'), findsOneWidget);
+        expect(find.text('web_data -> /data'), findsOneWidget);
+        expect(find.text('bridge (172.17.0.2)'), findsOneWidget);
+        expect(find.text('FOO=bar; PATH=/usr/bin'), findsOneWidget);
+        expect(find.text('docker-entrypoint.sh nginx'), findsOneWidget);
+        // The snapshot is on request only: no follow-up poll.
+        await tester.pump(const Duration(seconds: 5));
+        expect(client.inspectCalls, 1);
+      });
+
+      testWidgets('empty inspect sections are shown as None', (tester) async {
+        final (client, _) = await _pumpTab(tester, rows: [_web]);
+        client.inspectResult = const DockerInspect();
+
+        await tester.tap(find.byKey(const ValueKey('container-web')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('docker-inspect-load')));
+        await tester.pumpAndSettle();
+
+        for (final key in const [
+          'docker-inspect-ports',
+          'docker-inspect-volumes',
+          'docker-inspect-networks',
+          'docker-inspect-environment',
+          'docker-inspect-command',
+        ]) {
+          final row = find.byKey(ValueKey(key));
+          expect(row, findsOneWidget);
+          expect(
+            find.descendant(of: row, matching: find.text('None')),
+            findsOneWidget,
+          );
+        }
+      });
+
+      testWidgets('an inspect failure leaves state and live logs available', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, rows: [_web]);
+        client.inspectError = const DockerRepositoryError(502, 'unreachable');
+
+        await tester.tap(find.byKey(const ValueKey('container-web')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('docker-inspect-load')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Could not load inspect (status 502).'),
           findsOneWidget,
         );
         // State and the live log stream are unaffected.

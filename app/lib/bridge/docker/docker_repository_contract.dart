@@ -26,6 +26,7 @@ library;
 
 import '../../docker/model/compose_project.dart';
 import '../../docker/model/container.dart';
+import '../../docker/model/inspect.dart';
 import '../../docker/model/stats.dart';
 
 /// The result of one short docker CLI invocation (the list and the
@@ -157,6 +158,12 @@ abstract interface class DockerRepositoryContract {
   /// `null` in the result; an unknown container surfaces as
   /// [DockerNotFoundError] and a daemon failure as [DockerUnavailableError].
   Future<DockerStats> stats(String name);
+
+  /// One on-request, read-only inspect snapshot for the container named
+  /// [name] (issue #769), from `docker inspect`: ports, volumes, networks,
+  /// environment, and command. An unknown container surfaces as
+  /// [DockerNotFoundError] and a daemon failure as [DockerUnavailableError].
+  Future<DockerInspect> inspect(String name);
 
   /// The container's log lines, one per line (issue #21). With [follow] the
   /// stream stays open and keeps yielding the container's new output; without

@@ -7,6 +7,7 @@ import '../../core/host/host_path_join.dart';
 import '../../core/host/host_platform_adapter.dart';
 import '../../docker/model/compose_project.dart';
 import '../../docker/model/container.dart';
+import '../../docker/model/inspect.dart';
 import '../../docker/model/stats.dart';
 import '../events/bridge_event.dart';
 import '../events/event_publisher.dart';
@@ -151,6 +152,18 @@ class DockerRepository implements DockerRepositoryContract {
       throw _cliError(name, result.stderr);
     }
     return parseDockerStats(result.stdout);
+  }
+
+  /// One on-request, read-only inspect snapshot for the container named
+  /// [name] (issue #769), from `docker inspect`. An unknown container surfaces
+  /// as [DockerNotFoundError] and a daemon failure as [DockerUnavailableError].
+  @override
+  Future<DockerInspect> inspect(String name) async {
+    final result = await _run(['inspect', name]);
+    if (result.exitCode != 0) {
+      throw _cliError(name, result.stderr);
+    }
+    return parseDockerInspect(result.stdout);
   }
 
   /// The container's log lines, one per line (issue #21). With [follow] the
@@ -438,6 +451,131 @@ int? _parseBytes(Object? value) {
   final factor = _byteUnits[match.group(2)!.toLowerCase()];
   if (factor == null) return null;
   return (number * factor).round();
+}
+
+/// Parses `docker inspect` output (a JSON array, one object per container)
+/// into the read-only inspect snapshot (issue #769). Malformed, empty, or
+/// section-less output yields an empty snapshot; fields Docker did not report
+/// stay absent rather than fabricated.
+DockerInspect parseDockerInspect(String output) {
+  Object? decoded;
+  try {
+    decoded = jsonDecode(output);
+  } catch (_) {
+    return const DockerInspect();
+  }
+  final Map<String, Object?>? first = switch (decoded) {
+    List<Object?> list
+        when list.isNotEmpty && list.first is Map<String, Object?> =>
+      list.first as Map<String, Object?>,
+    Map<String, Object?> map => map,
+    _ => null,
+  };
+  if (first == null) return const DockerInspect();
+  final config = first['Config'] is Map<String, Object?>
+      ? first['Config'] as Map<String, Object?>
+      : const <String, Object?>{};
+  final networkSettings = first['NetworkSettings'] is Map<String, Object?>
+      ? first['NetworkSettings'] as Map<String, Object?>
+      : const <String, Object?>{};
+  return DockerInspect(
+    ports: _inspectPorts(networkSettings, first),
+    volumes: _inspectVolumes(first['Mounts']),
+    networks: _inspectNetworks(networkSettings['Networks']),
+    environment: _stringList(config['Env']),
+    command: [
+      ..._commandPart(config['Entrypoint']),
+      ..._stringList(config['Cmd']),
+    ],
+  );
+}
+
+/// Ports from `NetworkSettings.Ports`, falling back to
+/// `HostConfig.PortBindings` when the former reports nothing.
+List<String> _inspectPorts(
+  Map<String, Object?> networkSettings,
+  Map<String, Object?> first,
+) {
+  final ports = _portBindings(networkSettings['Ports']);
+  if (ports.isNotEmpty) return ports;
+  final hostConfig = first['HostConfig'] is Map<String, Object?>
+      ? first['HostConfig'] as Map<String, Object?>
+      : const <String, Object?>{};
+  return _portBindings(hostConfig['PortBindings']);
+}
+
+List<String> _portBindings(Object? value) {
+  if (value is! Map<String, Object?>) return const [];
+  final ports = <String>[];
+  for (final entry in value.entries) {
+    final bindings = entry.value;
+    if (bindings is! List) {
+      ports.add(entry.key);
+      continue;
+    }
+    if (bindings.isEmpty) {
+      ports.add(entry.key);
+      continue;
+    }
+    for (final binding in bindings) {
+      if (binding is! Map<String, Object?>) {
+        ports.add(entry.key);
+        continue;
+      }
+      final hostPort = binding['HostPort'];
+      if (hostPort is! String || hostPort.isEmpty) {
+        ports.add(entry.key);
+        continue;
+      }
+      final hostIp = binding['HostIp'];
+      ports.add(
+        hostIp is String && hostIp.isNotEmpty
+            ? '${entry.key} -> $hostIp:$hostPort'
+            : '${entry.key} -> $hostPort',
+      );
+    }
+  }
+  return ports;
+}
+
+List<String> _inspectVolumes(Object? value) {
+  if (value is! List) return const [];
+  final volumes = <String>[];
+  for (final mount in value) {
+    if (mount is! Map<String, Object?>) continue;
+    final source = mount['Source'];
+    final destination = mount['Destination'];
+    if (destination is! String || destination.isEmpty) continue;
+    final label = source is String && source.isNotEmpty
+        ? '$source -> $destination'
+        : destination;
+    volumes.add(mount['Type'] == 'bind' ? '$label (bind)' : label);
+  }
+  return volumes;
+}
+
+List<String> _inspectNetworks(Object? value) {
+  if (value is! Map<String, Object?>) return const [];
+  final networks = <String>[];
+  for (final entry in value.entries) {
+    final details = entry.value;
+    final ip = details is Map<String, Object?> ? details['IPAddress'] : null;
+    networks.add(
+      ip is String && ip.isNotEmpty ? '${entry.key} ($ip)' : entry.key,
+    );
+  }
+  return networks;
+}
+
+List<String> _stringList(Object? value) => [
+  if (value is List)
+    for (final item in value)
+      if (item is String && item.isNotEmpty) item,
+];
+
+List<String> _commandPart(Object? value) {
+  if (value is String) return value.isEmpty ? const [] : [value];
+  return _stringList(value);
 }
 
 const Map<String, num> _byteUnits = {

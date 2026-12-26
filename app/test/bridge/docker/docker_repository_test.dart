@@ -8,6 +8,7 @@ import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/events/event_publisher.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
+import 'package:opencodebridge/docker/model/inspect.dart';
 import 'package:opencodebridge/docker/model/stats.dart';
 
 import '../../support/posix_skip.dart';
@@ -415,6 +416,138 @@ void main() {
       } finally {
         await repository.close();
       }
+    });
+  });
+
+  group('DockerRepository inspect', () {
+    test('fetches a read-only inspect snapshot for the container', () async {
+      final fake = _FakeDocker();
+      fake.runResult = DockerCliResult(
+        exitCode: 0,
+        stdout: jsonEncode([
+          {
+            'Config': {
+              'Env': ['FOO=bar', 'PATH=/usr/bin'],
+              'Cmd': ['nginx', '-g', 'daemon off;'],
+              'Entrypoint': ['docker-entrypoint.sh'],
+            },
+            'Mounts': [
+              {'Type': 'volume', 'Source': 'web_data', 'Destination': '/data'},
+              {
+                'Type': 'bind',
+                'Source': '/host/config',
+                'Destination': '/config',
+              },
+            ],
+            'NetworkSettings': {
+              'Ports': {
+                '80/tcp': [
+                  {'HostIp': '0.0.0.0', 'HostPort': '8080'},
+                ],
+                '443/tcp': null,
+              },
+              'Networks': {
+                'bridge': {'IPAddress': '172.17.0.2'},
+                'custom': {'IPAddress': ''},
+              },
+            },
+          },
+        ]),
+        stderr: '',
+      );
+      final repository = fake.bind();
+      try {
+        final inspect = await repository.inspect('web');
+        expect(fake.runArgs.single, const ['inspect', 'web']);
+        expect(
+          inspect,
+          const DockerInspect(
+            ports: ['80/tcp -> 0.0.0.0:8080', '443/tcp'],
+            volumes: ['web_data -> /data', '/host/config -> /config (bind)'],
+            networks: ['bridge (172.17.0.2)', 'custom'],
+            environment: ['FOO=bar', 'PATH=/usr/bin'],
+            command: ['docker-entrypoint.sh', 'nginx', '-g', 'daemon off;'],
+          ),
+        );
+      } finally {
+        await repository.close();
+      }
+    });
+
+    test('an unknown container is DockerNotFoundError', () async {
+      final fake = _FakeDocker();
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Error response from daemon: No such container: web',
+      );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.inspect('web'),
+          throwsA(isA<DockerNotFoundError>()),
+        );
+      } finally {
+        await repository.close();
+      }
+    });
+
+    test('a daemon failure is DockerUnavailableError', () async {
+      final fake = _FakeDocker();
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Cannot connect to the Docker daemon',
+      );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.inspect('web'),
+          throwsA(isA<DockerUnavailableError>()),
+        );
+      } finally {
+        await repository.close();
+      }
+    });
+  });
+
+  group('parseDockerInspect', () {
+    test('malformed or empty output is an empty snapshot', () {
+      expect(parseDockerInspect(''), const DockerInspect());
+      expect(parseDockerInspect('not json'), const DockerInspect());
+      expect(parseDockerInspect('[]'), const DockerInspect());
+      expect(
+        parseDockerInspect(
+          jsonEncode([
+            {'Config': {}},
+          ]),
+        ),
+        const DockerInspect(),
+      );
+    });
+
+    test('entrypoint as a string and a binding without host ip', () {
+      final inspect = parseDockerInspect(
+        jsonEncode([
+          {
+            'Config': {
+              'Entrypoint': '/entry',
+              'Cmd': ['run'],
+            },
+            'NetworkSettings': {
+              'Ports': {
+                '80/tcp': [
+                  {'HostIp': '', 'HostPort': '8080'},
+                ],
+              },
+              'Networks': {'bridge': {}},
+            },
+          },
+        ]),
+      );
+      expect(inspect.ports, ['80/tcp -> 8080']);
+      expect(inspect.networks, ['bridge']);
+      expect(inspect.command, ['/entry', 'run']);
     });
   });
 

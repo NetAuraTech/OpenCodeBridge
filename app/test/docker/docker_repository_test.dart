@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/docker/docker_repository.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
+import 'package:opencodebridge/docker/model/inspect.dart';
 import 'package:opencodebridge/docker/model/stats.dart';
 
 void main() {
@@ -15,6 +16,7 @@ void main() {
   late List<(String, String)> actions;
   late List<String> logNames;
   late List<String> statsNames;
+  late List<String> inspectNames;
   late List<(String, String, String?)> composeActions;
 
   setUp(() async {
@@ -22,6 +24,7 @@ void main() {
     actions = [];
     logNames = [];
     statsNames = [];
+    inspectNames = [];
     composeActions = [];
     server = await HttpServer.bind('127.0.0.1', 0);
     base = Uri.parse('http://127.0.0.1:${server.port}');
@@ -116,6 +119,33 @@ void main() {
                       'networkTxBytes': 3400,
                     },
             ),
+          );
+        }
+        await response.close();
+        return;
+      }
+      if (request.method == 'GET' &&
+          path.startsWith('/api/docker/containers/') &&
+          path.endsWith('/inspect')) {
+        final name = path.substring(
+          '/api/docker/containers/'.length,
+          path.length - '/inspect'.length,
+        );
+        inspectNames.add(name);
+        response.headers.contentType = ContentType.json;
+        if (name == 'missing') {
+          response.statusCode = HttpStatus.notFound;
+          response.write(jsonEncode({'error': 'not_found'}));
+        } else {
+          response.statusCode = HttpStatus.ok;
+          response.write(
+            jsonEncode({
+              'ports': ['80/tcp -> 0.0.0.0:8080'],
+              'volumes': ['web_data -> /data'],
+              'networks': ['bridge (172.17.0.2)'],
+              'environment': ['FOO=bar'],
+              'command': ['docker-entrypoint.sh', 'nginx'],
+            }),
           );
         }
         await response.close();
@@ -298,6 +328,37 @@ void main() {
       expect(stats, DockerStats.unknown);
       expect(statsNames, ['idle']);
     });
+
+    test('inspect decodes the inspect snapshot', () async {
+      final inspect = await client.inspect('web');
+      expect(
+        inspect,
+        const DockerInspect(
+          ports: ['80/tcp -> 0.0.0.0:8080'],
+          volumes: ['web_data -> /data'],
+          networks: ['bridge (172.17.0.2)'],
+          environment: ['FOO=bar'],
+          command: ['docker-entrypoint.sh', 'nginx'],
+        ),
+      );
+      expect(inspectNames, ['web']);
+    });
+
+    test(
+      'inspect throws DockerRepositoryError with the bridge status',
+      () async {
+        await expectLater(
+          client.inspect('missing'),
+          throwsA(
+            isA<DockerRepositoryError>().having(
+              (e) => e.statusCode,
+              'statusCode',
+              HttpStatus.notFound,
+            ),
+          ),
+        );
+      },
+    );
 
     test('stats throws DockerRepositoryError with the bridge status', () async {
       await expectLater(

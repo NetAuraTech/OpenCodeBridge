@@ -6,6 +6,7 @@ import '../../bridge/events/bridge_event.dart';
 import '../../sessions/events_client.dart';
 import '../docker_repository.dart';
 import '../model/container.dart';
+import '../model/inspect.dart';
 import '../model/stats.dart';
 import 'log_view.dart';
 
@@ -57,6 +58,17 @@ class _DockerContainerDetailScreenState
   /// The last metrics snapshot failure, if any; state and live logs stay
   /// available regardless.
   String? _statsError;
+
+  /// The last on-request, read-only inspect snapshot; `null` until the user
+  /// asks for it (issue #769). Never polled.
+  DockerInspect? _inspect;
+
+  /// True while the on-request inspect snapshot is in flight.
+  bool _inspectLoading = false;
+
+  /// The last inspect snapshot failure, if any; state and live logs stay
+  /// available regardless.
+  String? _inspectError;
 
   StreamSubscription<BridgeEvent>? _sub;
 
@@ -152,6 +164,39 @@ class _DockerContainerDetailScreenState
       setState(() {
         _statsError = 'Could not load metrics.';
         _statsLoading = false;
+      });
+    }
+  }
+
+  /// Fetches one read-only inspect snapshot on explicit user request
+  /// (issue #769).
+  Future<void> _loadInspect() async {
+    final repository = widget.repository;
+    if (_inspectLoading) return;
+    setState(() {
+      _inspectLoading = true;
+      _inspectError = null;
+    });
+    try {
+      final inspect = await repository.inspect(_container.name);
+      if (!mounted) return;
+      setState(() {
+        _inspect = inspect;
+        _inspectLoading = false;
+      });
+    } on DockerRepositoryError catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _inspectError = e.statusCode == 0
+            ? 'Cannot reach the bridge.'
+            : 'Could not load inspect (status ${e.statusCode}).';
+        _inspectLoading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _inspectError = 'Could not load inspect.';
+        _inspectLoading = false;
       });
     }
   }
@@ -262,6 +307,64 @@ class _DockerContainerDetailScreenState
             ),
           ],
           const SizedBox(height: 24),
+          const Text('Inspect'),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              OutlinedButton(
+                key: const ValueKey('docker-inspect-load'),
+                onPressed: _inspectLoading ? null : _loadInspect,
+                child: _inspectLoading
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Text(
+                        _inspect == null ? 'Load inspect' : 'Refresh inspect',
+                      ),
+              ),
+            ],
+          ),
+          if (_inspectError != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _inspectError!,
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.error,
+              ),
+            ),
+          ],
+          if (_inspect != null) ...[
+            const SizedBox(height: 8),
+            _StatsRow(
+              key: const ValueKey('docker-inspect-ports'),
+              label: 'Ports',
+              value: _formatInspectList(_inspect!.ports),
+            ),
+            _StatsRow(
+              key: const ValueKey('docker-inspect-volumes'),
+              label: 'Volumes',
+              value: _formatInspectList(_inspect!.volumes),
+            ),
+            _StatsRow(
+              key: const ValueKey('docker-inspect-networks'),
+              label: 'Networks',
+              value: _formatInspectList(_inspect!.networks),
+            ),
+            _StatsRow(
+              key: const ValueKey('docker-inspect-environment'),
+              label: 'Environment',
+              value: _formatInspectList(_inspect!.environment),
+            ),
+            _StatsRow(
+              key: const ValueKey('docker-inspect-command'),
+              label: 'Command',
+              value: _formatInspectList(_inspect!.command, ' '),
+            ),
+          ],
+          const SizedBox(height: 24),
           const Text('Logs'),
           const SizedBox(height: 8),
           DockerLogView(repository: widget.repository, name: _container.name),
@@ -366,6 +469,10 @@ String _formatNetwork(DockerStats stats) {
   return '↓ ${_formatBytes(stats.networkRxBytes)} · '
       '↑ ${_formatBytes(stats.networkTxBytes)}';
 }
+
+/// An inspect list, joined for display; `None` when Docker reported none.
+String _formatInspectList(List<String> values, [String separator = '; ']) =>
+    values.isEmpty ? 'None' : values.join(separator);
 
 String _formatBytes(int? bytes) {
   if (bytes == null) return 'Unknown';

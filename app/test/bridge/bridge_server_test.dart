@@ -3554,6 +3554,96 @@ void main() {
       }
     });
 
+    test('GET .../inspect returns the inspect snapshot', () async {
+      fake.runResult = DockerCliResult(
+        exitCode: 0,
+        stdout: jsonEncode([
+          {
+            'Config': {
+              'Env': ['FOO=bar'],
+              'Cmd': ['nginx'],
+              'Entrypoint': ['docker-entrypoint.sh'],
+            },
+            'Mounts': [
+              {'Type': 'volume', 'Source': 'web_data', 'Destination': '/data'},
+            ],
+            'NetworkSettings': {
+              'Ports': {
+                '80/tcp': [
+                  {'HostIp': '0.0.0.0', 'HostPort': '8080'},
+                ],
+              },
+              'Networks': {
+                'bridge': {'IPAddress': '172.17.0.2'},
+              },
+            },
+          },
+        ]),
+        stderr: '',
+      );
+
+      final (status, body) = await _get(
+        base,
+        'api/docker/containers/web/inspect',
+      );
+      expect(status, 200);
+      expect(jsonDecode(body), {
+        'ports': ['80/tcp -> 0.0.0.0:8080'],
+        'volumes': ['web_data -> /data'],
+        'networks': ['bridge (172.17.0.2)'],
+        'environment': ['FOO=bar'],
+        'command': ['docker-entrypoint.sh', 'nginx'],
+      });
+      expect(fake.runArgs, [
+        const ['inspect', 'web'],
+      ]);
+    });
+
+    test('GET .../inspect of an unknown container is 404', () async {
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Error response from daemon: No such container: web',
+      );
+
+      final (status, body) = await _get(
+        base,
+        'api/docker/containers/web/inspect',
+      );
+      expect(status, 404);
+      expect(jsonDecode(body), {'error': 'not_found'});
+    });
+
+    test('GET .../inspect with a daemon failure is 502', () async {
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Cannot connect to the Docker daemon',
+      );
+
+      final (status, body) = await _get(
+        base,
+        'api/docker/containers/web/inspect',
+      );
+      expect(status, 502);
+      expect(jsonDecode(body), {'error': 'docker_unreachable'});
+    });
+
+    test('GET .../inspect is 503 without a docker CLI on the host', () async {
+      if (await _hostHasDockerCli()) return;
+      final bare = await BridgeServer.start(port: 0);
+      try {
+        final (status, body) = await _get(
+          bare.baseUri,
+          'api/docker/containers/web/inspect',
+        );
+        expect(status, 503);
+        expect(jsonDecode(body), {'error': 'docker_unavailable'});
+      } finally {
+        await bare.stop();
+      }
+    });
+
     test('the docker paths do not swallow other routes', () async {
       final (statusA, _) = await _get(base, 'api/docker/containers/web/action');
       expect(statusA, 404); // GET is not the action route
@@ -3579,6 +3669,15 @@ void main() {
 
       final (statusE, _) = await _get(base, 'api/docker/containers/stats');
       expect(statusE, 404);
+
+      final (statusF, _) = await _get(
+        base,
+        'api/docker/containers/web/inspect/extra',
+      );
+      expect(statusF, 404);
+
+      final (statusG, _) = await _get(base, 'api/docker/containers/inspect');
+      expect(statusG, 404);
     });
 
     test('a container exit is re-emitted on GET /api/events', () async {

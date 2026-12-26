@@ -76,6 +76,14 @@ RouteTable dockerRouteTable(
     handler: (request, params) =>
         _handleDockerStats(request, params as String, docker),
   ),
+  // The container's inspect snapshot
+  // (`/api/docker/containers/{name}/inspect`, issue #769).
+  RouteEntry(
+    methods: {'GET'},
+    match: (uri) => _dockerInspectIn(uri.path),
+    handler: (request, params) =>
+        _handleDockerInspect(request, params as String, docker),
+  ),
   // The container action (`/api/docker/containers/{name}/action`).
   RouteEntry(
     methods: {'POST'},
@@ -134,6 +142,33 @@ Future<void> _handleDockerStats(
     final stats = await docker.stats(name);
     response.statusCode = HttpStatus.ok;
     response.write(jsonEncode(stats.toJson()));
+  } on DockerNotFoundError {
+    response.statusCode = HttpStatus.notFound;
+    response.write(jsonEncode({'error': 'not_found'}));
+  } on DockerUnavailableError {
+    response.statusCode = HttpStatus.badGateway;
+    response.write(jsonEncode({'error': 'docker_unreachable'}));
+  }
+  await response.close();
+}
+
+/// The container's on-request, read-only inspect snapshot (issue #769):
+/// ports, volumes, networks, environment, and command from `docker inspect`.
+/// An unknown container is a 404; a daemon failure is a 502.
+Future<void> _handleDockerInspect(
+  HttpRequest request,
+  String name,
+  DockerRepositoryContract? docker,
+) async {
+  final response = request.response;
+  if (docker == null) {
+    _dockerUnavailable(response);
+    return;
+  }
+  try {
+    final inspect = await docker.inspect(name);
+    response.statusCode = HttpStatus.ok;
+    response.write(jsonEncode(inspect.toJson()));
   } on DockerNotFoundError {
     response.statusCode = HttpStatus.notFound;
     response.write(jsonEncode({'error': 'not_found'}));
@@ -372,6 +407,19 @@ String? _dockerActionIn(String path) {
 String? _dockerStatsIn(String path) {
   const prefix = '/api/docker/containers/';
   const suffix = '/stats';
+  if (!path.startsWith(prefix) || !path.endsWith(suffix)) return null;
+  if (path.length < prefix.length + suffix.length) return null;
+  final name = path.substring(prefix.length, path.length - suffix.length);
+  if (name.contains('/')) return null;
+  return Uri.decodeComponent(name);
+}
+
+/// The single container name in an inspect path
+/// (`/api/docker/containers/{name}/inspect`), or `null` when [path] is not
+/// that shape.
+String? _dockerInspectIn(String path) {
+  const prefix = '/api/docker/containers/';
+  const suffix = '/inspect';
   if (!path.startsWith(prefix) || !path.endsWith(suffix)) return null;
   if (path.length < prefix.length + suffix.length) return null;
   final name = path.substring(prefix.length, path.length - suffix.length);

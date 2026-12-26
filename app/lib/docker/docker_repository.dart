@@ -5,6 +5,7 @@ import 'package:opencodebridge/core/net/authenticated_http.dart';
 import 'package:opencodebridge/core/net/client_pool.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
 import 'package:opencodebridge/docker/model/container.dart';
+import 'package:opencodebridge/docker/model/inspect.dart';
 import 'package:opencodebridge/docker/model/stats.dart';
 import 'package:opencodebridge/core/net/sse.dart';
 
@@ -140,6 +141,30 @@ class DockerRepository {
         throw DockerRepositoryError(response.statusCode, body);
       }
       return DockerStats.fromJson(jsonDecode(body));
+    } on DockerRepositoryError {
+      rethrow;
+    } catch (error) {
+      throw DockerRepositoryError(0, '$error');
+    }
+  }
+
+  /// One on-request, read-only inspect snapshot for the container named
+  /// [name] (issue #769): ports, volumes, networks, environment, and
+  /// command from the bridge's `docker inspect`.
+  Future<DockerInspect> inspect(String name) async {
+    try {
+      final response = await bridgeRequest(
+        sharedClientPool.forBase(_base),
+        'GET',
+        _base.replace(
+          path: 'api/docker/containers/${Uri.encodeComponent(name)}/inspect',
+        ),
+      );
+      final body = await response.transform(const Utf8Decoder()).join();
+      if (response.statusCode != HttpStatus.ok) {
+        throw DockerRepositoryError(response.statusCode, body);
+      }
+      return DockerInspect.fromJson(jsonDecode(body));
     } on DockerRepositoryError {
       rethrow;
     } catch (error) {
