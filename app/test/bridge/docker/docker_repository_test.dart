@@ -962,6 +962,68 @@ void main() {
       }
     });
 
+    test('down the whole project removes containers and networks', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await repository.composeDown(dir.path);
+        expect(fake.runArgs.single, const ['compose', 'down']);
+        expect(fake.runWorkingDirs.single, dir.path);
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('down one service', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await repository.composeDown(dir.path, services: ['web']);
+        expect(fake.runArgs.single, const ['compose', 'down', 'web']);
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('down without a compose file is ComposeNotFoundError', () async {
+      final dir = await Directory.systemTemp.createTemp('oc-compose-none');
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composeDown(dir.path),
+          throwsA(isA<ComposeNotFoundError>()),
+        );
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('a down failure is DockerUnavailableError', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'no such service',
+      );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composeDown(dir.path),
+          throwsA(isA<DockerUnavailableError>()),
+        );
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
     test('stop the services', () async {
       final dir = await repo();
       final fake = _FakeDocker();

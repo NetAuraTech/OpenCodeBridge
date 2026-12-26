@@ -262,6 +262,13 @@ class DockerRepository implements DockerRepositoryContract {
   Future<void> composeStop(String dir, {List<String>? services}) =>
       _composeAct(dir, ['compose', 'stop', ...?services]);
 
+  /// Stop the compose services [services] in the project [dir] and remove
+  /// their containers and networks (`docker compose down`, volumes kept);
+  /// `null` downs the whole project.
+  @override
+  Future<void> composeDown(String dir, {List<String>? services}) =>
+      _composeAct(dir, ['compose', 'down', ...?services]);
+
   Future<void> _composeAct(String dir, List<String> argv) async {
     if (DockerRepository.findComposeFile(dir) == null) {
       throw ComposeNotFoundError(dir);

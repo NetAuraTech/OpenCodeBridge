@@ -3912,6 +3912,37 @@ void main() {
       expect(fake.runWorkingDirs, [repo.path]);
     });
 
+    test(
+      'POST .../compose/{id}/action down removes the whole project',
+      () async {
+        final (status, body) = await _postRaw(
+          base,
+          actionPath(),
+          '{"action": "down"}',
+        );
+        expect(status, 200);
+        expect(jsonDecode(body), {'path': repo.path});
+        expect(fake.runArgs, [
+          const ['compose', 'down'],
+        ]);
+        expect(fake.runWorkingDirs, [repo.path]);
+      },
+    );
+
+    test('POST .../compose/{id}/action down removes one service', () async {
+      final (status, body) = await _postRaw(
+        base,
+        actionPath(),
+        '{"action": "down", "service": "db"}',
+      );
+      expect(status, 200);
+      expect(jsonDecode(body), {'path': repo.path, 'service': 'db'});
+      expect(fake.runArgs, [
+        const ['compose', 'down', 'db'],
+      ]);
+      expect(fake.runWorkingDirs, [repo.path]);
+    });
+
     test('POST .../compose/{id}/action of an unknown action is 400', () async {
       final (status, body) = await _postRaw(
         base,

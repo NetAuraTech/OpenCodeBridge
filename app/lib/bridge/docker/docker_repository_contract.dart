@@ -186,4 +186,9 @@ abstract interface class DockerRepositoryContract {
   /// Stop the compose services [services] in the project [dir] (keeping their
   /// containers, `docker compose stop`); `null` stops the whole project.
   Future<void> composeStop(String dir, {List<String>? services});
+
+  /// Stop the compose services [services] in the project [dir] and remove
+  /// their containers and networks (`docker compose down`, volumes kept);
+  /// `null` downs the whole project.
+  Future<void> composeDown(String dir, {List<String>? services});
 }

@@ -12,7 +12,11 @@ enum ComposeAction {
   up('up'),
 
   /// Stop the running services, keeping their containers (`docker compose stop`).
-  stop('stop');
+  stop('stop'),
+
+  /// Stop the services and remove their containers and networks
+  /// (`docker compose down`); volumes are kept.
+  down('down');
 
   const ComposeAction(this.wire);
 
@@ -25,7 +29,12 @@ enum ComposeAction {
   static ComposeAction fromWire(Object? value) => switch (value) {
     'up' => ComposeAction.up,
     'stop' => ComposeAction.stop,
-    _ => throw ArgumentError.value(value, 'action', 'must be up or stop'),
+    'down' => ComposeAction.down,
+    _ => throw ArgumentError.value(
+      value,
+      'action',
+      'must be up, stop, or down',
+    ),
   };
 }
 
@@ -133,6 +142,9 @@ class ComposeProject {
 
   /// True while at least one service is not running.
   bool get anyNotRunning => services.any((s) => !s.isRunning);
+
+  /// True while at least one service has a container to remove with `down`.
+  bool get anyCreated => services.any((s) => s.isCreated);
 
   Map<String, Object?> toJson() => {
     'id': id,

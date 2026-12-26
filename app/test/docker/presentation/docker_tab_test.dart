@@ -787,6 +787,74 @@ void main() {
         expect(client.composeActions, [(demo.id, ComposeAction.up, null)]);
       });
 
+      testWidgets('down requires confirmation before taking the action', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-proj|${demo.id}|down')),
+        );
+        await tester.pumpAndSettle();
+
+        // The dialog is shown, but nothing has been sent yet.
+        expect(find.text('Down this compose project?'), findsOneWidget);
+        expect(client.composeActions, isEmpty);
+
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        expect(client.composeActions, isEmpty);
+      });
+
+      testWidgets('confirming down takes the down action on the project', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-proj|${demo.id}|down')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('compose-down-confirm')));
+        await tester.pumpAndSettle();
+
+        expect(client.composeActions, [(demo.id, ComposeAction.down, null)]);
+      });
+
+      testWidgets('confirming down takes the down action on one service', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-svc|${demo.id}|web|down')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Down service "web"?'), findsOneWidget);
+        expect(client.composeActions, isEmpty);
+
+        await tester.tap(find.byKey(const ValueKey('compose-down-confirm')));
+        await tester.pumpAndSettle();
+
+        expect(client.composeActions, [(demo.id, ComposeAction.down, 'web')]);
+      });
+
+      testWidgets('a never-created service has no down button action', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+
+        // db has never been created, so its Down button is disabled.
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-svc|${demo.id}|db|down')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Down service "db"?'), findsNothing);
+        expect(client.composeActions, isEmpty);
+      });
+
       testWidgets('a compose load failure shows the error', (tester) async {
         final client = _FakeDockerClient();
         client.composeError = const DockerRepositoryError(502, 'oops');

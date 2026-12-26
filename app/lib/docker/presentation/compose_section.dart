@@ -6,7 +6,7 @@ import '../docker_repository.dart';
 import '../model/compose_project.dart';
 import '../model/container.dart';
 
-/// One compose up/stop decision (the project's, or one service's).
+/// One compose up/stop/down decision (the project's, or one service's).
 typedef ComposeOnAction = void Function(
   ComposeAction action, {
   String? service,
@@ -15,7 +15,8 @@ typedef ComposeOnAction = void Function(
 /// The compose section of the Docker tab (issue #21 follow-on): the
 /// docker-compose projects detected in the repos opencode lists, each a group
 /// of its creatable services. The state of each service and project, and the
-/// up/stop actions, are the bridge's `docker compose` endpoints. Refreshes via
+/// up/stop/down actions, are the bridge's `docker compose` endpoints (`down`
+/// asks for confirmation first). Refreshes via
 /// [reload] after its own actions and on pull; [reload] also re-fetches the
 /// container list, since the section and the list show the same containers.
 ///
@@ -64,6 +65,11 @@ class _DockerComposeSectionState extends ConsumerState<DockerComposeSection> {
   }) async {
     final repository = ref.read(dockerProvider);
     if (repository == null || _busy != null) return;
+    // `down` removes containers and networks, so it always asks first.
+    if (action == ComposeAction.down &&
+        !(await _confirmDown(project, service: service))) {
+      return;
+    }
     final key = _actionKey(project.id, action, service);
     setState(() => _busy = key);
     try {
@@ -84,6 +90,41 @@ class _DockerComposeSectionState extends ConsumerState<DockerComposeSection> {
     } finally {
       if (mounted) setState(() => _busy = null);
     }
+  }
+
+  /// The `down` confirmation (issue #770): names what is removed (the
+  /// containers and networks) and what is kept (volumes). `false` when
+  /// cancelled or dismissed.
+  Future<bool> _confirmDown(ComposeProject project, {String? service}) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          service == null
+              ? 'Down this compose project?'
+              : 'Down service "$service"?',
+        ),
+        content: Text(
+          service == null
+              ? '"${project.project}" will be stopped and its containers '
+                    'and networks removed. Volumes are kept.'
+              : 'Service "$service" will be stopped and its containers '
+                    'and networks removed. Volumes are kept.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const ValueKey('compose-down-confirm'),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Down'),
+          ),
+        ],
+      ),
+    );
+    return confirmed ?? false;
   }
 
   void _snackBar(String message) {
@@ -203,6 +244,13 @@ class _ComposeProjectCard extends StatelessWidget {
                   enabled: project.anyRunning,
                   onPressed: () => onAction(ComposeAction.stop),
                 ),
+                _ComposeButton(
+                  actionKey: _actionKey(project.id, ComposeAction.down, null),
+                  busy: busy,
+                  label: 'Down all',
+                  enabled: project.anyCreated,
+                  onPressed: () => onAction(ComposeAction.down),
+                ),
               ],
             ),
             const SizedBox(height: 4),
@@ -277,6 +325,14 @@ class _ComposeServiceRow extends StatelessWidget {
             enabled: service.isRunning,
             onPressed: () =>
                 onAction(ComposeAction.stop, service: service.name),
+          ),
+          _ComposeButton(
+            actionKey: _actionKey(project.id, ComposeAction.down, service.name),
+            busy: busy,
+            label: 'Down',
+            enabled: service.isCreated,
+            onPressed: () =>
+                onAction(ComposeAction.down, service: service.name),
           ),
         ],
       ),
