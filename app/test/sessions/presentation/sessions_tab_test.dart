@@ -961,6 +961,100 @@ void main() {
         });
       });
 
+      group('batch pin and archive (issue #790)', () {
+        testWidgets('batch pin pins every selected session and exits the '
+            'mode', (tester) async {
+          final client = await _pumpTab(tester, rows: [_one, _two]);
+          await tester.tap(find.byKey(const ValueKey('sessions-select-mode')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_2')));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('sessions-batch-pin')),
+            findsOneWidget,
+          );
+
+          await tester.tap(find.byKey(const ValueKey('sessions-batch-pin')));
+          await tester.pumpAndSettle();
+
+          expect(client.orderWrites.map((w) => w.$1).toSet(), {
+            'ses_1',
+            'ses_2',
+          });
+          expect(
+            client.orderWrites.every((w) => w.$2 != null && w.$2! > 0),
+            isTrue,
+          );
+          expect(
+            find.byKey(const ValueKey('sessions-select-mode')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('sessions-batch-pin')),
+            findsNothing,
+          );
+        });
+
+        testWidgets('batch archive archives every selected session when none '
+            'is active', (tester) async {
+          final client = await _pumpTab(tester, rows: [_one, _three]);
+          await tester.tap(find.byKey(const ValueKey('sessions-select-mode')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_3')));
+          await tester.pumpAndSettle();
+
+          await tester.tap(
+            find.byKey(const ValueKey('sessions-batch-archive')),
+          );
+          await tester.pumpAndSettle();
+
+          expect(client.archivedCalls, [('ses_3', true), ('ses_1', true)]);
+          expect(
+            find.byKey(const ValueKey('sessions-select-mode')),
+            findsOneWidget,
+          );
+        });
+
+        testWidgets('batch archive warns when a selected session is active '
+            'and does nothing until confirmed', (tester) async {
+          final client = await _pumpTab(tester, rows: [_one, _two]);
+          await tester.tap(find.byKey(const ValueKey('sessions-select-mode')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_2')));
+          await tester.pumpAndSettle();
+
+          await tester.tap(
+            find.byKey(const ValueKey('sessions-batch-archive')),
+          );
+          await tester.pumpAndSettle();
+
+          // The warning appears before any archive call (_two is active).
+          expect(find.textContaining('1 active session'), findsOneWidget);
+          expect(client.archivedCalls, isEmpty);
+
+          // Cancelling archives nothing and keeps the selection.
+          await tester.tap(find.text('Cancel'));
+          await tester.pumpAndSettle();
+          expect(client.archivedCalls, isEmpty);
+          expect(find.text('2 selected'), findsOneWidget);
+
+          // Confirming archives every selected session.
+          await tester.tap(
+            find.byKey(const ValueKey('sessions-batch-archive')),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Archive'));
+          await tester.pumpAndSettle();
+          expect(client.archivedCalls, [('ses_2', true), ('ses_1', true)]);
+        });
+      });
+
       testWidgets(
         'tapping an external row shows the history, cost bar, and prompt in '
         'the pane (issue #131)',

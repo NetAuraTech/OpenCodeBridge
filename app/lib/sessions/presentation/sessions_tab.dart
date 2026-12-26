@@ -316,6 +316,62 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     setState(() => _controller.list.exitMultiSelection());
   }
 
+  /// Batch pin (issue #790): pins every picked session through the existing
+  /// order endpoint, then leaves the mode on success.
+  Future<void> _batchPin() async {
+    final ids = _controller.list.multiSelectedIds;
+    if (ids.isEmpty) return;
+    final result = await _controller.batchPin(ids);
+    if (!mounted) return;
+    if (result.message != null) {
+      _snackBar(result.message!);
+      return;
+    }
+    setState(() => _controller.list.exitMultiSelection());
+  }
+
+  /// Batch archive (issue #790): warns first when a picked session is
+  /// active (it keeps running while archived); cancelling archives nothing.
+  /// On success the mode is left.
+  Future<void> _batchArchive() async {
+    final list = _controller.list;
+    final ids = list.multiSelectedIds;
+    if (ids.isEmpty) return;
+    if (list.hasActiveMultiSelected) {
+      final context = this.context;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(_l10n.t(AppStringKey.batchArchiveActiveTitle)),
+          content: Text(
+            _l10n.fmt(AppStringKey.batchArchiveActiveBody, {
+              'count': list.activeMultiSelectedCount,
+              'total': ids.length,
+            }),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(_l10n.t(AppStringKey.cancel)),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(_l10n.t(AppStringKey.archive)),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+    }
+    final result = await _controller.batchArchive(ids, true);
+    if (!mounted) return;
+    if (result.message != null) {
+      _snackBar(result.message!);
+      return;
+    }
+    setState(() => _controller.list.exitMultiSelection());
+  }
+
   void _snackBar(String message) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -558,6 +614,8 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
       onEnterMultiSelectionWith: _enterMultiSelectionWith,
       onToggleMultiSelection: _toggleMultiSelection,
       onExitMultiSelection: _exitMultiSelection,
+      onBatchPin: client == null ? null : _batchPin,
+      onBatchArchive: client == null ? null : _batchArchive,
       onSelect: client == null ? null : _selectSession,
       onDelete: _confirmDelete,
       onArchive: client == null

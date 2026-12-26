@@ -41,6 +41,8 @@ class SessionList extends StatelessWidget {
     this.onEnterMultiSelectionWith,
     this.onToggleMultiSelection,
     this.onExitMultiSelection,
+    this.onBatchPin,
+    this.onBatchArchive,
     this.onSelect,
     this.onArchive,
     this.onUnarchive,
@@ -96,6 +98,13 @@ class SessionList extends StatelessWidget {
 
   /// Leaves multi-selection mode (Done), clearing the pick.
   final VoidCallback? onExitMultiSelection;
+
+  /// Pins every picked session (issue #790); `null` hides the batch pin.
+  final VoidCallback? onBatchPin;
+
+  /// Archives every picked session (issue #790); `null` hides the batch
+  /// archive. The caller warns first when a picked session is active.
+  final VoidCallback? onBatchArchive;
 
   /// Opens the session's structured view; `null` when the row has nothing
   /// to open (no client).
@@ -187,6 +196,8 @@ class SessionList extends StatelessWidget {
             selectedCount: list.multiSelectedIds.length,
             onEnterMultiSelection: onEnterMultiSelection,
             onExitMultiSelection: onExitMultiSelection,
+            onBatchPin: onBatchPin,
+            onBatchArchive: onBatchArchive,
           ),
           _SearchField(
             l10n: l10n,
@@ -370,6 +381,8 @@ class _SurfaceFilter extends StatelessWidget {
     this.selectedCount = 0,
     this.onEnterMultiSelection,
     this.onExitMultiSelection,
+    this.onBatchPin,
+    this.onBatchArchive,
   });
 
   final AppLocalizations l10n;
@@ -386,6 +399,11 @@ class _SurfaceFilter extends StatelessWidget {
   final int selectedCount;
   final VoidCallback? onEnterMultiSelection;
   final VoidCallback? onExitMultiSelection;
+
+  /// Batch pin / archive (issue #790): shown in multi-selection mode when
+  /// at least one row is picked.
+  final VoidCallback? onBatchPin;
+  final VoidCallback? onBatchArchive;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -410,6 +428,38 @@ class _SurfaceFilter extends StatelessWidget {
               child: Icon(Icons.check, size: 20),
             ),
           ),
+          if (selectedCount > 0 && onBatchPin != null) ...[
+            const SizedBox(width: 4),
+            InkWell(
+              key: const ValueKey('sessions-batch-pin'),
+              onTap: onBatchPin,
+              child: SizedBox(
+                width: 32,
+                height: 32,
+                child: Icon(
+                  Icons.push_pin,
+                  size: 20,
+                  semanticLabel: l10n.t(AppStringKey.batchPin),
+                ),
+              ),
+            ),
+          ],
+          if (selectedCount > 0 && onBatchArchive != null) ...[
+            const SizedBox(width: 4),
+            InkWell(
+              key: const ValueKey('sessions-batch-archive'),
+              onTap: onBatchArchive,
+              child: SizedBox(
+                width: 32,
+                height: 32,
+                child: Icon(
+                  Icons.archive,
+                  size: 20,
+                  semanticLabel: l10n.t(AppStringKey.batchArchive),
+                ),
+              ),
+            ),
+          ],
         ] else ...[
           _SurfaceChip(
             key: const ValueKey('sessions-surface-active'),

@@ -594,6 +594,53 @@ class SessionsTabController extends _$SessionsTabController {
     }
   }
 
+  /// Pins every selected session (issue #790), reusing the row pin's
+  /// [setOrder] endpoint per id — sequentially, in rows order, skipping
+  /// rows already pinned. Positions increase by one from the current epoch
+  /// millis so the pinned block keeps the selection's order. A failure on
+  /// one id does not stop the rest; the first failure's message is returned.
+  Future<SessionActionResult> batchPin(Set<String> ids) async {
+    if (!_alive || ids.isEmpty) return const SessionActionResult();
+    final client = ref.read(sessionsProvider);
+    if (client == null) return const SessionActionResult();
+    var changed = false;
+    String? firstError;
+    var offset = 0;
+    for (final session in _list.multiSelectedSessions) {
+      if (!ids.contains(session.id) || session.pinned) continue;
+      final result = await setPin(
+        session.id,
+        DateTime.now().millisecondsSinceEpoch + offset++,
+      );
+      if (!_alive) return const SessionActionResult();
+      if (result.changed) changed = true;
+      firstError ??= result.message;
+    }
+    return SessionActionResult(message: firstError, changed: changed);
+  }
+
+  /// Archives (or unarchives) every selected session (issue #790), reusing
+  /// the row archive endpoint per id — sequentially, in rows order, skipping
+  /// rows already in the target state. A failure on one id does not stop
+  /// the rest; the first failure's message is returned. The active-session
+  /// warning is the caller's (the tab confirms before calling this).
+  Future<SessionActionResult> batchArchive(
+    Set<String> ids,
+    bool archived,
+  ) async {
+    if (!_alive || ids.isEmpty) return const SessionActionResult();
+    final client = ref.read(sessionsProvider);
+    if (client == null) return const SessionActionResult();
+    String? firstError;
+    for (final session in _list.multiSelectedSessions) {
+      if (!ids.contains(session.id) || session.archived == archived) continue;
+      final result = await archive(session.id, archived);
+      if (!_alive) return const SessionActionResult();
+      firstError ??= result.message;
+    }
+    return SessionActionResult(message: firstError);
+  }
+
   /// A project group's arm state (spec #407, T6): its resolved repo identity
   /// plus whether that identity is in the persisted `afk.armedRepos`. `null`
   /// when the group is not armable (no resolvable `origin`, or not in server

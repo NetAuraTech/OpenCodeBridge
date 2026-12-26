@@ -1079,6 +1079,43 @@ void main() {
     });
   });
 
+  group('batch helpers (issue #790)', () {
+    test('multiSelectedSessions returns picked rows in rows order', () {
+      list.applyRead([
+        _row('ses_2', created: 300),
+        _row('ses_1', created: 100),
+      ]);
+      list.enterMultiSelection();
+      list.toggleMultiSelection('ses_1');
+      list.toggleMultiSelection('ses_2');
+      expect(list.multiSelectedSessions.map((s) => s.id).toList(), [
+        'ses_2',
+        'ses_1',
+      ]);
+    });
+
+    test('activeMultiSelectedCount counts only active picked rows', () {
+      list.applyRead([
+        _row('ses_2', created: 300, active: true),
+        _row('ses_1', created: 100),
+      ]);
+      list.enterMultiSelection();
+      list.toggleMultiSelection('ses_1');
+      expect(list.activeMultiSelectedCount, 0);
+      expect(list.hasActiveMultiSelected, isFalse);
+      list.toggleMultiSelection('ses_2');
+      expect(list.activeMultiSelectedCount, 1);
+      expect(list.hasActiveMultiSelected, isTrue);
+    });
+
+    test('batch helpers are empty before any pick', () {
+      list.applyRead([_row('ses_1', created: 100, active: true)]);
+      expect(list.multiSelectedSessions, isEmpty);
+      expect(list.activeMultiSelectedCount, 0);
+      expect(list.hasActiveMultiSelected, isFalse);
+    });
+  });
+
   group('the reload coalescing state machine (issue #268)', () {
     test('a single request starts exactly one load', () {
       // requestReload → true (start the loop). The driver runs one load.

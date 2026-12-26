@@ -460,6 +460,22 @@ class HomeListState {
   /// True when [id] is picked in multi-selection mode.
   bool isMultiSelected(String id) => _multiSelected.contains(id);
 
+  /// The picked rows, in the rows' display order (issue #790): the batch
+  /// actions iterate these, so their call order follows the list.
+  List<Session> get multiSelectedSessions => [
+    for (final session in _rows ?? const <Session>[])
+      if (_multiSelected.contains(session.id)) session,
+  ];
+
+  /// How many picked rows are active (issue #790): the batch archive's
+  /// warning turns on this — an active session keeps running when archived,
+  /// so archiving it must be confirmed first.
+  int get activeMultiSelectedCount =>
+      multiSelectedSessions.where((session) => session.active).length;
+
+  /// Whether any picked row is active (issue #790's archive warning).
+  bool get hasActiveMultiSelected => activeMultiSelectedCount > 0;
+
   /// Enters multi-selection mode with an empty pick.
   void enterMultiSelection() {
     if (_multiSelectionMode) return;
