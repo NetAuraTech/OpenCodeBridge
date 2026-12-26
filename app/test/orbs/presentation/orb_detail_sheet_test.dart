@@ -304,7 +304,7 @@ void main() {
       );
       expect(
         find.textContaining(
-          '3 turns · tokens in 1000 · out 2000 · reasoning 500',
+          '3 turns · tokens in 1,000 · out 2,000 · reasoning 500',
         ),
         findsOneWidget,
       );

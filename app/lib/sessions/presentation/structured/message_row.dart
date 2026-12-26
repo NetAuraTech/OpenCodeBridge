@@ -9,6 +9,8 @@
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/ui/locale.dart';
+
 import '../../model/row_projection.dart';
 import 'compaction_pane.dart';
 import 'message_pane.dart';
@@ -30,6 +32,7 @@ class MessageRow extends StatelessWidget {
     required this.projection,
     required this.onCopy,
     this.onOrb = false,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   /// The row's projection: its kind, its in-flow lines, its footer (and its
@@ -44,6 +47,7 @@ class MessageRow extends StatelessWidget {
   /// through to the [MessagePane], which attributes the user-role rows to
   /// the host instead of the human. The row itself classifies nothing.
   final bool onOrb;
+  final AppLocalizations l10n;
 
   @override
   Widget build(BuildContext context) {
@@ -66,9 +70,9 @@ class MessageRow extends StatelessWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (projection.stopped) const TurnStoppedLine(),
+            if (projection.stopped) TurnStoppedLine(l10n: l10n),
             if (projection.failure != null)
-              TurnFailureBlock(failure: projection.failure!),
+              TurnFailureBlock(failure: projection.failure!, l10n: l10n),
             footer,
           ],
         );
@@ -83,6 +87,7 @@ class MessageRow extends StatelessWidget {
               inFlight: projection.compactionInFlight,
               copyKey: copyKey,
               onCopy: copy,
+              l10n: l10n,
             ),
             footer,
           ],
@@ -98,6 +103,7 @@ class MessageRow extends StatelessWidget {
               onOrb: onOrb,
               copyKey: copyKey,
               onCopy: copy,
+              l10n: l10n,
             ),
             // The row's in-flow status lines (issue #206), rendered from the
             // loaded row itself — the durable state is the source of truth,
@@ -111,8 +117,9 @@ class MessageRow extends StatelessWidget {
             //    Turn's terminal error rides on this row (the exhausted-
             //    retry case, probe Q3: the assistant's terminal error,
             //    content was attempted).
-            if (projection.retry != null) RetryNotice(retry: projection.retry!),
-            if (failure != null) TurnFailureBlock(failure: failure),
+            if (projection.retry != null)
+              RetryNotice(retry: projection.retry!, l10n: l10n),
+            if (failure != null) TurnFailureBlock(failure: failure, l10n: l10n),
             footer,
           ],
         );

@@ -11,6 +11,8 @@
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/ui/locale.dart';
+
 /// The prompt input (endpoint 7), enabled at any time: the field is never
 /// disabled and the send button is only busy while a send is in flight.
 /// A mid-turn prompt is queued by the service (`delivery: steer`).
@@ -48,6 +50,7 @@ class StopControl extends StatelessWidget {
     required this.enabled,
     required this.busy,
     required this.onStop,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   final bool enabled;
@@ -55,6 +58,7 @@ class StopControl extends StatelessWidget {
   final bool busy;
 
   final Future<bool> Function() onStop;
+  final AppLocalizations l10n;
 
   @override
   Widget build(BuildContext context) => IconButton(
@@ -66,7 +70,7 @@ class StopControl extends StatelessWidget {
             child: CircularProgressIndicator(strokeWidth: 2),
           )
         : const Icon(Icons.stop),
-    tooltip: 'Stop the turn',
+    tooltip: l10n.t(AppStringKey.stopTurn),
     onPressed: enabled && !busy ? onStop : null,
   );
 }

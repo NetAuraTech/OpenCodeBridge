@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/locale.dart';
+
 import '../../orbs/model/orb.dart';
 import '../../orbs/model/orb_state_machine.dart';
 import '../../sessions/model/session.dart';
@@ -34,6 +36,7 @@ class SessionRow extends StatelessWidget {
     this.stopping = false,
     this.onPin,
     this.pinning = false,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   final Session session;
@@ -117,6 +120,8 @@ class SessionRow extends StatelessWidget {
   /// busy spinner and ignores further presses (one request per tap).
   final bool pinning;
 
+  final AppLocalizations l10n;
+
   /// The status dot's color for its current state (issue #209): orange while
   /// waiting, green while active, violet while unread.
   Color get _dotColor => switch (dot) {
@@ -132,7 +137,7 @@ class SessionRow extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     if (orbId == null) {
       return Text(
-        'host',
+        l10n.t(AppStringKey.host),
         key: ValueKey('host-${session.id}'),
         style: TextStyle(fontSize: 12, color: scheme.outline),
       );
@@ -269,7 +274,7 @@ class SessionRow extends StatelessWidget {
               if (session.active && onStop != null) ...[
                 IconButton(
                   key: ValueKey('stop-${session.id}'),
-                  tooltip: 'Stop the turn',
+                  tooltip: l10n.t(AppStringKey.stopTurn),
                   icon: stopping
                       ? const SizedBox(
                           width: 14,
@@ -292,7 +297,9 @@ class SessionRow extends StatelessWidget {
               if (onPin != null && !deleting && !moving && !exporting) ...[
                 IconButton(
                   key: ValueKey('pin-${session.id}'),
-                  tooltip: session.pinned ? 'Unpin session' : 'Pin session',
+                  tooltip: session.pinned
+                      ? l10n.t(AppStringKey.unpinSession)
+                      : l10n.t(AppStringKey.pinSession),
                   icon: pinning
                       ? const SizedBox(
                           width: 14,
@@ -317,7 +324,7 @@ class SessionRow extends StatelessWidget {
                     )
                   : PopupMenuButton<String>(
                       key: ValueKey('menu-${session.id}'),
-                      tooltip: 'More actions',
+                      tooltip: l10n.t(AppStringKey.moreActions),
                       onSelected: (action) {
                         switch (action) {
                           case 'delete':
@@ -340,42 +347,39 @@ class SessionRow extends StatelessWidget {
                         // carries the note instead. The row moves between
                         // surfaces on the event the route emits.
                         if (session.archived)
-                          const PopupMenuItem(
+                          PopupMenuItem(
                             value: 'unarchive',
-                            child: Text('Unarchive'),
+                            child: Text(l10n.t(AppStringKey.unarchive)),
                           )
                         else
-                          const PopupMenuItem(
+                          PopupMenuItem(
                             value: 'archive',
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text('Archive'),
-                                Text(
-                                  'Hides it from the list; you can '
-                                  'unarchive it later.',
-                                ),
+                                Text(l10n.t(AppStringKey.archive)),
+                                Text(l10n.t(AppStringKey.archiveHint)),
                               ],
                             ),
                           ),
                         // Orb sessions only (issue #98, spec §3.4): the
                         // `docker cp` export of the orb's workspace.
                         if (session.orb != null)
-                          const PopupMenuItem(
+                          PopupMenuItem(
                             value: 'export-workspace',
-                            child: Text('Export workspace…'),
+                            child: Text(l10n.t(AppStringKey.exportWorkspace)),
                           ),
                         // Host sessions only (issue #97): an orb session
                         // already lives on its orb.
                         if (session.orb == null)
-                          const PopupMenuItem(
+                          PopupMenuItem(
                             value: 'move-to-orb',
-                            child: Text('Move to orb…'),
+                            child: Text(l10n.t(AppStringKey.moveToOrb)),
                           ),
-                        const PopupMenuItem(
+                        PopupMenuItem(
                           value: 'delete',
-                          child: Text('Delete session…'),
+                          child: Text(l10n.t(AppStringKey.deleteSession)),
                         ),
                       ],
                     ),

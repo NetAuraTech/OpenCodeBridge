@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/locale.dart';
+import '../../settings/settings_providers.dart';
 import '../model/orb.dart';
 import '../orbs_providers.dart';
 import '../orbs_repository.dart';
@@ -62,6 +64,10 @@ class _OrbDetailSheetState extends ConsumerState<OrbDetailSheet> {
     }
   }
 
+  AppLocalizations get _l10n => AppLocalizations(
+    ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
+  );
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -75,7 +81,9 @@ class _OrbDetailSheetState extends ConsumerState<OrbDetailSheet> {
             children: [
               Expanded(
                 child: Text(
-                  '${widget.orb.name} — sessions',
+                  _l10n.fmt(AppStringKey.orbSessionsTitle, {
+                    'name': widget.orb.name,
+                  }),
                   style: const TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w600,
@@ -85,7 +93,7 @@ class _OrbDetailSheetState extends ConsumerState<OrbDetailSheet> {
               IconButton(
                 key: const ValueKey('orb-detail-close'),
                 icon: const Icon(Icons.close),
-                tooltip: 'Close',
+                tooltip: _l10n.t(AppStringKey.close),
                 onPressed: () => Navigator.of(context).pop(),
               ),
             ],
@@ -107,7 +115,9 @@ class _OrbDetailSheetState extends ConsumerState<OrbDetailSheet> {
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Text(
-              'Could not load the sessions (status $status).',
+              _l10n.fmt(AppStringKey.couldNotLoadOrbSessions, {
+                'status': status,
+              }),
               style: TextStyle(color: scheme.error),
             ),
           ),
@@ -127,9 +137,9 @@ class _OrbDetailSheetState extends ConsumerState<OrbDetailSheet> {
       );
     }
     if (rows.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.all(16),
-        child: Center(child: Text('No sessions on this orb.')),
+      return Padding(
+        padding: const EdgeInsets.all(16),
+        child: Center(child: Text(_l10n.t(AppStringKey.noSessionsOnOrb))),
       );
     }
     // A long session list scrolls inside the panel: the caller's height
@@ -143,6 +153,7 @@ class _OrbDetailSheetState extends ConsumerState<OrbDetailSheet> {
             _SessionRowTile(
               key: ValueKey('orb-session-${row.session}'),
               row: row,
+              l10n: _l10n,
             ),
         ],
       ),
@@ -154,9 +165,14 @@ class _OrbDetailSheetState extends ConsumerState<OrbDetailSheet> {
 /// the turn count, and the three billed-token fields, each a small line of a
 /// tile — the read is a monitor, not an interaction surface.
 class _SessionRowTile extends StatelessWidget {
-  const _SessionRowTile({super.key, required this.row});
+  const _SessionRowTile({
+    super.key,
+    required this.row,
+    this.l10n = const AppLocalizations(AppLocale.english),
+  });
 
   final OrbSessionRow row;
+  final AppLocalizations l10n;
 
   @override
   Widget build(BuildContext context) {
@@ -198,9 +214,8 @@ class _SessionRowTile extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            '${row.turns} ${row.turns == 1 ? 'turn' : 'turns'} · '
-            'tokens in ${row.tokens.input} · out ${row.tokens.output} · '
-            'reasoning ${row.tokens.reasoning}',
+            '${l10n.turnCount(row.turns)} · '
+            '${l10n.detailTokens(row.tokens.input, row.tokens.output, row.tokens.reasoning)}',
             style: TextStyle(fontSize: 12, color: scheme.outline),
           ),
         ],

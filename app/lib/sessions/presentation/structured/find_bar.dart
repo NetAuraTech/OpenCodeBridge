@@ -6,6 +6,8 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/ui/locale.dart';
+
 /// The in-view find bar: query field, match count, next/previous/close.
 class FindBar extends StatelessWidget {
   const FindBar({
@@ -17,6 +19,7 @@ class FindBar extends StatelessWidget {
     required this.onNext,
     required this.onPrevious,
     required this.onClose,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   final TextEditingController controller;
@@ -26,6 +29,7 @@ class FindBar extends StatelessWidget {
   final VoidCallback onNext;
   final VoidCallback onPrevious;
   final VoidCallback onClose;
+  final AppLocalizations l10n;
 
   KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
     if (event is KeyDownEvent) {
@@ -61,8 +65,8 @@ class FindBar extends StatelessWidget {
                 focusNode: focusNode,
                 autocorrect: false,
                 textInputAction: TextInputAction.search,
-                decoration: const InputDecoration(
-                  hintText: 'Find in loaded messages',
+                decoration: InputDecoration(
+                  hintText: l10n.t(AppStringKey.findInLoaded),
                   border: OutlineInputBorder(),
                 ),
                 onChanged: onChanged,
@@ -76,19 +80,19 @@ class FindBar extends StatelessWidget {
             IconButton(
               key: const ValueKey('structured-find-previous'),
               icon: const Icon(Icons.keyboard_arrow_up),
-              tooltip: 'Previous match',
+              tooltip: l10n.t(AppStringKey.previousMatch),
               onPressed: onPrevious,
             ),
             IconButton(
               key: const ValueKey('structured-find-next'),
               icon: const Icon(Icons.keyboard_arrow_down),
-              tooltip: 'Next match',
+              tooltip: l10n.t(AppStringKey.nextMatch),
               onPressed: onNext,
             ),
             IconButton(
               key: const ValueKey('structured-find-close'),
               icon: const Icon(Icons.close),
-              tooltip: 'Close find',
+              tooltip: l10n.t(AppStringKey.closeFind),
               onPressed: onClose,
             ),
           ],

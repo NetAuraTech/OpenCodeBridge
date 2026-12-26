@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/centered_message.dart';
+import '../../core/ui/locale.dart';
 import '../model/cost_aggregate.dart';
 import '../model/session.dart';
 import '../model/session_detail.dart';
@@ -27,6 +28,7 @@ class CostAggregatesPanel extends StatefulWidget {
     required this.client,
     required this.rows,
     this.onCsvExport,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   /// The bridge sessions repository: the source of every served cost and
@@ -40,6 +42,7 @@ class CostAggregatesPanel extends StatefulWidget {
   /// [costAggregatesCsv] string. When null, the export copies the CSV
   /// to the clipboard instead. Tests inject a capture here.
   final void Function(String csv)? onCsvExport;
+  final AppLocalizations l10n;
 
   @override
   State<CostAggregatesPanel> createState() => _CostAggregatesPanelState();
@@ -92,7 +95,7 @@ class _CostAggregatesPanelState extends State<CostAggregatesPanel> {
     }
     unawaited(Clipboard.setData(ClipboardData(text: csv)));
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Cost aggregates CSV copied to clipboard.')),
+      SnackBar(content: Text(widget.l10n.t(AppStringKey.csvCopied))),
     );
   }
 
@@ -107,22 +110,26 @@ class _CostAggregatesPanelState extends State<CostAggregatesPanel> {
   @override
   Widget build(BuildContext context) {
     if (widget.rows.isEmpty) {
-      return const CenteredMessage(text: 'No sessions to aggregate.');
+      return CenteredMessage(
+        text: widget.l10n.t(AppStringKey.noSessionsToAggregate),
+      );
     }
     if (_loading) {
-      return const Center(
+      return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             CircularProgressIndicator(),
             SizedBox(height: 12),
-            Text('Loading cost aggregates…'),
+            Text(widget.l10n.t(AppStringKey.loadingCosts)),
           ],
         ),
       );
     }
     if (_entries.isEmpty) {
-      return const CenteredMessage(text: 'Could not load session costs.');
+      return CenteredMessage(
+        text: widget.l10n.t(AppStringKey.couldNotLoadCosts),
+      );
     }
     final aggregates = aggregateCosts(_entries, _period);
     final top = topExpensiveSessions(_entries);
@@ -152,12 +159,9 @@ class _CostAggregatesPanelState extends State<CostAggregatesPanel> {
       children: [
         Text(
           key: const ValueKey('cost-aggregates-total'),
-          'Total \$${totalCost.toStringAsFixed(4)} · '
-          '$totalSessions ${totalSessions == 1 ? 'session' : 'sessions'} · '
-          '${totalTokens.input} in · ${totalTokens.output} out · '
-          '${totalTokens.reasoning} reasoning · '
-          '${totalTokens.cacheRead} cache read · '
-          '${totalTokens.cacheWrite} cache write',
+          '${widget.l10n.t(AppStringKey.total)} \$${widget.l10n.money(totalCost)} · '
+          '${widget.l10n.sessionCount(totalSessions)} · '
+          '${widget.l10n.tokensLine(totalTokens.input, totalTokens.output, totalTokens.reasoning, totalTokens.cacheRead, totalTokens.cacheWrite)}',
           style: const TextStyle(fontWeight: FontWeight.w600),
         ),
         const SizedBox(height: 8),
@@ -171,9 +175,7 @@ class _CostAggregatesPanelState extends State<CostAggregatesPanel> {
                 onPressed: _period == period
                     ? null
                     : () => setState(() => _period = period),
-                child: Text(
-                  period.name[0].toUpperCase() + period.name.substring(1),
-                ),
+                child: Text(widget.l10n.periodLabel(period)),
               ),
           ],
         ),
@@ -182,8 +184,7 @@ class _CostAggregatesPanelState extends State<CostAggregatesPanel> {
             padding: const EdgeInsets.only(top: 4),
             child: Text(
               key: const ValueKey('cost-aggregates-skipped'),
-              '$_skipped session cost${_skipped == 1 ? '' : 's'} could not '
-              'be loaded and ${_skipped == 1 ? 'is' : 'are'} excluded.',
+              widget.l10n.skippedCost(_skipped),
               style: TextStyle(color: Theme.of(context).colorScheme.outline),
             ),
           ),
@@ -192,12 +193,12 @@ class _CostAggregatesPanelState extends State<CostAggregatesPanel> {
           child: TextButton(
             key: const ValueKey('cost-export-csv'),
             onPressed: () => _exportCsv(aggregates),
-            child: const Text('Export CSV'),
+            child: Text(widget.l10n.t(AppStringKey.exportCsv)),
           ),
         ),
         const SizedBox(height: 4),
-        const Text(
-          'Top expensive sessions',
+        Text(
+          widget.l10n.t(AppStringKey.topExpensive),
           style: TextStyle(fontWeight: FontWeight.w600),
         ),
         for (var i = 0; i < top.length; i++)
@@ -210,12 +211,9 @@ class _CostAggregatesPanelState extends State<CostAggregatesPanel> {
             ),
             subtitle: Text(
               '${periodKeyFor(top[i].created, CostPeriod.day)} · '
-              '${top[i].tokens.input} in · ${top[i].tokens.output} out · '
-              '${top[i].tokens.reasoning} reasoning · '
-              '${top[i].tokens.cacheRead} cache read · '
-              '${top[i].tokens.cacheWrite} cache write',
+              '${widget.l10n.tokensLine(top[i].tokens.input, top[i].tokens.output, top[i].tokens.reasoning, top[i].tokens.cacheRead, top[i].tokens.cacheWrite)}',
             ),
-            trailing: Text('\$${top[i].cost.toStringAsFixed(4)}'),
+            trailing: Text('\$${widget.l10n.money(top[i].cost)}'),
           ),
         Expanded(
           child: ListView(
@@ -231,15 +229,10 @@ class _CostAggregatesPanelState extends State<CostAggregatesPanel> {
                     '${aggregate.periodKey}',
                   ),
                   subtitle: Text(
-                    '${aggregate.sessionCount} '
-                    '${aggregate.sessionCount == 1 ? 'session' : 'sessions'} · '
-                    '${aggregate.tokens.input} in · '
-                    '${aggregate.tokens.output} out · '
-                    '${aggregate.tokens.reasoning} reasoning · '
-                    '${aggregate.tokens.cacheRead} cache read · '
-                    '${aggregate.tokens.cacheWrite} cache write',
+                    '${widget.l10n.sessionCount(aggregate.sessionCount)} · '
+                    '${widget.l10n.tokensLine(aggregate.tokens.input, aggregate.tokens.output, aggregate.tokens.reasoning, aggregate.tokens.cacheRead, aggregate.tokens.cacheWrite)}',
                   ),
-                  trailing: Text('\$${aggregate.cost.toStringAsFixed(4)}'),
+                  trailing: Text('\$${widget.l10n.money(aggregate.cost)}'),
                 ),
             ],
           ),

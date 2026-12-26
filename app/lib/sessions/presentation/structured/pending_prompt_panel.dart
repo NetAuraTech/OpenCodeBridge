@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/ui/locale.dart';
+
 import '../../model/pending_prompt.dart';
 
 /// The pending (undelivered) prompts for the open session (issue #778):
@@ -11,6 +13,7 @@ class PendingPromptPanel extends StatelessWidget {
     super.key,
     required this.pending,
     required this.onCancel,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   /// This session's undelivered prompts; empty renders nothing.
@@ -18,6 +21,7 @@ class PendingPromptPanel extends StatelessWidget {
 
   /// Cancels a pending prompt by id.
   final void Function(String promptId) onCancel;
+  final AppLocalizations l10n;
 
   @override
   Widget build(BuildContext context) {
@@ -47,14 +51,14 @@ class PendingPromptPanel extends StatelessWidget {
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'Pending — not delivered yet',
+                          l10n.t(AppStringKey.pendingNotDelivered),
                           style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
                       ),
                       TextButton(
                         key: ValueKey('pending-prompt-cancel-${prompt.id}'),
                         onPressed: () => onCancel(prompt.id),
-                        child: const Text('Cancel'),
+                        child: Text(l10n.t(AppStringKey.cancel)),
                       ),
                     ],
                   ),

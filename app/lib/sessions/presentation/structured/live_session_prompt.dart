@@ -64,11 +64,15 @@ extension LiveSessionPrompt on LiveSession {
           _queuePendingPrompt(sessionId, text, files, skills);
           return;
         }
-        _snackBar('Could not send the message (status ${e.statusCode}).');
+        _snackBar(
+          _l10n.fmt(AppStringKey.couldNotSendMessageStatus, {
+            'status': e.statusCode,
+          }),
+        );
       }
     } catch (_) {
       if (_alive && token == _sessionLoadToken) {
-        _snackBar('Could not send the message.');
+        _snackBar(_l10n.t(AppStringKey.couldNotSendMessage));
       }
     } finally {
       if (_alive && token == _sessionLoadToken) {
@@ -100,7 +104,7 @@ extension LiveSessionPrompt on LiveSession {
     _pendingPrompts = [..._pendingPrompts, queued];
     _settings?.enqueuePendingPrompt(queued);
     _prompt.clear();
-    _snackBar('Bridge unreachable — prompt queued.');
+    _snackBar(_l10n.t(AppStringKey.promptQueued));
     _notify();
   }
 
@@ -272,7 +276,7 @@ extension LiveSessionPrompt on LiveSession {
       return;
     }
     if (image.bytes.length > kMaxClipboardImageBytes) {
-      if (_alive) _snackBar('The clipboard image is over the 20 MiB limit.');
+      if (_alive) _snackBar(_l10n.t(AppStringKey.imageOverLimit));
       return;
     }
     if (!_alive) return;
@@ -347,12 +351,17 @@ extension LiveSessionPrompt on LiveSession {
     try {
       await client.setAgent(id, next);
       if (!_alive) return;
-      _snackBar('Mode: $next.');
+      _snackBar(_l10n.fmt(AppStringKey.modeSet, {'mode': next}));
       _normalize();
     } on SessionsRepositoryError catch (e) {
-      if (_alive) _snackBar('Could not switch the mode (${_describe(e)}).');
+      if (_alive)
+        _snackBar(
+          _l10n.fmt(AppStringKey.couldNotSwitchModeDetail, {
+            'detail': _describe(e),
+          }),
+        );
     } catch (_) {
-      if (_alive) _snackBar('Could not switch the mode.');
+      if (_alive) _snackBar(_l10n.t(AppStringKey.couldNotSwitchMode));
     }
   }
 
@@ -376,7 +385,7 @@ extension LiveSessionPrompt on LiveSession {
       }
       if (model == null) {
         if (!_alive) return;
-        _snackBar('No model set for the session.');
+        _snackBar(_l10n.t(AppStringKey.noModelSet));
         return;
       }
       final named = [
@@ -385,7 +394,7 @@ extension LiveSessionPrompt on LiveSession {
       ];
       if (named.isEmpty) {
         if (!_alive) return;
-        _snackBar('No variants available.');
+        _snackBar(_l10n.t(AppStringKey.noVariants));
         return;
       }
       final variant = _nextVariant(current?.variant, named);
@@ -395,13 +404,20 @@ extension LiveSessionPrompt on LiveSession {
       );
       if (!_alive) return;
       _snackBar(
-        variant == null ? 'Variant set to none.' : 'Variant set to $variant.',
+        variant == null
+            ? _l10n.t(AppStringKey.variantSetNone)
+            : _l10n.fmt(AppStringKey.variantSet, {'variant': variant}),
       );
       _normalize();
     } on SessionsRepositoryError catch (e) {
-      if (_alive) _snackBar('Could not cycle the variant (${_describe(e)}).');
+      if (_alive)
+        _snackBar(
+          _l10n.fmt(AppStringKey.couldNotCycleVariantDetail, {
+            'detail': _describe(e),
+          }),
+        );
     } catch (_) {
-      if (_alive) _snackBar('Could not cycle the variant.');
+      if (_alive) _snackBar(_l10n.t(AppStringKey.couldNotCycleVariant));
     }
   }
 
@@ -428,12 +444,13 @@ extension LiveSessionPrompt on LiveSession {
     } on SessionsRepositoryError catch (e) {
       if (_alive) {
         _snackBar(
-          'Could not reply to the permission request '
-          '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
+          _l10n.fmt(AppStringKey.couldNotReplyPermissionStatus, {
+            'status': _l10n.unreachableOrStatus(e.statusCode),
+          }),
         );
       }
     } catch (_) {
-      if (_alive) _snackBar('Could not reply to the permission request.');
+      if (_alive) _snackBar(_l10n.t(AppStringKey.couldNotReplyPermission));
     } finally {
       if (_alive) {
         _replyBusyId = null;
@@ -458,12 +475,13 @@ extension LiveSessionPrompt on LiveSession {
     } on SessionsRepositoryError catch (e) {
       if (_alive) {
         _snackBar(
-          'Could not submit the answer '
-          '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
+          _l10n.fmt(AppStringKey.couldNotSubmitAnswerStatus, {
+            'status': _l10n.unreachableOrStatus(e.statusCode),
+          }),
         );
       }
     } catch (_) {
-      if (_alive) _snackBar('Could not submit the answer.');
+      if (_alive) _snackBar(_l10n.t(AppStringKey.couldNotSubmitAnswer));
     } finally {
       if (_alive) {
         _answerBusyId = null;
@@ -485,12 +503,13 @@ extension LiveSessionPrompt on LiveSession {
     } on SessionsRepositoryError catch (e) {
       if (_alive) {
         _snackBar(
-          'Could not dismiss the question '
-          '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
+          _l10n.fmt(AppStringKey.couldNotDismissQuestionStatus, {
+            'status': _l10n.unreachableOrStatus(e.statusCode),
+          }),
         );
       }
     } catch (_) {
-      if (_alive) _snackBar('Could not dismiss the question.');
+      if (_alive) _snackBar(_l10n.t(AppStringKey.couldNotDismissQuestion));
     } finally {
       if (_alive) {
         _answerBusyId = null;

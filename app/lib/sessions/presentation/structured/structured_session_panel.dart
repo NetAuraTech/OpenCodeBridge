@@ -32,6 +32,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/ui/centered_message.dart';
 import '../../../core/ui/clipboard_image.dart';
+import '../../../core/ui/locale.dart';
+import '../../../settings/settings_providers.dart';
 import '../../model/row_projection.dart';
 import '../../model/turn_stats.dart';
 import 'cost_bar.dart';
@@ -364,6 +366,9 @@ class _StructuredSessionPanelState
     // the render facts (the family's provider exposes the notifier through
     // `.notifier`; `watch` returns the int render version).
     ref.watch(liveSessionProvider(widget.sessionId));
+    final l10n = AppLocalizations(
+      ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
+    );
     final session = ref.read(liveSessionProvider(widget.sessionId).notifier);
     // Bind the view's context-bound ports onto this session's notifier on
     // every build (idempotent field sets; no render bump), so a re-armed
@@ -439,8 +444,16 @@ class _StructuredSessionPanelState
         ? findMatchIndices(messages, _findController.text)
         : const <int>[];
     final findCountLabel = findMatches.isEmpty
-        ? (_findController.text.trim().isEmpty ? '0 of 0' : 'No matches')
-        : '${(_findOrdinal < 0 || _findOrdinal >= findMatches.length ? 0 : _findOrdinal) + 1} of ${findMatches.length}';
+        ? (_findController.text.trim().isEmpty
+              ? l10n.findCount(0, 0)
+              : l10n.t(AppStringKey.noMatches))
+        : l10n.findCount(
+            (_findOrdinal < 0 || _findOrdinal >= findMatches.length
+                    ? 0
+                    : _findOrdinal) +
+                1,
+            findMatches.length,
+          );
     return Material(
       color: Theme.of(context).colorScheme.surface,
       child: Focus(
@@ -458,7 +471,7 @@ class _StructuredSessionPanelState
               leading: widget.showCloseButton && widget.onClose != null
                   ? IconButton(
                       icon: const Icon(Icons.arrow_back),
-                      tooltip: 'Back',
+                      tooltip: l10n.t(AppStringKey.back),
                       onPressed: widget.onClose,
                     )
                   : null,
@@ -466,6 +479,7 @@ class _StructuredSessionPanelState
             ),
             if (_findOpen)
               FindBar(
+                l10n: l10n,
                 controller: _findController,
                 focusNode: _findFocus,
                 countLabel: findCountLabel,
@@ -491,6 +505,7 @@ class _StructuredSessionPanelState
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         CostBar(
+                          l10n: l10n,
                           detail: session.detail,
                           contextUsed: session.contextUsed,
                           speed: session.speed,
@@ -570,8 +585,11 @@ class _StructuredSessionPanelState
                                                   : messages.length,
                                               itemBuilder: (context, index) {
                                                 if (messages.isEmpty) {
-                                                  return const CenteredMessage(
-                                                    text: 'No messages yet.',
+                                                  return CenteredMessage(
+                                                    text: l10n.t(
+                                                      AppStringKey
+                                                          .noMessagesYet,
+                                                    ),
                                                   );
                                                 }
                                                 // The list is reversed (newest at the anchor), so
@@ -586,6 +604,7 @@ class _StructuredSessionPanelState
                                                 final projection =
                                                     projections[i];
                                                 return MessageRow(
+                                                  l10n: l10n,
                                                   key: _rowKeyFor(i),
                                                   projection: projection,
                                                   onOrb: widget.onOrb,
@@ -607,7 +626,9 @@ class _StructuredSessionPanelState
                                               key: const ValueKey(
                                                 'structured-jump-to-end',
                                               ),
-                                              tooltip: 'Go to the end',
+                                              tooltip: l10n.t(
+                                                AppStringKey.goToEnd,
+                                              ),
                                               onPressed: session.jumpToEnd,
                                               child: const Icon(
                                                 Icons.vertical_align_bottom,
@@ -644,6 +665,7 @@ class _StructuredSessionPanelState
                                           children: [
                                             if (session.questions.isNotEmpty)
                                               QuestionPanel(
+                                                l10n: l10n,
                                                 pending: session.questions,
                                                 onSubmit: (form, answers) =>
                                                     session.submitAnswers(
@@ -656,6 +678,7 @@ class _StructuredSessionPanelState
                                               ),
                                             if (session.pending.isNotEmpty)
                                               PermissionBanner(
+                                                l10n: l10n,
                                                 pending: session.pending,
                                                 onReply: (request, reply) =>
                                                     session.reply(
@@ -675,6 +698,7 @@ class _StructuredSessionPanelState
                                   // before replay.
                                   if (session.pendingPrompts.isNotEmpty)
                                     PendingPromptPanel(
+                                      l10n: l10n,
                                       pending: session.pendingPrompts,
                                       onCancel: session.cancelPendingPrompt,
                                     ),
@@ -694,6 +718,7 @@ class _StructuredSessionPanelState
                                           : constraints.maxHeight,
                                     ),
                                     child: PromptBar(
+                                      l10n: l10n,
                                       controller: session.prompt,
                                       onSend: () => session.sendPrompt(),
                                       menus: session.menus,

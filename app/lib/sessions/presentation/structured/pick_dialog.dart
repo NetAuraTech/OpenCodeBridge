@@ -11,6 +11,8 @@
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/ui/locale.dart';
+
 /// The menu's picker dialog (models, agents, variants, skills, connect): a
 /// title, a search field (keyed `structured-pick-search`) that live-filters
 /// the rows by label and hint, and the filtered rows. A row tap or Enter on
@@ -23,6 +25,7 @@ class PickDialog<T extends Object> extends StatefulWidget {
     required this.items,
     required this.label,
     this.hint,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   final String title;
@@ -31,6 +34,7 @@ class PickDialog<T extends Object> extends StatefulWidget {
 
   /// The row's secondary line (e.g. the model's provider), or `null`.
   final String? Function(T item)? hint;
+  final AppLocalizations l10n;
 
   @override
   State<PickDialog<T>> createState() => PickDialogState<T>();
@@ -81,7 +85,9 @@ class PickDialogState<T extends Object> extends State<PickDialog<T>> {
               key: const ValueKey('structured-pick-search'),
               controller: _search,
               autofocus: true,
-              decoration: const InputDecoration(hintText: 'Search...'),
+              decoration: InputDecoration(
+                hintText: widget.l10n.t(AppStringKey.pickSearch),
+              ),
               onSubmitted: (_) {
                 if (filtered.isNotEmpty) {
                   Navigator.of(context).pop(filtered.first);
@@ -95,9 +101,9 @@ class PickDialogState<T extends Object> extends State<PickDialog<T>> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (filtered.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 8),
-                        child: Text('No match.'),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Text(widget.l10n.t(AppStringKey.noMatch)),
                       )
                     else
                       for (final item in filtered)

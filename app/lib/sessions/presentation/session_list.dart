@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/centered_message.dart';
+import '../../core/ui/locale.dart';
 import '../../orbs/model/orb.dart';
 import '../../sessions/model/session.dart';
 import '../sessions_providers.dart';
@@ -43,6 +44,7 @@ class SessionList extends StatelessWidget {
     this.onStop,
     this.onPin,
     this.onShowCosts,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   /// The tab's per-tab state: the busy flags the rows render from.
@@ -122,6 +124,8 @@ class SessionList extends StatelessWidget {
   /// client to fetch session details from.
   final VoidCallback? onShowCosts;
 
+  final AppLocalizations l10n;
+
   @override
   Widget build(BuildContext context) {
     final showingArchived = list.showingArchived;
@@ -140,6 +144,7 @@ class SessionList extends StatelessWidget {
                 children: [
                   Expanded(
                     child: _NewSessionButton(
+                      l10n: l10n,
                       busy: state.newSessionBusy,
                       onPressed: onNewProject,
                     ),
@@ -150,7 +155,7 @@ class SessionList extends StatelessWidget {
                       key: const ValueKey('sessions-costs'),
                       onPressed: onShowCosts,
                       icon: const Icon(Icons.attach_money, size: 18),
-                      label: const Text('Costs'),
+                      label: Text(l10n.t(AppStringKey.costs)),
                     ),
                   ],
                 ],
@@ -159,34 +164,38 @@ class SessionList extends StatelessWidget {
           // The Active / Archived surfaces (issue #235): a render filter over
           // the same rows, so the toggle re-renders only (no fetch).
           _SurfaceFilter(
+            l10n: l10n,
             showingArchived: showingArchived,
             onToggle: onToggleSurface,
           ),
           _SearchField(
+            l10n: l10n,
             initialQuery: list.searchQuery,
             onChanged: onSearchChanged,
           ),
           _StatusFilter(
+            l10n: l10n,
             selected: list.statusFilter,
             onChanged: onStatusChanged,
           ),
           if (rows.isEmpty)
             CenteredMessage(
               text: list.isSearching
-                  ? 'No sessions match your search.'
+                  ? l10n.t(AppStringKey.noSearchMatches)
                   : showingArchived
-                  ? 'No archived sessions yet.'
-                  : 'No sessions yet.',
+                  ? l10n.t(AppStringKey.noArchivedSessions)
+                  : l10n.t(AppStringKey.noSessionsYet),
             ),
           for (final group in _groupByProject(rows))
             ExpansionTile(
               key: ValueKey('project-${group.project.id}'),
               initiallyExpanded: true,
               title: Text(group.project.name),
-              subtitle: Text(_groupSubtitle(group)),
+              subtitle: Text(_groupSubtitle(group, l10n)),
               children: [
                 if (!showingArchived)
                   _GroupNewSessionButton(
+                    l10n: l10n,
                     projectId: group.project.id,
                     busy: state.newSessionBusy,
                     onPressed: () => onCreateInProject(group.project.id),
@@ -200,6 +209,7 @@ class SessionList extends StatelessWidget {
                 // on the Archived surface).
                 if (!showingArchived)
                   _AfkArmToggle(
+                    l10n: l10n,
                     key: ValueKey('afk-arm-toggle-${group.project.id}'),
                     projectId: group.project.id,
                     armState: onAfkArmState,
@@ -227,6 +237,7 @@ class SessionList extends StatelessWidget {
                     stopping: state.stoppingId == s.id,
                     onPin: onPin == null ? null : () => onPin!(s),
                     pinning: state.pinningId == s.id,
+                    l10n: l10n,
                   ),
               ],
             ),
@@ -265,15 +276,12 @@ List<_ProjectGroup> _groupByProject(List<Session> rows) {
 /// active count appended ("N sessions (M active)") only while at least one
 /// of the project's sessions is active; otherwise the bare count
 /// ("1 session" / "N sessions").
-String _groupSubtitle(_ProjectGroup group) {
+String _groupSubtitle(_ProjectGroup group, AppLocalizations l10n) {
   final count = group.sessions.length;
   final active = group.sessions.where((s) => s.active).length;
-  if (active == 0) {
-    return count == 1 ? '1 session' : '$count sessions';
-  }
-  return count == 1
-      ? '1 session ($active active)'
-      : '$count sessions ($active active)';
+  return active == 0
+      ? l10n.sessionCount(count)
+      : l10n.sessionCountActive(count, active);
 }
 
 /// The record of the orb a row belongs to, or `null` when the orb is
@@ -289,7 +297,13 @@ OrbRecord? _orbOf(String? orbId, List<OrbRecord>? records) {
 /// The global New project action (issue #54): opens the filesystem browser
 /// and creates a session at the directory you pick.
 class _NewSessionButton extends StatelessWidget {
-  const _NewSessionButton({required this.busy, required this.onPressed});
+  const _NewSessionButton({
+    required this.l10n,
+    required this.busy,
+    required this.onPressed,
+  });
+
+  final AppLocalizations l10n;
 
   final bool busy;
   final VoidCallback onPressed;
@@ -305,7 +319,9 @@ class _NewSessionButton extends StatelessWidget {
             child: CircularProgressIndicator(strokeWidth: 2),
           )
         : const Icon(Icons.add),
-    label: busy ? const Text('Creating…') : const Text('New project'),
+    label: Text(
+      busy ? l10n.t(AppStringKey.creating) : l10n.t(AppStringKey.newProject),
+    ),
   );
 }
 
@@ -315,7 +331,13 @@ class _NewSessionButton extends StatelessWidget {
 /// render filter, so a toggle re-renders the list — no fetch, no bridge
 /// call. Transient like the drawer: the choice is not persisted.
 class _SurfaceFilter extends StatelessWidget {
-  const _SurfaceFilter({required this.showingArchived, required this.onToggle});
+  const _SurfaceFilter({
+    required this.l10n,
+    required this.showingArchived,
+    required this.onToggle,
+  });
+
+  final AppLocalizations l10n;
 
   /// True while the Archived surface is shown (the default is Active).
   final bool showingArchived;
@@ -330,14 +352,14 @@ class _SurfaceFilter extends StatelessWidget {
       children: [
         _SurfaceChip(
           key: const ValueKey('sessions-surface-active'),
-          label: 'Active',
+          label: l10n.t(AppStringKey.active),
           selected: !showingArchived,
           onTap: showingArchived ? onToggle : null,
         ),
         const SizedBox(width: 8),
         _SurfaceChip(
           key: const ValueKey('sessions-surface-archived'),
-          label: 'Archived',
+          label: l10n.t(AppStringKey.archived),
           selected: showingArchived,
           onTap: showingArchived ? null : onToggle,
         ),
@@ -391,7 +413,13 @@ class _SurfaceChip extends StatelessWidget {
 /// parent rebuilds (the parent re-renders on every keystroke via the tab's
 /// `setState`, which would reset a stateless field's text and focus).
 class _SearchField extends StatefulWidget {
-  const _SearchField({required this.initialQuery, required this.onChanged});
+  const _SearchField({
+    required this.l10n,
+    required this.initialQuery,
+    required this.onChanged,
+  });
+
+  final AppLocalizations l10n;
 
   final String initialQuery;
   final ValueChanged<String> onChanged;
@@ -433,14 +461,14 @@ class _SearchFieldState extends State<_SearchField> {
       controller: _controller,
       onChanged: widget.onChanged,
       decoration: InputDecoration(
-        hintText: 'Search sessions',
+        hintText: widget.l10n.t(AppStringKey.searchSessions),
         prefixIcon: const Icon(Icons.search),
         suffixIcon: _controller.text.isEmpty
             ? null
             : IconButton(
                 key: const ValueKey('sessions-search-clear'),
                 icon: const Icon(Icons.clear),
-                tooltip: 'Clear search',
+                tooltip: widget.l10n.t(AppStringKey.clearSearch),
                 onPressed: () {
                   _controller.clear();
                   widget.onChanged('');
@@ -456,7 +484,13 @@ class _SearchFieldState extends State<_SearchField> {
 /// live status — all, active, waiting, or idle. A render filter over the
 /// loaded rows: no fetch, no bridge call.
 class _StatusFilter extends StatelessWidget {
-  const _StatusFilter({required this.selected, required this.onChanged});
+  const _StatusFilter({
+    required this.l10n,
+    required this.selected,
+    required this.onChanged,
+  });
+
+  final AppLocalizations l10n;
 
   final HomeListStatusFilter selected;
   final ValueChanged<HomeListStatusFilter> onChanged;
@@ -470,10 +504,26 @@ class _StatusFilter extends StatelessWidget {
       runSpacing: 8,
       children: [
         for (final entry in <(HomeListStatusFilter, String, String)>[
-          (HomeListStatusFilter.all, 'All', 'sessions-status-all'),
-          (HomeListStatusFilter.active, 'Active', 'sessions-status-active'),
-          (HomeListStatusFilter.waiting, 'Waiting', 'sessions-status-waiting'),
-          (HomeListStatusFilter.idle, 'Idle', 'sessions-status-idle'),
+          (
+            HomeListStatusFilter.all,
+            l10n.t(AppStringKey.all),
+            'sessions-status-all',
+          ),
+          (
+            HomeListStatusFilter.active,
+            l10n.t(AppStringKey.active),
+            'sessions-status-active',
+          ),
+          (
+            HomeListStatusFilter.waiting,
+            l10n.t(AppStringKey.waiting),
+            'sessions-status-waiting',
+          ),
+          (
+            HomeListStatusFilter.idle,
+            l10n.t(AppStringKey.idle),
+            'sessions-status-idle',
+          ),
         ])
           _SurfaceChip(
             key: ValueKey(entry.$3),
@@ -490,11 +540,13 @@ class _StatusFilter extends StatelessWidget {
 /// session directly in the group's project, no picker.
 class _GroupNewSessionButton extends StatelessWidget {
   const _GroupNewSessionButton({
+    required this.l10n,
     required this.projectId,
     required this.busy,
     required this.onPressed,
   });
 
+  final AppLocalizations l10n;
   final String projectId;
   final bool busy;
   final VoidCallback onPressed;
@@ -512,7 +564,9 @@ class _GroupNewSessionButton extends StatelessWidget {
               child: CircularProgressIndicator(strokeWidth: 2),
             )
           : const Icon(Icons.add, size: 18),
-      label: busy ? const Text('Creating…') : const Text('New session'),
+      label: Text(
+        busy ? l10n.t(AppStringKey.creating) : l10n.t(AppStringKey.newSession),
+      ),
     ),
   );
 }
@@ -538,6 +592,7 @@ class _AfkArmToggle extends StatefulWidget {
     required this.projectId,
     required this.armState,
     required this.onArmed,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   /// The project group's id (the service's project id).
@@ -551,6 +606,8 @@ class _AfkArmToggle extends StatefulWidget {
   /// Flips the group's arming to [armed]: persists the set and notifies the
   /// in-process bridge.
   final Future<void> Function(String projectId, bool armed) onArmed;
+
+  final AppLocalizations l10n;
 
   @override
   State<_AfkArmToggle> createState() => _AfkArmToggleState();
@@ -607,7 +664,11 @@ class _AfkArmToggleState extends State<_AfkArmToggle> {
         children: [
           const Icon(Icons.auto_mode, size: 18),
           const SizedBox(width: 12),
-          Expanded(child: Text('AFK agent · ${state.identity}')),
+          Expanded(
+            child: Text(
+              '${widget.l10n.t(AppStringKey.afkAgent)} · ${state.identity}',
+            ),
+          ),
           Switch(
             key: ValueKey('afk-arm-${widget.projectId}'),
             value: state.armed,

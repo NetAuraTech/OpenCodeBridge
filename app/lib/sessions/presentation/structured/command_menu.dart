@@ -41,6 +41,7 @@ import 'package:flutter/widgets.dart' show Curves, ScrollController;
 import 'package:material_ui/material_ui.dart' show ThemeMode;
 
 import '../../../core/app/app_info.dart';
+import '../../../core/ui/locale.dart';
 import '../../../sessions/model/command.dart';
 import '../../../sessions/model/message.dart';
 import '../../../sessions/model/session_detail.dart';
@@ -128,6 +129,9 @@ class CommandMenu {
 
   final void Function() _onChanged;
 
+  /// The locale for user-facing messages; set by the notifier before dispatch.
+  AppLocalizations l10n = const AppLocalizations(AppLocale.english);
+
   /// The `/` menu's rows (issue #46): the static catalog until the project's
   /// custom commands land (fetched when the menu first opens).
   List<SlashCommand> _commands = SlashCommands.catalog;
@@ -186,11 +190,12 @@ class CommandMenu {
     required Future<List<PromptMenuRow>> Function(String token) rowsFor,
     required Future<void> Function(SlashCommand command, String argument) run,
   }) {
+    if (!_commandsFetched) _commands = SlashCommands.catalogFor(l10n.locale);
     _menus = [
       PromptMenuDefinition(
         trigger: '/',
         anchoring: MenuAnchoring.anchored,
-        emptyLabel: 'No matching command',
+        emptyLabel: l10n.t(AppStringKey.noMatchingCommand),
         rows: (token) => [
           for (final command in _commands)
             if (command.matches(token)) _commandRow(command, run),
@@ -199,7 +204,7 @@ class CommandMenu {
       PromptMenuDefinition(
         trigger: '@',
         anchoring: MenuAnchoring.inline,
-        emptyLabel: 'No matching mention',
+        emptyLabel: l10n.t(AppStringKey.noMatchingMention),
         rows: rowsFor,
       ),
     ];
@@ -225,7 +230,7 @@ class CommandMenu {
           .listCommands(sessionId)
           .then((commands) {
             if (alive()) {
-              _commands = SlashCommands.withCustom(commands);
+              _commands = SlashCommands.withCustom(commands, l10n.locale);
               rebuildMenus();
               _onChanged();
             }
@@ -350,7 +355,9 @@ class CommandMenu {
     label: '/${command.name}',
     subtitle: command.subtitle == command.name ? null : command.subtitle,
     hint: command.takesArg && command.argHint != null ? command.argHint : null,
-    badge: command.family == CommandFamily.custom ? 'custom' : null,
+    badge: command.family == CommandFamily.custom
+        ? l10n.t(AppStringKey.customBadge)
+        : null,
     takesArg: command.takesArg,
     onActivate: (argument) => run(command, argument),
   );
@@ -412,14 +419,24 @@ class CommandMenu {
     try {
       await ports.client.runCommand(ports.sessionId, command.name, argument);
       if (ports.alive()) {
-        ports.snackBar('Sent /${command.name} to the session.');
+        ports.snackBar(
+          l10n.fmt(AppStringKey.sentCommand, {'name': command.name}),
+        );
       }
     } on SessionsRepositoryError catch (e) {
       if (ports.alive()) {
-        ports.snackBar('Could not run /${command.name} (${_describe(e)}).');
+        ports.snackBar(
+          l10n.fmt(AppStringKey.couldNotRunCommandDetail, {
+            'name': command.name,
+            'detail': _describe(e),
+          }),
+        );
       }
     } catch (_) {
-      if (ports.alive()) ports.snackBar('Could not run /${command.name}.');
+      if (ports.alive())
+        ports.snackBar(
+          l10n.fmt(AppStringKey.couldNotRunCommand, {'name': command.name}),
+        );
     }
   }
 
@@ -440,7 +457,7 @@ class CommandMenu {
         case 'models':
           final models = await client.listModels(id);
           final picked = await ports.pick(
-            'Switch model',
+            l10n.t(AppStringKey.switchModel),
             models,
             (m) => m.name,
             (m) => m.providerId,
@@ -451,13 +468,15 @@ class CommandMenu {
             ModelRef(id: picked.id, providerId: picked.providerId),
           );
           if (!ports.alive()) return;
-          ports.snackBar('Model set to ${picked.name}.');
+          ports.snackBar(
+            l10n.fmt(AppStringKey.modelSet, {'name': picked.name}),
+          );
           await ports.normalize();
           return;
         case 'agents':
           final agents = await client.listAgents(id);
           final picked = await ports.pick(
-            'Switch agent',
+            l10n.t(AppStringKey.switchAgent),
             agents,
             (a) => a.name,
             (a) => a.description,
@@ -465,7 +484,9 @@ class CommandMenu {
           if (picked == null) return;
           await client.setAgent(id, picked.id);
           if (!ports.alive()) return;
-          ports.snackBar('Agent set to ${picked.name}.');
+          ports.snackBar(
+            l10n.fmt(AppStringKey.agentSet, {'name': picked.name}),
+          );
           return;
         case 'variants':
           final current = await client.currentModel(id);
@@ -480,14 +501,16 @@ class CommandMenu {
           }
           if (model == null || model.variants.isEmpty) {
             if (!ports.alive()) return;
-            ports.snackBar('No variants available.');
+            ports.snackBar(l10n.t(AppStringKey.noVariants));
             return;
           }
           final variants = model.variants;
           final variant = await ports.pick<String>(
-            'Switch variant',
+            l10n.t(AppStringKey.switchVariant),
             variants,
-            (v) => current?.variant == v ? '$v (current)' : v,
+            (v) => current?.variant == v
+                ? '$v${l10n.t(AppStringKey.currentSuffix)}'
+                : v,
             null,
           );
           if (variant == null) return;
@@ -500,7 +523,9 @@ class CommandMenu {
             ),
           );
           if (!ports.alive()) return;
-          ports.snackBar('Variant set to $variant.');
+          ports.snackBar(
+            l10n.fmt(AppStringKey.variantSet, {'variant': variant}),
+          );
           await ports.normalize();
           return;
         case 'compact':
@@ -518,24 +543,28 @@ class CommandMenu {
         case 'fork':
           final forked = await client.fork(id);
           if (!ports.alive()) return;
-          ports.snackBar('Forked the session as $forked.');
+          ports.snackBar(
+            l10n.fmt(AppStringKey.forkedSession, {'name': forked}),
+          );
           return;
         case 'rename':
           await client.rename(id, argument);
           if (!ports.alive()) return;
           ports.rename(argument);
-          ports.snackBar('Renamed the session.');
+          ports.snackBar(l10n.t(AppStringKey.renamedSession));
           return;
         case 'cd':
           await client.move(id, argument);
           if (!ports.alive()) return;
-          ports.snackBar('Working directory: $argument.');
+          ports.snackBar(
+            l10n.fmt(AppStringKey.workingDirectory, {'dir': argument}),
+          );
           await ports.normalize();
           return;
         case 'skills':
           final skills = await client.listSkills(id);
           final picked = await ports.pick(
-            'Activate a skill',
+            l10n.t(AppStringKey.activateSkill),
             skills,
             (s) => s.name,
             (s) => s.description,
@@ -543,12 +572,14 @@ class CommandMenu {
           if (picked == null) return;
           await client.activateSkill(id, picked.id);
           if (!ports.alive()) return;
-          ports.snackBar('Skill activated: ${picked.name}.');
+          ports.snackBar(
+            l10n.fmt(AppStringKey.skillActivated, {'name': picked.name}),
+          );
           return;
         case 'btw':
           final answer = await client.btw(id, argument);
           if (!ports.alive()) return;
-          ports.dialog('Side answer', answer);
+          ports.dialog(l10n.t(AppStringKey.sideAnswer), answer);
           return;
         case 'stop':
           await _runStop(ports);
@@ -564,15 +595,23 @@ class CommandMenu {
         case 'reload':
           await client.reload();
           if (!ports.alive()) return;
-          ports.snackBar('Reloaded the configuration.');
+          ports.snackBar(l10n.t(AppStringKey.reloadedConfig));
           return;
       }
     } on SessionsRepositoryError catch (e) {
       if (ports.alive()) {
-        ports.snackBar('Could not run /$name (${_describe(e)}).');
+        ports.snackBar(
+          l10n.fmt(AppStringKey.couldNotRunCommandDetail, {
+            'name': name,
+            'detail': _describe(e),
+          }),
+        );
       }
     } catch (_) {
-      if (ports.alive()) ports.snackBar('Could not run /$name.');
+      if (ports.alive())
+        ports.snackBar(
+          l10n.fmt(AppStringKey.couldNotRunCommand, {'name': name}),
+        );
     }
   }
 
@@ -582,7 +621,7 @@ class CommandMenu {
     final onNewSession = ports.newSession;
     if (onNewSession == null) {
       if (!ports.alive()) return;
-      ports.snackBar('Not available from this screen.');
+      ports.snackBar(l10n.t(AppStringKey.notAvailable));
       return;
     }
     await ports.closeView();
@@ -622,11 +661,11 @@ class CommandMenu {
     }
     if (options.isEmpty) {
       if (!ports.alive()) return;
-      ports.snackBar('No connectable integration.');
+      ports.snackBar(l10n.t(AppStringKey.noConnectable));
       return;
     }
     final picked = await ports.pick(
-      'Connect an integration',
+      l10n.t(AppStringKey.connectIntegration),
       options,
       (o) => o.$2,
       (o) => o.$4,
@@ -634,7 +673,7 @@ class CommandMenu {
     if (picked == null) return;
     final result = await client.connectIntegration(picked.$1, picked.$3);
     if (!ports.alive()) return;
-    ports.dialog('Connect', result);
+    ports.dialog(l10n.t(AppStringKey.connectTitle), result);
   }
 
   /// The menu's local commands (issue #46).
@@ -667,12 +706,12 @@ class CommandMenu {
         }
         if (text == null) {
           if (!ports.alive()) return;
-          ports.snackBar('No assistant message to copy.');
+          ports.snackBar(l10n.t(AppStringKey.noAssistantToCopy));
           return;
         }
         await Clipboard.setData(ClipboardData(text: text));
         if (!ports.alive()) return;
-        ports.snackBar('Copied the last assistant message.');
+        ports.snackBar(l10n.t(AppStringKey.copiedLastAssistant));
         return;
       case 'help':
         if (!ports.alive()) return;
@@ -682,7 +721,7 @@ class CommandMenu {
                 '${command.aliases.isEmpty ? '' : ' (also ${command.aliases.join(', ')})'}'
                 ' — ${command.subtitle}',
         ];
-        ports.dialog('Commands', lines.join('\n'));
+        ports.dialog(l10n.t(AppStringKey.commandsTitle), lines.join('\n'));
         return;
       case 'settings':
         // Close the view, then land on the Settings tab through the
@@ -694,11 +733,11 @@ class CommandMenu {
         final current = ports.themeMode();
         if (current == null) {
           if (!ports.alive()) return;
-          ports.snackBar('Theme is not available from this screen.');
+          ports.snackBar(l10n.t(AppStringKey.themeNotAvailable));
           return;
         }
         final picked = await ports.pick<ThemeMode>(
-          'Switch theme',
+          l10n.t(AppStringKey.switchTheme),
           ThemeMode.values,
           (mode) => _themeLabel(mode, current),
           null,
@@ -709,10 +748,12 @@ class CommandMenu {
         // (issue #469): the bag's no-op when the callback is absent.
         ports.applyTheme();
         if (!ports.alive()) return;
-        ports.snackBar('Theme set to ${_themeLabel(picked, null)}.');
+        ports.snackBar(
+          l10n.fmt(AppStringKey.themeSet, {'name': _themeLabel(picked, null)}),
+        );
         return;
       case 'debug':
-        String service = 'unreachable';
+        String service = l10n.t(AppStringKey.unreachable);
         try {
           final payload = await ports.client.read(OpencodeRead.serviceInfo);
           try {
@@ -725,15 +766,15 @@ class CommandMenu {
             service = payload;
           }
         } on SessionsRepositoryError {
-          service = 'unreachable';
+          service = l10n.t(AppStringKey.unreachable);
         } catch (_) {
-          service = 'unavailable';
+          service = l10n.t(AppStringKey.unavailable);
         }
         if (!ports.alive()) return;
         ports.dialog(
-          'Debug',
+          l10n.t(AppStringKey.debugTitle),
           '${appDebugVersionLine(ports.osLabel())}\n\n'
-              'Service:\n$service',
+          '${l10n.t(AppStringKey.serviceLabel)}\n$service',
         );
         return;
       case 'exit':
@@ -745,26 +786,27 @@ class CommandMenu {
   Future<void> _runStop(CommandMenuPorts ports) async {
     if (!ports.turnActive()) {
       if (!ports.alive()) return;
-      ports.snackBar('Nothing is running.');
+      ports.snackBar(l10n.t(AppStringKey.nothingRunning));
       return;
     }
     final stopped = await ports.stopTurn();
     if (!ports.alive()) return;
-    if (stopped) ports.snackBar('Stop requested.');
+    if (stopped) ports.snackBar(l10n.t(AppStringKey.stopRequested));
   }
 
   /// A bridge failure in one line, for a snackbar.
-  String _describe(SessionsRepositoryError e) =>
-      e.statusCode == 0 ? 'unreachable' : 'status ${e.statusCode}';
+  String _describe(SessionsRepositoryError e) => e.statusCode == 0
+      ? l10n.t(AppStringKey.unreachable)
+      : l10n.fmt(AppStringKey.statusLabel, {'status': e.statusCode});
 
   /// The label of a theme choice (issue #49).
   String _themeLabel(ThemeMode mode, ThemeMode? current) =>
       (switch (mode) {
-        ThemeMode.light => 'Light',
-        ThemeMode.dark => 'Dark',
-        ThemeMode.system => 'System',
+        ThemeMode.light => l10n.t(AppStringKey.light),
+        ThemeMode.dark => l10n.t(AppStringKey.dark),
+        ThemeMode.system => l10n.t(AppStringKey.system),
       }) +
-      (mode == current ? ' (current)' : '');
+      (mode == current ? l10n.t(AppStringKey.currentSuffix) : '');
 
   /// The menu's "info" commands: fetch the service's payload, show it.
   Future<void> _payloadDialog(
@@ -777,11 +819,13 @@ class CommandMenu {
       payload = await load();
     } on SessionsRepositoryError catch (e) {
       if (!ports.alive()) return;
-      ports.snackBar('Could not load (${_describe(e)}).');
+      ports.snackBar(
+        l10n.fmt(AppStringKey.couldNotLoadDetail, {'detail': _describe(e)}),
+      );
       return;
     } catch (_) {
       if (!ports.alive()) return;
-      ports.snackBar('Could not load.');
+      ports.snackBar(l10n.t(AppStringKey.couldNotLoad));
       return;
     }
     if (!ports.alive()) return;

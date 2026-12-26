@@ -11,6 +11,8 @@
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/ui/locale.dart';
+
 import '../../model/turn_stats.dart';
 
 /// The turn-failure block (issue #157, repositioned in-flow by issue #206):
@@ -37,7 +39,13 @@ import '../../model/turn_stats.dart';
 /// verdict is `interrupted`, not `failed`); it instead carries the neutral
 /// [_TurnStoppedLine].
 class TurnFailureBlock extends StatefulWidget {
-  const TurnFailureBlock({super.key, required this.failure});
+  const TurnFailureBlock({
+    super.key,
+    required this.failure,
+    this.l10n = const AppLocalizations(AppLocale.english),
+  });
+
+  final AppLocalizations l10n;
 
   /// The turn's resolved terminal failure (its error and, when carried, its
   /// attempt count).
@@ -82,7 +90,7 @@ class TurnFailureBlockState extends State<TurnFailureBlock> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  mainText ?? 'Turn failed',
+                  mainText ?? widget.l10n.t(AppStringKey.turnFailed),
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
@@ -109,7 +117,7 @@ class TurnFailureBlockState extends State<TurnFailureBlock> {
             Padding(
               padding: const EdgeInsets.only(top: 2, left: 24),
               child: Text(
-                '$attempts attempt${attempts == 1 ? '' : 's'}',
+                widget.l10n.attempts(attempts),
                 key: const ValueKey('turn-failure-attempts'),
                 style: TextStyle(fontSize: 12, color: scheme.outline),
               ),

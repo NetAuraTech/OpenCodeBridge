@@ -86,6 +86,7 @@ import '../../../sessions/sessions_repository.dart';
 import '../../../settings/settings_providers.dart';
 import '../../../settings/settings_repository.dart';
 import '../../../core/ui/clipboard_image.dart';
+import '../../../core/ui/locale.dart';
 import 'command_menu.dart';
 import 'event_window.dart';
 import 'message_plain_text.dart';
@@ -192,6 +193,10 @@ class LiveSession extends _$LiveSession {
   SessionsRepository? get _client => ref.read(sessionsProvider);
   EventSource? get _source => ref.read(eventsSourceProvider);
   SettingsRepository? get _settings => ref.read(appSettingsProvider);
+
+  /// The locale for user-facing messages (English when settings are absent).
+  AppLocalizations get _l10n =>
+      AppLocalizations(_settings?.locale ?? AppLocale.english);
 
   /// The two app-level command ports (issue #469 — no bound callback):
   /// instance members here (not on the `LiveSessionCommands` extension, which
@@ -427,7 +432,10 @@ class LiveSession extends _$LiveSession {
   /// The prompt bar's menus (issue #56), one per trigger, with the command
   /// menu's ports bound: the `@` menu's row provider ([mentionRows]) and the
   /// `/` row's dispatch ([runCommand]).
-  void _buildMenus() => _menu.buildMenus(rowsFor: mentionRows, run: runCommand);
+  void _buildMenus() {
+    _menu.l10n = _l10n;
+    _menu.buildMenus(rowsFor: mentionRows, run: runCommand);
+  }
 
   /// The session facts and notifier ports the command dispatch reads and
   /// calls (the [CommandMenuPorts] bag the command menu's dispatch runs
@@ -502,6 +510,7 @@ class LiveSession extends _$LiveSession {
   int build(String sessionId) {
     ref.onDispose(_dispose);
     _loadPendingPrompts();
+    _menu.l10n = _l10n;
     _buildMenus();
     _prompt.addListener(_onPromptCleared);
     _scroll.addListener(_onScroll);
@@ -623,7 +632,7 @@ class LiveSession extends _$LiveSession {
     final client = _client;
     if (client == null) {
       if (!_alive || token != _sessionLoadToken) return;
-      _loadError = 'Cannot reach the bridge.';
+      _loadError = _l10n.t(AppStringKey.cannotReachBridge);
       _loading = false;
       _notify();
       return;
@@ -654,14 +663,15 @@ class LiveSession extends _$LiveSession {
     } on SessionsRepositoryError catch (e) {
       if (!_alive || token != _sessionLoadToken) return;
       _loadError = e.statusCode == 0
-          ? 'Cannot reach the bridge.'
-          : 'The bridge could not load the session '
-                '(status ${e.statusCode}).';
+          ? _l10n.t(AppStringKey.cannotReachBridge)
+          : _l10n.fmt(AppStringKey.couldNotLoadSessionStatus, {
+              'status': e.statusCode,
+            });
       _loading = false;
       _notify();
     } catch (_) {
       if (!_alive || token != _sessionLoadToken) return;
-      _loadError = 'Could not load the session.';
+      _loadError = _l10n.t(AppStringKey.couldNotLoadSession);
       _loading = false;
       _notify();
     }
@@ -675,7 +685,7 @@ class LiveSession extends _$LiveSession {
     if (text.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: text));
     if (!_alive) return;
-    _snackBar('Copied the message.');
+    _snackBar(_l10n.t(AppStringKey.copiedMessage));
   }
 
   /// Stop the running turn (issues #160/#163).
@@ -690,7 +700,12 @@ class LiveSession extends _$LiveSession {
       await client.cancel(sessionId);
       return true;
     } on SessionsRepositoryError catch (e) {
-      if (_alive) _snackBar('Could not stop the turn (${_describe(e)}).');
+      if (_alive)
+        _snackBar(
+          _l10n.fmt(AppStringKey.couldNotStopTurnDetail, {
+            'detail': _describe(e),
+          }),
+        );
       return false;
     } finally {
       if (_alive) {
@@ -701,8 +716,9 @@ class LiveSession extends _$LiveSession {
   }
 
   /// A bridge failure in one line, for a snackbar.
-  String _describe(SessionsRepositoryError e) =>
-      e.statusCode == 0 ? 'unreachable' : 'status ${e.statusCode}';
+  String _describe(SessionsRepositoryError e) => e.statusCode == 0
+      ? _l10n.t(AppStringKey.unreachable)
+      : _l10n.fmt(AppStringKey.statusLabel, {'status': e.statusCode});
 
   // ── The view-facing render facts ──────────────────────────────────────────
   /// The turn facts a [TurnFacts] is derived from (issue #283): the view

@@ -248,14 +248,13 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
     // the sheet, so closing it mid-boot lets the create run to completion.
     // The sheet is the provider's only watcher.
     ref.listen<OrbCreationState>(orbCreationProvider, (previous, next) {});
+    final l10n = AppLocalizations(
+      ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
+    );
     final repository = ref.watch(orbsProvider);
     final state = ref.watch(orbsTabControllerProvider);
     if (repository == null) {
-      return CenteredMessage(
-        text: AppLocalizations(
-          ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
-        ).t(AppStringKey.noBridgeConfigured),
-      );
+      return CenteredMessage(text: l10n.t(AppStringKey.noBridgeConfigured));
     }
     if (state.loading && state.orbs == null) {
       return const Center(child: CircularProgressIndicator());
@@ -263,7 +262,7 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
     final orbs = state.orbs;
     if (orbs == null) {
       return ErrorState(
-        message: state.error ?? 'Could not load the orb list.',
+        message: state.error ?? l10n.t(AppStringKey.couldNotLoadOrbList),
         onRetry: () => _controller.load(),
         retryKey: const ValueKey('orbs-retry'),
       );
@@ -272,7 +271,7 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
       floatingActionButton: FloatingActionButton(
         key: const ValueKey('orbs-fab'),
         onPressed: _openWizard,
-        tooltip: 'New orb',
+        tooltip: l10n.t(AppStringKey.newOrb),
         child: const Icon(Icons.add),
       ),
       body: RefreshIndicator(
@@ -302,12 +301,12 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                                 )
                               : const Icon(Icons.system_update_alt, size: 18),
                           label: state.rebuildBusy
-                              ? const Text('Rebuilding…')
-                              : const Text('Rebuild image'),
+                              ? Text(l10n.t(AppStringKey.rebuilding))
+                              : Text(l10n.t(AppStringKey.rebuildImage)),
                         ),
                         const Spacer(),
                         Text(
-                          'Shared base image',
+                          l10n.t(AppStringKey.sharedBaseImage),
                           style: TextStyle(
                             fontSize: 12,
                             color: Theme.of(context).colorScheme.outline,
@@ -318,9 +317,11 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                   ),
                 ),
                 if (orbs.isEmpty)
-                  const SliverFillRemaining(
+                  SliverFillRemaining(
                     hasScrollBody: false,
-                    child: CenteredMessage(text: 'No orbs yet.'),
+                    child: CenteredMessage(
+                      text: l10n.t(AppStringKey.noOrbsYet),
+                    ),
                   )
                 else
                   SliverPadding(

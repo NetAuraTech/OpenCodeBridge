@@ -9,6 +9,8 @@
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/ui/locale.dart';
+
 import '../../model/message.dart';
 import 'markdown.dart';
 import 'orb_notification.dart';
@@ -24,6 +26,7 @@ class MessagePane extends StatelessWidget {
     this.onOrb = false,
     this.copyKey,
     this.onCopy,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   final SessionMessage message;
@@ -46,6 +49,7 @@ class MessagePane extends StatelessWidget {
   final String? copyKey;
 
   final Future<void> Function()? onCopy;
+  final AppLocalizations l10n;
 
   @override
   Widget build(BuildContext context) {
@@ -72,12 +76,12 @@ class MessagePane extends StatelessWidget {
     // happens to carry the `Orb <name> ` prefix keeps its orb label.
     final isHost = onOrb && isUser && !isOrb;
     final label = isOrb
-        ? 'Orb $orbName'
+        ? l10n.fmt(AppStringKey.orbLabel, {'name': orbName})
         : isUser
-        ? (onOrb ? 'Host' : 'You')
+        ? (onOrb ? l10n.t(AppStringKey.hostLabel) : l10n.t(AppStringKey.you))
         : inFlight
-        ? 'Assistant · working…'
-        : 'Assistant';
+        ? l10n.t(AppStringKey.assistantWorking)
+        : l10n.t(AppStringKey.assistant);
     final accent = isOrb
         ? scheme.tertiary
         : isHost
@@ -113,7 +117,7 @@ class MessagePane extends StatelessWidget {
                     size: 14,
                     color: Color(0xFF8F8F8F),
                   ),
-                  tooltip: 'Copy the message',
+                  tooltip: l10n.t(AppStringKey.copyMessage),
                   splashRadius: 12,
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,

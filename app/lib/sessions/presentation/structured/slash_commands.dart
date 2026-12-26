@@ -30,6 +30,7 @@
 ///   host, which the bridge runs as the same user but does not own.
 library;
 
+import '../../../core/ui/locale.dart';
 import '../../model/command.dart';
 
 /// The family of a command, which decides how the screen executes it.
@@ -409,15 +410,89 @@ class SlashCommands {
     ),
   ];
 
+  /// The catalog in [locale]: English is [catalog] itself; French maps
+  /// titles/readTitles by command name (names, aliases and hints stay stable).
+  static List<SlashCommand> catalogFor(AppLocale locale) {
+    if (locale != AppLocale.french) return catalog;
+    const fr = <String, String>{
+      'models': 'Changer de modèle',
+      'agents': 'Changer d’agent',
+      'variants': 'Changer de variante de modèle',
+      'compact': 'Compacter la session',
+      'undo': 'Annuler le message précédent',
+      'redo': 'Refaire',
+      'fork': 'Dupliquer la session',
+      'rename': 'Renommer la session',
+      'export': 'Exporter la transcription de la session',
+      'cd': 'Changer de répertoire de travail',
+      'skills': 'Compétences',
+      'btw': 'Poser une question secondaire',
+      'diff': 'Ouvrir le visionneur de diff',
+      'stats': 'Statistiques d’usage',
+      'worktrees': 'Gérer les workspaces',
+      'stop': 'Arrêter le tour en cours',
+      'sessions': 'Changer de session',
+      'new': 'Nouvelle session',
+      'open': 'Ouvrir une session ou un projet',
+      'usage': 'Voir l’usage',
+      'mcps': 'Serveurs MCP',
+      'connect': 'Connecter une intégration',
+      'status': 'Voir le statut',
+      'pair': 'Appairer un appareil',
+      'reload': 'Recharger la configuration',
+      'plugins': 'Plugins',
+      'clear': 'Effacer la session',
+      'timeline': 'Aller à un message',
+      'copy': 'Copier le dernier message assistant',
+      'help': 'Aide',
+      'settings': 'Ouvrir les paramètres',
+      'themes': 'Changer de thème',
+      'debug': 'Voir les infos de débogage',
+      'exit': 'Quitter l’application',
+    };
+    const frRead = <String, String>{
+      'export': 'Export',
+      'diff': 'Diff',
+      'stats': 'Statistiques d’usage',
+      'worktrees': 'Worktrees',
+      'usage': 'Usage',
+      'mcps': 'Serveurs MCP',
+      'status': 'Statut',
+      'pair': 'Code d’appairage',
+      'plugins': 'Plugins',
+    };
+    return [
+      for (final c in catalog)
+        SlashCommand(
+          name: c.name,
+          title: fr[c.name] ?? c.title,
+          family: c.family,
+          scope: c.scope,
+          aliases: c.aliases,
+          takesArg: c.takesArg,
+          argHint: c.argHint,
+          description: c.description,
+          read: c.read,
+          readTitle: c.readTitle == null
+              ? null
+              : (frRead[c.name] ?? c.readTitle),
+        ),
+    ];
+  }
+
   /// The static catalog merged with the project's [custom] commands (family
   /// [CommandFamily.custom]), de-duplicated by name (a custom command does not
   /// replace a built-in; the built-in wins on a name collision). Each custom
   /// command becomes a menu entry whose subtitle is its description and which
   /// always takes an argument — the text typed after the name.
-  static List<SlashCommand> withCustom(List<OpencodeCommand> custom) {
-    final names = {for (final c in catalog) c.name};
+  static List<SlashCommand> withCustom(
+    List<OpencodeCommand> custom, [
+    AppLocale locale = AppLocale.english,
+  ]) {
+    final base = catalogFor(locale);
+    final names = {for (final c in base) c.name};
     return [
-      ...catalog,
+      ...base,
       for (final c in custom)
         if (!names.contains(c.name))
           SlashCommand(

@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/ui/locale.dart';
+
 import '../../model/permission.dart';
 
 /// The approve/deny banner for pending permission requests (spec §6:
@@ -16,6 +18,7 @@ class PermissionBanner extends StatelessWidget {
     required this.pending,
     required this.onReply,
     this.replyBusyId,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   /// The requests awaiting a decision (endpoint 8); empty renders nothing.
@@ -28,6 +31,7 @@ class PermissionBanner extends StatelessWidget {
   /// The request with the reply in flight: its row shows progress instead of
   /// the decision buttons.
   final String? replyBusyId;
+  final AppLocalizations l10n;
 
   @override
   Widget build(BuildContext context) {
@@ -49,6 +53,7 @@ class PermissionBanner extends StatelessWidget {
               request: request,
               busy: replyBusyId == request.id,
               onReply: (reply) => onReply(request, reply),
+              l10n: l10n,
             ),
         ],
       ),
@@ -61,11 +66,13 @@ class _PermissionRow extends StatelessWidget {
     required this.request,
     required this.busy,
     required this.onReply,
+    required this.l10n,
   });
 
   final PermissionRequest request;
   final bool busy;
   final ValueChanged<PermissionReply> onReply;
+  final AppLocalizations l10n;
 
   String get _resources => request.resources.join(' ');
 
@@ -84,7 +91,9 @@ class _PermissionRow extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Permission requested: ${request.action}',
+                  l10n.fmt(AppStringKey.permissionRequested, {
+                    'action': request.action,
+                  }),
                   style: TextStyle(
                     fontWeight: FontWeight.w600,
                     color: scheme.error,
@@ -118,10 +127,10 @@ class _PermissionRow extends StatelessWidget {
                 : Wrap(
                     spacing: 8,
                     children: [
-                      for (final (reply, label) in const [
-                        (PermissionReply.once, 'Once'),
-                        (PermissionReply.always, 'Always'),
-                        (PermissionReply.reject, 'Reject'),
+                      for (final (reply, label) in [
+                        (PermissionReply.once, l10n.t(AppStringKey.once)),
+                        (PermissionReply.always, l10n.t(AppStringKey.always)),
+                        (PermissionReply.reject, l10n.t(AppStringKey.reject)),
                       ])
                         TextButton(
                           key: ValueKey(

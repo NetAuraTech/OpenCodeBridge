@@ -122,6 +122,9 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   /// view's `/themes` command) are unavailable.
   SettingsRepository? get _settings => ref.read(appSettingsProvider);
 
+  AppLocalizations get _l10n =>
+      AppLocalizations(_settings?.locale ?? AppLocale.english);
+
   /// The tab's own subscription to [_events] (spec §8): the session-level
   /// events that change *which rows exist* — a spawned/created session, a
   /// title the agent assigns (`session.renamed`), a deletion — and the turn
@@ -352,7 +355,8 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
       return const Center(child: CircularProgressIndicator());
     }
     if (_controller.list.rows == null) {
-      final error = state.error ?? 'Could not load the session list.';
+      final error =
+          state.error ?? _l10n.t(AppStringKey.couldNotLoadSessionList);
       return ErrorState(
         message: error,
         onRetry: () => unawaited(_controller.load()),
@@ -388,6 +392,7 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
         _SidebarToggleRail(
           collapsed: _sidebarCollapsed,
           onToggle: _toggleSidebar,
+          l10n: _l10n,
         ),
         if (!_sidebarCollapsed) ...[
           SizedBox(
@@ -432,7 +437,11 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
         Column(
           mainAxisSize: MainAxisSize.max,
           children: [
-            _NarrowTopBar(drawerOpen: _drawerOpen, onToggle: _toggleDrawer),
+            _NarrowTopBar(
+              drawerOpen: _drawerOpen,
+              onToggle: _toggleDrawer,
+              l10n: _l10n,
+            ),
             Expanded(
               child: KeyedSubtree(
                 key: const ValueKey('sessions-detail-pane'),
@@ -510,6 +519,7 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     final state = ref.watch(sessionsTabControllerProvider);
     final client = _client;
     return SessionList(
+      l10n: _l10n,
       state: state,
       list: _controller.list,
       onNewProject: _newProject,
@@ -544,9 +554,9 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   Widget _buildDetailPane({required bool showClose}) {
     final session = _controller.list.selected;
     if (session == null || _client == null) {
-      return const CenteredMessage(
-        key: ValueKey('sessions-detail-empty'),
-        text: 'Select a session to view its details.',
+      return CenteredMessage(
+        key: const ValueKey('sessions-detail-empty'),
+        text: _l10n.t(AppStringKey.selectSession),
       );
     }
     return StructuredSessionPanel(
@@ -574,8 +584,11 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     if (client == null || fs == null || _state.newSessionBusy) return;
     final session = await showDialog<Session>(
       context: context,
-      builder: (context) =>
-          NewProjectDialog(fs: fs, onCreate: client.createInDirectory),
+      builder: (context) => NewProjectDialog(
+        fs: fs,
+        onCreate: client.createInDirectory,
+        l10n: _l10n,
+      ),
     );
     if (session == null || !mounted) return; // The user cancelled.
     final result = await _controller.openNewSession(session);
@@ -606,19 +619,18 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Delete this session?'),
+        title: Text(_l10n.t(AppStringKey.deleteSessionTitle)),
         content: Text(
-          '"${session.title}" will be deleted from the opencode service. '
-          'This cannot be undone.',
+          _l10n.fmt(AppStringKey.deleteSessionBody, {'title': session.title}),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(_l10n.t(AppStringKey.cancel)),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
+            child: Text(_l10n.t(AppStringKey.delete)),
           ),
         ],
       ),
@@ -640,7 +652,8 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     if (_client == null || _state.movingId != null) return;
     final name = await showDialog<String>(
       context: context,
-      builder: (context) => MoveToOrbDialog(sessionTitle: session.title),
+      builder: (context) =>
+          MoveToOrbDialog(sessionTitle: session.title, l10n: _l10n),
     );
     if (name == null || name.isEmpty || !mounted) return;
     final result = await _controller.moveToOrb(session.id, name);
@@ -756,7 +769,7 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
               children: [
                 Row(
                   children: [
-                    const Expanded(child: Text('Session costs')),
+                    Expanded(child: Text(_l10n.t(AppStringKey.sessionCosts))),
                     IconButton(
                       key: const ValueKey('cost-aggregates-close'),
                       icon: const Icon(Icons.close),
@@ -766,7 +779,11 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
                 ),
                 const SizedBox(height: 8),
                 Expanded(
-                  child: CostAggregatesPanel(client: client, rows: rows),
+                  child: CostAggregatesPanel(
+                    l10n: _l10n,
+                    client: client,
+                    rows: rows,
+                  ),
                 ),
               ],
             ),
@@ -792,7 +809,11 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
 /// the same whether it collapses the persistent column (wide) or opens and
 /// closes the overlay drawer (narrow).
 class _SidebarToggle extends StatelessWidget {
-  const _SidebarToggle({required this.collapsed, required this.onToggle});
+  const _SidebarToggle({
+    required this.collapsed,
+    required this.onToggle,
+    this.l10n = const AppLocalizations(AppLocale.english),
+  });
 
   /// True when the sidebar is not shown (the icon points outward): the wide
   /// rail's collapsed state, or the narrow drawer's closed state.
@@ -800,10 +821,14 @@ class _SidebarToggle extends StatelessWidget {
 
   final VoidCallback onToggle;
 
+  final AppLocalizations l10n;
+
   @override
   Widget build(BuildContext context) => IconButton(
     key: const ValueKey('sessions-sidebar-toggle'),
-    tooltip: collapsed ? 'Expand sidebar' : 'Collapse sidebar',
+    tooltip: collapsed
+        ? l10n.t(AppStringKey.expandSidebar)
+        : l10n.t(AppStringKey.collapseSidebar),
     icon: Icon(collapsed ? Icons.chevron_right : Icons.chevron_left),
     onPressed: onToggle,
   );
@@ -815,7 +840,11 @@ class _SidebarToggle extends StatelessWidget {
 /// only thing of the list pane that remains visible — no icons rail, no
 /// status dots.
 class _SidebarToggleRail extends StatelessWidget {
-  const _SidebarToggleRail({required this.collapsed, required this.onToggle});
+  const _SidebarToggleRail({
+    required this.collapsed,
+    required this.onToggle,
+    this.l10n = const AppLocalizations(AppLocale.english),
+  });
 
   /// The rail's width (and the toggle's): the detail pane starts right of it
   /// in both states, so collapsing never moves the toggle.
@@ -826,12 +855,18 @@ class _SidebarToggleRail extends StatelessWidget {
 
   final VoidCallback onToggle;
 
+  final AppLocalizations l10n;
+
   @override
   Widget build(BuildContext context) => SizedBox(
     width: width,
     child: Align(
       alignment: Alignment.topCenter,
-      child: _SidebarToggle(collapsed: collapsed, onToggle: onToggle),
+      child: _SidebarToggle(
+        collapsed: collapsed,
+        onToggle: onToggle,
+        l10n: l10n,
+      ),
     ),
   );
 }
@@ -843,13 +878,19 @@ class _SidebarToggleRail extends StatelessWidget {
 /// "collapse" state and closes it, so it always stays reachable (the drawer
 /// and its scrim sit below this bar, never over it).
 class _NarrowTopBar extends StatelessWidget {
-  const _NarrowTopBar({required this.drawerOpen, required this.onToggle});
+  const _NarrowTopBar({
+    required this.drawerOpen,
+    required this.onToggle,
+    this.l10n = const AppLocalizations(AppLocale.english),
+  });
 
   /// True while the overlay drawer is open (the toggle shows the "collapse"
   /// state and closes it).
   final bool drawerOpen;
 
   final VoidCallback onToggle;
+
+  final AppLocalizations l10n;
 
   @override
   Widget build(BuildContext context) => Material(
@@ -859,13 +900,20 @@ class _NarrowTopBar extends StatelessWidget {
       height: kToolbarHeight,
       child: Row(
         children: [
-          _SidebarToggle(collapsed: !drawerOpen, onToggle: onToggle),
+          _SidebarToggle(
+            collapsed: !drawerOpen,
+            onToggle: onToggle,
+            l10n: l10n,
+          ),
           Expanded(
             child: Padding(
               padding: const EdgeInsets.only(right: 8),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: Text('Sessions', overflow: TextOverflow.ellipsis),
+                child: Text(
+                  l10n.t(AppStringKey.sessions),
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
             ),
           ),

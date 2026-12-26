@@ -2,6 +2,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/ui/locale.dart';
+import '../../settings/settings_providers.dart';
 import '../../sessions/model/session.dart';
 import '../model/orb.dart';
 import '../model/orb_state_machine.dart';
@@ -44,6 +46,10 @@ class OrbCard extends ConsumerStatefulWidget {
 }
 
 class OrbCardState extends ConsumerState<OrbCard> {
+  AppLocalizations get _l10n => AppLocalizations(
+    ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
+  );
+
   OrbsTabController get _controller =>
       ref.read(orbsTabControllerProvider.notifier);
 
@@ -57,6 +63,7 @@ class OrbCardState extends ConsumerState<OrbCard> {
       pushFailing: orb.pushFailing,
       ghAuthFailed: orb.ghAuthFailed,
       bootReason: orb.bootReason,
+      l10n: _l10n,
     );
     return Material(
       color: Colors.transparent,
@@ -114,7 +121,7 @@ class OrbCardState extends ConsumerState<OrbCard> {
               Row(
                 children: [
                   Text(
-                    stateWord(orb.state),
+                    stateWord(orb.state, _l10n),
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w500,
@@ -134,9 +141,7 @@ class OrbCardState extends ConsumerState<OrbCard> {
                   ],
                   const Spacer(),
                   Text(
-                    _sessionCount(state) == 1
-                        ? '1 session'
-                        : '${_sessionCount(state)} sessions',
+                    _l10n.sessionCount(_sessionCount(state)),
                     style: TextStyle(fontSize: 12, color: scheme.outline),
                   ),
                 ],
@@ -203,7 +208,7 @@ class OrbCardState extends ConsumerState<OrbCard> {
     try {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
     } catch (_) {
-      _snackBar('Could not open the pull request.');
+      _snackBar(_l10n.t(AppStringKey.couldNotOpenPr));
     }
   }
 
@@ -228,7 +233,7 @@ class OrbCardState extends ConsumerState<OrbCard> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
+            child: Text(_l10n.t(AppStringKey.cancel)),
           ),
           FilledButton(
             key: ValueKey(confirmKey),
@@ -249,11 +254,9 @@ class OrbCardState extends ConsumerState<OrbCard> {
   /// afterwards the list re-fetches (the card is stopped).
   Future<void> _confirmStop(OrbRecord orb) async {
     final confirmed = await _confirm(
-      'Stop this orb?',
-      '"${orb.name}" will be stopped: its sessions are moved to the host as '
-          'plain sessions first, and the container is stopped last. The '
-          'workspace and branch are untouched.',
-      'Stop',
+      _l10n.t(AppStringKey.stopOrbTitle),
+      _l10n.fmt(AppStringKey.stopOrbBody, {'name': orb.name}),
+      _l10n.t(AppStringKey.stop),
       'orb-stop-confirm',
     );
     if (!confirmed || !context.mounted) return;
@@ -276,11 +279,9 @@ class OrbCardState extends ConsumerState<OrbCard> {
   /// are lost.
   Future<void> _confirmFreshState(OrbRecord orb) async {
     final confirmed = await _confirm(
-      'Start with fresh state?',
-      '"${orb.name}" starts over with a fresh opencode state. Its workspace '
-          'is kept — uncommitted work included — but its in-orb sessions are '
-          'lost.',
-      'Start',
+      _l10n.t(AppStringKey.freshStateTitle),
+      _l10n.fmt(AppStringKey.freshStateBody, {'name': orb.name}),
+      _l10n.t(AppStringKey.start),
       'orb-fresh-state-confirm',
     );
     if (!confirmed || !context.mounted) return;
@@ -317,13 +318,9 @@ class OrbCardState extends ConsumerState<OrbCard> {
   /// A refusal anyway (or a wire failure) is a snackbar with its detail.
   Future<void> _confirmForceDelete(OrbRecord orb) async {
     final confirmed = await _confirm(
-      'Force delete this orb?',
-      '"${orb.name}" carries work that the guard will not delete on its own — '
-          'uncommitted changes, unpushed commits, or a workspace that cannot '
-          'be verified. Force delete removes the container, the workspace and '
-          'data volumes, and the state directory: everything in the orb is '
-          'discarded. This cannot be undone.',
-      'Force delete',
+      _l10n.t(AppStringKey.forceDeleteTitle),
+      _l10n.fmt(AppStringKey.forceDeleteBody, {'name': orb.name}),
+      _l10n.t(AppStringKey.forceDelete),
       'orb-force-delete-confirm',
     );
     if (!confirmed || !context.mounted) return;
@@ -335,10 +332,9 @@ class OrbCardState extends ConsumerState<OrbCard> {
   /// first, then the bridge removes the orphan's labeled volumes and state dir.
   Future<void> _confirmCleanOrphan(OrbRecord orb) async {
     final confirmed = await _confirm(
-      'Clean up the orphan?',
-      'This removes the orphaned volumes and state directory of "'
-          '${orb.name}". The orb has no container; this cannot be undone.',
-      'Clean up',
+      _l10n.t(AppStringKey.cleanUpTitle),
+      _l10n.fmt(AppStringKey.cleanUpBody, {'name': orb.name}),
+      _l10n.t(AppStringKey.cleanup),
       'orb-clean-confirm',
     );
     if (!confirmed || !context.mounted) return;
@@ -364,17 +360,23 @@ class OrbCardState extends ConsumerState<OrbCard> {
     final deleting = state.deleting.contains(orb.id);
     final freshStating = state.freshStating.contains(orb.id);
     final update = _CardAction(
-      label: updating ? 'Updating…' : 'Update',
+      label: updating
+          ? _l10n.t(AppStringKey.updating)
+          : _l10n.t(AppStringKey.update),
       enabled: true,
       onPressed: () => _update(orb),
     );
     final forceDelete = _CardAction(
-      label: deleting ? 'Deleting…' : 'Force delete',
+      label: deleting
+          ? _l10n.t(AppStringKey.deleting)
+          : _l10n.t(AppStringKey.forceDelete),
       enabled: true,
       onPressed: () => _confirmForceDelete(orb),
     );
     final freshState = _CardAction(
-      label: freshStating ? 'Starting…' : 'Fresh state',
+      label: freshStating
+          ? _l10n.t(AppStringKey.starting)
+          : _l10n.t(AppStringKey.freshState),
       enabled: !freshStating,
       onPressed: () => _confirmFreshState(orb),
     );
@@ -385,7 +387,9 @@ class OrbCardState extends ConsumerState<OrbCard> {
     if (s.isStoppedLike) {
       return [
         _CardAction(
-          label: waking ? 'Waking…' : 'Wake',
+          label: waking
+              ? _l10n.t(AppStringKey.waking)
+              : _l10n.t(AppStringKey.wake),
           enabled: true,
           onPressed: () => _wake(orb),
         ),
@@ -396,12 +400,16 @@ class OrbCardState extends ConsumerState<OrbCard> {
     if (s.isRunning) {
       return [
         _CardAction(
-          label: stopping ? 'Stopping…' : 'Stop',
+          label: stopping
+              ? _l10n.t(AppStringKey.stopping)
+              : _l10n.t(AppStringKey.stop),
           enabled: true,
           onPressed: () => _confirmStop(orb),
         ),
         _CardAction(
-          label: creatingSession ? 'Creating…' : 'New session',
+          label: creatingSession
+              ? _l10n.t(AppStringKey.creating)
+              : _l10n.t(AppStringKey.newSession),
           enabled: true,
           onPressed: () => _newSession(orb),
         ),
@@ -422,7 +430,7 @@ class OrbCardState extends ConsumerState<OrbCard> {
     if (s.isOrphan) {
       return [
         _CardAction(
-          label: 'Clean up',
+          label: _l10n.t(AppStringKey.cleanup),
           enabled: true,
           onPressed: () => _confirmCleanOrphan(orb),
         ),
@@ -504,22 +512,25 @@ class _PrBadge extends StatelessWidget {
 /// The orb's state word on the card (spec §9.4): read from the state machine's
 /// named kind, so a new orb state is a module change the switch is forced to
 /// answer (issue #281, S11c).
-String stateWord(String state) {
+String stateWord(
+  String state, [
+  AppLocalizations l10n = const AppLocalizations(AppLocale.english),
+]) {
   switch (OrbState.parse(state).kind) {
     case OrbStateKind.running:
-      return 'running';
+      return l10n.t(AppStringKey.orbStateRunning);
     case OrbStateKind.stopped:
-      return 'stopped';
+      return l10n.t(AppStringKey.orbStateStopped);
     case OrbStateKind.preparing:
-      return 'preparing';
+      return l10n.t(AppStringKey.orbStatePreparing);
     case OrbStateKind.cleanupPending:
-      return 'cleanup pending';
+      return l10n.t(AppStringKey.orbStateCleanupPending);
     case OrbStateKind.brokenWorkspace:
     case OrbStateKind.brokenState:
     case OrbStateKind.brokenShell:
-      return 'broken';
+      return l10n.t(AppStringKey.orbStateBroken);
     case OrbStateKind.orphan:
-      return 'orphaned';
+      return l10n.t(AppStringKey.orbStateOrphaned);
     case null:
       return state;
   }
@@ -535,23 +546,24 @@ String? stateDetail(
   bool pushFailing = false,
   String? ghAuthFailed,
   String? bootReason,
+  AppLocalizations l10n = const AppLocalizations(AppLocale.english),
 }) {
   final s = OrbState.parse(state);
   final detail = s.detail;
   if (s.isPreparing && detail != null) {
-    return 'stage: $detail';
+    return l10n.fmt(AppStringKey.stagePrefix, {'detail': detail});
   }
   switch (s.kind) {
     case OrbStateKind.brokenWorkspace:
-      return 'workspace volume missing';
+      return l10n.t(AppStringKey.workspaceVolumeMissing);
     case OrbStateKind.brokenState:
-      return 'state directory missing';
+      return l10n.t(AppStringKey.stateDirectoryMissing);
     case OrbStateKind.brokenShell:
       // The boot's own reason, verbatim (issue #149): the card says what the
       // refusal says — an orb whose agent cannot run a command (spec §6.8).
-      return bootReason ?? 'the agent cannot run a command';
+      return bootReason ?? l10n.t(AppStringKey.agentCannotRun);
     case OrbStateKind.orphan:
-      return 'volumes without a container';
+      return l10n.t(AppStringKey.volumesWithoutContainer);
     case OrbStateKind.preparing:
     case null:
     case OrbStateKind.running:
@@ -566,9 +578,9 @@ String? stateDetail(
   // push, so "push is failing" would be the symptom of this cause, not a
   // competing verdict. Say why first.
   if (ghAuthFailed != null && ghAuthFailed.isNotEmpty) {
-    return 'gh authentication failed: $ghAuthFailed';
+    return l10n.fmt(AppStringKey.ghAuthFailed, {'detail': ghAuthFailed});
   }
-  if (pushFailing) return 'push to the remote is failing';
+  if (pushFailing) return l10n.t(AppStringKey.pushFailing);
   return null;
 }
 
