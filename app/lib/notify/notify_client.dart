@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:opencodebridge/core/net/authenticated_http.dart';
 import 'package:opencodebridge/core/net/client_pool.dart';
 import 'package:opencodebridge/notify/notify_kind.dart';
+import 'package:opencodebridge/notify/quiet_hours.dart';
 
 /// The app-side client of the bridge's push registration (issue #24):
 /// the FCM device token plus the events the Settings toggles have enabled.
@@ -16,7 +17,14 @@ class NotifyClient {
 
   /// Registers (or re-registers) the device's FCM [token] with exactly the
   /// enabled [events]; the bridge's latest call wins.
-  Future<void> registerDevice(String token, Set<NotifyKind> events) async {
+  ///
+  /// [quietHours] (issue #783) is sent when present so the bridge's
+  /// fan-out can suppress this device's push during its interval.
+  Future<void> registerDevice(
+    String token,
+    Set<NotifyKind> events, {
+    QuietHours? quietHours,
+  }) async {
     try {
       final response = await bridgeRequest(
         sharedClientPool.forBase(_base),
@@ -25,6 +33,7 @@ class NotifyClient {
         body: jsonEncode({
           'token': token,
           'events': [for (final kind in events) kind.wire],
+          if (quietHours != null) 'quietHours': quietHours.toJson(),
         }),
         contentType: ContentType.json,
       );

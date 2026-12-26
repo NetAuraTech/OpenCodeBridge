@@ -30,6 +30,7 @@ import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/notify/notify_kind.dart';
+import 'package:opencodebridge/notify/quiet_hours.dart';
 
 import '../support/posix_skip.dart';
 import '../support/service_descriptor_skip.dart';
@@ -4262,6 +4263,51 @@ void main() {
         NotifyKind.turnEnded,
       });
     });
+
+    test(
+      'a registration with quiet hours lands them in the service (#783)',
+      () async {
+        final (status, _) = await _postRaw(
+          base,
+          'api/notify/device-token',
+          '{"token":"tok_q","events":["turnEnded"],'
+              '"quietHours":{"enabled":true,"start":"22:00","end":"07:00",'
+              '"timezone":"Europe/Paris"}}',
+        );
+        expect(status, 200);
+        expect(
+          notify.quietHours('tok_q'),
+          const QuietHours(
+            enabled: true,
+            startMinutes: 1320,
+            endMinutes: 420,
+            timezone: 'Europe/Paris',
+          ),
+        );
+      },
+    );
+
+    test(
+      'a malformed quiet-hours field is 400 and registers nothing (#783)',
+      () async {
+        for (final body in const [
+          '{"token":"tok","events":[],"quietHours":{"enabled":true,'
+              '"start":"25:00","end":"07:00","timezone":"UTC"}}',
+          '{"token":"tok","events":[],"quietHours":{"enabled":true,'
+              '"start":"22:00","end":"07:00","timezone":"Mars/Olympus"}}',
+          '{"token":"tok","events":[],"quietHours":"22:00-07:00"}',
+        ]) {
+          final (status, response) = await _postRaw(
+            base,
+            'api/notify/device-token',
+            body,
+          );
+          expect(status, 400, reason: body);
+          expect(jsonDecode(response), {'error': 'invalid_body'});
+        }
+        expect(notify.deviceCount, 0);
+      },
+    );
 
     test(
       'an empty events list registers the token with no push enabled',

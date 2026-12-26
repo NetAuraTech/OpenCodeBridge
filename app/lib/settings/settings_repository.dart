@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/app/app_mode.dart';
 import '../afk/model/afk_settings.dart';
 import '../sessions/model/pending_prompt.dart';
+import '../notify/quiet_hours.dart';
 import 'model/bridge_profile.dart';
 
 /// Persisted app settings, backed by [SharedPreferences].
@@ -44,6 +45,10 @@ class SettingsRepository {
   static const String _keyNotifyTurnEnded = 'notify.turnEnded';
   static const String _keyNotifyDocker = 'notify.dockerContainer';
   static const String _keyNotifyAfkRun = 'notify.afkRun';
+
+  /// The persisted quiet-hours schedule (issue #783), as a JSON object
+  /// under `notify.quietHours`. Exposed so tests can seed it.
+  static const String keyQuietHours = 'notify.quietHours';
   static const String _keyFirebaseProject = 'notify.firebaseProject';
   static const String _keySoundEvents = 'sound.events';
   static const String _keyAfkArmedRepos = 'afk.armedRepos';
@@ -330,6 +335,25 @@ class SettingsRepository {
   bool get notifyAfkRun => _prefs.getBool(_keyNotifyAfkRun) ?? false;
 
   set notifyAfkRun(bool value) => _prefs.setBool(_keyNotifyAfkRun, value);
+
+  /// The quiet-hours schedule (issue #783): an explicit interval and
+  /// timezone, sent to the bridge on device registration so its fan-out
+  /// suppresses push per device. Disabled by default; a corrupt or
+  /// malformed stored value degrades to [QuietHours.defaultQuietHours].
+  QuietHours get quietHours {
+    final raw = _prefs.getString(keyQuietHours);
+    if (raw == null) return QuietHours.defaultQuietHours;
+    Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } catch (_) {
+      return QuietHours.defaultQuietHours;
+    }
+    return QuietHours.fromJson(decoded) ?? QuietHours.defaultQuietHours;
+  }
+
+  set quietHours(QuietHours value) =>
+      _prefs.setString(keyQuietHours, jsonEncode(value.toJson()));
 
   /// The desktop session-sound toggle (issue #246): on by default, so a
   /// fresh install plays the sounds until the user turns them off. Desktop

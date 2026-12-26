@@ -126,7 +126,11 @@ class NotificationService {
     final token = _token;
     if (token == null) return;
     try {
-      await NotifyClient(_bridgeBase).registerDevice(token, _enabledKinds());
+      await NotifyClient(_bridgeBase).registerDevice(
+        token,
+        _enabledKinds(),
+        quietHours: _settings.quietHours,
+      );
     } catch (_) {
       // The bridge is unreachable, or push is unconfigured there (503):
       // the next toggle change re-registers.

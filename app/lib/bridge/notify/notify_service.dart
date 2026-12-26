@@ -2,6 +2,7 @@ import 'delivery_policy.dart';
 import 'fcm_sender.dart';
 import 'notify_service_contract.dart';
 import '../../notify/notify_kind.dart';
+import '../../notify/quiet_hours.dart';
 
 /// The bridge's push dispatch (issue #24): the device registry and the
 /// fan-out of the three push events — the sender's **contract** (issue
@@ -20,7 +21,10 @@ import '../../notify/notify_kind.dart';
 ///
 /// - The per-kind toggle filtering stays here — the policy knows a delivery
 ///   to one device, not a fan-out. [send] loops the registry and builds one
-///   plan per eligible device.
+///   plan per eligible device. A device inside its registered quiet hours
+///   (issue #783) is skipped before any plan is built — for every kind,
+///   including highPriority — so suppression changes no plan state and
+///   creates no backlog.
 /// - Each device's plan is a **single non-durable primary** channel:
 ///   [ChannelRole.primary] (the push — the fan-out has no fallback, so no
 ///   **primary-vs-fallback** split) and `durable: false`. A non-durable
@@ -42,14 +46,23 @@ import '../../notify/notify_kind.dart';
 /// tests). [close] releases that sender; [deviceCount] and [enabledKinds]
 /// are observability reads of the registry.
 class NotifyService implements NotifyServiceContract {
-  NotifyService({required this.sender});
+  NotifyService({required this.sender, DateTime Function()? now})
+    : _now = now ?? DateTime.now;
 
   /// The FCM transport (the Admin SDK by default; the raw HTTP v1 fallback
   /// when `OPENCODEBRIDGE_FCM_TRANSPORT=http`).
   final FcmSender sender;
 
+  /// The wall clock quiet hours are evaluated against (tests inject it).
+  final DateTime Function() _now;
+
   /// token → the kinds its Settings toggles have enabled.
   final Map<String, Set<NotifyKind>> _devices = {};
+
+  /// token → its registered [QuietHours] (issue #783). Absent when the
+  /// device registered without a schedule, or with one disabled state
+  /// replaced by a bare re-registration.
+  final Map<String, QuietHours> _quietHours = {};
 
   /// The number of registered device tokens (tests/observability).
   int get deviceCount => _devices.length;
@@ -61,9 +74,25 @@ class NotifyService implements NotifyServiceContract {
   /// Registers (or re-registers) [token] with exactly the enabled
   /// [events]. The app calls this on connect and on every Settings toggle
   /// change; the latest call wins.
-  void registerDevice(String token, Set<NotifyKind> events) {
+  ///
+  /// [quietHours] (issue #783) is the device's quiet-hours schedule: when
+  /// present it replaces any previous one, when absent it clears it.
+  void registerDevice(
+    String token,
+    Set<NotifyKind> events, {
+    QuietHours? quietHours,
+  }) {
     _devices[token] = Set.of(events);
+    if (quietHours == null) {
+      _quietHours.remove(token);
+    } else {
+      _quietHours[token] = quietHours;
+    }
   }
+
+  /// The quiet-hours schedule [token] currently has registered, or `null`
+  /// when it registered none (tests/observability).
+  QuietHours? quietHours(String token) => _quietHours[token];
 
   /// Releases the sender (the bridge's `stop`).
   @override
@@ -146,6 +175,15 @@ class NotifyService implements NotifyServiceContract {
     var landed = 0;
     for (final entry in _devices.entries) {
       if (!entry.value.contains(kind)) continue;
+      // Quiet hours (issue #783), per device, before any DeliveryPlan is
+      // built: a device inside its interval is skipped for every kind,
+      // including highPriority. No plan is attempted, so no DeliveryPlan
+      // state (owed, fallbackSent) changes and nothing is owed or replayed
+      // later — the suppression is exactly one skipped push. The event
+      // still reaches the client-side notification center, which reads
+      // the event stream independently of this fan-out.
+      final quiet = _quietHours[entry.key];
+      if (quiet != null && quiet.isQuietAt(_now())) continue;
       // One plan per device: a fresh non-durable single-primary plan per
       // event (nothing is owed across events — a later send re-delivers
       // to the same device), attempted once (fire-and-forget, the policy's

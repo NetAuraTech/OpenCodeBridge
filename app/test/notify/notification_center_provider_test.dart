@@ -105,6 +105,15 @@ void main() {
       expect(state().entries.any((e) => e.id == 'evt_0'), isFalse);
     });
 
+    test('records events regardless of push suppression (issue #783): '
+        'the center is fed by the event stream, not by the fan-out', () {
+      // Quiet hours suppress only the bridge push fan-out; this provider
+      // never consults toggles or schedules, so the entry still lands.
+      final notifier = container.read(notificationCenterProvider.notifier);
+      notifier.ingest(permissionEvent('evt_q'));
+      expect(state().entries.map((e) => e.id), ['evt_q']);
+    });
+
     test('ingesting an unmappable event is a no-op', () {
       final notifier = container.read(notificationCenterProvider.notifier);
       notifier.ingest(

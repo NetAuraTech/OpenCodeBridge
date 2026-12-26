@@ -23,6 +23,7 @@ import '../../settings/settings_providers.dart';
 import '../../settings/settings_repository.dart';
 import '../firebase_project.dart';
 import '../model/firebase_service_account.dart';
+import '../quiet_hours.dart';
 
 /// The Settings tab's notifications section (issue #24, the push toggles;
 /// the AFK run's own push toggle — spec #376, T5; the desktop session-sound
@@ -116,6 +117,13 @@ class _NotifySectionState extends ConsumerState<NotifySection> {
             actions.onNotifyToggled?.call();
           },
         ),
+        // Quiet hours (issue #783): an explicit interval and timezone,
+        // persisted and re-registered like the push toggles — the bridge's
+        // fan-out then suppresses this device's push during the interval.
+        _QuietHoursSection(
+          settings: settings,
+          onChanged: actions.onNotifyToggled,
+        ),
         // The desktop session-sound toggle (issue #246): on by default. It is
         // in the Notifications family like the push toggles above, but it
         // drives the local sounds only — the change needs no push
@@ -139,6 +147,116 @@ class _NotifySectionState extends ConsumerState<NotifySection> {
             path: widget.serviceAccountPath,
           ),
       ],
+    );
+  }
+}
+
+/// The quiet-hours editor (issue #783): an enable switch plus the
+/// explicit interval (`HH:mm` start/end) and IANA timezone. Every change
+/// persists through [SettingsRepository] and re-registers the device
+/// ([onChanged]), so the bridge's fan-out applies the new schedule
+/// immediately. Invalid times are ignored, keeping the last good value.
+class _QuietHoursSection extends StatefulWidget {
+  const _QuietHoursSection({required this.settings, this.onChanged});
+
+  final SettingsRepository settings;
+  final VoidCallback? onChanged;
+
+  @override
+  State<_QuietHoursSection> createState() => _QuietHoursSectionState();
+}
+
+class _QuietHoursSectionState extends State<_QuietHoursSection> {
+  late final TextEditingController _startController;
+  late final TextEditingController _endController;
+
+  @override
+  void initState() {
+    super.initState();
+    final quiet = widget.settings.quietHours;
+    _startController = TextEditingController(
+      text: QuietHours.formatTimeOfDay(quiet.startMinutes),
+    );
+    _endController = TextEditingController(
+      text: QuietHours.formatTimeOfDay(quiet.endMinutes),
+    );
+  }
+
+  @override
+  void dispose() {
+    _startController.dispose();
+    _endController.dispose();
+    super.dispose();
+  }
+
+  void _commit(QuietHours quiet) {
+    widget.settings.quietHours = quiet;
+    setState(() {});
+    widget.onChanged?.call();
+  }
+
+  void _submitStart(String value) {
+    final minutes = QuietHours.parseTimeOfDay(value);
+    if (minutes == null) return;
+    _commit(widget.settings.quietHours.copyWith(startMinutes: minutes));
+  }
+
+  void _submitEnd(String value) {
+    final minutes = QuietHours.parseTimeOfDay(value);
+    if (minutes == null) return;
+    _commit(widget.settings.quietHours.copyWith(endMinutes: minutes));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final quiet = widget.settings.quietHours;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SwitchListTile(
+            key: const ValueKey('quiet-hours-enabled'),
+            title: const Text('Quiet hours (suppress push)'),
+            value: quiet.enabled,
+            onChanged: (value) => _commit(quiet.copyWith(enabled: value)),
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _startController,
+                  key: const ValueKey('quiet-hours-start'),
+                  decoration: const InputDecoration(labelText: 'From (HH:mm)'),
+                  onSubmitted: _submitStart,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  controller: _endController,
+                  key: const ValueKey('quiet-hours-end'),
+                  decoration: const InputDecoration(labelText: 'To (HH:mm)'),
+                  onSubmitted: _submitEnd,
+                ),
+              ),
+            ],
+          ),
+          DropdownButton<String>(
+            key: const ValueKey('quiet-hours-timezone'),
+            isExpanded: true,
+            value: quiet.timezone,
+            items: [
+              for (final zone in QuietHours.knownTimezones)
+                DropdownMenuItem<String>(value: zone, child: Text(zone)),
+            ],
+            onChanged: (zone) {
+              if (zone == null) return;
+              _commit(quiet.copyWith(timezone: zone));
+            },
+          ),
+        ],
+      ),
     );
   }
 }

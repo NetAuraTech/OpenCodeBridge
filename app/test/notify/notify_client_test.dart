@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/notify/notify_client.dart';
 import 'package:opencodebridge/notify/notify_kind.dart';
+import 'package:opencodebridge/notify/quiet_hours.dart';
 
 void main() {
   late HttpServer server;
@@ -55,6 +56,32 @@ void main() {
           'events': ['turnEnded', 'permissionAsked'],
         });
         expect(authHeader, isNull);
+      },
+    );
+
+    test(
+      'POSTs the quiet-hours schedule alongside the events (#783)',
+      () async {
+        await NotifyClient(base).registerDevice(
+          'tok_1',
+          {NotifyKind.turnEnded},
+          quietHours: const QuietHours(
+            enabled: true,
+            startMinutes: 1320,
+            endMinutes: 420,
+            timezone: 'Europe/Paris',
+          ),
+        );
+        expect(body, {
+          'token': 'tok_1',
+          'events': ['turnEnded'],
+          'quietHours': {
+            'enabled': true,
+            'start': '22:00',
+            'end': '07:00',
+            'timezone': 'Europe/Paris',
+          },
+        });
       },
     );
 

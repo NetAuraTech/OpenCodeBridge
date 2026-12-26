@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/afk/model/afk_settings.dart' as afk;
 import 'package:opencodebridge/settings/model/bridge_profile.dart';
+import 'package:opencodebridge/notify/quiet_hours.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -324,6 +325,49 @@ void main() {
 
     reloaded.notifyDockerContainer = true;
     expect((await SettingsRepository.load()).notifyDockerContainer, isTrue);
+  });
+
+  group('quiet hours (issue #783)', () {
+    test('defaults to disabled 22:00–07:00 UTC', () async {
+      SharedPreferences.setMockInitialValues({});
+      expect(
+        (await SettingsRepository.load()).quietHours,
+        QuietHours.defaultQuietHours,
+      );
+    });
+
+    test('persists across launches', () async {
+      SharedPreferences.setMockInitialValues({});
+      final settings = await SettingsRepository.load();
+      settings.quietHours = const QuietHours(
+        enabled: true,
+        startMinutes: 1320,
+        endMinutes: 420,
+        timezone: 'Europe/Paris',
+      );
+      expect(
+        (await SettingsRepository.load()).quietHours,
+        const QuietHours(
+          enabled: true,
+          startMinutes: 1320,
+          endMinutes: 420,
+          timezone: 'Europe/Paris',
+        ),
+      );
+    });
+
+    test(
+      'a corrupt stored value degrades to the default (never a throw)',
+      () async {
+        SharedPreferences.setMockInitialValues({
+          SettingsRepository.keyQuietHours: 'not json',
+        });
+        expect(
+          (await SettingsRepository.load()).quietHours,
+          QuietHours.defaultQuietHours,
+        );
+      },
+    );
   });
 
   test(

@@ -12,6 +12,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../../../notify/notify_kind.dart';
+import '../../../notify/quiet_hours.dart';
 import '../../core/http/router.dart';
 import '../notify_service.dart';
 
@@ -56,9 +57,11 @@ RouteTable notifyRouteTable(
 
 /// The push registration (issue #24): the app's FCM device token plus the
 /// events its Settings toggles have enabled,
-/// `{"token": "…", "events": ["permissionAsked", …]}`. Anything else is a
-/// 400; a bridge without a notify service (the setup step not done) is a
-/// 503.
+/// `{"token": "…", "events": ["permissionAsked", …]}`. An optional
+/// `quietHours` object (issue #783: explicit interval and timezone) rides
+/// along; a malformed one is a 400 like any other malformed field. Anything
+/// else is a 400; a bridge without a notify service (the setup step not
+/// done) is a 503.
 Future<void> _deviceToken(HttpRequest request, NotifyService? notify) async {
   final response = request.response;
   if (notify == null) {
@@ -69,23 +72,32 @@ Future<void> _deviceToken(HttpRequest request, NotifyService? notify) async {
   }
   Object? token;
   Set<NotifyKind>? events;
+  QuietHours? quietHours;
+  var quietHoursPresent = false;
   try {
     final raw = await utf8.decodeStream(request);
     final decoded = jsonDecode(raw);
     if (decoded is Map<String, Object?>) {
       token = decoded['token'];
       events = NotifyKind.parseEvents(decoded['events']);
+      if (decoded.containsKey('quietHours')) {
+        quietHoursPresent = true;
+        quietHours = QuietHours.fromJson(decoded['quietHours']);
+      }
     }
   } catch (_) {
     // A malformed body (or a torn connection) is a 400.
   }
-  if (token is! String || token.isEmpty || events == null) {
+  if (token is! String ||
+      token.isEmpty ||
+      events == null ||
+      (quietHoursPresent && quietHours == null)) {
     response.statusCode = HttpStatus.badRequest;
     response.write(jsonEncode({'error': 'invalid_body'}));
     await response.close();
     return;
   }
-  notify.registerDevice(token, events);
+  notify.registerDevice(token, events, quietHours: quietHours);
   response.statusCode = HttpStatus.ok;
   response.write(jsonEncode({}));
   await response.close();

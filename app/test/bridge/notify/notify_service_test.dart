@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/notify/fcm_sender.dart';
 import 'package:opencodebridge/bridge/notify/notify_service.dart';
 import 'package:opencodebridge/notify/notify_kind.dart';
+import 'package:opencodebridge/notify/quiet_hours.dart';
 
 void main() {
   late _FakeSender sender;
@@ -144,6 +145,153 @@ void main() {
     );
     expect(sent, 0);
     expect(sender.sent, isEmpty);
+  });
+
+  group('quiet hours (issue #783)', () {
+    QuietHours quiet({bool enabled = true, String timezone = 'UTC'}) =>
+        QuietHours(
+          enabled: enabled,
+          startMinutes: QuietHours.parseTimeOfDay('22:00')!,
+          endMinutes: QuietHours.parseTimeOfDay('07:00')!,
+          timezone: timezone,
+        );
+
+    test('quiet hours suppress every kind, including highPriority', () async {
+      var now = DateTime.utc(2026, 1, 15, 23);
+      final quietService = NotifyService(sender: sender, now: () => now);
+      quietService.registerDevice(
+        'tok_a',
+        NotifyKind.values.toSet(),
+        quietHours: quiet(),
+      );
+
+      // highPriority (the AFK "look now" pushes) is suppressed too.
+      final sent = await quietService.send(
+        NotifyKind.afkRun,
+        title: 'AFK run : PR ouverte',
+        body: 'issue',
+        link: 'https://github.com/x/y/pull/1',
+        highPriority: true,
+      );
+      expect(sent, 0);
+      expect(sender.sent, isEmpty);
+      expect(sender.attempts, isEmpty); // No plan was attempted.
+
+      // Outside the interval the same device receives again.
+      now = DateTime.utc(2026, 1, 15, 12);
+      final sent2 = await quietService.send(
+        NotifyKind.turnEnded,
+        title: 'Turn finished',
+        body: 'one',
+        link: 'opencodebridge://session/ses_1',
+      );
+      expect(sent2, 1);
+      expect(sender.sent.map((s) => s.token), ['tok_a']);
+    });
+
+    test('per-device schedules do not affect other devices', () async {
+      var now = DateTime.utc(2026, 1, 15, 23);
+      final quietService = NotifyService(sender: sender, now: () => now);
+      quietService.registerDevice('quiet', {
+        NotifyKind.turnEnded,
+      }, quietHours: quiet());
+      quietService.registerDevice('loud', {NotifyKind.turnEnded});
+      quietService.registerDevice('disabled', {
+        NotifyKind.turnEnded,
+      }, quietHours: quiet(enabled: false));
+
+      final sent = await quietService.send(
+        NotifyKind.turnEnded,
+        title: 'Turn finished',
+        body: 'one',
+        link: 'opencodebridge://session/ses_1',
+      );
+      expect(sent, 2);
+      expect(sender.sent.map((s) => s.token), ['loud', 'disabled']);
+    });
+
+    test('a suppressed event is not replayed later (no backlog)', () async {
+      var now = DateTime.utc(2026, 1, 15, 23);
+      final quietService = NotifyService(sender: sender, now: () => now);
+      quietService.registerDevice('tok_a', {
+        NotifyKind.turnEnded,
+      }, quietHours: quiet());
+
+      await quietService.send(
+        NotifyKind.turnEnded,
+        title: 'Turn finished',
+        body: 'suppressed',
+        link: 'opencodebridge://session/ses_1',
+      );
+      expect(sender.attempts, isEmpty);
+
+      // Time moves outside quiet hours: nothing is owed, nothing replays.
+      now = DateTime.utc(2026, 1, 15, 12);
+      expect(sender.sent, isEmpty);
+      expect(sender.attempts, isEmpty);
+
+      // A fresh event delivers exactly once.
+      await quietService.send(
+        NotifyKind.turnEnded,
+        title: 'Turn finished',
+        body: 'fresh',
+        link: 'opencodebridge://session/ses_1',
+      );
+      expect(sender.attempts['tok_a'], 1);
+      expect(sender.sent.single.body, 'fresh');
+    });
+
+    test(
+      're-registration replaces the quiet hours (latest call wins)',
+      () async {
+        var now = DateTime.utc(2026, 1, 15, 23);
+        final quietService = NotifyService(sender: sender, now: () => now);
+        quietService.registerDevice('tok_a', {
+          NotifyKind.turnEnded,
+        }, quietHours: quiet());
+        expect(quietService.quietHours('tok_a')?.enabled, isTrue);
+
+        quietService.registerDevice('tok_a', {NotifyKind.turnEnded});
+        expect(quietService.quietHours('tok_a'), isNull);
+        final sent = await quietService.send(
+          NotifyKind.turnEnded,
+          title: 'Turn finished',
+          body: 'one',
+          link: 'opencodebridge://session/ses_1',
+        );
+        expect(sent, 1);
+      },
+    );
+
+    test('quiet hours evaluate in the device timezone (DST)', () async {
+      // 20:30 UTC on 2026-03-29 is 22:30 CEST in Paris (DST just started),
+      // 21:30 CET on 2026-03-28 (still standard time).
+      var now = DateTime.utc(2026, 3, 28, 20, 30);
+      final quietService = NotifyService(sender: sender, now: () => now);
+      quietService.registerDevice('tok_a', {
+        NotifyKind.turnEnded,
+      }, quietHours: quiet(timezone: 'Europe/Paris'));
+
+      expect(
+        await quietService.send(
+          NotifyKind.turnEnded,
+          title: 'Turn finished',
+          body: 'one',
+          link: 'opencodebridge://session/ses_1',
+        ),
+        1,
+      );
+      now = DateTime.utc(2026, 3, 29, 20, 30);
+      expect(
+        await quietService.send(
+          NotifyKind.turnEnded,
+          title: 'Turn finished',
+          body: 'two',
+          link: 'opencodebridge://session/ses_1',
+        ),
+        0,
+      );
+    });
   });
 
   test('close() releases the sender', () async {
