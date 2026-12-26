@@ -373,6 +373,11 @@ void main() {
         tunnelClient: tunnel,
       );
 
+      // The Language section (issue #784) pushed Tunnel below the fold.
+      await scrollSettings(
+        tester,
+        find.byKey(const ValueKey('tunnel-reconfigure')),
+      );
       expect(find.byKey(const ValueKey('tunnel-setup')), findsNothing);
       expect(find.text('Set up the tunnel'), findsNothing);
       expect(find.text('Re-configure'), findsOneWidget);
@@ -572,6 +577,8 @@ void main() {
       final tunnel = FakeTunnelClient();
       await pumpSettings(tester, mode: AppMode.client, tunnelClient: null);
 
+      // The Language section (issue #784) pushed Tunnel below the fold.
+      await scrollSettings(tester, find.text('No bridge configured.'));
       expect(find.text('No bridge configured.'), findsOneWidget);
       expect(tunnel.actions, isEmpty);
     });
@@ -675,7 +682,12 @@ void main() {
       // The re-configure control is mode-agnostic (issue #670): the flow
       // drives the bridge's endpoints through the seeded repository, so a
       // client device can re-run it too (the host's tailnet changed, the
-      // serve config broke).
+      // serve config broke). The Language section (issue #784) pushed it
+      // below the fold.
+      await scrollSettings(
+        tester,
+        find.byKey(const ValueKey('tunnel-reconfigure')),
+      );
       expect(find.byKey(const ValueKey('tunnel-reconfigure')), findsOneWidget);
     });
   });
@@ -745,7 +757,12 @@ void main() {
       );
 
       // The re-configure control stays available (it re-runs the whole
-      // flow, not just the missing setup).
+      // flow, not just the missing setup). The Language section (issue
+      // #784) pushed it below the fold.
+      await scrollSettings(
+        tester,
+        find.byKey(const ValueKey('tunnel-reconfigure')),
+      );
       expect(find.byKey(const ValueKey('tunnel-reconfigure')), findsOneWidget);
     });
 

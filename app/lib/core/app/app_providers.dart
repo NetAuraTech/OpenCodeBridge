@@ -148,6 +148,7 @@ class AppActionsBag {
     this.onPushProjectCommitted,
     this.onServiceAccountCommitted,
     this.onThemeModeChanged,
+    this.onLocaleChanged,
     this.onAfkChanged,
     this.onTailscaleReconfigure,
     this.bridgeProfileHealthProbe,
@@ -175,6 +176,10 @@ class AppActionsBag {
   /// the Settings tab's Theme section and the structured view's `/themes`
   /// command call it after the choice is persisted.
   final void Function()? onThemeModeChanged;
+
+  /// Re-applies the persisted locale live (issue #784); the Settings tab's
+  /// Language section calls it after the choice is persisted.
+  final void Function()? onLocaleChanged;
 
   /// Hands the AFK settings to the bridge child process over the #511
   /// `POST api/afk/settings` handoff on every change (spec #376, T1, server

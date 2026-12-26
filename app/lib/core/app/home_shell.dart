@@ -9,6 +9,8 @@ import '../../notify/notification_center_providers.dart';
 import '../../notify/presentation/notification_center_panel.dart';
 import '../net/net_providers.dart';
 import '../ui/connection_indicator.dart';
+import '../ui/locale.dart';
+import '../../settings/settings_providers.dart';
 import 'app_providers.dart';
 import 'bridge_down_banner.dart';
 import '../../docker/presentation/docker_tab.dart';
@@ -49,10 +51,13 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   /// entry as seen, then shows the panel as a dialog over the tabs.
   void _openNotificationCenter() {
     ref.read(notificationCenterProvider.notifier).markAllRead();
+    final l10n = AppLocalizations(
+      ref.read(appSettingsProvider)?.locale ?? AppLocale.english,
+    );
     showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Notifications'),
+        title: Text(l10n.t(AppStringKey.notifications)),
         content: const SizedBox(
           width: 520,
           height: 480,
@@ -61,7 +66,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Close'),
+            child: Text(l10n.t(AppStringKey.close)),
           ),
         ],
       ),
@@ -91,6 +96,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   Widget build(BuildContext context) {
     final monitor = ref.watch(connectionMonitorProvider);
     final nav = ref.watch(homeNavigationProvider);
+    final l10n = AppLocalizations(
+      ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
+    );
     final unread = ref.watch(notificationCenterProvider).unreadCount;
     // A tapped notification (issue #24): switch to its tab. The target to
     // open is on the provider (the notify layer put it there) — an external
@@ -148,26 +156,26 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             selectedIndex: nav.tab,
             onDestinationSelected: (index) =>
                 ref.read(homeNavigationProvider.notifier).selectTab(index),
-            destinations: const [
+            destinations: [
               NavigationDestination(
                 icon: Icon(Icons.chat_bubble_outline),
                 selectedIcon: Icon(Icons.chat_bubble),
-                label: 'Sessions',
+                label: l10n.t(AppStringKey.sessions),
               ),
               NavigationDestination(
                 icon: Icon(Icons.public_outlined),
                 selectedIcon: Icon(Icons.public),
-                label: 'Orbs',
+                label: l10n.t(AppStringKey.orbs),
               ),
               NavigationDestination(
                 icon: Icon(Icons.inventory_2_outlined),
                 selectedIcon: Icon(Icons.inventory_2),
-                label: 'Docker',
+                label: l10n.t(AppStringKey.docker),
               ),
               NavigationDestination(
                 icon: Icon(Icons.settings_outlined),
                 selectedIcon: Icon(Icons.settings),
-                label: 'Settings',
+                label: l10n.t(AppStringKey.settings),
               ),
             ],
           ),

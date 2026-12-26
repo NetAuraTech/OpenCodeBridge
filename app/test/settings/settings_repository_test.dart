@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/afk/model/afk_settings.dart' as afk;
 import 'package:opencodebridge/settings/model/bridge_profile.dart';
+import 'package:opencodebridge/core/ui/locale.dart';
 import 'package:opencodebridge/notify/quiet_hours.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -366,6 +367,39 @@ void main() {
           (await SettingsRepository.load()).quietHours,
           QuietHours.defaultQuietHours,
         );
+      },
+    );
+  });
+
+  group('locale (issue #784)', () {
+    test(
+      'defaults to English (the app was English until the choice existed)',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final settings = await SettingsRepository.load();
+        expect(settings.locale, AppLocale.english);
+      },
+    );
+
+    test('persists the locale for the next launch, like the theme', () async {
+      SharedPreferences.setMockInitialValues({});
+      final settings = await SettingsRepository.load();
+      settings.locale = AppLocale.french;
+
+      final reloaded = await SettingsRepository.load();
+      expect(reloaded.locale, AppLocale.french);
+
+      reloaded.locale = AppLocale.english;
+      expect((await SettingsRepository.load()).locale, AppLocale.english);
+    });
+
+    test(
+      'an unknown stored value falls back to English (never a throw)',
+      () async {
+        SharedPreferences.setMockInitialValues({
+          SettingsRepository.keyLocale: 'de',
+        });
+        expect((await SettingsRepository.load()).locale, AppLocale.english);
       },
     );
   });

@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/app/app_providers.dart';
 import '../../core/ui/centered_message.dart';
+import '../../core/ui/locale.dart';
 import '../../fs/fs_providers.dart';
 import '../../fs/fs_repository.dart';
 import '../../settings/settings_providers.dart';
@@ -341,8 +342,10 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     final state = ref.watch(sessionsTabControllerProvider);
     final client = _client;
     if (client == null) {
-      return const CenteredMessage(
-        text: 'No bridge configured. Set the tunnel URL in Settings.',
+      return CenteredMessage(
+        text: AppLocalizations(
+          ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
+        ).t(AppStringKey.noBridgeConfigured),
       );
     }
     if (state.loading && _controller.list.rows == null) {

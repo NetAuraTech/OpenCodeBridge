@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../afk/presentation/afk_section.dart';
 import '../../core/app/app_info.dart';
 import '../../core/app/app_mode.dart';
+import '../../core/ui/locale.dart';
 // Hide the `AppMode` notifier class: this file only wants the enum.
 import '../../core/app/app_providers.dart' hide AppMode;
 import '../../notify/presentation/notify_section.dart';
@@ -76,6 +77,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
     final entry = ref.watch(appModeProvider);
     final actions = ref.watch(appActionsProvider);
     final mode = entry.mode;
+    final l10n = AppLocalizations(settings.locale);
     // The mobile first-launch explanation (issue #656, spec #652): client
     // mode only, shown once until dismissed — the phone cannot install
     // Tailscale itself; the host computer's tailnet is what makes remote
@@ -91,13 +93,20 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
               setState(() => settings.tailscaleExplainerDismissed = true);
             },
           ),
-        const _SectionLabel('Theme'),
+        _SectionLabel(l10n.t(AppStringKey.theme)),
         _ThemeSection(
           settings: settings,
+          l10n: l10n,
           onChanged: actions.onThemeModeChanged,
         ),
         const SizedBox(height: 8),
-        const _SectionLabel('Host connection'),
+        _SectionLabel(l10n.t(AppStringKey.language)),
+        _LanguageSection(
+          settings: settings,
+          onChanged: actions.onLocaleChanged,
+        ),
+        const SizedBox(height: 8),
+        _SectionLabel(l10n.t(AppStringKey.hostConnection)),
         // Bridge profiles (issue #774): client mode only, managed by the
         // settings domain's [BridgeProfilesSection]; server mode stays
         // loopback-only and shows the local bridge below.
@@ -110,7 +119,9 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
         else
           Padding(
             padding: const EdgeInsets.all(16),
-            child: Text('Local bridge: ${entry.localBridgeUri}'),
+            child: Text(
+              '${l10n.t(AppStringKey.localBridge)}: ${entry.localBridgeUri}',
+            ),
           ),
         const SizedBox(height: 8),
         // The AFK agent (spec #376, T1): a server-mode-only section (the AFK
@@ -122,17 +133,17 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
         // server-mode branch below is the tab's render seam, the section's
         // behavior lives in the afk domain.
         if (mode == AppMode.server) ...[
-          const _SectionLabel('AFK agent'),
+          _SectionLabel(l10n.t(AppStringKey.afkAgent)),
           const AfkSection(),
           const SizedBox(height: 8),
         ],
-        const _SectionLabel('Tunnel'),
+        _SectionLabel(l10n.t(AppStringKey.tunnel)),
         const TunnelSection(),
         const SizedBox(height: 8),
-        const _SectionLabel('Notifications'),
+        _SectionLabel(l10n.t(AppStringKey.notifications)),
         NotifySection(serviceAccountPath: widget.serviceAccountPath),
         const SizedBox(height: 8),
-        const _SectionLabel('About'),
+        _SectionLabel(l10n.t(AppStringKey.about)),
         Padding(
           padding: const EdgeInsets.all(16),
           child: Text('OpenCodeBridge v$kAppVersion'),
@@ -146,9 +157,14 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
 /// The choice persists on change and re-applies live across the app (no
 /// restart), so every screen follows it.
 class _ThemeSection extends StatefulWidget {
-  const _ThemeSection({required this.settings, required this.onChanged});
+  const _ThemeSection({
+    required this.settings,
+    required this.l10n,
+    required this.onChanged,
+  });
 
   final SettingsRepository settings;
+  final AppLocalizations l10n;
 
   /// Re-themes the whole app live after the choice is persisted (issue
   /// #49); `null` leaves the choice persisted but unapplied until a relaunch.
@@ -172,14 +188,63 @@ class _ThemeSectionState extends State<_ThemeSection> {
     },
     child: Column(
       mainAxisSize: MainAxisSize.min,
-      children: const [
-        RadioListTile<ThemeMode>(value: ThemeMode.light, title: Text('Light')),
-        RadioListTile<ThemeMode>(value: ThemeMode.dark, title: Text('Dark')),
+      children: [
+        RadioListTile<ThemeMode>(
+          value: ThemeMode.light,
+          title: Text(widget.l10n.t(AppStringKey.light)),
+        ),
+        RadioListTile<ThemeMode>(
+          value: ThemeMode.dark,
+          title: Text(widget.l10n.t(AppStringKey.dark)),
+        ),
         RadioListTile<ThemeMode>(
           value: ThemeMode.system,
-          title: Text('System'),
-          subtitle: Text('Follow the OS'),
+          title: Text(widget.l10n.t(AppStringKey.system)),
+          subtitle: Text(widget.l10n.t(AppStringKey.followOs)),
         ),
+      ],
+    ),
+  );
+}
+
+/// The language choice (issue #784): English or French. The choice
+/// persists on change and re-applies live across the app (no restart),
+/// like the theme.
+class _LanguageSection extends StatefulWidget {
+  const _LanguageSection({required this.settings, required this.onChanged});
+
+  final SettingsRepository settings;
+
+  /// Re-localizes the whole app live after the choice is persisted
+  /// (issue #784); `null` leaves the choice persisted but unapplied
+  /// until a relaunch.
+  final VoidCallback? onChanged;
+
+  @override
+  State<_LanguageSection> createState() => _LanguageSectionState();
+}
+
+class _LanguageSectionState extends State<_LanguageSection> {
+  late AppLocale _selected = widget.settings.locale;
+
+  @override
+  Widget build(BuildContext context) => RadioGroup<AppLocale>(
+    groupValue: _selected,
+    onChanged: (value) {
+      if (value == null) return;
+      setState(() => _selected = value);
+      widget.settings.locale = value;
+      widget.onChanged?.call();
+    },
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final locale in AppLocale.values)
+          RadioListTile<AppLocale>(
+            key: ValueKey('locale-${locale.code}'),
+            value: locale,
+            title: Text(locale.label),
+          ),
       ],
     ),
   );

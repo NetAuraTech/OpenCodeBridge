@@ -243,6 +243,11 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
               // re-themes from the same settings (issue #49).
               if (mounted) setState(() {});
             },
+            onLocaleChanged: () {
+              // The choice is already persisted by the Settings tab; the
+              // rebuild re-localizes from the same settings (issue #784).
+              if (mounted) setState(() {});
+            },
             bridgeProfileHealthProbe: ConnectionMonitor.probeHealth,
             onBridgeProfileSwitched: (BridgeProfile profile) {
               // Issue #775: the profile already passed its connection test

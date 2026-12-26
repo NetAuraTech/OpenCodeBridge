@@ -16,6 +16,7 @@ import 'package:opencodebridge/core/net/connection_monitor.dart';
 import 'package:opencodebridge/settings/model/bridge_profile.dart';
 import 'package:opencodebridge/settings/settings_providers.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
+import 'package:opencodebridge/core/ui/locale.dart';
 import 'package:opencodebridge/settings/presentation/settings_tab.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -69,6 +70,8 @@ void main() {
     VoidCallback? onTailscaleReconfigure,
     HealthProbe? healthProbe,
     void Function(BridgeProfile)? onBridgeProfileSwitched,
+    AppLocale? locale,
+    VoidCallback? onLocaleChanged,
     bool tallViewport = false,
   }) async {
     if (tallViewport) {
@@ -80,6 +83,7 @@ void main() {
       addTearDown(tester.view.reset);
     }
     final settings = await SettingsRepository.load();
+    if (locale != null) settings.locale = locale;
     if (tunnelUrl != null) settings.tunnelUrl = tunnelUrl;
     // The tab now reads its domain inputs from the app-level kept-alive
     // providers (ADR-0011) rather than receiving them as constructor args:
@@ -109,6 +113,7 @@ void main() {
               onTailscaleReconfigure: onTailscaleReconfigure,
               bridgeProfileHealthProbe: healthProbe,
               onBridgeProfileSwitched: onBridgeProfileSwitched,
+              onLocaleChanged: onLocaleChanged,
             ),
           ),
         ],
@@ -491,6 +496,46 @@ void main() {
       expect(settings.soundEvents, isTrue);
     });
 
+    testWidgets('the language choice persists and re-applies live '
+        '(issue #784)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      var applied = 0;
+      final settings = await pumpSettings(
+        tester,
+        mode: AppMode.client,
+        onLocaleChanged: () => applied++,
+      );
+      expect(find.text('Language'), findsOneWidget);
+      expect(find.text('English'), findsOneWidget);
+      expect(find.text('Français'), findsOneWidget);
+
+      await tester.tap(find.text('Français'));
+      await tester.pump();
+
+      expect(applied, 1);
+      expect(settings.locale, AppLocale.french);
+      expect((await SettingsRepository.load()).locale, AppLocale.french);
+    });
+
+    testWidgets('renders in French when the persisted locale is French '
+        '(issue #784)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await pumpSettings(
+        tester,
+        mode: AppMode.client,
+        locale: AppLocale.french,
+      );
+
+      expect(find.text('Langue'), findsOneWidget);
+      expect(find.text('Thème'), findsOneWidget);
+      expect(find.text('Clair'), findsOneWidget);
+      expect(find.text('Sombre'), findsOneWidget);
+      await scrollSettings(tester, find.text('Connexion à l’hôte'));
+      expect(find.text('Connexion à l’hôte'), findsOneWidget);
+      await scrollSettings(tester, find.text('À propos'));
+      expect(find.text('À propos'), findsOneWidget);
+    });
+
     testWidgets('shows the app version', (tester) async {
       SharedPreferences.setMockInitialValues({});
       await pumpSettings(tester, mode: AppMode.client);
@@ -520,6 +565,8 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       await pumpSettings(tester, mode: AppMode.server);
 
+      // The Language section (issue #784) pushed Tunnel below the fold.
+      await scrollSettings(tester, find.text('Tunnel'));
       expect(find.text('Tunnel'), findsOneWidget);
       expect(find.byType(TunnelSection), findsOneWidget);
       // No tunnel URL: no tunnel repository is seeded (the provider is the

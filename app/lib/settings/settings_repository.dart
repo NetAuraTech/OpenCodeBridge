@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/app/app_mode.dart';
+import '../core/ui/locale.dart';
 import '../afk/model/afk_settings.dart';
 import '../sessions/model/pending_prompt.dart';
 import '../notify/quiet_hours.dart';
@@ -25,6 +26,10 @@ class SettingsRepository {
   /// Preference key for the last launch mode. Exposed so tests can seed it.
   static const String keyLastMode = 'app.lastMode';
   static const String keyThemeMode = 'app.themeMode';
+
+  /// The persisted UI locale (issue #784), under `app.locale`. Exposed so
+  /// tests can seed it.
+  static const String keyLocale = 'app.locale';
 
   /// The persisted named bridge profiles (issue #774), as a JSON list of
   /// `{name, url}` entries under `client.bridgeProfiles`. Exposed so tests
@@ -102,6 +107,14 @@ class SettingsRepository {
   }
 
   set themeMode(ThemeMode mode) => _prefs.setString(keyThemeMode, mode.name);
+
+  /// The UI locale (issue #784): English or French. Persisted like the
+  /// theme and restored at the next launch; until the user chooses, the
+  /// app stays English as it always has. An unknown stored value falls
+  /// back to English (tolerant read, never a throw).
+  AppLocale get locale => AppLocale.parse(_prefs.getString(keyLocale));
+
+  set locale(AppLocale locale) => _prefs.setString(keyLocale, locale.code);
 
   /// The sessions sidebar's collapsed choice (issue #132): persisted like the
   /// other settings and restored at the next launch; until the user toggles

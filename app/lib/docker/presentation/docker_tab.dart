@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../bridge/events/bridge_event.dart';
 import '../../core/ui/centered_message.dart';
+import '../../core/ui/locale.dart';
+import '../../settings/settings_providers.dart';
 import '../../sessions/events_client.dart';
 import '../../sessions/sessions_providers.dart';
 import '../../notify/deep_link_target.dart';
@@ -197,8 +199,10 @@ class DockerTabState extends ConsumerState<DockerTab>
       });
     }
     if (repository == null) {
-      return const CenteredMessage(
-        text: 'No bridge configured. Set the tunnel URL in Settings.',
+      return CenteredMessage(
+        text: AppLocalizations(
+          ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
+        ).t(AppStringKey.noBridgeConfigured),
       );
     }
     if (state.loading && state.rows == null) {
