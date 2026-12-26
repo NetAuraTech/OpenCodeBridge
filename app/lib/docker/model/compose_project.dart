@@ -16,7 +16,14 @@ enum ComposeAction {
 
   /// Stop the services and remove their containers and networks
   /// (`docker compose down`); volumes are kept.
-  down('down');
+  down('down'),
+
+  /// Rebuild the service's image and recreate (restart) its container
+  /// (`docker compose up -d --build --force-recreate`).
+  recreate('recreate'),
+
+  /// Update the project's images (`docker compose pull`).
+  pull('pull');
 
   const ComposeAction(this.wire);
 
@@ -30,10 +37,12 @@ enum ComposeAction {
     'up' => ComposeAction.up,
     'stop' => ComposeAction.stop,
     'down' => ComposeAction.down,
+    'recreate' => ComposeAction.recreate,
+    'pull' => ComposeAction.pull,
     _ => throw ArgumentError.value(
       value,
       'action',
-      'must be up, stop, or down',
+      'must be up, stop, down, recreate, or pull',
     ),
   };
 }

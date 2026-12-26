@@ -840,6 +840,48 @@ void main() {
         expect(client.composeActions, [(demo.id, ComposeAction.down, 'web')]);
       });
 
+      testWidgets('recreating a service takes the recreate action on it', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-svc|${demo.id}|web|recreate')),
+        );
+        await tester.pump();
+
+        expect(client.composeActions, [
+          (demo.id, ComposeAction.recreate, 'web'),
+        ]);
+      });
+
+      testWidgets('a never-created service has no recreate button action', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+
+        // db has never been created, so its Recreate button is disabled.
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-svc|${demo.id}|db|recreate')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(client.composeActions, isEmpty);
+      });
+
+      testWidgets('Pull all takes the pull action on the whole project', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-proj|${demo.id}|pull')),
+        );
+        await tester.pump();
+
+        expect(client.composeActions, [(demo.id, ComposeAction.pull, null)]);
+      });
+
       testWidgets('a never-created service has no down button action', (
         tester,
       ) async {

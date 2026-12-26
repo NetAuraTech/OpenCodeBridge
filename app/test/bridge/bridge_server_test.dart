@@ -3943,6 +3943,87 @@ void main() {
       expect(fake.runWorkingDirs, [repo.path]);
     });
 
+    test(
+      'POST .../compose/{id}/action recreate rebuilds and restarts one service',
+      () async {
+        final (status, body) = await _postRaw(
+          base,
+          actionPath(),
+          '{"action": "recreate", "service": "db"}',
+        );
+        expect(status, 200);
+        expect(jsonDecode(body), {'path': repo.path, 'service': 'db'});
+        expect(fake.runArgs, [
+          const ['compose', 'up', '-d', '--build', '--force-recreate', 'db'],
+        ]);
+        expect(fake.runWorkingDirs, [repo.path]);
+      },
+    );
+
+    test(
+      'POST .../compose/{id}/action pull updates the project images',
+      () async {
+        final (status, body) = await _postRaw(
+          base,
+          actionPath(),
+          '{"action": "pull"}',
+        );
+        expect(status, 200);
+        expect(jsonDecode(body), {'path': repo.path});
+        expect(fake.runArgs, [
+          const ['compose', 'pull'],
+        ]);
+        expect(fake.runWorkingDirs, [repo.path]);
+      },
+    );
+
+    test(
+      'POST .../compose/{id}/action pull updates one service image',
+      () async {
+        final (status, body) = await _postRaw(
+          base,
+          actionPath(),
+          '{"action": "pull", "service": "db"}',
+        );
+        expect(status, 200);
+        expect(jsonDecode(body), {'path': repo.path, 'service': 'db'});
+        expect(fake.runArgs, [
+          const ['compose', 'pull', 'db'],
+        ]);
+      },
+    );
+
+    test(
+      'POST .../compose/{id}/action recreate without a compose file is 404',
+      () async {
+        final (status, body) = await _postRaw(
+          base,
+          'api/docker/compose/${Uri.encodeComponent(bare.path)}/action',
+          '{"action": "recreate", "service": "db"}',
+        );
+        expect(status, 404);
+        expect(jsonDecode(body), {'error': 'not_found'});
+      },
+    );
+
+    test(
+      'POST .../compose/{id}/action pull with a compose failure is 502',
+      () async {
+        fake.runResult = const DockerCliResult(
+          exitCode: 1,
+          stdout: '',
+          stderr: 'cannot connect to the daemon',
+        );
+        final (status, body) = await _postRaw(
+          base,
+          actionPath(),
+          '{"action": "pull"}',
+        );
+        expect(status, 502);
+        expect(jsonDecode(body), {'error': 'docker_unreachable'});
+      },
+    );
+
     test('POST .../compose/{id}/action of an unknown action is 400', () async {
       final (status, body) = await _postRaw(
         base,

@@ -6,7 +6,8 @@ import '../docker_repository.dart';
 import '../model/compose_project.dart';
 import '../model/container.dart';
 
-/// One compose up/stop/down decision (the project's, or one service's).
+/// One compose up/stop/down/recreate/pull decision (the project's, or one
+/// service's).
 typedef ComposeOnAction = void Function(
   ComposeAction action, {
   String? service,
@@ -15,8 +16,8 @@ typedef ComposeOnAction = void Function(
 /// The compose section of the Docker tab (issue #21 follow-on): the
 /// docker-compose projects detected in the repos opencode lists, each a group
 /// of its creatable services. The state of each service and project, and the
-/// up/stop/down actions, are the bridge's `docker compose` endpoints (`down`
-/// asks for confirmation first). Refreshes via
+/// up/stop/down/recreate/pull actions, are the bridge's `docker compose`
+/// endpoints (`down` asks for confirmation first). Refreshes via
 /// [reload] after its own actions and on pull; [reload] also re-fetches the
 /// container list, since the section and the list show the same containers.
 ///
@@ -251,6 +252,13 @@ class _ComposeProjectCard extends StatelessWidget {
                   enabled: project.anyCreated,
                   onPressed: () => onAction(ComposeAction.down),
                 ),
+                _ComposeButton(
+                  actionKey: _actionKey(project.id, ComposeAction.pull, null),
+                  busy: busy,
+                  label: 'Pull all',
+                  enabled: project.services.isNotEmpty,
+                  onPressed: () => onAction(ComposeAction.pull),
+                ),
               ],
             ),
             const SizedBox(height: 4),
@@ -269,7 +277,7 @@ class _ComposeProjectCard extends StatelessWidget {
 }
 
 /// One creatable service of a compose project: the state dot, the name, the
-/// image (when known), and its own start / stop.
+/// image (when known), and its own start / stop / down / recreate.
 class _ComposeServiceRow extends StatelessWidget {
   const _ComposeServiceRow({
     required this.project,
@@ -334,13 +342,25 @@ class _ComposeServiceRow extends StatelessWidget {
             onPressed: () =>
                 onAction(ComposeAction.down, service: service.name),
           ),
+          _ComposeButton(
+            actionKey: _actionKey(
+              project.id,
+              ComposeAction.recreate,
+              service.name,
+            ),
+            busy: busy,
+            label: 'Recreate',
+            enabled: service.isCreated,
+            onPressed: () =>
+                onAction(ComposeAction.recreate, service: service.name),
+          ),
         ],
       ),
     );
   }
 }
 
-/// One compose start/stop button. Disabled while its action is inadmissible
+/// One compose action button. Disabled while its action is inadmissible
 /// or while any compose action is in flight; shows progress while it is the
 /// in-flight action.
 class _ComposeButton extends StatelessWidget {

@@ -1024,6 +1024,143 @@ void main() {
       }
     });
 
+    test('recreate one service rebuilds and restarts it', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await repository.composeRecreate(dir.path, services: ['web']);
+        expect(fake.runArgs.single, const [
+          'compose',
+          'up',
+          '-d',
+          '--build',
+          '--force-recreate',
+          'web',
+        ]);
+        expect(fake.runWorkingDirs.single, dir.path);
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('recreate the whole project rebuilds and restarts it', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await repository.composeRecreate(dir.path);
+        expect(fake.runArgs.single, const [
+          'compose',
+          'up',
+          '-d',
+          '--build',
+          '--force-recreate',
+        ]);
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('pull updates the project images', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await repository.composePull(dir.path);
+        expect(fake.runArgs.single, const ['compose', 'pull']);
+        expect(fake.runWorkingDirs.single, dir.path);
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('pull one service updates its image', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await repository.composePull(dir.path, services: ['web']);
+        expect(fake.runArgs.single, const ['compose', 'pull', 'web']);
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('recreate without a compose file is ComposeNotFoundError', () async {
+      final dir = await Directory.systemTemp.createTemp('oc-compose-none');
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composeRecreate(dir.path, services: ['web']),
+          throwsA(isA<ComposeNotFoundError>()),
+        );
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('pull without a compose file is ComposeNotFoundError', () async {
+      final dir = await Directory.systemTemp.createTemp('oc-compose-none');
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composePull(dir.path),
+          throwsA(isA<ComposeNotFoundError>()),
+        );
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('a recreate failure is DockerUnavailableError', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'no such service',
+      );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composeRecreate(dir.path, services: ['web']),
+          throwsA(isA<DockerUnavailableError>()),
+        );
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('a pull failure is DockerUnavailableError', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'cannot connect to the daemon',
+      );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composePull(dir.path),
+          throwsA(isA<DockerUnavailableError>()),
+        );
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
     test('stop the services', () async {
       final dir = await repo();
       final fake = _FakeDocker();

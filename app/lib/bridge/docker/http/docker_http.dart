@@ -267,9 +267,10 @@ Future<void> _listComposeProjects(
 }
 
 /// The compose project action (issue #21 follow-on): the body is
-/// `{"action": "up"|"stop"|"down", "service": "<name>"?}`; a `service` targets
-/// one service, its absence the whole project. Anything but up/stop/down is a
-/// 400; a directory with no compose file is a 404; a docker failure is a 502.
+/// `{"action": "up"|"stop"|"down"|"recreate"|"pull", "service": "<name>"?}`;
+/// a `service` targets one service, its absence the whole project. Anything
+/// but those actions is a 400; a directory with no compose file is a 404; a
+/// docker failure is a 502.
 Future<void> _handleComposeAction(
   HttpRequest request,
   String dir,
@@ -313,6 +314,10 @@ Future<void> _handleComposeAction(
         await docker.composeStop(dir, services: services);
       case ComposeAction.down:
         await docker.composeDown(dir, services: services);
+      case ComposeAction.recreate:
+        await docker.composeRecreate(dir, services: services);
+      case ComposeAction.pull:
+        await docker.composePull(dir, services: services);
     }
     response.statusCode = HttpStatus.ok;
     response.write(jsonEncode({'path': dir, 'service': ?service}));

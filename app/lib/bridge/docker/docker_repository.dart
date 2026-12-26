@@ -269,6 +269,26 @@ class DockerRepository implements DockerRepositoryContract {
   Future<void> composeDown(String dir, {List<String>? services}) =>
       _composeAct(dir, ['compose', 'down', ...?services]);
 
+  /// Rebuild the compose services [services] in the project [dir] and
+  /// recreate (restart) their containers (`docker compose up -d --build
+  /// --force-recreate`); `null` recreates the whole project.
+  @override
+  Future<void> composeRecreate(String dir, {List<String>? services}) =>
+      _composeAct(dir, [
+        'compose',
+        'up',
+        '-d',
+        '--build',
+        '--force-recreate',
+        ...?services,
+      ]);
+
+  /// Update the images of the compose services [services] in the project
+  /// [dir] (`docker compose pull`); `null` pulls the whole project.
+  @override
+  Future<void> composePull(String dir, {List<String>? services}) =>
+      _composeAct(dir, ['compose', 'pull', ...?services]);
+
   Future<void> _composeAct(String dir, List<String> argv) async {
     if (DockerRepository.findComposeFile(dir) == null) {
       throw ComposeNotFoundError(dir);

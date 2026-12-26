@@ -191,4 +191,13 @@ abstract interface class DockerRepositoryContract {
   /// their containers and networks (`docker compose down`, volumes kept);
   /// `null` downs the whole project.
   Future<void> composeDown(String dir, {List<String>? services});
+
+  /// Rebuild the compose services [services] in the project [dir] and
+  /// recreate (restart) their containers (`docker compose up -d --build
+  /// --force-recreate`); `null` recreates the whole project.
+  Future<void> composeRecreate(String dir, {List<String>? services});
+
+  /// Update the images of the compose services [services] in the project
+  /// [dir] (`docker compose pull`); `null` pulls the whole project.
+  Future<void> composePull(String dir, {List<String>? services});
 }
