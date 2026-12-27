@@ -81,6 +81,14 @@ The sizes on the clean base this is anchored to (re-verified against
   lib/bridge/orb/orb_service.dart (ADR-0010's named disease, no re-baseline).
   Decomposition is future work, out of batch scope.
 
+- `core/ui/locale.dart` (2069) — the client's EN/FR string tables. It has
+  **no** re-baseline; it is named here as **pending decomposition** and
+  reported by the test on every run, but it does **not** fail. It crossed the
+  2000-line ceiling with the #784–#788 i18n batches (2040 lines at #788; the
+  #789–#791 multi-selection presentation batches, and the lint fixes this
+  branch carries, added the remaining lines), and the decomposition of the
+  EN/FR tables is the pending follow-on of the i18n batches #784–#788.
+
 **Semantics the guard encodes:** the test asserts that the *computed*
 over-threshold-and-unallowlisted set is a **subset** of the flagged-debt list
 — so a new, undocumented monster file fails the guard — but it does **not**

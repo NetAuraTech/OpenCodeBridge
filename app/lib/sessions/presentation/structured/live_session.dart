@@ -700,12 +700,13 @@ class LiveSession extends _$LiveSession {
       await client.cancel(sessionId);
       return true;
     } on SessionsRepositoryError catch (e) {
-      if (_alive)
+      if (_alive) {
         _snackBar(
           _l10n.fmt(AppStringKey.couldNotStopTurnDetail, {
             'detail': _describe(e),
           }),
         );
+      }
       return false;
     } finally {
       if (_alive) {

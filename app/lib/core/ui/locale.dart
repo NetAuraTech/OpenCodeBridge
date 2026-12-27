@@ -7,6 +7,8 @@
 /// Client-half only (ADR-0011): the bridge stays plain Dart and never
 /// localizes. Presentation migration beyond the shell and main screens
 /// belongs to #785–#787; this module is the seam they build on.
+library;
+
 import '../../docker/model/compose_project.dart';
 import '../../docker/model/container.dart';
 import '../../sessions/model/cost_aggregate.dart';

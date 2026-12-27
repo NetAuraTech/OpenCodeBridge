@@ -354,12 +354,13 @@ extension LiveSessionPrompt on LiveSession {
       _snackBar(_l10n.fmt(AppStringKey.modeSet, {'mode': next}));
       _normalize();
     } on SessionsRepositoryError catch (e) {
-      if (_alive)
+      if (_alive) {
         _snackBar(
           _l10n.fmt(AppStringKey.couldNotSwitchModeDetail, {
             'detail': _describe(e),
           }),
         );
+      }
     } catch (_) {
       if (_alive) _snackBar(_l10n.t(AppStringKey.couldNotSwitchMode));
     }
@@ -410,12 +411,13 @@ extension LiveSessionPrompt on LiveSession {
       );
       _normalize();
     } on SessionsRepositoryError catch (e) {
-      if (_alive)
+      if (_alive) {
         _snackBar(
           _l10n.fmt(AppStringKey.couldNotCycleVariantDetail, {
             'detail': _describe(e),
           }),
         );
+      }
     } catch (_) {
       if (_alive) _snackBar(_l10n.t(AppStringKey.couldNotCycleVariant));
     }

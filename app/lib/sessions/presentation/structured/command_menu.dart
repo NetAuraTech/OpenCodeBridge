@@ -433,10 +433,11 @@ class CommandMenu {
         );
       }
     } catch (_) {
-      if (ports.alive())
+      if (ports.alive()) {
         ports.snackBar(
           l10n.fmt(AppStringKey.couldNotRunCommand, {'name': command.name}),
         );
+      }
     }
   }
 
@@ -608,10 +609,11 @@ class CommandMenu {
         );
       }
     } catch (_) {
-      if (ports.alive())
+      if (ports.alive()) {
         ports.snackBar(
           l10n.fmt(AppStringKey.couldNotRunCommand, {'name': name}),
         );
+      }
     }
   }
 

@@ -226,26 +226,31 @@ class CostBar extends StatelessWidget {
   /// when every field is zero.
   static String? _tokenText(TokenUsage tokens, AppLocalizations l10n) {
     final parts = <String>[];
-    if (tokens.input != 0)
+    if (tokens.input != 0) {
       parts.add(
         '${l10n.formatNumber(tokens.input)} ${l10n.t(AppStringKey.tokenIn)}',
       );
-    if (tokens.output != 0)
+    }
+    if (tokens.output != 0) {
       parts.add(
         '${l10n.formatNumber(tokens.output)} ${l10n.t(AppStringKey.tokenOut)}',
       );
-    if (tokens.reasoning != 0)
+    }
+    if (tokens.reasoning != 0) {
       parts.add(
         '${l10n.formatNumber(tokens.reasoning)} ${l10n.t(AppStringKey.tokenReasoning)}',
       );
-    if (tokens.cacheRead != 0)
+    }
+    if (tokens.cacheRead != 0) {
       parts.add(
         '${l10n.formatNumber(tokens.cacheRead)} ${l10n.t(AppStringKey.tokenCacheRead)}',
       );
-    if (tokens.cacheWrite != 0)
+    }
+    if (tokens.cacheWrite != 0) {
       parts.add(
         '${l10n.formatNumber(tokens.cacheWrite)} ${l10n.t(AppStringKey.tokenCacheWrite)}',
       );
+    }
     return parts.isEmpty ? null : parts.join(' · ');
   }
 
