@@ -264,8 +264,9 @@ class SessionsTabController extends _$SessionsTabController {
       return true;
     } on SessionsRepositoryError catch (e) {
       if (!_alive || generation != _loadGeneration) return false;
-      if (quiet)
+      if (quiet) {
         return false; // Keep the rows on screen: the next event retries.
+      }
       _update(
         (s) => s.copyWith(
           error: e.statusCode == 0
