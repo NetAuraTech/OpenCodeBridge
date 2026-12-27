@@ -664,11 +664,23 @@ void main() {
       return http;
     }
 
+    /// The host endpoint the stop's import and the move-to-orb's export
+    /// target (issue #792): the plain `serve` the bridge booted, read from
+    /// the shared-service descriptor — explicit `--server` +
+    /// `OPENCODE_PASSWORD`, never the CLI's default (managed service)
+    /// resolution.
+    const hostUrl = 'http://127.0.0.1:49374';
+    const hostPassword = 'host-pw';
+
+    Future<({String url, String password})?> defaultHostEndpoint() async =>
+        (url: hostUrl, password: hostPassword);
+
     OrbService service({
       OpencodeCliRunner? cli,
       Future<String?> Function(String projectId)? checkoutFor,
       OpencodeService? hostSessions,
       OpencodeService Function(String url, String password)? orbServiceFor,
+      Future<({String url, String password})?> Function()? hostEndpoint,
       GhRunner? gh,
       Duration? bootTimeout,
       Duration? pollInterval,
@@ -687,6 +699,7 @@ void main() {
         checkoutFor: checkoutFor,
         hostSessions: hostSessions,
         orbServiceFor: orbServiceFor,
+        hostEndpoint: hostEndpoint ?? defaultHostEndpoint,
         gh: gh,
         bootTimeout: bootTimeout ?? const Duration(minutes: 10),
         pollInterval: pollInterval ?? const Duration(milliseconds: 5),
@@ -890,7 +903,10 @@ void main() {
         ).stop(orbId);
 
         // The export carries the orb url and the password overlay; the
-        // import is bare (the host service is the CLI's default).
+        // import carries the host endpoint explicitly (--server +
+        // OPENCODE_PASSWORD from the descriptor, issue #792) — the host
+        // service is a plain `serve`, and the CLI's default resolution
+        // would try to start a managed service on the already-used port.
         expect(cli.argvs[0], [
           'session',
           'export',
@@ -914,11 +930,15 @@ void main() {
         expect(parentImport[2], startsWith(Directory.systemTemp.path));
         expect(parentImport[3], '--directory');
         expect(parentImport[4], checkout.path);
-        expect(parentImport, hasLength(5));
-        expect(childImport, hasLength(5));
+        expect(parentImport[5], '--server');
+        expect(parentImport[6], hostUrl);
+        expect(parentImport, hasLength(7));
+        expect(childImport, hasLength(7));
         expect(childImport[2], endsWith('ocb-stop-$orbId-s-child.json'));
-        expect(cli.envs[2], isNull);
-        expect(cli.envs[3], isNull);
+        expect(childImport[5], '--server');
+        expect(childImport[6], hostUrl);
+        expect(cli.envs[2], {'OPENCODE_PASSWORD': hostPassword});
+        expect(cli.envs[3], {'OPENCODE_PASSWORD': hostPassword});
 
         // Delete-after-import (issue #137 ordering): every import lands
         // first, then the orb-side deletes run child-first — the reverse
@@ -1018,6 +1038,34 @@ void main() {
           ).stop(orbId),
           throwsA(isA<OrbSessionsUnavailableError>()),
         );
+        expect(docker.runArgs.where((a) => a.first == 'stop'), isEmpty);
+        expect(markerPresent(), isFalse);
+      });
+
+      test('refuses when the host endpoint is unavailable (the descriptor '
+          'cannot be read): no import, no delete, no stop — never the CLI '
+          'default resolution (issue #792)', () async {
+        addOrb(port: 49153);
+        stateDir();
+        final orb = _FakeOpencode();
+        orb.sessions.add(_session('s-1'));
+        final cli = _Cli((argv, env) async => _exportOk);
+
+        await expectLater(
+          service(
+            cli: cli.run,
+            checkoutFor: (projectId) async => checkout.path,
+            hostSessions: _FakeOpencode(),
+            orbServiceFor: (url, password) => orb,
+            hostEndpoint: () async => null,
+          ).stop(orbId),
+          throwsA(isA<OrbSessionsUnavailableError>()),
+        );
+        // The export ran (the orb side), but the import never did: the
+        // host endpoint is resolved before any import, so nothing reaches
+        // the CLI's default (managed service) resolution.
+        expect(cli.argvs.map((a) => a[1]), ['export']);
+        expect(orb.deleted, isEmpty);
         expect(docker.runArgs.where((a) => a.first == 'stop'), isEmpty);
         expect(markerPresent(), isFalse);
       });
@@ -2245,7 +2293,12 @@ void main() {
           orbServiceFor: (url, password) => _FakeOpencode(),
         ).moveSessionToOrb(session: 's-1', orbName: 'dev');
 
-        expect(cli.argvs[0], ['session', 'export', 's-1']);
+        // The host export carries the host endpoint explicitly (--server +
+        // OPENCODE_PASSWORD from the descriptor, issue #792): the host
+        // service is a plain `serve`, and the CLI's default resolution
+        // would try to start a managed service on the already-used port.
+        expect(cli.argvs[0], ['session', 'export', 's-1', '--server', hostUrl]);
+        expect(cli.envs[0], {'OPENCODE_PASSWORD': hostPassword});
         expect(cli.argvs[1], [
           'session',
           'import',
@@ -2389,6 +2442,26 @@ void main() {
               .moveSessionToOrb(session: 's-1', orbName: 'dev'),
           throwsA(isA<OrbSessionsUnavailableError>()),
         );
+      });
+
+      test('refuses when the host endpoint is unavailable (the descriptor '
+          'cannot be read): no export, no import — never the CLI default '
+          'resolution (issue #792)', () async {
+        addOrb(port: 49153, name: 'dev');
+        final host = _FakeOpencode()..sessions.add(_session('s-1'));
+        final cli = _Cli((argv, env) async => _exportOk);
+
+        await expectLater(
+          service(
+            cli: cli.run,
+            hostSessions: host,
+            orbServiceFor: (url, password) => _FakeOpencode(),
+            hostEndpoint: () async => null,
+          ).moveSessionToOrb(session: 's-1', orbName: 'dev'),
+          throwsA(isA<OrbSessionsUnavailableError>()),
+        );
+        expect(cli.argvs, isEmpty);
+        expect(host.deleted, isEmpty);
       });
     });
 

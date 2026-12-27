@@ -47,8 +47,11 @@ import 'orb_image_builder.dart';
 /// One endpoint the opencode CLI talks to during a session move (issue
 /// #97): the service the session is deleted from, and the CLI's
 /// `--server` / `OPENCODE_PASSWORD` overlay for reaching it. Both `null`
-/// is the host endpoint — no `--server` flag, no password environment (the
-/// host CLI finds the shared opencode service by default).
+/// means no overlay — the CLI resolves its default, which is a managed
+/// background service, NOT the host endpoint: the host's plain `serve`
+/// (the bridge booted it, ADR-0008) is only reached with an explicit
+/// `--server` + `OPENCODE_PASSWORD` from the descriptor (issue #792), so
+/// every host endpoint carries both.
 class OpencodeEndpoint {
   const OpencodeEndpoint({required this.service, this.server, this.password});
 
@@ -447,11 +450,13 @@ class OrbMoveCluster {
     return cleaned.isEmpty ? 'orb' : cleaned;
   }
 
-  /// The CLI's `--server <url>` args for [server] (none for the host).
+  /// The CLI's `--server <url>` args for [server] (none when no overlay is
+  /// given — the CLI resolves its default, never the host endpoint).
   List<String> _serverArgs(String? server) =>
       server == null ? const <String>[] : ['--server', server];
 
-  /// The CLI's environment overlay for [password] (none for the host).
+  /// The CLI's environment overlay for [password] (none when no overlay is
+  /// given — the CLI resolves its default, never the host endpoint).
   Map<String, String>? _passwordEnv(String? password) =>
       password == null ? null : {'OPENCODE_PASSWORD': password};
 

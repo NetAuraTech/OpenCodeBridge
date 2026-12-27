@@ -138,6 +138,11 @@ void main() {
     // (a Linux-only fact) runs on the Windows path.
     hostIp: dockerDesktopHostIp,
     opencodeCli: cli,
+    // The host endpoint the stop's import targets (issue #792): the
+    // explicit `--server` + `OPENCODE_PASSWORD` overlay, never the CLI's
+    // default (managed service) resolution.
+    hostEndpoint: () async =>
+        (url: 'http://127.0.0.1:49374', password: 'host-pw'),
     checkoutFor: checkoutFor,
     hostSessions: hostSessions,
     orbServiceFor: orbServiceFor,
@@ -274,8 +279,9 @@ void main() {
       ).stop(orbId);
 
       // Every session moved to the host first (the export carries the orb
-      // url + password overlay; the import is bare), then the container
-      // stops — the same verb sequence the Linux host runs.
+      // url + password overlay; the import carries the explicit host
+      // endpoint overlay, issue #792), then the container stops — the same
+      // verb sequence the Linux host runs.
       expect(cli.argvs[0], [
         'session',
         'export',
@@ -283,6 +289,18 @@ void main() {
         '--server',
         'http://127.0.0.1:49153',
       ]);
+      for (var i = 0; i < cli.argvs.length; i++) {
+        if (cli.argvs[i][1] == 'import') {
+          expect(
+            cli.argvs[i],
+            containsAll(['--server', 'http://127.0.0.1:49374']),
+            reason: 'the import targets the explicit host endpoint (#792)',
+          );
+          expect(cli.envs[i], {
+            'OPENCODE_PASSWORD': 'host-pw',
+          }, reason: 'the import carries the host password overlay (#792)');
+        }
+      }
       final stopIndex = events.indexWhere((e) => e == 'docker stop $container');
       expect(stopIndex, isNonNegative);
       expect(

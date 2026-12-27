@@ -10,6 +10,7 @@ import '../../sessions/model/session.dart';
 import '../docker/docker_repository_contract.dart';
 import '../events/event_publisher.dart';
 import '../core/opencode/opencode_cli.dart';
+import '../core/opencode/opencode_descriptor_bootstrap.dart';
 import '../core/opencode/opencode_http_service.dart';
 import '../core/opencode/opencode_service.dart';
 import '../sessions/session_row.dart';
@@ -245,6 +246,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     this.checkoutFor,
     this.hostSessions,
     this.orbServiceFor,
+    this.hostEndpoint,
     this.hostCredentials,
     this.bootTimeout = const Duration(minutes: 10),
     this.pollInterval = const Duration(milliseconds: 500),
@@ -450,6 +452,18 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// shared service — the stop and the moves then refuse with
   /// [OrbSessionsUnavailableError].
   final OpencodeService? hostSessions;
+
+  /// Resolves the host endpoint's CLI overlay (the `--server` url and the
+  /// `OPENCODE_PASSWORD`) from the shared-service descriptor
+  /// (`~/.local/state/opencode/service.json`) — the plain `serve` the bridge
+  /// booted (ADR-0008), NOT the managed background service the CLI's
+  /// default resolution would start on the already-used port (issue #792).
+  /// `null` (no provider injected, or the descriptor unreadable): the host
+  /// import/export then refuses with [OrbSessionsUnavailableError] rather
+  /// than falling back to the CLI's default discovery. The composition
+  /// root injects a descriptor read through the host adapter; tests inject
+  /// a fake.
+  final Future<OpencodeDescriptorCredentials?> Function()? hostEndpoint;
 
   /// Builds the per-orb opencode service (the move's orb side and the
   /// per-orb session create, issue #97). The default is a plain
@@ -1086,6 +1100,23 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     return OpencodeHttpService(baseUrl: Uri.parse(url), password: password);
   }
 
+  /// The host endpoint's CLI overlay (`--server` url + `OPENCODE_PASSWORD`
+  /// from the shared-service descriptor), or [OrbSessionsUnavailableError]
+  /// when the descriptor cannot be read — the host import/export never
+  /// falls back to the CLI's default (managed service) resolution
+  /// (issue #792).
+  Future<OpencodeDescriptorCredentials> _hostEndpointOrThrow() async {
+    final provider = hostEndpoint;
+    final credentials = provider == null ? null : await provider();
+    if (credentials == null) {
+      throw OrbSessionsUnavailableError(
+        'the host endpoint is not available: the shared-service descriptor '
+        'cannot be read on this bridge',
+      );
+    }
+    return credentials;
+  }
+
   /// The orb's service url: the descriptor's ephemeral url from the list,
   /// re-read from the container's port mapping when the list carried none
   /// (the start-path module's port read, ticket #702).
@@ -1190,15 +1221,24 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       // Phase 2: import every session into the host checkout (a 409 is the
       // session already there — a re-run), parent-first (issue #137): the
       // CLI rejects a child session whose parent is not yet on the target,
-      // and the service list is newest-first — exactly backwards.
+      // and the service list is newest-first — exactly backwards. The host
+      // endpoint is explicit (`--server` + `OPENCODE_PASSWORD` from the
+      // descriptor): the host service is a plain `serve` the bridge booted,
+      // and the CLI's default resolution would try to start a managed
+      // background service on the already-used port (issue #792).
       final ordered = OrbMoveCluster.parentsFirst(order, files);
-      for (final id in ordered) {
-        await moveCluster.importStaged(
-          cli,
-          files[id]!,
-          id,
-          targetArgs: ['--directory', checkoutPath],
-        );
+      if (ordered.isNotEmpty) {
+        final hostCredentials = await _hostEndpointOrThrow();
+        for (final id in ordered) {
+          await moveCluster.importStaged(
+            cli,
+            files[id]!,
+            id,
+            targetArgs: ['--directory', checkoutPath],
+            server: hostCredentials.url,
+            password: hostCredentials.password,
+          );
+        }
       }
       // Phase 3: delete from the orb only once every import has landed —
       // child-first, the reverse of the import order (issue #137): the
@@ -1385,7 +1425,9 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// [session] from [source], imports it into [target] at [directory]
   /// (idempotent — a 409 is the session already there), and deletes it from
   /// [source] only after the import succeeded. Both directions (orb→host
-  /// and host→orb) run through it; the target service must be running —
+  /// and host→orb) run through it; a host endpoint must carry the explicit
+  /// `--server` + `OPENCODE_PASSWORD` overlay (issue #792) — the caller
+  /// supplies it, never the CLI's default resolution. The target service must be running —
   /// the caller guarantees it (a wake or a create). The machinery (the
   /// staged export/import/delete and the temp file) lives in the move
   /// cluster module (ticket #739); the service keeps the CLI availability
@@ -1485,9 +1527,18 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       );
     }
     final url = await _orbUrl(orb.id, orb);
+    // The host export is explicit (`--server` + `OPENCODE_PASSWORD` from
+    // the descriptor): the host service is a plain `serve` the bridge
+    // booted, and the CLI's default resolution would try to start a
+    // managed background service on the already-used port (issue #792).
+    final hostCredentials = await _hostEndpointOrThrow();
     await moveSession(
       session: session,
-      source: OpencodeEndpoint(service: host),
+      source: OpencodeEndpoint(
+        service: host,
+        server: hostCredentials.url,
+        password: hostCredentials.password,
+      ),
       target: OpencodeEndpoint(
         service: _orbService(url, password),
         server: url,

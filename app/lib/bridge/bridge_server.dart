@@ -37,6 +37,7 @@ import '../core/host/host_platform_adapter.dart';
 import '../core/host/host_platform_adapter_selector.dart';
 import '../core/host/host_path_join.dart';
 import 'core/opencode/opencode_cli.dart';
+import 'core/opencode/opencode_descriptor_bootstrap.dart';
 import 'core/opencode/opencode_http_service.dart';
 import 'core/opencode/opencode_service_boot.dart';
 import 'core/opencode/opencode_service.dart';
@@ -1202,6 +1203,19 @@ class BridgeServer {
           ? null
           : hostOpencodeRunner(opencodeBinary),
       hostSessions: hostService,
+      // The host endpoint's CLI overlay (issue #792): the stop's import and
+      // the move-to-orb's export reach the plain `serve` the bridge booted
+      // through `--server` + `OPENCODE_PASSWORD` from the descriptor — the
+      // CLI's default resolution would start a managed background service
+      // on the already-used port. A missing descriptor degrades to `null`
+      // (the moves then refuse rather than fall back to default discovery).
+      hostEndpoint: () async {
+        try {
+          return await readHostOpencodeDescriptor(host: host);
+        } catch (_) {
+          return null;
+        }
+      },
       // The project→checkout and the remote-url→repo derivations (spec
       // #617 F5, issue #623): the orb domain's resolver module — the one
       // copy of the project-list rule (the HTTP create and the task module
