@@ -30,6 +30,7 @@ import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/notify/notify_kind.dart';
+import 'package:opencodebridge/notify/quiet_hours.dart';
 
 import '../support/posix_skip.dart';
 import '../support/service_descriptor_skip.dart';
@@ -3460,6 +3461,190 @@ void main() {
       expect(jsonDecode(body), {'error': 'docker_unreachable'});
     });
 
+    test('GET .../stats returns the metrics snapshot', () async {
+      fake.runResult = DockerCliResult(
+        exitCode: 0,
+        stdout:
+            '${jsonEncode({'CPUPerc': '0.15%', 'MemPerc': '0.59%', 'MemUsage': '12MiB / 2GiB', 'NetIO': '1.2kB / 3.4kB'})}\n',
+        stderr: '',
+      );
+
+      final (status, body) = await _get(
+        base,
+        'api/docker/containers/web/stats',
+      );
+      expect(status, 200);
+      expect(jsonDecode(body), {
+        'cpuPercent': 0.15,
+        'memoryUsageBytes': 12582912,
+        'memoryLimitBytes': 2147483648,
+        'memoryPercent': 0.59,
+        'networkRxBytes': 1200,
+        'networkTxBytes': 3400,
+      });
+      expect(fake.runArgs, [
+        const ['stats', '--no-stream', '--format', '{{json .}}', 'web'],
+      ]);
+    });
+
+    test('GET .../stats reports unknown metrics as explicit nulls', () async {
+      fake.runResult = DockerCliResult(
+        exitCode: 0,
+        stdout:
+            '${jsonEncode({'CPUPerc': 'N/A', 'MemPerc': 'N/A', 'MemUsage': 'N/A / N/A', 'NetIO': 'N/A / N/A'})}\n',
+        stderr: '',
+      );
+
+      final (status, body) = await _get(
+        base,
+        'api/docker/containers/web/stats',
+      );
+      expect(status, 200);
+      expect(jsonDecode(body), {
+        'cpuPercent': null,
+        'memoryUsageBytes': null,
+        'memoryLimitBytes': null,
+        'memoryPercent': null,
+        'networkRxBytes': null,
+        'networkTxBytes': null,
+      });
+    });
+
+    test('GET .../stats of an unknown container is 404', () async {
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Error response from daemon: No such container: web',
+      );
+
+      final (status, body) = await _get(
+        base,
+        'api/docker/containers/web/stats',
+      );
+      expect(status, 404);
+      expect(jsonDecode(body), {'error': 'not_found'});
+    });
+
+    test('GET .../stats with a daemon failure is 502', () async {
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Cannot connect to the Docker daemon',
+      );
+
+      final (status, body) = await _get(
+        base,
+        'api/docker/containers/web/stats',
+      );
+      expect(status, 502);
+      expect(jsonDecode(body), {'error': 'docker_unreachable'});
+    });
+
+    test('GET .../stats is 503 without a docker CLI on the host', () async {
+      if (await _hostHasDockerCli()) return;
+      final bare = await BridgeServer.start(port: 0);
+      try {
+        final (status, body) = await _get(
+          bare.baseUri,
+          'api/docker/containers/web/stats',
+        );
+        expect(status, 503);
+        expect(jsonDecode(body), {'error': 'docker_unavailable'});
+      } finally {
+        await bare.stop();
+      }
+    });
+
+    test('GET .../inspect returns the inspect snapshot', () async {
+      fake.runResult = DockerCliResult(
+        exitCode: 0,
+        stdout: jsonEncode([
+          {
+            'Config': {
+              'Env': ['FOO=bar'],
+              'Cmd': ['nginx'],
+              'Entrypoint': ['docker-entrypoint.sh'],
+            },
+            'Mounts': [
+              {'Type': 'volume', 'Source': 'web_data', 'Destination': '/data'},
+            ],
+            'NetworkSettings': {
+              'Ports': {
+                '80/tcp': [
+                  {'HostIp': '0.0.0.0', 'HostPort': '8080'},
+                ],
+              },
+              'Networks': {
+                'bridge': {'IPAddress': '172.17.0.2'},
+              },
+            },
+          },
+        ]),
+        stderr: '',
+      );
+
+      final (status, body) = await _get(
+        base,
+        'api/docker/containers/web/inspect',
+      );
+      expect(status, 200);
+      expect(jsonDecode(body), {
+        'ports': ['80/tcp -> 0.0.0.0:8080'],
+        'volumes': ['web_data -> /data'],
+        'networks': ['bridge (172.17.0.2)'],
+        'environment': ['FOO=bar'],
+        'command': ['docker-entrypoint.sh', 'nginx'],
+      });
+      expect(fake.runArgs, [
+        const ['inspect', 'web'],
+      ]);
+    });
+
+    test('GET .../inspect of an unknown container is 404', () async {
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Error response from daemon: No such container: web',
+      );
+
+      final (status, body) = await _get(
+        base,
+        'api/docker/containers/web/inspect',
+      );
+      expect(status, 404);
+      expect(jsonDecode(body), {'error': 'not_found'});
+    });
+
+    test('GET .../inspect with a daemon failure is 502', () async {
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Cannot connect to the Docker daemon',
+      );
+
+      final (status, body) = await _get(
+        base,
+        'api/docker/containers/web/inspect',
+      );
+      expect(status, 502);
+      expect(jsonDecode(body), {'error': 'docker_unreachable'});
+    });
+
+    test('GET .../inspect is 503 without a docker CLI on the host', () async {
+      if (await _hostHasDockerCli()) return;
+      final bare = await BridgeServer.start(port: 0);
+      try {
+        final (status, body) = await _get(
+          bare.baseUri,
+          'api/docker/containers/web/inspect',
+        );
+        expect(status, 503);
+        expect(jsonDecode(body), {'error': 'docker_unavailable'});
+      } finally {
+        await bare.stop();
+      }
+    });
+
     test('the docker paths do not swallow other routes', () async {
       final (statusA, _) = await _get(base, 'api/docker/containers/web/action');
       expect(statusA, 404); // GET is not the action route
@@ -3476,6 +3661,24 @@ void main() {
         'api/docker/containers/web/logs/extra',
       );
       expect(statusC, 404);
+
+      final (statusD, _) = await _get(
+        base,
+        'api/docker/containers/web/stats/extra',
+      );
+      expect(statusD, 404);
+
+      final (statusE, _) = await _get(base, 'api/docker/containers/stats');
+      expect(statusE, 404);
+
+      final (statusF, _) = await _get(
+        base,
+        'api/docker/containers/web/inspect/extra',
+      );
+      expect(statusF, 404);
+
+      final (statusG, _) = await _get(base, 'api/docker/containers/inspect');
+      expect(statusG, 404);
     });
 
     test('a container exit is re-emitted on GET /api/events', () async {
@@ -3710,6 +3913,273 @@ void main() {
       expect(fake.runWorkingDirs, [repo.path]);
     });
 
+    test(
+      'POST .../compose/{id}/action down removes the whole project',
+      () async {
+        final (status, body) = await _postRaw(
+          base,
+          actionPath(),
+          '{"action": "down"}',
+        );
+        expect(status, 200);
+        expect(jsonDecode(body), {'path': repo.path});
+        expect(fake.runArgs, [
+          const ['compose', 'down'],
+        ]);
+        expect(fake.runWorkingDirs, [repo.path]);
+      },
+    );
+
+    test('POST .../compose/{id}/action down removes one service', () async {
+      final (status, body) = await _postRaw(
+        base,
+        actionPath(),
+        '{"action": "down", "service": "db"}',
+      );
+      expect(status, 200);
+      expect(jsonDecode(body), {'path': repo.path, 'service': 'db'});
+      expect(fake.runArgs, [
+        const ['compose', 'down', 'db'],
+      ]);
+      expect(fake.runWorkingDirs, [repo.path]);
+    });
+
+    test(
+      'POST .../compose/{id}/action recreate rebuilds and restarts one service',
+      () async {
+        final (status, body) = await _postRaw(
+          base,
+          actionPath(),
+          '{"action": "recreate", "service": "db"}',
+        );
+        expect(status, 200);
+        expect(jsonDecode(body), {'path': repo.path, 'service': 'db'});
+        expect(fake.runArgs, [
+          const ['compose', 'up', '-d', '--build', '--force-recreate', 'db'],
+        ]);
+        expect(fake.runWorkingDirs, [repo.path]);
+      },
+    );
+
+    test(
+      'POST .../compose/{id}/action pull updates the project images',
+      () async {
+        final (status, body) = await _postRaw(
+          base,
+          actionPath(),
+          '{"action": "pull"}',
+        );
+        expect(status, 200);
+        expect(jsonDecode(body), {'path': repo.path});
+        expect(fake.runArgs, [
+          const ['compose', 'pull'],
+        ]);
+        expect(fake.runWorkingDirs, [repo.path]);
+      },
+    );
+
+    test(
+      'POST .../compose/{id}/action pull updates one service image',
+      () async {
+        final (status, body) = await _postRaw(
+          base,
+          actionPath(),
+          '{"action": "pull", "service": "db"}',
+        );
+        expect(status, 200);
+        expect(jsonDecode(body), {'path': repo.path, 'service': 'db'});
+        expect(fake.runArgs, [
+          const ['compose', 'pull', 'db'],
+        ]);
+      },
+    );
+
+    test(
+      'POST .../compose/{id}/action prune prunes only this project',
+      () async {
+        final (status, body) = await _postRaw(
+          base,
+          actionPath(),
+          '{"action": "prune"}',
+        );
+        expect(status, 200);
+        expect(jsonDecode(body), {'path': repo.path});
+        // Both prunes carry the project label filter: no global prune.
+        expect(fake.runArgs, [
+          const [
+            'volume',
+            'prune',
+            '--force',
+            '--all',
+            '--filter',
+            'label=com.docker.compose.project=composeproj',
+          ],
+          const [
+            'network',
+            'prune',
+            '--force',
+            '--filter',
+            'label=com.docker.compose.project=composeproj',
+          ],
+        ]);
+      },
+    );
+
+    test(
+      'POST .../compose/{id}/action prune without a compose file is 404',
+      () async {
+        final (status, body) = await _postRaw(
+          base,
+          'api/docker/compose/${Uri.encodeComponent(bare.path)}/action',
+          '{"action": "prune"}',
+        );
+        expect(status, 404);
+        expect(jsonDecode(body), {'error': 'not_found'});
+        expect(fake.runArgs, isEmpty);
+      },
+    );
+
+    test(
+      'POST .../compose/{id}/action prune with a prune failure is 502',
+      () async {
+        fake.runResult = const DockerCliResult(
+          exitCode: 1,
+          stdout: '',
+          stderr: 'cannot connect to the daemon',
+        );
+        final (status, body) = await _postRaw(
+          base,
+          actionPath(),
+          '{"action": "prune"}',
+        );
+        expect(status, 502);
+        expect(jsonDecode(body), {'error': 'docker_unreachable'});
+      },
+    );
+
+    test(
+      'POST .../compose/{id}/action recreate without a compose file is 404',
+      () async {
+        final (status, body) = await _postRaw(
+          base,
+          'api/docker/compose/${Uri.encodeComponent(bare.path)}/action',
+          '{"action": "recreate", "service": "db"}',
+        );
+        expect(status, 404);
+        expect(jsonDecode(body), {'error': 'not_found'});
+      },
+    );
+
+    test(
+      'POST .../compose/{id}/action pull with a compose failure is 502',
+      () async {
+        fake.runResult = const DockerCliResult(
+          exitCode: 1,
+          stdout: '',
+          stderr: 'cannot connect to the daemon',
+        );
+        final (status, body) = await _postRaw(
+          base,
+          actionPath(),
+          '{"action": "pull"}',
+        );
+        expect(status, 502);
+        expect(jsonDecode(body), {'error': 'docker_unreachable'});
+      },
+    );
+
+    String resourcesPath() =>
+        'api/docker/compose/${Uri.encodeComponent(repo.path)}/resources';
+
+    test('GET .../compose/{id}/resources lists volumes and networks', () async {
+      fake.runResults
+        ..add(
+          const DockerCliResult(
+            exitCode: 0,
+            stdout:
+                '{"Driver": "local", "Name": "composeproj-data"}\n'
+                '{"Driver": "local", "Name": "composeproj-cache"}\n',
+            stderr: '',
+          ),
+        )
+        ..add(
+          const DockerCliResult(
+            exitCode: 0,
+            stdout:
+                '{"ID": "abc", "Name": "composeproj_default", '
+                '"Driver": "bridge"}\n',
+            stderr: '',
+          ),
+        );
+
+      final (status, body) = await _get(base, resourcesPath());
+      expect(status, 200);
+      expect(jsonDecode(body), {
+        'volumes': ['composeproj-data', 'composeproj-cache'],
+        'networks': ['composeproj_default'],
+      });
+      expect(fake.runArgs, [
+        const [
+          'volume',
+          'ls',
+          '--filter',
+          'label=com.docker.compose.project=composeproj',
+          '--format',
+          '{{json .}}',
+        ],
+        const [
+          'network',
+          'ls',
+          '--filter',
+          'label=com.docker.compose.project=composeproj',
+          '--format',
+          '{{json .}}',
+        ],
+      ]);
+    });
+
+    test(
+      'GET .../compose/{id}/resources without a compose file is 404',
+      () async {
+        final (status, body) = await _get(
+          base,
+          'api/docker/compose/${Uri.encodeComponent(bare.path)}/resources',
+        );
+        expect(status, 404);
+        expect(jsonDecode(body), {'error': 'not_found'});
+        expect(fake.runArgs, isEmpty);
+      },
+    );
+
+    test('GET .../compose/{id}/resources with a CLI failure is 502', () async {
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Cannot connect to the Docker daemon',
+      );
+      final (status, body) = await _get(base, resourcesPath());
+      expect(status, 502);
+      expect(jsonDecode(body), {'error': 'docker_unreachable'});
+    });
+
+    test(
+      'GET .../compose/{id}/resources is 503 without a docker CLI',
+      () async {
+        if (await _hostHasDockerCli()) return;
+        final noDocker = await BridgeServer.start(port: 0);
+        try {
+          final (status, body) = await _get(
+            noDocker.baseUri,
+            'api/docker/compose/${Uri.encodeComponent(repo.path)}/resources',
+          );
+          expect(status, 503);
+          expect(jsonDecode(body), {'error': 'docker_unavailable'});
+        } finally {
+          await noDocker.stop();
+        }
+      },
+    );
+
     test('POST .../compose/{id}/action of an unknown action is 400', () async {
       final (status, body) = await _postRaw(
         base,
@@ -3793,6 +4263,51 @@ void main() {
         NotifyKind.turnEnded,
       });
     });
+
+    test(
+      'a registration with quiet hours lands them in the service (#783)',
+      () async {
+        final (status, _) = await _postRaw(
+          base,
+          'api/notify/device-token',
+          '{"token":"tok_q","events":["turnEnded"],'
+              '"quietHours":{"enabled":true,"start":"22:00","end":"07:00",'
+              '"timezone":"Europe/Paris"}}',
+        );
+        expect(status, 200);
+        expect(
+          notify.quietHours('tok_q'),
+          const QuietHours(
+            enabled: true,
+            startMinutes: 1320,
+            endMinutes: 420,
+            timezone: 'Europe/Paris',
+          ),
+        );
+      },
+    );
+
+    test(
+      'a malformed quiet-hours field is 400 and registers nothing (#783)',
+      () async {
+        for (final body in const [
+          '{"token":"tok","events":[],"quietHours":{"enabled":true,'
+              '"start":"25:00","end":"07:00","timezone":"UTC"}}',
+          '{"token":"tok","events":[],"quietHours":{"enabled":true,'
+              '"start":"22:00","end":"07:00","timezone":"Mars/Olympus"}}',
+          '{"token":"tok","events":[],"quietHours":"22:00-07:00"}',
+        ]) {
+          final (status, response) = await _postRaw(
+            base,
+            'api/notify/device-token',
+            body,
+          );
+          expect(status, 400, reason: body);
+          expect(jsonDecode(response), {'error': 'invalid_body'});
+        }
+        expect(notify.deviceCount, 0);
+      },
+    );
 
     test(
       'an empty events list registers the token with no push enabled',

@@ -20,6 +20,7 @@ import 'package:material_ui/material_ui.dart';
 
 // Hide the `AppMode` notifier class: this file only wants the enum.
 import '../../core/app/app_providers.dart' hide AppMode;
+import '../../core/ui/locale.dart';
 import '../../settings/settings_providers.dart';
 import '../model/afk_settings.dart';
 
@@ -139,16 +140,20 @@ class _AfkSectionState extends ConsumerState<AfkSection> {
     if (settings == null) return;
     final raw = _capController.text.trim();
     final value = int.tryParse(raw);
+    final l10n = AppLocalizations(
+      ref.read(appSettingsProvider)?.locale ?? AppLocale.english,
+    );
     if (value == null) {
-      setState(() => _capProblem = 'The cap is a whole number, 1 to 10.');
+      setState(() => _capProblem = l10n.t(AppStringKey.afkCapNotWhole));
       return;
     }
     if (value < AfkSettings.minParallelOrbs ||
         value > AfkSettings.maxParallelOrbs) {
       setState(
-        () => _capProblem =
-            'The cap is between ${AfkSettings.minParallelOrbs} '
-            'and ${AfkSettings.maxParallelOrbs}.',
+        () => _capProblem = l10n.fmt(AppStringKey.afkCapOutOfRange, {
+          'min': AfkSettings.minParallelOrbs,
+          'max': AfkSettings.maxParallelOrbs,
+        }),
       );
       return;
     }
@@ -163,11 +168,10 @@ class _AfkSectionState extends ConsumerState<AfkSection> {
     if (settings == null) return;
     final raw = _modelController.text.trim();
     if (!isValidAfkModel(raw)) {
-      setState(
-        () => _modelProblem =
-            'A model is "provider/model" (optionally with "#variant"), '
-            'or empty to inherit the default.',
+      final l10n = AppLocalizations(
+        ref.read(appSettingsProvider)?.locale ?? AppLocale.english,
       );
+      setState(() => _modelProblem = l10n.t(AppStringKey.afkModelProblem));
       return;
     }
     final changed = settings.afkModel != raw;
@@ -177,73 +181,78 @@ class _AfkSectionState extends ConsumerState<AfkSection> {
   }
 
   @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Parallel orbs',
-                style: const TextStyle(fontSize: 14),
-              ),
-            ),
-            SizedBox(
-              width: 96,
-              child: TextField(
-                key: const ValueKey('afk-parallel-orbs'),
-                controller: _capController,
-                focusNode: _capFocusNode,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  isDense: true,
-                  labelText: '1–10',
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations(
+      ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
+    );
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  l10n.t(AppStringKey.afkParallelOrbs),
+                  style: const TextStyle(fontSize: 14),
                 ),
-                onSubmitted: (_) => _commitCap(),
-                onEditingComplete: _commitCap,
+              ),
+              SizedBox(
+                width: 96,
+                child: TextField(
+                  key: const ValueKey('afk-parallel-orbs'),
+                  controller: _capController,
+                  focusNode: _capFocusNode,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    labelText: l10n.t(AppStringKey.afkCapRange),
+                  ),
+                  onSubmitted: (_) => _commitCap(),
+                  onEditingComplete: _commitCap,
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (_capProblem != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+            child: Text(
+              _capProblem!,
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.error,
               ),
             ),
-          ],
-        ),
-      ),
-      if (_capProblem != null)
+          ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-          child: Text(
-            _capProblem!,
-            style: TextStyle(
-              fontSize: 12,
-              color: Theme.of(context).colorScheme.error,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: TextField(
+            key: const ValueKey('afk-model'),
+            controller: _modelController,
+            focusNode: _modelFocusNode,
+            decoration: InputDecoration(
+              labelText: l10n.t(AppStringKey.afkModelLabel),
+              hintText: l10n.t(AppStringKey.afkModelHint),
+              helperText: l10n.t(AppStringKey.afkModelHelper),
+            ),
+            onSubmitted: (_) => _commitModel(),
+            onEditingComplete: _commitModel,
+          ),
+        ),
+        if (_modelProblem != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+            child: Text(
+              _modelProblem!,
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.error,
+              ),
             ),
           ),
-        ),
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        child: TextField(
-          key: const ValueKey('afk-model'),
-          controller: _modelController,
-          focusNode: _modelFocusNode,
-          decoration: const InputDecoration(
-            labelText: 'Model',
-            hintText: 'provider/model[#variant] (empty = inherit)',
-            helperText: 'Empty leaves the service default in place.',
-          ),
-          onSubmitted: (_) => _commitModel(),
-          onEditingComplete: _commitModel,
-        ),
-      ),
-      if (_modelProblem != null)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-          child: Text(
-            _modelProblem!,
-            style: TextStyle(
-              fontSize: 12,
-              color: Theme.of(context).colorScheme.error,
-            ),
-          ),
-        ),
-    ],
-  );
+      ],
+    );
+  }
 }

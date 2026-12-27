@@ -144,9 +144,15 @@ extension _LiveSessionEvents on LiveSession {
     _speed.value = next;
   }
 
-  /// A durable-seq gap for this session: re-fetch the service's state.
+  /// A durable-seq gap for this session: re-fetch the service's state. A
+  /// gap is what the stream reports when events were missed across a
+  /// reconnect (issue #779), so the successful re-fetch replays any queued
+  /// prompts (see [_normalize]).
   void _onGap(SessionGap gap) {
-    if (gap.aggregateID == id) _normalize();
+    if (gap.aggregateID == id) {
+      _replayPendingAfterGap = true;
+      _normalize();
+    }
   }
 
   /// The in-flight assistant message id from a `session.*` payload.

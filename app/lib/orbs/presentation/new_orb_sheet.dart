@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/locale.dart';
+import '../../settings/settings_providers.dart';
 import '../../sessions/sessions_repository.dart';
 import '../../orbs/model/project.dart';
 import '../orb_creation.dart';
@@ -34,6 +36,9 @@ class NewOrbSheet extends ConsumerStatefulWidget {
 }
 
 class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
+  AppLocalizations get _l10n => AppLocalizations(
+    ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
+  );
   final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
   final TextEditingController _nameController = TextEditingController();
 
@@ -67,7 +72,7 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
       if (!mounted) return;
       setState(() {
         _projects = const [];
-        _projectsError = 'Could not load the projects.';
+        _projectsError = _l10n.t(AppStringKey.couldNotLoadProjects);
       });
     }
   }
@@ -106,7 +111,7 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
                   children: [
                     Expanded(
                       child: Text(
-                        'New orb',
+                        _l10n.t(AppStringKey.newOrb),
                         style: Theme.of(context).textTheme.titleMedium
                             ?.copyWith(fontWeight: FontWeight.w600),
                       ),
@@ -114,7 +119,7 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
                     IconButton(
                       key: const ValueKey('orb-sheet-close'),
                       icon: const Icon(Icons.close),
-                      tooltip: 'Close',
+                      tooltip: _l10n.t(AppStringKey.close),
                       onPressed: () => Navigator.of(context).pop(),
                     ),
                   ],
@@ -145,7 +150,7 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Project',
+            _l10n.t(AppStringKey.project),
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w500,
@@ -164,7 +169,7 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
             )
           else if (_projects!.isEmpty)
             Text(
-              'No projects available on the bridge.',
+              _l10n.t(AppStringKey.noProjects),
               style: TextStyle(
                 fontSize: 13,
                 color: Theme.of(context).colorScheme.outline,
@@ -201,12 +206,14 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
             controller: _nameController,
             textCapitalization: TextCapitalization.none,
             autocorrect: false,
-            decoration: const InputDecoration(labelText: 'Orb name'),
+            decoration: InputDecoration(
+              labelText: _l10n.t(AppStringKey.orbName),
+            ),
             onChanged: notifier.setName,
             validator: (value) {
               final name = (value ?? '').trim();
-              if (name.isEmpty) return 'Give the orb a name.';
-              if (name.length > 40) return 'Keep the name under 40 characters.';
+              if (name.isEmpty) return _l10n.t(AppStringKey.orbNameRequired);
+              if (name.length > 40) return _l10n.t(AppStringKey.orbNameTooLong);
               return null;
             },
           ),
@@ -218,7 +225,7 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
               onPressed: creation.projectId == null || _projects == null
                   ? null
                   : _submit,
-              child: const Text('Create & boot'),
+              child: Text(_l10n.t(AppStringKey.createAndBoot)),
             ),
           ),
         ],
@@ -246,14 +253,14 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                'Preparing — you can close this sheet, the boot continues.',
+                _l10n.t(AppStringKey.preparingBoot),
                 style: const TextStyle(fontSize: 13),
               ),
             ),
           ],
         ),
         const SizedBox(height: 12),
-        LogConsole(lines: creation.logLines),
+        LogConsole(lines: creation.logLines, l10n: _l10n),
       ],
     );
   }
@@ -268,7 +275,9 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
         const Icon(Icons.check_circle, size: 40, color: Colors.green),
         const SizedBox(height: 12),
         Text(
-          '${record?.name ?? creation.name} is up',
+          _l10n.fmt(AppStringKey.orbUp, {
+            'name': record?.name ?? creation.name,
+          }),
           textAlign: TextAlign.center,
           style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
         ),
@@ -289,7 +298,7 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
           child: FilledButton(
             key: const ValueKey('orb-ready-close'),
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Done'),
+            child: Text(_l10n.t(AppStringKey.done)),
           ),
         ),
       ],
@@ -313,7 +322,7 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                'The orb could not be created.',
+                _l10n.t(AppStringKey.creationFailed),
                 style: const TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
@@ -328,7 +337,7 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
         ],
         if (lines.isNotEmpty) ...[
           const SizedBox(height: 12),
-          LogConsole(lines: lines),
+          LogConsole(lines: lines, l10n: _l10n),
         ],
         const SizedBox(height: 20),
         Align(
@@ -336,7 +345,7 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
           child: FilledButton(
             key: const ValueKey('orb-failed-close'),
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Close'),
+            child: Text(_l10n.t(AppStringKey.close)),
           ),
         ),
       ],
@@ -347,7 +356,13 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
 /// The boot log console: a dark, monospaced, auto-scrolling box of the
 /// `orb.boot` lines (most recent last).
 class LogConsole extends StatefulWidget {
-  const LogConsole({super.key, required this.lines});
+  const LogConsole({
+    super.key,
+    required this.lines,
+    this.l10n = const AppLocalizations(AppLocale.english),
+  });
+
+  final AppLocalizations l10n;
 
   final List<String> lines;
 
@@ -388,10 +403,10 @@ class _LogConsoleState extends State<LogConsole> {
         borderRadius: BorderRadius.circular(8),
       ),
       child: lines.isEmpty
-          ? const Padding(
+          ? Padding(
               padding: EdgeInsets.all(12),
               child: Text(
-                'Waiting for the boot to start…',
+                widget.l10n.t(AppStringKey.waitingBoot),
                 style: TextStyle(fontSize: 12, color: Colors.white54),
               ),
             )

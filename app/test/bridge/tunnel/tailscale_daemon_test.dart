@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/tunnel/root_elevation.dart';
 import 'package:opencodebridge/bridge/tunnel/tailscale_daemon.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_cli_contract.dart';
+import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 
 /// A fake CLI child replaying a fixed answer (the `FakeCliProcess` pattern
 /// of the tunnel tests): the exit code plus the stdout/stderr payloads.
@@ -108,18 +109,19 @@ void main() {
       expect(elevator.requests.single.argv, ['tailscale', 'up']);
     });
 
-    test('a failure with no elevation seam surfaces the CLI output as the '
-        'error', () async {
+    test('a failure with no elevation seam is sanitized (#777)', () async {
       await expectLater(
         controllerWith(
-          FakeDaemonCliProcess(code: 1, err: 'Error: invalid argument'),
+          FakeDaemonCliProcess(code: 1, err: 'Error: token=SECRET123'),
         ).start(),
         throwsA(
-          isA<TailscaleDaemonError>().having(
-            (e) => e.message,
-            'message',
-            contains('invalid argument'),
-          ),
+          isA<TailscaleDaemonError>()
+              .having((e) => e.message, 'message', isNot(contains('SECRET123')))
+              .having(
+                (e) => e.category,
+                'category',
+                TunnelDiagnosticCategory.nonzeroExit,
+              ),
         ),
       );
     });
@@ -150,16 +152,19 @@ void main() {
           elevator: elevator,
         ).start(),
         throwsA(
-          isA<TailscaleDaemonError>().having(
-            (e) => e.message,
-            'message',
-            contains('boom'),
-          ),
+          isA<TailscaleDaemonError>()
+              .having((e) => e.message, 'message', isNot(contains('boom')))
+              .having(
+                (e) => e.category,
+                'category',
+                TunnelDiagnosticCategory.nonzeroExit,
+              ),
         ),
       );
     });
 
-    test('a spawn failure (no binary) is a TailscaleDaemonError', () async {
+    test('a spawn failure (no binary) is a sanitized TailscaleDaemonError '
+        'with the cli_missing category (#777)', () async {
       final controller = TailscaleDaemonController(
         spawner: (List<String> argv) async {
           argvs.add(argv);
@@ -170,7 +175,13 @@ void main() {
 
       await expectLater(
         controller.start(),
-        throwsA(isA<TailscaleDaemonError>()),
+        throwsA(
+          isA<TailscaleDaemonError>().having(
+            (e) => e.category,
+            'category',
+            TunnelDiagnosticCategory.cliMissing,
+          ),
+        ),
       );
     });
   });
@@ -209,21 +220,27 @@ void main() {
     });
 
     test(
-      'the stop failure with no elevation seam surfaces the CLI output',
+      'the stop failure with no elevation seam is sanitized (#777)',
       () async {
         await expectLater(
           controllerWith(
             FakeDaemonCliProcess(
               code: 1,
-              err: 'Error: cannot connect to tailscaled',
+              err: 'Error: token=SECRET123 cannot connect',
             ),
           ).stop(),
           throwsA(
-            isA<TailscaleDaemonError>().having(
-              (e) => e.message,
-              'message',
-              contains('cannot connect to tailscaled'),
-            ),
+            isA<TailscaleDaemonError>()
+                .having(
+                  (e) => e.message,
+                  'message',
+                  isNot(contains('SECRET123')),
+                )
+                .having(
+                  (e) => e.category,
+                  'category',
+                  TunnelDiagnosticCategory.nonzeroExit,
+                ),
           ),
         );
       },

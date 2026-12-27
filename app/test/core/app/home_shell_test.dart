@@ -15,6 +15,7 @@ import 'package:opencodebridge/notify/deep_link_target.dart';
 import 'package:opencodebridge/notify/notification_service.dart';
 import 'package:opencodebridge/settings/settings_providers.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
+import 'package:opencodebridge/core/ui/locale.dart';
 import 'package:opencodebridge/core/app/home_shell.dart';
 import 'package:opencodebridge/orbs/presentation/orbs_tab.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -133,6 +134,41 @@ void main() {
         const Offset(0, -200),
       );
       expect(find.text('Notifications'), findsOneWidget);
+
+      monitor.dispose();
+    });
+
+    testWidgets('renders the shell and main screens in French when the '
+        'persisted locale is French (issue #784)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final settings = await SettingsRepository.load();
+      settings.locale = AppLocale.french;
+      final monitor = ConnectionMonitor(probe: (Uri uri) async => false);
+      monitor.connect(() => Uri.parse('http://127.0.0.1:1/api/health'));
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appSettingsProvider.overrideWithValue(settings),
+            connectionMonitorProvider.overrideWithValue(monitor),
+            appModeProvider.overrideWithValue(
+              AppModeEntry(mode: AppMode.client),
+            ),
+          ],
+          child: const MaterialApp(home: HomeShell()),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Paramètres'), findsWidgets);
+      expect(find.text('Settings'), findsNothing);
+      // The no-bridge main-screen message follows the locale too.
+      expect(
+        find.text(
+          'Aucun pont configuré. Définissez l’URL du tunnel dans Paramètres.',
+        ),
+        findsOneWidget,
+      );
 
       monitor.dispose();
     });

@@ -1242,6 +1242,9 @@ class OpencodeHttpService implements OpencodeService {
       created: _nestedInt(item, 'time', 'created'),
       location: _nestedString(item, 'location', 'directory'),
       archived: _archivedFrom(item),
+      model: item['model'] is Map<String, Object?>
+          ? ModelRef.fromJson(item['model'])
+          : null,
     );
   }
 

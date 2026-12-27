@@ -97,6 +97,61 @@ class HomeListState {
     _showingArchived = !_showingArchived;
   }
 
+  /// The search query (issue #766): a client-side filter over the
+  /// already-loaded rows, matched case-insensitively against the row's title,
+  /// project name/id, and model id/provider. Empty (the default) matches
+  /// everything. Transient, like the surface: not persisted, no fetch.
+  String get searchQuery => _searchQuery;
+
+  /// Sets the search [query]; a blank query matches every row.
+  void setSearchQuery(String query) {
+    _searchQuery = query.trim();
+  }
+
+  /// The status filter (issue #766): over the surface rows, only the rows
+  /// whose live status matches. [HomeListStatusFilter.all] (the default)
+  /// matches everything. Transient, like the surface: not persisted.
+  HomeListStatusFilter get statusFilter => _statusFilter;
+
+  /// Sets the status [filter].
+  void setStatusFilter(HomeListStatusFilter filter) {
+    _statusFilter = filter;
+  }
+
+  /// Whether any search filter is active (a non-blank query or a status other
+  /// than [HomeListStatusFilter.all]): the widget's empty state distinguishes
+  /// "no sessions match" from the surface's "no sessions yet".
+  bool get isSearching =>
+      _searchQuery.isNotEmpty || _statusFilter != HomeListStatusFilter.all;
+
+  /// The rows to render: the current surface ([surfaceRows]) narrowed by the
+  /// search query and status filter (issue #766). The surface is applied
+  /// first, so archived rows never pollute Active results (and vice versa),
+  /// whatever the query or status says. Over loaded rows only — no fetch.
+  List<Session> get visibleRows => [
+    for (final session in surfaceRows)
+      if (_matchesQuery(session) && _matchesStatus(session)) session,
+  ];
+
+  bool _matchesQuery(Session session) {
+    if (_searchQuery.isEmpty) return true;
+    final query = _searchQuery.toLowerCase();
+    final model = session.model;
+    return session.title.toLowerCase().contains(query) ||
+        session.project.name.toLowerCase().contains(query) ||
+        session.project.id.toLowerCase().contains(query) ||
+        (model?.id.toLowerCase().contains(query) ?? false) ||
+        (model?.providerId.toLowerCase().contains(query) ?? false) ||
+        (model?.variant?.toLowerCase().contains(query) ?? false);
+  }
+
+  bool _matchesStatus(Session session) => switch (_statusFilter) {
+    HomeListStatusFilter.all => true,
+    HomeListStatusFilter.active => session.active,
+    HomeListStatusFilter.waiting => session.waiting,
+    HomeListStatusFilter.idle => !session.active && !session.waiting,
+  };
+
   /// A fresh read (a successful `list()` fetch): replaces the rows, clears
   /// the in-place pin positions (the read is authoritative and pre-sorted —
   /// the exact pin times learned from echoes are no longer needed), and
@@ -110,6 +165,7 @@ class HomeListState {
     _positions.clear();
     _reconcileSelection(rows);
     _reconcileUnread(rows);
+    _reconcileMultiSelection(rows);
   }
 
   /// The home list's reaction to one decoded event from the bridge's
@@ -281,6 +337,7 @@ class HomeListState {
       _positions.remove(id);
       if (_selected?.id == id) _selected = null;
       _unread.remove(id);
+      _multiSelected.remove(id);
       return;
     }
     _rows = [
@@ -382,6 +439,66 @@ class HomeListState {
   void select(Session? session) {
     _selected = session;
     _unread.remove(session?.id ?? '');
+  }
+
+  // ── Multi-selection mode (issue #789) ────────────────────────────────────
+  //
+  // A transient batch-selection mode over the home list, independent of the
+  // single-detail [selected]: entering it (the Select button, or a long-press
+  // on a row) lets the user pick several rows; leaving it (Done) clears the
+  // pick and deactivates the mode without touching [selected]. Row taps in
+  // the mode toggle the pick instead of opening the detail pane. The pick
+  // survives a refresh for rows still present and is pruned as rows leave
+  // (like the unread marks).
+
+  /// True while multi-selection mode is active.
+  bool get multiSelectionMode => _multiSelectionMode;
+
+  /// The ids picked in multi-selection mode.
+  Set<String> get multiSelectedIds => Set<String>.of(_multiSelected);
+
+  /// True when [id] is picked in multi-selection mode.
+  bool isMultiSelected(String id) => _multiSelected.contains(id);
+
+  /// The picked rows, in the rows' display order (issue #790): the batch
+  /// actions iterate these, so their call order follows the list.
+  List<Session> get multiSelectedSessions => [
+    for (final session in _rows ?? const <Session>[])
+      if (_multiSelected.contains(session.id)) session,
+  ];
+
+  /// How many picked rows are active (issue #790): the batch archive's
+  /// warning turns on this — an active session keeps running when archived,
+  /// so archiving it must be confirmed first.
+  int get activeMultiSelectedCount =>
+      multiSelectedSessions.where((session) => session.active).length;
+
+  /// Whether any picked row is active (issue #790's archive warning).
+  bool get hasActiveMultiSelected => activeMultiSelectedCount > 0;
+
+  /// Enters multi-selection mode with an empty pick.
+  void enterMultiSelection() {
+    if (_multiSelectionMode) return;
+    _multiSelectionMode = true;
+    _multiSelected.clear();
+  }
+
+  /// Enters multi-selection mode and picks [id] (a long-press on a row).
+  void enterMultiSelectionWith(String id) {
+    enterMultiSelection();
+    _multiSelected.add(id);
+  }
+
+  /// Leaves multi-selection mode, clearing the pick. [selected] is untouched.
+  void exitMultiSelection() {
+    _multiSelectionMode = false;
+    _multiSelected.clear();
+  }
+
+  /// Toggles [id] in the multi-selection pick; a no-op outside the mode.
+  void toggleMultiSelection(String id) {
+    if (!_multiSelectionMode) return;
+    if (!_multiSelected.remove(id)) _multiSelected.add(id);
   }
 
   // ── Reload coalescing (issue #268) ────────────────────────────────────────
@@ -589,6 +706,14 @@ class HomeListState {
     _selected = rows.where((s) => s.id == selected.id).firstOrNull;
   }
 
+  /// Drops the multi-selection pick for rows that are no longer in the list;
+  /// the surviving pick stays and the mode stays active. Called from
+  /// [applyRead] after the rows are in place.
+  void _reconcileMultiSelection(List<Session> rows) {
+    final present = rows.map((session) => session.id).toSet();
+    _multiSelected.removeWhere((id) => !present.contains(id));
+  }
+
   /// Drops the unread marks for rows that are no longer in the list (a
   /// deleted session); the surviving marks stay. Called from [applyRead]
   /// after the rows are in place, so event-driven and foreground re-fetches
@@ -630,6 +755,12 @@ class HomeListState {
   /// rows, not persisted.
   bool _showingArchived = false;
 
+  /// The search query (issue #766), trimmed; empty matches everything.
+  String _searchQuery = '';
+
+  /// The status filter (issue #766); [HomeListStatusFilter.all] matches all.
+  HomeListStatusFilter _statusFilter = HomeListStatusFilter.all;
+
   /// The ids whose turn ended while they were not shown in the detail pane
   /// (the violet unread dots): in memory only, per running app instance —
   /// not persisted and not part of the sessions API contract. Driven by the
@@ -637,6 +768,11 @@ class HomeListState {
   /// itself) and pruned from the rows by [applyRead], so a session that
   /// leaves the list (deleted) drops its mark.
   final Set<String> _unread = <String>{};
+
+  /// Multi-selection mode (issue #789): whether the batch pick is active and
+  /// which ids are picked. Transient, like the surface: not persisted.
+  bool _multiSelectionMode = false;
+  final Set<String> _multiSelected = <String>{};
 }
 
 /// What [HomeListState.applyEvent] asks the caller (the widget) to do:
@@ -646,6 +782,13 @@ class HomeListState {
 /// their failure posture stay in the widget, which hands the result back in
 /// through [HomeListState.patchRow]).
 enum ListStateVerdict { none, reload, reDeriveWaiting }
+
+/// The home list's status filter (issue #766): a render filter over the
+/// surface rows by their live status facts — [active] (the turn is live),
+/// [waiting] (a pending permission or question), [idle] (neither), or [all]
+/// (no status narrowing). Distinct from the status dot: a waiting row that is
+/// also active matches both [active] and [waiting].
+enum HomeListStatusFilter { all, active, waiting, idle }
 
 /// The home list row's status dot (issue #209): one spot with three mutually
 /// exclusive states, in precedence order — [waiting] (orange, the row's

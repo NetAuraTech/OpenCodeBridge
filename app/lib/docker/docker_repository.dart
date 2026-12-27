@@ -4,7 +4,10 @@ import 'dart:io';
 import 'package:opencodebridge/core/net/authenticated_http.dart';
 import 'package:opencodebridge/core/net/client_pool.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
+import 'package:opencodebridge/docker/model/compose_resources.dart';
 import 'package:opencodebridge/docker/model/container.dart';
+import 'package:opencodebridge/docker/model/inspect.dart';
+import 'package:opencodebridge/docker/model/stats.dart';
 import 'package:opencodebridge/core/net/sse.dart';
 
 /// The app-side data layer of the bridge's docker endpoints (issue #21). The
@@ -70,6 +73,28 @@ class DockerRepository {
     }
   }
 
+  /// The volumes and networks belonging to the compose project [id]
+  /// (its URL-encoded directory) (issue #772). Read-only: the bridge
+  /// lists them scoped to the project by its docker label.
+  Future<ComposeResources> composeResources(String id) async {
+    try {
+      final response = await bridgeRequest(
+        sharedClientPool.forBase(_base),
+        'GET',
+        _base.replace(path: 'api/docker/compose/$id/resources'),
+      );
+      final body = await response.transform(const Utf8Decoder()).join();
+      if (response.statusCode != HttpStatus.ok) {
+        throw DockerRepositoryError(response.statusCode, body);
+      }
+      return ComposeResources.fromJson(jsonDecode(body));
+    } on DockerRepositoryError {
+      rethrow;
+    } catch (error) {
+      throw DockerRepositoryError(0, '$error');
+    }
+  }
+
   /// Take the [action] on the compose project [id] (its URL-encoded
   /// directory), or on one of its services when [service] is given (issue #21
   /// follow-on). The bridge blocks until the `docker compose` command
@@ -115,6 +140,54 @@ class DockerRepository {
       if (response.statusCode != HttpStatus.ok) {
         throw DockerRepositoryError(response.statusCode, body);
       }
+    } on DockerRepositoryError {
+      rethrow;
+    } catch (error) {
+      throw DockerRepositoryError(0, '$error');
+    }
+  }
+
+  /// One on-request CPU/memory/network snapshot for the container named
+  /// [name] (issue #768). The bridge takes a single `docker stats --no-stream`
+  /// snapshot; missing metrics decode as explicit unknowns (`null`).
+  Future<DockerStats> stats(String name) async {
+    try {
+      final response = await bridgeRequest(
+        sharedClientPool.forBase(_base),
+        'GET',
+        _base.replace(
+          path: 'api/docker/containers/${Uri.encodeComponent(name)}/stats',
+        ),
+      );
+      final body = await response.transform(const Utf8Decoder()).join();
+      if (response.statusCode != HttpStatus.ok) {
+        throw DockerRepositoryError(response.statusCode, body);
+      }
+      return DockerStats.fromJson(jsonDecode(body));
+    } on DockerRepositoryError {
+      rethrow;
+    } catch (error) {
+      throw DockerRepositoryError(0, '$error');
+    }
+  }
+
+  /// One on-request, read-only inspect snapshot for the container named
+  /// [name] (issue #769): ports, volumes, networks, environment, and
+  /// command from the bridge's `docker inspect`.
+  Future<DockerInspect> inspect(String name) async {
+    try {
+      final response = await bridgeRequest(
+        sharedClientPool.forBase(_base),
+        'GET',
+        _base.replace(
+          path: 'api/docker/containers/${Uri.encodeComponent(name)}/inspect',
+        ),
+      );
+      final body = await response.transform(const Utf8Decoder()).join();
+      if (response.statusCode != HttpStatus.ok) {
+        throw DockerRepositoryError(response.statusCode, body);
+      }
+      return DockerInspect.fromJson(jsonDecode(body));
     } on DockerRepositoryError {
       rethrow;
     } catch (error) {

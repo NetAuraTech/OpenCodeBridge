@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/locale.dart';
 import '../../fs/fs_repository.dart';
 import '../../sessions/sessions_repository.dart';
 import '../../sessions/model/session.dart';
@@ -17,7 +18,14 @@ import '../../sessions/model/session.dart';
 /// Here the list takes the width the dialog is given, capped on desktop, so
 /// the picker fits both a phone and a desktop window.
 class NewProjectDialog extends StatefulWidget {
-  const NewProjectDialog({super.key, required this.fs, required this.onCreate});
+  const NewProjectDialog({
+    super.key,
+    required this.fs,
+    required this.onCreate,
+    this.l10n = const AppLocalizations(AppLocale.english),
+  });
+
+  final AppLocalizations l10n;
 
   /// The bridge filesystem API the picker browses.
   final FsRepository fs;
@@ -98,13 +106,17 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
       if (!mounted) return;
       setState(
         () => _error = e.statusCode == 0
-            ? 'Cannot reach the bridge.'
-            : 'The bridge could not list directories '
-                  '(status ${e.statusCode}).',
+            ? widget.l10n.t(AppStringKey.cannotReachBridge)
+            : widget.l10n.fmt(AppStringKey.couldNotListDirectories, {
+                'status': e.statusCode,
+              }),
       );
     } catch (_) {
       if (!mounted) return;
-      setState(() => _error = 'Could not list the directories.');
+      setState(
+        () =>
+            _error = widget.l10n.t(AppStringKey.couldNotListDirectoriesGeneric),
+      );
     }
   }
 
@@ -151,14 +163,16 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
       if (!mounted) return;
       _snackBar(
         e.statusCode == 409
-            ? 'A folder named '
-                  '"${_folderName.text.trim()}" already exists there.'
-            : 'Could not create the folder '
-                  '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
+            ? widget.l10n.fmt(AppStringKey.folderExists, {
+                'name': _folderName.text.trim(),
+              })
+            : widget.l10n.fmt(AppStringKey.couldNotCreateFolderStatus, {
+                'status': widget.l10n.unreachableOrStatus(e.statusCode),
+              }),
       );
     } catch (_) {
       if (!mounted) return;
-      _snackBar('Could not create the folder.');
+      _snackBar(widget.l10n.t(AppStringKey.couldNotCreateFolder));
     } finally {
       if (mounted) setState(() => _folderCreating = false);
     }
@@ -182,12 +196,13 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     } on SessionsRepositoryError catch (e) {
       if (!mounted) return;
       _snackBar(
-        'Could not create the project '
-        '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
+        widget.l10n.fmt(AppStringKey.couldNotCreateProjectStatus, {
+          'status': widget.l10n.unreachableOrStatus(e.statusCode),
+        }),
       );
     } catch (_) {
       if (!mounted) return;
-      _snackBar('Could not create the project.');
+      _snackBar(widget.l10n.t(AppStringKey.couldNotCreateProject));
     } finally {
       if (mounted) setState(() => _creating = false);
     }
@@ -219,11 +234,11 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                   key: const ValueKey('new-project-back'),
                   onPressed: _dirs.isEmpty ? null : _back,
                   icon: const Icon(Icons.arrow_back),
-                  tooltip: 'Back',
+                  tooltip: widget.l10n.t(AppStringKey.back),
                 ),
                 Expanded(
                   child: Text(
-                    'New project',
+                    widget.l10n.t(AppStringKey.newProject),
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                 ),
@@ -233,7 +248,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                       ? null
                       : (_creatingFolder ? null : _openFolderEntry),
                   icon: const Icon(Icons.create_new_folder_outlined),
-                  tooltip: 'New folder',
+                  tooltip: widget.l10n.t(AppStringKey.newFolder),
                 ),
               ],
             ),
@@ -248,8 +263,8 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                       key: const ValueKey('new-project-folder-name'),
                       controller: _folderName,
                       autofocus: true,
-                      decoration: const InputDecoration(
-                        hintText: 'Folder name',
+                      decoration: InputDecoration(
+                        hintText: widget.l10n.t(AppStringKey.folderName),
                         border: OutlineInputBorder(),
                       ),
                       onSubmitted: (_) => _createFolder(),
@@ -268,13 +283,13 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.add),
-                    label: const Text('Create'),
+                    label: Text(widget.l10n.t(AppStringKey.create)),
                   ),
                   const SizedBox(width: 8),
                   TextButton(
                     key: const ValueKey('new-project-folder-cancel'),
                     onPressed: _folderCreating ? null : _closeFolderEntry,
-                    child: const Text('Cancel'),
+                    child: Text(widget.l10n.t(AppStringKey.cancel)),
                   ),
                 ],
               ),
@@ -297,7 +312,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                     FilledButton(
                       key: const ValueKey('new-project-retry'),
                       onPressed: () => unawaited(_load()),
-                      child: const Text('Retry'),
+                      child: Text(widget.l10n.t(AppStringKey.retry)),
                     ),
                   ],
                 ),
@@ -309,7 +324,9 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
               child: Padding(
                 padding: const EdgeInsets.all(24),
                 child: Text(
-                  _dirs.isEmpty ? 'No drives found.' : 'No subdirectories.',
+                  _dirs.isEmpty
+                      ? widget.l10n.t(AppStringKey.noDrives)
+                      : widget.l10n.t(AppStringKey.noSubdirectories),
                   textAlign: TextAlign.center,
                 ),
               ),
@@ -346,13 +363,13 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                         )
                       : const Icon(Icons.add),
                   label: _creating
-                      ? const Text('Creating…')
-                      : const Text('Create here'),
+                      ? Text(widget.l10n.t(AppStringKey.creating))
+                      : Text(widget.l10n.t(AppStringKey.createHere)),
                 ),
                 const SizedBox(width: 8),
                 TextButton(
                   onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('Cancel'),
+                  child: Text(widget.l10n.t(AppStringKey.cancel)),
                 ),
               ],
             ),

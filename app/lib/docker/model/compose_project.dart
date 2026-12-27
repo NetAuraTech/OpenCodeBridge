@@ -12,7 +12,23 @@ enum ComposeAction {
   up('up'),
 
   /// Stop the running services, keeping their containers (`docker compose stop`).
-  stop('stop');
+  stop('stop'),
+
+  /// Stop the services and remove their containers and networks
+  /// (`docker compose down`); volumes are kept.
+  down('down'),
+
+  /// Rebuild the service's image and recreate (restart) its container
+  /// (`docker compose up -d --build --force-recreate`).
+  recreate('recreate'),
+
+  /// Update the project's images (`docker compose pull`).
+  pull('pull'),
+
+  /// Prune the project's unused volumes and networks, scoped to the
+  /// project (`docker volume prune` / `docker network prune` filtered by
+  /// the project's label); never a global prune.
+  prune('prune');
 
   const ComposeAction(this.wire);
 
@@ -25,7 +41,15 @@ enum ComposeAction {
   static ComposeAction fromWire(Object? value) => switch (value) {
     'up' => ComposeAction.up,
     'stop' => ComposeAction.stop,
-    _ => throw ArgumentError.value(value, 'action', 'must be up or stop'),
+    'down' => ComposeAction.down,
+    'recreate' => ComposeAction.recreate,
+    'pull' => ComposeAction.pull,
+    'prune' => ComposeAction.prune,
+    _ => throw ArgumentError.value(
+      value,
+      'action',
+      'must be up, stop, down, recreate, pull, or prune',
+    ),
   };
 }
 
@@ -133,6 +157,9 @@ class ComposeProject {
 
   /// True while at least one service is not running.
   bool get anyNotRunning => services.any((s) => !s.isRunning);
+
+  /// True while at least one service has a container to remove with `down`.
+  bool get anyCreated => services.any((s) => s.isCreated);
 
   Map<String, Object?> toJson() => {
     'id': id,

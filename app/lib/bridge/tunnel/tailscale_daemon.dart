@@ -13,18 +13,25 @@
 /// the consent behind an explicit platform dialog, never a silent `sudo`.
 library;
 
+import 'dart:io';
+
+import '../../tunnel/model/tunnel_report.dart';
 import 'cli_run_runner.dart';
 import 'root_elevation.dart';
 import 'tunnel_cli_contract.dart';
 
 /// A failure of a daemon control action (the CLI failed on its own merits,
-/// or timed out): the endpoint answers 500 with the message, never a raw
-/// CLI error.
+/// or timed out): the endpoint answers 500 with the stable diagnostic
+/// category and its fixed guidance (#777), never a raw CLI error —
+/// credentials and tokens are never returned.
 class TailscaleDaemonError implements Exception {
-  const TailscaleDaemonError(this.message);
+  const TailscaleDaemonError(this.message, {this.category});
 
-  /// The human-readable explanation, shown as-is.
+  /// The bounded, sanitized guidance for [category] (#777).
   final String message;
+
+  /// The stable category of the failure (#777).
+  final TunnelDiagnosticCategory? category;
 
   @override
   String toString() => 'TailscaleDaemonError: $message';
@@ -94,9 +101,20 @@ class TailscaleDaemonController {
     CliRun run;
     try {
       run = await _exec(argv);
-    } catch (error) {
+    } on ProcessException {
       throw TailscaleDaemonError(
-        error is CliError ? error.message : 'the tailscale command failed',
+        TunnelDiagnosticCategory.cliMissing.guidance,
+        category: TunnelDiagnosticCategory.cliMissing,
+      );
+    } on CliError {
+      throw TailscaleDaemonError(
+        TunnelDiagnosticCategory.timedOut.guidance,
+        category: TunnelDiagnosticCategory.timedOut,
+      );
+    } catch (_) {
+      throw TailscaleDaemonError(
+        TunnelDiagnosticCategory.cliMissing.guidance,
+        category: TunnelDiagnosticCategory.cliMissing,
       );
     }
     if (run.success) return;
@@ -106,16 +124,14 @@ class TailscaleDaemonController {
     final elevated = await _elevate(argv, reason);
     if (elevated == null) {
       throw TailscaleDaemonError(
-        run.firstOutputLine.isNotEmpty
-            ? run.firstOutputLine
-            : 'the tailscale daemon control failed',
+        TunnelDiagnosticCategory.nonzeroExit.guidance,
+        category: TunnelDiagnosticCategory.nonzeroExit,
       );
     }
     if (!elevated.success) {
       throw TailscaleDaemonError(
-        elevated.firstOutputLine.isNotEmpty
-            ? elevated.firstOutputLine
-            : 'the elevated tailscale daemon control failed',
+        TunnelDiagnosticCategory.nonzeroExit.guidance,
+        category: TunnelDiagnosticCategory.nonzeroExit,
       );
     }
   }

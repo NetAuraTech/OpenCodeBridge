@@ -23,6 +23,7 @@ import 'package:opencodebridge/orbs/model/orb.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/orbs/model/project.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
+import 'package:opencodebridge/sessions/model/command.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/notify/deep_link.dart';
@@ -100,6 +101,37 @@ const _archivedB = Session(
   location: '/code/infra',
   active: false,
   archived: true,
+);
+
+/// Sessions carrying models (issue #766): searchable by model id / provider.
+const _modelA = Session(
+  id: 'ses_model_a',
+  title: 'alpha work',
+  project: SessionProject(id: 'p1', name: 'app'),
+  created: 100,
+  location: '/code/app',
+  active: false,
+  model: ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
+);
+const _modelB = Session(
+  id: 'ses_model_b',
+  title: 'beta work',
+  project: SessionProject(id: 'p2', name: 'infra'),
+  created: 200,
+  location: '/code/infra',
+  active: true,
+  model: ModelRef(id: 'claude-sonnet', providerId: 'anthropic'),
+);
+
+/// A waiting session (issue #766's status filter): idle otherwise.
+const _waiting = Session(
+  id: 'ses_wait',
+  title: 'waiting work',
+  project: SessionProject(id: 'p1', name: 'app'),
+  created: 150,
+  location: '/code/app',
+  active: false,
+  waiting: true,
 );
 
 /// A session living on a running orb (spec §9.2), built per call so each test
@@ -781,6 +813,328 @@ void main() {
         },
       );
 
+      group('multi-selection mode (issue #789)', () {
+        testWidgets('the Select button enters the mode; taps pick rows '
+            'without opening the detail pane', (tester) async {
+          await _pumpTab(tester, rows: [_one, _two]); // _two is active.
+          expect(
+            find.byKey(const ValueKey('sessions-select-mode')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('sessions-done-selection')),
+            findsNothing,
+          );
+
+          await tester.tap(find.byKey(const ValueKey('sessions-select-mode')));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('sessions-select-mode')),
+            findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey('sessions-done-selection')),
+            findsOneWidget,
+          );
+          expect(find.text('0 selected'), findsOneWidget);
+          // Row actions are hidden in the mode.
+          expect(find.byKey(const ValueKey('stop-ses_2')), findsNothing);
+          expect(find.byKey(const ValueKey('pin-ses_1')), findsNothing);
+          expect(find.byKey(const ValueKey('menu-ses_1')), findsNothing);
+
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_2')));
+          await tester.pumpAndSettle();
+          expect(find.text('2 selected'), findsOneWidget);
+          // Taps picked rows; the detail pane did not open.
+          expect(
+            find.byKey(const ValueKey('sessions-detail-empty')),
+            findsOneWidget,
+          );
+          expect(find.byType(StructuredSessionPanel), findsNothing);
+          expect(
+            find.byKey(const ValueKey('multi-select-ses_1')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('multi-select-ses_2')),
+            findsOneWidget,
+          );
+
+          // Tapping a picked row toggles it off.
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          expect(find.text('1 selected'), findsOneWidget);
+        });
+
+        testWidgets('a long-press enters the mode picking that row', (
+          tester,
+        ) async {
+          await _pumpTab(tester, rows: [_one, _two]);
+
+          await tester.longPress(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('sessions-done-selection')),
+            findsOneWidget,
+          );
+          expect(find.text('1 selected'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('multi-select-ses_1')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('sessions-detail-empty')),
+            findsOneWidget,
+          );
+        });
+
+        testWidgets('Done leaves the mode and a tap opens the detail again', (
+          tester,
+        ) async {
+          await _pumpTab(tester, rows: [_one, _two]);
+          await tester.tap(find.byKey(const ValueKey('sessions-select-mode')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          expect(find.text('1 selected'), findsOneWidget);
+
+          await tester.tap(
+            find.byKey(const ValueKey('sessions-done-selection')),
+          );
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('sessions-select-mode')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('sessions-done-selection')),
+            findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey('multi-select-ses_1')),
+            findsNothing,
+          );
+
+          // Single-selection behaviour is restored.
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          expect(find.byType(StructuredSessionPanel), findsOneWidget);
+        });
+
+        testWidgets('the pick survives a refresh for still-present rows', (
+          tester,
+        ) async {
+          final events = _FakeEventsSource();
+          final client = await _pumpTab(
+            tester,
+            rows: [_one, _two],
+            events: events,
+          );
+          await tester.tap(find.byKey(const ValueKey('sessions-select-mode')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          expect(find.text('1 selected'), findsOneWidget);
+
+          events.emit(
+            BridgeEvent(
+              id: 'evt_created',
+              created: 0,
+              type: 'session.created',
+              data: const {},
+              durable: const Durable(aggregateID: 'ses_1', seq: 1),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(client.listCalls, 2); // The refresh ran.
+          expect(
+            find.byKey(const ValueKey('sessions-done-selection')),
+            findsOneWidget,
+          );
+          expect(find.text('1 selected'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('multi-select-ses_1')),
+            findsOneWidget,
+          );
+        });
+      });
+
+      group('batch pin and archive (issue #790)', () {
+        testWidgets('batch pin pins every selected session and exits the '
+            'mode', (tester) async {
+          final client = await _pumpTab(tester, rows: [_one, _two]);
+          await tester.tap(find.byKey(const ValueKey('sessions-select-mode')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_2')));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('sessions-batch-pin')),
+            findsOneWidget,
+          );
+
+          await tester.tap(find.byKey(const ValueKey('sessions-batch-pin')));
+          await tester.pumpAndSettle();
+
+          expect(client.orderWrites.map((w) => w.$1).toSet(), {
+            'ses_1',
+            'ses_2',
+          });
+          expect(
+            client.orderWrites.every((w) => w.$2 != null && w.$2! > 0),
+            isTrue,
+          );
+          expect(
+            find.byKey(const ValueKey('sessions-select-mode')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('sessions-batch-pin')),
+            findsNothing,
+          );
+        });
+
+        testWidgets('batch archive archives every selected session when none '
+            'is active', (tester) async {
+          final client = await _pumpTab(tester, rows: [_one, _three]);
+          await tester.tap(find.byKey(const ValueKey('sessions-select-mode')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_3')));
+          await tester.pumpAndSettle();
+
+          await tester.tap(
+            find.byKey(const ValueKey('sessions-batch-archive')),
+          );
+          await tester.pumpAndSettle();
+
+          expect(client.archivedCalls, [('ses_3', true), ('ses_1', true)]);
+          expect(
+            find.byKey(const ValueKey('sessions-select-mode')),
+            findsOneWidget,
+          );
+        });
+
+        testWidgets('batch archive warns when a selected session is active '
+            'and does nothing until confirmed', (tester) async {
+          final client = await _pumpTab(tester, rows: [_one, _two]);
+          await tester.tap(find.byKey(const ValueKey('sessions-select-mode')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_2')));
+          await tester.pumpAndSettle();
+
+          await tester.tap(
+            find.byKey(const ValueKey('sessions-batch-archive')),
+          );
+          await tester.pumpAndSettle();
+
+          // The warning appears before any archive call (_two is active).
+          expect(find.textContaining('1 active session'), findsOneWidget);
+          expect(client.archivedCalls, isEmpty);
+
+          // Cancelling archives nothing and keeps the selection.
+          await tester.tap(find.text('Cancel'));
+          await tester.pumpAndSettle();
+          expect(client.archivedCalls, isEmpty);
+          expect(find.text('2 selected'), findsOneWidget);
+
+          // Confirming archives every selected session.
+          await tester.tap(
+            find.byKey(const ValueKey('sessions-batch-archive')),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Archive'));
+          await tester.pumpAndSettle();
+          expect(client.archivedCalls, [('ses_2', true), ('ses_1', true)]);
+        });
+      });
+
+      group('batch delete (issue #791)', () {
+        testWidgets('batch delete requires confirmation and deletes every '
+            'selected session only when confirmed', (tester) async {
+          final client = await _pumpTab(tester, rows: [_one, _two]);
+          await tester.tap(find.byKey(const ValueKey('sessions-select-mode')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_2')));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('sessions-batch-delete')),
+            findsOneWidget,
+          );
+
+          await tester.tap(find.byKey(const ValueKey('sessions-batch-delete')));
+          await tester.pumpAndSettle();
+
+          // Confirmation appears before any delete call.
+          expect(find.text('Delete 2 sessions?'), findsOneWidget);
+          expect(client.deleted, isEmpty);
+
+          // Cancelling deletes nothing and keeps the selection.
+          await tester.tap(find.text('Cancel'));
+          await tester.pumpAndSettle();
+          expect(client.deleted, isEmpty);
+          expect(find.text('2 selected'), findsOneWidget);
+
+          // Confirming deletes every selected session, in rows order.
+          await tester.tap(find.byKey(const ValueKey('sessions-batch-delete')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Delete'));
+          await tester.pumpAndSettle();
+          expect(client.deleted, ['ses_2', 'ses_1']);
+          expect(find.byKey(const ValueKey('session-ses_1')), findsNothing);
+          expect(find.byKey(const ValueKey('session-ses_2')), findsNothing);
+          expect(
+            find.byKey(const ValueKey('sessions-select-mode')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('sessions-batch-delete')),
+            findsNothing,
+          );
+        });
+
+        testWidgets('batch delete is hidden with no selection', (tester) async {
+          await _pumpTab(tester, rows: [_one, _two]);
+          await tester.tap(find.byKey(const ValueKey('sessions-select-mode')));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('sessions-batch-delete')),
+            findsNothing,
+          );
+        });
+
+        testWidgets('a failed batch delete shows a snackbar and keeps the '
+            'selection', (tester) async {
+          final client = await _pumpTab(tester, rows: [_one, _two]);
+          client.deleteError = const SessionsRepositoryError(500, 'boom');
+          await tester.tap(find.byKey(const ValueKey('sessions-select-mode')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('session-ses_1')));
+          await tester.pumpAndSettle();
+
+          await tester.tap(find.byKey(const ValueKey('sessions-batch-delete')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Delete'));
+          await tester.pumpAndSettle();
+
+          expect(client.deleted, isEmpty);
+          expect(
+            find.textContaining('Could not delete the session'),
+            findsOneWidget,
+          );
+          expect(find.text('1 selected'), findsOneWidget);
+          expect(find.byKey(const ValueKey('session-ses_1')), findsOneWidget);
+        });
+      });
+
       testWidgets(
         'tapping an external row shows the history, cost bar, and prompt in '
         'the pane (issue #131)',
@@ -1052,6 +1406,106 @@ void main() {
       });
     });
 
+    group('search and status filter (issue #766)', () {
+      final searchField = find.byKey(const ValueKey('sessions-search'));
+
+      testWidgets('search matches title case-insensitively', (tester) async {
+        await _pumpTab(tester, rows: [_one, _two, _three]);
+        await tester.enterText(searchField, 'REFACTOR');
+        await tester.pump();
+        expect(find.byKey(const ValueKey('session-ses_2')), findsOneWidget);
+        expect(find.byKey(const ValueKey('session-ses_1')), findsNothing);
+        expect(find.byKey(const ValueKey('session-ses_3')), findsNothing);
+      });
+
+      testWidgets('search matches project name', (tester) async {
+        await _pumpTab(tester, rows: [_one, _two, _three]);
+        await tester.enterText(searchField, 'infra');
+        await tester.pump();
+        expect(find.byKey(const ValueKey('session-ses_3')), findsOneWidget);
+        expect(find.byKey(const ValueKey('session-ses_1')), findsNothing);
+        expect(find.byKey(const ValueKey('session-ses_2')), findsNothing);
+      });
+
+      testWidgets('search matches model id and provider', (tester) async {
+        await _pumpTab(tester, rows: [_modelA, _modelB]);
+        await tester.enterText(searchField, 'glm');
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('session-ses_model_a')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('session-ses_model_b')), findsNothing);
+
+        await tester.enterText(searchField, 'anthropic');
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('session-ses_model_b')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('session-ses_model_a')), findsNothing);
+      });
+
+      testWidgets('status chips filter by live status', (tester) async {
+        await _pumpTab(tester, rows: [_two, _one, _waiting]);
+
+        await tester.tap(find.byKey(const ValueKey('sessions-status-active')));
+        await tester.pump();
+        expect(find.byKey(const ValueKey('session-ses_2')), findsOneWidget);
+        expect(find.byKey(const ValueKey('session-ses_1')), findsNothing);
+        expect(find.byKey(const ValueKey('session-ses_wait')), findsNothing);
+
+        await tester.tap(find.byKey(const ValueKey('sessions-status-waiting')));
+        await tester.pump();
+        expect(find.byKey(const ValueKey('session-ses_wait')), findsOneWidget);
+        expect(find.byKey(const ValueKey('session-ses_2')), findsNothing);
+
+        await tester.tap(find.byKey(const ValueKey('sessions-status-idle')));
+        await tester.pump();
+        expect(find.byKey(const ValueKey('session-ses_1')), findsOneWidget);
+        expect(find.byKey(const ValueKey('session-ses_wait')), findsNothing);
+        expect(find.byKey(const ValueKey('session-ses_2')), findsNothing);
+
+        await tester.tap(find.byKey(const ValueKey('sessions-status-all')));
+        await tester.pump();
+        expect(find.byKey(const ValueKey('session-ses_1')), findsOneWidget);
+        expect(find.byKey(const ValueKey('session-ses_2')), findsOneWidget);
+        expect(find.byKey(const ValueKey('session-ses_wait')), findsOneWidget);
+      });
+
+      testWidgets('search respects the Active surface', (tester) async {
+        await _pumpTab(tester, rows: [_one, _archivedA]);
+        // The archived row matches the query but is on the other surface.
+        await tester.enterText(searchField, 'archived alpha');
+        await tester.pump();
+        expect(find.byKey(const ValueKey('session-ses_arch_a')), findsNothing);
+        expect(find.text('No sessions match your search.'), findsOneWidget);
+      });
+
+      testWidgets('no match shows the distinct empty-result state', (
+        tester,
+      ) async {
+        await _pumpTab(tester, rows: [_one, _two]);
+        await tester.enterText(searchField, 'no-such-session');
+        await tester.pump();
+        expect(find.text('No sessions match your search.'), findsOneWidget);
+        expect(find.text('No sessions yet.'), findsNothing);
+        expect(find.byKey(const ValueKey('session-ses_1')), findsNothing);
+      });
+
+      testWidgets('clearing the search restores all rows', (tester) async {
+        await _pumpTab(tester, rows: [_one, _two]);
+        await tester.enterText(searchField, 'refactor');
+        await tester.pump();
+        expect(find.byKey(const ValueKey('session-ses_1')), findsNothing);
+
+        await tester.enterText(searchField, '');
+        await tester.pump();
+        expect(find.byKey(const ValueKey('session-ses_1')), findsOneWidget);
+        expect(find.byKey(const ValueKey('session-ses_2')), findsOneWidget);
+      });
+    });
+
     group('states', () {
       testWidgets('an unreachable bridge shows the error with a retry', (
         tester,
@@ -1111,10 +1565,19 @@ void main() {
         expect(events.reconnectCalls, 0);
 
         // Android suspends the app and brings it back to the foreground.
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-        tester.binding.handleAppLifecycleStateChanged(
+        // Valid transitions only (inactive → hidden → paused → hidden →
+        // inactive → resumed): the search field's EditableText registers an
+        // AppLifecycleListener, which rejects a direct paused → resumed.
+        for (final state in const [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+          AppLifecycleState.paused,
+          AppLifecycleState.hidden,
+          AppLifecycleState.inactive,
           AppLifecycleState.resumed,
-        );
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+        }
         await tester.pump();
 
         expect(client.listCalls, 2);
@@ -2343,12 +2806,19 @@ void main() {
             await tester.pumpAndSettle();
             expect(find.byKey(const ValueKey('unread-ses_1')), findsOneWidget);
 
-            tester.binding.handleAppLifecycleStateChanged(
+            // Valid transitions only (see the foreground-return test): the
+            // search field's EditableText registers an AppLifecycleListener,
+            // which rejects a direct paused → resumed.
+            for (final state in const [
+              AppLifecycleState.inactive,
+              AppLifecycleState.hidden,
               AppLifecycleState.paused,
-            );
-            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.hidden,
+              AppLifecycleState.inactive,
               AppLifecycleState.resumed,
-            );
+            ]) {
+              tester.binding.handleAppLifecycleStateChanged(state);
+            }
             await tester.pump();
 
             expect(client.listCalls, 2, reason: 'the foreground re-fetch');
@@ -3549,7 +4019,11 @@ void main() {
           expect(armToggle('p1'), findsOneWidget);
           expect(armToggle('p2'), findsOneWidget);
 
-          // Arm through one row; both rows reflect the armed state.
+          // Arm through one row; both rows reflect the armed state. Scroll
+          // the toggle into view first: the search/status controls push the
+          // second group's toggle below the fold.
+          await tester.ensureVisible(armToggle('p1'));
+          await tester.pumpAndSettle();
           await tester.tap(armToggle('p1'));
           await tester.pumpAndSettle();
           final switchA = tester.widget<Switch>(armToggle('p1'));

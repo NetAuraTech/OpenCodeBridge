@@ -26,6 +26,7 @@ import 'package:opencodebridge/core/app/app_providers.dart' hide AppMode;
 import 'package:opencodebridge/notify/model/firebase_service_account.dart';
 import 'package:opencodebridge/settings/settings_providers.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
+import 'package:opencodebridge/notify/quiet_hours.dart';
 import 'package:opencodebridge/settings/presentation/settings_tab.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -234,6 +235,88 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('sound-events')));
       await tester.pump();
       expect(settings.soundEvents, isTrue);
+    });
+  });
+
+  group('NotifySection quiet hours (issue #783)', () {
+    testWidgets('the quiet-hours switch persists and re-registers', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      var toggles = 0;
+      final settings = await pumpSettings(
+        tester,
+        onNotifyToggled: () => toggles++,
+      );
+      expect(settings.quietHours.enabled, isFalse);
+
+      await scrollSettings(
+        tester,
+        find.byKey(const ValueKey('quiet-hours-enabled')),
+      );
+      await tester.tap(find.byKey(const ValueKey('quiet-hours-enabled')));
+      await tester.pump();
+      expect(settings.quietHours.enabled, isTrue);
+      expect(toggles, 1);
+      expect((await SettingsRepository.load()).quietHours.enabled, isTrue);
+    });
+
+    testWidgets('editing the start time and timezone persists and '
+        're-registers', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      var toggles = 0;
+      final settings = await pumpSettings(
+        tester,
+        onNotifyToggled: () => toggles++,
+      );
+
+      await scrollSettings(
+        tester,
+        find.byKey(const ValueKey('quiet-hours-start')),
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('quiet-hours-start')),
+        '23:30',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+      expect(settings.quietHours.startMinutes, 23 * 60 + 30);
+      expect(toggles, 1);
+
+      await scrollSettings(
+        tester,
+        find.byKey(const ValueKey('quiet-hours-timezone')),
+      );
+      await tester.tap(find.byKey(const ValueKey('quiet-hours-timezone')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Europe/Paris').last);
+      await tester.pump();
+      expect(settings.quietHours.timezone, 'Europe/Paris');
+      expect(toggles, 2);
+    });
+
+    testWidgets('an invalid start time is ignored', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      var toggles = 0;
+      final settings = await pumpSettings(
+        tester,
+        onNotifyToggled: () => toggles++,
+      );
+      await scrollSettings(
+        tester,
+        find.byKey(const ValueKey('quiet-hours-start')),
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('quiet-hours-start')),
+        '25:00',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+      expect(
+        settings.quietHours.startMinutes,
+        QuietHours.defaultQuietHours.startMinutes,
+      );
+      expect(toggles, 0);
     });
   });
 

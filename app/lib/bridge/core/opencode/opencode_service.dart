@@ -30,6 +30,7 @@ class OpencodeSession {
     required this.location,
     this.orb,
     this.archived = false,
+    this.model,
   });
 
   final String id;
@@ -54,6 +55,11 @@ class OpencodeSession {
   /// rows); the app filters its own home-list surface from this fact (issue
   /// #235).
   final bool archived;
+
+  /// The session's model (the service's `Session.Info` `model`), or `null`
+  /// when the session has none set yet. Carried so the home-list row can be
+  /// filtered by model over the already-loaded rows (issue #766).
+  final ModelRef? model;
 }
 
 /// One project as the shared opencode service reports it (`GET /api/project`):

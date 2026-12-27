@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/sessions/events_client.dart';
+import 'package:opencodebridge/sessions/model/command.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/presentation/home_list_state.dart';
 
@@ -13,6 +14,8 @@ Session _row(
   String id, {
   int created = 100,
   String title = 'a session',
+  SessionProject project = _project,
+  ModelRef? model,
   bool active = false,
   bool pinned = false,
   bool archived = false,
@@ -20,13 +23,14 @@ Session _row(
 }) => Session(
   id: id,
   title: title,
-  project: _project,
+  project: project,
   created: created,
   location: '/code/app',
   active: active,
   pinned: pinned,
   archived: archived,
   waiting: waiting,
+  model: model,
 );
 
 /// One decoded event from the bridge's unified stream: a session-scoped
@@ -689,6 +693,144 @@ void main() {
     });
   });
 
+  group('search over loaded rows (issue #766)', () {
+    const otherProject = SessionProject(id: 'p2', name: 'infra');
+    const glm = ModelRef(id: 'glm-4.7', providerId: 'zhipu');
+    const claude = ModelRef(id: 'claude-sonnet', providerId: 'anthropic');
+
+    void readSearchable() => list.applyRead([
+      _row(
+        'ses_active',
+        created: 300,
+        title: 'Fix the flaky test',
+        active: true,
+        model: glm,
+      ),
+      _row(
+        'ses_waiting',
+        created: 200,
+        title: 'Refactor auth',
+        waiting: true,
+        model: claude,
+      ),
+      _row(
+        'ses_idle',
+        created: 100,
+        title: 'Docker logs',
+        project: otherProject,
+        model: glm,
+      ),
+      _row(
+        'ses_arch',
+        created: 50,
+        title: 'Fix archived flaky',
+        archived: true,
+        active: true,
+        model: glm,
+      ),
+    ]);
+
+    test('defaults show every surface row, unfiltered', () {
+      readSearchable();
+      expect(list.searchQuery, '');
+      expect(list.statusFilter, HomeListStatusFilter.all);
+      expect(list.visibleRows.map((s) => s.id).toList(), [
+        'ses_active',
+        'ses_waiting',
+        'ses_idle',
+      ]);
+      // surfaceRows stays the surface-only view.
+      expect(list.surfaceRows.map((s) => s.id).toList(), [
+        'ses_active',
+        'ses_waiting',
+        'ses_idle',
+      ]);
+    });
+
+    test('the query matches the title case-insensitively and clears', () {
+      readSearchable();
+      list.setSearchQuery('  FLAKY ');
+      expect(list.visibleRows.map((s) => s.id).toList(), ['ses_active']);
+      list.setSearchQuery('');
+      expect(list.visibleRows.map((s) => s.id).toList(), [
+        'ses_active',
+        'ses_waiting',
+        'ses_idle',
+      ]);
+    });
+
+    test('the query matches project name and model id / provider', () {
+      readSearchable();
+      list.setSearchQuery('infra');
+      expect(list.visibleRows.map((s) => s.id).toList(), ['ses_idle']);
+      list.setSearchQuery('p2');
+      expect(list.visibleRows.map((s) => s.id).toList(), ['ses_idle']);
+      list.setSearchQuery('glm-4.7');
+      expect(list.visibleRows.map((s) => s.id).toList(), [
+        'ses_active',
+        'ses_idle',
+      ]);
+      list.setSearchQuery('anthropic');
+      expect(list.visibleRows.map((s) => s.id).toList(), ['ses_waiting']);
+    });
+
+    test('rows without a model never match a model query', () {
+      list.applyRead([
+        _row('ses_nomodel', created: 100, title: 'plain'),
+        _row('ses_model', created: 200, title: 'plain too', model: glm),
+      ]);
+      list.setSearchQuery('glm');
+      expect(list.visibleRows.map((s) => s.id).toList(), ['ses_model']);
+    });
+
+    test('status filters active, waiting, and idle independently', () {
+      readSearchable();
+      list.setStatusFilter(HomeListStatusFilter.active);
+      expect(list.visibleRows.map((s) => s.id).toList(), ['ses_active']);
+      list.setStatusFilter(HomeListStatusFilter.waiting);
+      expect(list.visibleRows.map((s) => s.id).toList(), ['ses_waiting']);
+      list.setStatusFilter(HomeListStatusFilter.idle);
+      expect(list.visibleRows.map((s) => s.id).toList(), ['ses_idle']);
+      list.setStatusFilter(HomeListStatusFilter.all);
+      expect(list.visibleRows.map((s) => s.id).toList(), [
+        'ses_active',
+        'ses_waiting',
+        'ses_idle',
+      ]);
+    });
+
+    test('query and status combine (both must hold)', () {
+      readSearchable();
+      list.setSearchQuery('glm');
+      list.setStatusFilter(HomeListStatusFilter.idle);
+      expect(list.visibleRows.map((s) => s.id).toList(), ['ses_idle']);
+      list.setStatusFilter(HomeListStatusFilter.active);
+      expect(list.visibleRows.map((s) => s.id).toList(), ['ses_active']);
+    });
+
+    test('search respects the surface: archived matches stay hidden until '
+        'the Archived surface', () {
+      readSearchable();
+      list.setSearchQuery('flaky');
+      // Active surface: the archived match does not pollute results.
+      expect(list.visibleRows.map((s) => s.id).toList(), ['ses_active']);
+      list.toggleSurface();
+      expect(list.visibleRows.map((s) => s.id).toList(), ['ses_arch']);
+      // Status still applies on the Archived surface.
+      list.setStatusFilter(HomeListStatusFilter.idle);
+      expect(list.visibleRows, isEmpty);
+      list.setStatusFilter(HomeListStatusFilter.active);
+      expect(list.visibleRows.map((s) => s.id).toList(), ['ses_arch']);
+    });
+
+    test('a query with no match yields an empty visible list', () {
+      readSearchable();
+      list.setSearchQuery('no such session');
+      expect(list.visibleRows, isEmpty);
+      expect(list.surfaceRows, isNotEmpty); // Only the search hides them.
+    });
+  });
+
   group('the sort comparator (issue #268, the pure comparator)', () {
     test('pinned rows sort before unpinned rows', () {
       final pinned = _row('ses_pin', created: 50, pinned: true);
@@ -848,6 +990,129 @@ void main() {
         ], positions),
         ['ses_pin', 'ses_unpin'],
       );
+    });
+  });
+
+  group('multi-selection mode (issue #789)', () {
+    test('defaults off with no multi-selection', () {
+      readFresh();
+      expect(list.multiSelectionMode, isFalse);
+      expect(list.multiSelectedIds, isEmpty);
+      expect(list.isMultiSelected('ses_1'), isFalse);
+    });
+
+    test('entering via the button activates mode with an empty selection', () {
+      readFresh();
+      list.enterMultiSelection();
+      expect(list.multiSelectionMode, isTrue);
+      expect(list.multiSelectedIds, isEmpty);
+    });
+
+    test('entering via long-press activates mode and selects that row', () {
+      readFresh();
+      list.enterMultiSelectionWith('ses_1');
+      expect(list.multiSelectionMode, isTrue);
+      expect(list.multiSelectedIds, {'ses_1'});
+      expect(list.isMultiSelected('ses_1'), isTrue);
+      expect(list.isMultiSelected('ses_2'), isFalse);
+    });
+
+    test('toggle adds then removes a row in multi mode', () {
+      readFresh();
+      list.enterMultiSelection();
+      list.toggleMultiSelection('ses_1');
+      list.toggleMultiSelection('ses_2');
+      expect(list.multiSelectedIds, {'ses_1', 'ses_2'});
+      list.toggleMultiSelection('ses_1');
+      expect(list.multiSelectedIds, {'ses_2'});
+    });
+
+    test('toggle is a no-op outside multi mode', () {
+      readFresh();
+      list.toggleMultiSelection('ses_1');
+      expect(list.multiSelectionMode, isFalse);
+      expect(list.multiSelectedIds, isEmpty);
+    });
+
+    test('exiting via Done clears the selection and deactivates mode', () {
+      readFresh();
+      list.enterMultiSelectionWith('ses_1');
+      list.toggleMultiSelection('ses_2');
+      list.exitMultiSelection();
+      expect(list.multiSelectionMode, isFalse);
+      expect(list.multiSelectedIds, isEmpty);
+    });
+
+    test('multi-selection is independent of the single detail selection', () {
+      readFresh();
+      list.select(list.rows!.first); // ses_2 in the detail pane.
+      list.enterMultiSelectionWith('ses_1');
+      expect(list.selected?.id, 'ses_2');
+      expect(list.multiSelectedIds, {'ses_1'});
+      list.exitMultiSelection();
+      expect(list.selected?.id, 'ses_2'); // Leaving does not touch it.
+      expect(list.multiSelectedIds, isEmpty);
+    });
+
+    test('a refresh keeps still-present multi-selected rows and prunes gone '
+        'ones, keeping the mode', () {
+      readFresh();
+      list.enterMultiSelection();
+      list.toggleMultiSelection('ses_1');
+      list.toggleMultiSelection('ses_2');
+      list.applyRead([
+        _row('ses_2', created: 300, title: 'renamed'),
+        _row('ses_3', created: 400),
+      ]);
+      expect(list.multiSelectionMode, isTrue);
+      expect(list.multiSelectedIds, {'ses_2'}); // ses_1 pruned, ses_2 kept.
+    });
+
+    test('patchRow(drop) removes the dropped id from multi-selection', () {
+      readFresh();
+      list.enterMultiSelection();
+      list.toggleMultiSelection('ses_1');
+      list.toggleMultiSelection('ses_2');
+      list.patchRow('ses_1', drop: true);
+      expect(list.multiSelectionMode, isTrue);
+      expect(list.multiSelectedIds, {'ses_2'});
+    });
+  });
+
+  group('batch helpers (issue #790)', () {
+    test('multiSelectedSessions returns picked rows in rows order', () {
+      list.applyRead([
+        _row('ses_2', created: 300),
+        _row('ses_1', created: 100),
+      ]);
+      list.enterMultiSelection();
+      list.toggleMultiSelection('ses_1');
+      list.toggleMultiSelection('ses_2');
+      expect(list.multiSelectedSessions.map((s) => s.id).toList(), [
+        'ses_2',
+        'ses_1',
+      ]);
+    });
+
+    test('activeMultiSelectedCount counts only active picked rows', () {
+      list.applyRead([
+        _row('ses_2', created: 300, active: true),
+        _row('ses_1', created: 100),
+      ]);
+      list.enterMultiSelection();
+      list.toggleMultiSelection('ses_1');
+      expect(list.activeMultiSelectedCount, 0);
+      expect(list.hasActiveMultiSelected, isFalse);
+      list.toggleMultiSelection('ses_2');
+      expect(list.activeMultiSelectedCount, 1);
+      expect(list.hasActiveMultiSelected, isTrue);
+    });
+
+    test('batch helpers are empty before any pick', () {
+      list.applyRead([_row('ses_1', created: 100, active: true)]);
+      expect(list.multiSelectedSessions, isEmpty);
+      expect(list.activeMultiSelectedCount, 0);
+      expect(list.hasActiveMultiSelected, isFalse);
     });
   });
 

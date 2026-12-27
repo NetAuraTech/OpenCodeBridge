@@ -6,7 +6,10 @@ import '../../core/host/host_binary_resolver.dart';
 import '../../core/host/host_path_join.dart';
 import '../../core/host/host_platform_adapter.dart';
 import '../../docker/model/compose_project.dart';
+import '../../docker/model/compose_resources.dart';
 import '../../docker/model/container.dart';
+import '../../docker/model/inspect.dart';
+import '../../docker/model/stats.dart';
 import '../events/bridge_event.dart';
 import '../events/event_publisher.dart';
 import 'docker_repository_contract.dart';
@@ -133,6 +136,37 @@ class DockerRepository implements DockerRepositoryContract {
   @override
   Future<void> restart(String name) => _act(['restart', name], name);
 
+  /// One on-request CPU/memory/network snapshot for the container named
+  /// [name] (issue #768), from `docker stats --no-stream`. Missing metrics are
+  /// `null` in the result; an unknown container surfaces as
+  /// [DockerNotFoundError] and a daemon failure as [DockerUnavailableError].
+  @override
+  Future<DockerStats> stats(String name) async {
+    final result = await _run([
+      'stats',
+      '--no-stream',
+      '--format',
+      '{{json .}}',
+      name,
+    ]);
+    if (result.exitCode != 0) {
+      throw _cliError(name, result.stderr);
+    }
+    return parseDockerStats(result.stdout);
+  }
+
+  /// One on-request, read-only inspect snapshot for the container named
+  /// [name] (issue #769), from `docker inspect`. An unknown container surfaces
+  /// as [DockerNotFoundError] and a daemon failure as [DockerUnavailableError].
+  @override
+  Future<DockerInspect> inspect(String name) async {
+    final result = await _run(['inspect', name]);
+    if (result.exitCode != 0) {
+      throw _cliError(name, result.stderr);
+    }
+    return parseDockerInspect(result.stdout);
+  }
+
   /// The container's log lines, one per line (issue #21). With [follow] the
   /// stream stays open and keeps yielding the container's new output; without
   /// it, the stream ends after the existing log. The CLI's errors (unknown
@@ -228,6 +262,112 @@ class DockerRepository implements DockerRepositoryContract {
   @override
   Future<void> composeStop(String dir, {List<String>? services}) =>
       _composeAct(dir, ['compose', 'stop', ...?services]);
+
+  /// Stop the compose services [services] in the project [dir] and remove
+  /// their containers and networks (`docker compose down`, volumes kept);
+  /// `null` downs the whole project.
+  @override
+  Future<void> composeDown(String dir, {List<String>? services}) =>
+      _composeAct(dir, ['compose', 'down', ...?services]);
+
+  /// Rebuild the compose services [services] in the project [dir] and
+  /// recreate (restart) their containers (`docker compose up -d --build
+  /// --force-recreate`); `null` recreates the whole project.
+  @override
+  Future<void> composeRecreate(String dir, {List<String>? services}) =>
+      _composeAct(dir, [
+        'compose',
+        'up',
+        '-d',
+        '--build',
+        '--force-recreate',
+        ...?services,
+      ]);
+
+  /// Update the images of the compose services [services] in the project
+  /// [dir] (`docker compose pull`); `null` pulls the whole project.
+  @override
+  Future<void> composePull(String dir, {List<String>? services}) =>
+      _composeAct(dir, ['compose', 'pull', ...?services]);
+
+  /// The volumes and networks belonging to the compose project in [dir]
+  /// (issue #772), read-only: `docker volume ls` / `docker network ls`
+  /// filtered by the project's `com.docker.compose.project` label, so
+  /// only this project's resources are listed. A directory with no
+  /// compose file is [ComposeNotFoundError]; a CLI failure is
+  /// [DockerUnavailableError].
+  @override
+  Future<ComposeResources> composeResources(String dir) async {
+    if (DockerRepository.findComposeFile(dir) == null) {
+      throw ComposeNotFoundError(dir);
+    }
+    final filter =
+        'label=com.docker.compose.project=${_composeProjectName(dir)}';
+    final volumes = await _run([
+      'volume',
+      'ls',
+      '--filter',
+      filter,
+      '--format',
+      '{{json .}}',
+    ]);
+    if (volumes.exitCode != 0) {
+      throw DockerUnavailableError(volumes.stderr.trim());
+    }
+    final networks = await _run([
+      'network',
+      'ls',
+      '--filter',
+      filter,
+      '--format',
+      '{{json .}}',
+    ]);
+    if (networks.exitCode != 0) {
+      throw DockerUnavailableError(networks.stderr.trim());
+    }
+    return ComposeResources(
+      volumes: parseComposeResourceNames(volumes.stdout),
+      networks: parseComposeResourceNames(networks.stdout),
+    );
+  }
+
+  /// Prune the unused volumes and networks of the compose project in [dir]
+  /// (issue #773), scoped to the project: `docker volume prune --all` and
+  /// `docker network prune`, each filtered by the project's
+  /// `com.docker.compose.project` label (the same scoping as
+  /// [composeResources]), so a prune never touches another project's — or
+  /// any unlabelled — resources. `--force` only suppresses the CLI's own
+  /// prompt; the UI confirms first. A directory with no compose file is
+  /// [ComposeNotFoundError]; a CLI failure is [DockerUnavailableError].
+  @override
+  Future<void> composePrune(String dir) async {
+    if (DockerRepository.findComposeFile(dir) == null) {
+      throw ComposeNotFoundError(dir);
+    }
+    final filter =
+        'label=com.docker.compose.project=${_composeProjectName(dir)}';
+    final volumes = await _run([
+      'volume',
+      'prune',
+      '--force',
+      '--all',
+      '--filter',
+      filter,
+    ]);
+    if (volumes.exitCode != 0) {
+      throw DockerUnavailableError(volumes.stderr.trim());
+    }
+    final networks = await _run([
+      'network',
+      'prune',
+      '--force',
+      '--filter',
+      filter,
+    ]);
+    if (networks.exitCode != 0) {
+      throw DockerUnavailableError(networks.stderr.trim());
+    }
+  }
 
   Future<void> _composeAct(String dir, List<String> argv) async {
     if (DockerRepository.findComposeFile(dir) == null) {
@@ -354,6 +494,210 @@ List<DockerContainer> parseContainerList(String output) {
   return rows;
 }
 
+/// Parses one `docker stats --no-stream --format '{{json .}}'` output line
+/// into the metrics snapshot (issue #768). Missing, `N/A`, or malformed
+/// fields stay `null` (explicit unknowns), never zero; a genuine zero reported
+/// by Docker is kept as zero.
+DockerStats parseDockerStats(String output) {
+  for (final line in const LineSplitter().convert(output)) {
+    if (line.trim().isEmpty) continue;
+    Object? decoded;
+    try {
+      decoded = jsonDecode(line);
+    } catch (_) {
+      continue; // A malformed line is not a stats row.
+    }
+    if (decoded is! Map<String, Object?>) continue;
+    final memory = _splitMetricPair(decoded['MemUsage']);
+    final network = _splitMetricPair(decoded['NetIO']);
+    return DockerStats(
+      cpuPercent: _parsePercent(decoded['CPUPerc']),
+      memoryUsageBytes: _parseBytes(memory.$1),
+      memoryLimitBytes: _parseBytes(memory.$2),
+      memoryPercent: _parsePercent(decoded['MemPerc']),
+      networkRxBytes: _parseBytes(network.$1),
+      networkTxBytes: _parseBytes(network.$2),
+    );
+  }
+  return DockerStats.unknown;
+}
+
+/// Splits a `"a / b"` metric pair (`MemUsage`, `NetIO`) into its two trimmed
+/// halves; a missing or malformed value yields `(null, null)`.
+(String?, String?) _splitMetricPair(Object? value) {
+  if (value is! String) return (null, null);
+  final parts = value.split('/');
+  if (parts.length < 2) return (parts.first.trim(), null);
+  return (parts[0].trim(), parts[1].trim());
+}
+
+/// Parses a percentage such as `"0.15%"`; `N/A`, blank, or malformed values
+/// are `null`.
+double? _parsePercent(Object? value) {
+  if (value is! String) return null;
+  var raw = value.trim();
+  if (raw.isEmpty) return null;
+  if (raw.endsWith('%')) raw = raw.substring(0, raw.length - 1).trim();
+  final parsed = double.tryParse(raw);
+  if (parsed == null || !parsed.isFinite) return null;
+  return parsed;
+}
+
+/// Parses a Docker human-readable byte size (`"512KiB"`, `"1.2kB"`, `"0B"`,
+/// `"2MiB"`), or `null` when the value is not a size (`N/A`, blank,
+/// malformed).
+int? _parseBytes(Object? value) {
+  if (value is! String) return null;
+  final raw = value.trim();
+  if (raw.isEmpty) return null;
+  final match = RegExp(r'^([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]*)$')
+      .firstMatch(raw);
+  if (match == null) return null;
+  final number = double.tryParse(match.group(1)!);
+  if (number == null || !number.isFinite) return null;
+  final factor = _byteUnits[match.group(2)!.toLowerCase()];
+  if (factor == null) return null;
+  return (number * factor).round();
+}
+
+/// Parses `docker inspect` output (a JSON array, one object per container)
+/// into the read-only inspect snapshot (issue #769). Malformed, empty, or
+/// section-less output yields an empty snapshot; fields Docker did not report
+/// stay absent rather than fabricated.
+DockerInspect parseDockerInspect(String output) {
+  Object? decoded;
+  try {
+    decoded = jsonDecode(output);
+  } catch (_) {
+    return const DockerInspect();
+  }
+  final Map<String, Object?>? first = switch (decoded) {
+    List<Object?> list
+        when list.isNotEmpty && list.first is Map<String, Object?> =>
+      list.first as Map<String, Object?>,
+    Map<String, Object?> map => map,
+    _ => null,
+  };
+  if (first == null) return const DockerInspect();
+  final config = first['Config'] is Map<String, Object?>
+      ? first['Config'] as Map<String, Object?>
+      : const <String, Object?>{};
+  final networkSettings = first['NetworkSettings'] is Map<String, Object?>
+      ? first['NetworkSettings'] as Map<String, Object?>
+      : const <String, Object?>{};
+  return DockerInspect(
+    ports: _inspectPorts(networkSettings, first),
+    volumes: _inspectVolumes(first['Mounts']),
+    networks: _inspectNetworks(networkSettings['Networks']),
+    environment: _stringList(config['Env']),
+    command: [
+      ..._commandPart(config['Entrypoint']),
+      ..._stringList(config['Cmd']),
+    ],
+  );
+}
+
+/// Ports from `NetworkSettings.Ports`, falling back to
+/// `HostConfig.PortBindings` when the former reports nothing.
+List<String> _inspectPorts(
+  Map<String, Object?> networkSettings,
+  Map<String, Object?> first,
+) {
+  final ports = _portBindings(networkSettings['Ports']);
+  if (ports.isNotEmpty) return ports;
+  final hostConfig = first['HostConfig'] is Map<String, Object?>
+      ? first['HostConfig'] as Map<String, Object?>
+      : const <String, Object?>{};
+  return _portBindings(hostConfig['PortBindings']);
+}
+
+List<String> _portBindings(Object? value) {
+  if (value is! Map<String, Object?>) return const [];
+  final ports = <String>[];
+  for (final entry in value.entries) {
+    final bindings = entry.value;
+    if (bindings is! List) {
+      ports.add(entry.key);
+      continue;
+    }
+    if (bindings.isEmpty) {
+      ports.add(entry.key);
+      continue;
+    }
+    for (final binding in bindings) {
+      if (binding is! Map<String, Object?>) {
+        ports.add(entry.key);
+        continue;
+      }
+      final hostPort = binding['HostPort'];
+      if (hostPort is! String || hostPort.isEmpty) {
+        ports.add(entry.key);
+        continue;
+      }
+      final hostIp = binding['HostIp'];
+      ports.add(
+        hostIp is String && hostIp.isNotEmpty
+            ? '${entry.key} -> $hostIp:$hostPort'
+            : '${entry.key} -> $hostPort',
+      );
+    }
+  }
+  return ports;
+}
+
+List<String> _inspectVolumes(Object? value) {
+  if (value is! List) return const [];
+  final volumes = <String>[];
+  for (final mount in value) {
+    if (mount is! Map<String, Object?>) continue;
+    final source = mount['Source'];
+    final destination = mount['Destination'];
+    if (destination is! String || destination.isEmpty) continue;
+    final label = source is String && source.isNotEmpty
+        ? '$source -> $destination'
+        : destination;
+    volumes.add(mount['Type'] == 'bind' ? '$label (bind)' : label);
+  }
+  return volumes;
+}
+
+List<String> _inspectNetworks(Object? value) {
+  if (value is! Map<String, Object?>) return const [];
+  final networks = <String>[];
+  for (final entry in value.entries) {
+    final details = entry.value;
+    final ip = details is Map<String, Object?> ? details['IPAddress'] : null;
+    networks.add(
+      ip is String && ip.isNotEmpty ? '${entry.key} ($ip)' : entry.key,
+    );
+  }
+  return networks;
+}
+
+List<String> _stringList(Object? value) => [
+  if (value is List)
+    for (final item in value)
+      if (item is String && item.isNotEmpty) item,
+];
+
+List<String> _commandPart(Object? value) {
+  if (value is String) return value.isEmpty ? const [] : [value];
+  return _stringList(value);
+}
+
+const Map<String, num> _byteUnits = {
+  '': 1,
+  'b': 1,
+  'kb': 1000,
+  'mb': 1000 * 1000,
+  'gb': 1000 * 1000 * 1000,
+  'tb': 1000 * 1000 * 1000 * 1000,
+  'kib': 1024,
+  'mib': 1024 * 1024,
+  'gib': 1024 * 1024 * 1024,
+  'tib': 1024 * 1024 * 1024 * 1024,
+};
+
 /// Merges the creatable service names (from `docker compose config
 /// --services`) with their live state (from `docker compose ps --all --format
 /// json`, one JSON object per line). A service in [configServices] that is
@@ -380,6 +724,26 @@ List<ComposeService> parseComposeServices({
     for (final name in configServices)
       _composeServiceFromLive(name, live[name]),
   ];
+}
+
+/// The `Name` values of `docker volume ls` / `docker network ls`
+/// `--format '{{json .}}'` output (one JSON object per line), in CLI
+/// order. Malformed lines and rows without a name are skipped.
+List<String> parseComposeResourceNames(String output) {
+  final names = <String>[];
+  for (final line in const LineSplitter().convert(output)) {
+    if (line.trim().isEmpty) continue;
+    Object? decoded;
+    try {
+      decoded = jsonDecode(line);
+    } catch (_) {
+      continue; // A malformed line is not a resource.
+    }
+    if (decoded is! Map<String, Object?>) continue;
+    final name = decoded['Name'];
+    if (name is String && name.isNotEmpty) names.add(name);
+  }
+  return names;
 }
 
 /// One service row: [liveState] is the `ps` row when the service is created,

@@ -9,6 +9,8 @@ import 'dart:io';
 
 import 'dart:typed_data';
 
+import 'locale.dart';
+
 /// An image read from the clipboard (issue #72): its raw bytes and mime type,
 /// sent to the model as a `files` data-URI attachment.
 class ClipboardImage {
@@ -76,13 +78,12 @@ const List<String> _kPreferredImageTargets = [
 /// not in the view.
 Future<ClipboardImageRead> readClipboardImage({
   bool Function()? isWindows,
+  AppLocalizations l10n = const AppLocalizations(AppLocale.english),
 }) async {
   final windows = isWindows != null ? isWindows() : Platform.isWindows;
   if (windows) {
-    return const ClipboardImageRead(
-      failureMessage:
-          'Image paste is not supported on Windows yet — attach the image '
-          'as a file instead.',
+    return ClipboardImageRead(
+      failureMessage: l10n.t(AppStringKey.clipboardWindowsUnsupported),
     );
   }
   if (!Platform.isLinux || Platform.isAndroid) {
@@ -142,10 +143,11 @@ Future<ClipboardImageRead> readClipboardImage({
   } on ProcessException {
     // The tool is not installed: report how to enable the read.
     return ClipboardImageRead(
-      failureMessage: wayland
-          ? 'Clipboard image paste needs wl-paste '
-                '(sudo apt install wl-clipboard).'
-          : 'Clipboard image paste needs xclip (sudo apt install xclip).',
+      failureMessage: l10n.t(
+        wayland
+            ? AppStringKey.clipboardNeedsWlPaste
+            : AppStringKey.clipboardNeedsXclip,
+      ),
     );
   } catch (_) {
     return const ClipboardImageRead();

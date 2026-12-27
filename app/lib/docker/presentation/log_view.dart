@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/locale.dart';
 import '../docker_repository.dart';
 
 /// The live log stream of one container (issue #21): the bridge's SSE log
@@ -18,9 +19,11 @@ class DockerLogView extends StatefulWidget {
     super.key,
     required this.repository,
     required this.name,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   final DockerRepository repository;
+  final AppLocalizations l10n;
 
   /// The container whose logs are shown (the address on the logs endpoint).
   final String name;
@@ -59,9 +62,12 @@ class _DockerLogViewState extends State<DockerLogView> {
           onError: (Object error) {
             setState(() {
               _error = error is DockerRepositoryError
-                  ? 'Logs unavailable '
-                        '(status ${error.statusCode == 0 ? 'unreachable' : '${error.statusCode}'})'
-                  : 'Logs unavailable';
+                  ? widget.l10n.fmt(AppStringKey.dockerLogsUnavailableStatus, {
+                      'status': widget.l10n.unreachableOrStatus(
+                        error.statusCode,
+                      ),
+                    })
+                  : widget.l10n.t(AppStringKey.dockerLogsUnavailable);
             });
           },
           cancelOnError: true,
@@ -97,11 +103,11 @@ class _DockerLogViewState extends State<DockerLogView> {
           child: TextField(
             key: const ValueKey('docker-log-filter'),
             controller: _filter,
-            decoration: const InputDecoration(
-              hintText: 'Filter logs…',
-              prefixIcon: Icon(Icons.filter_alt_outlined),
+            decoration: InputDecoration(
+              hintText: widget.l10n.t(AppStringKey.dockerFilterLogs),
+              prefixIcon: const Icon(Icons.filter_alt_outlined),
               isDense: true,
-              border: OutlineInputBorder(),
+              border: const OutlineInputBorder(),
             ),
           ),
         ),
@@ -118,7 +124,9 @@ class _DockerLogViewState extends State<DockerLogView> {
           child: error != null && lines.isEmpty
               ? Padding(padding: const EdgeInsets.all(12), child: Text(error))
               : lines.isEmpty
-              ? const Center(child: Text('No log output.'))
+              ? Center(
+                  child: Text(widget.l10n.t(AppStringKey.dockerNoLogOutput)),
+                )
               : SingleChildScrollView(
                   key: const ValueKey('docker-logs-scroll'),
                   reverse: true,

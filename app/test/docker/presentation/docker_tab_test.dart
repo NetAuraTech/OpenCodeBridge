@@ -8,7 +8,10 @@ import 'package:opencodebridge/docker/docker_repository.dart';
 import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/sessions/sessions_providers.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
+import 'package:opencodebridge/docker/model/compose_resources.dart';
 import 'package:opencodebridge/docker/model/container.dart';
+import 'package:opencodebridge/docker/model/inspect.dart';
+import 'package:opencodebridge/docker/model/stats.dart';
 import 'package:opencodebridge/docker/presentation/docker_tab.dart';
 
 /// A scripted [DockerRepository] for the tab tests.
@@ -25,9 +28,32 @@ class _FakeDockerClient extends DockerRepository {
 
   final List<(String, DockerAction)> actions = [];
   final List<String> logNames = [];
+  final List<String> statsNames = [];
+  DockerStats statsResult = DockerStats.unknown;
+  Object? statsError;
+  var statsCalls = 0;
+  final List<String> inspectNames = [];
+  DockerInspect inspectResult = const DockerInspect();
+  Object? inspectError;
+  var inspectCalls = 0;
 
   /// The compose actions taken, as (project id, action, service).
   final List<(String, ComposeAction, String?)> composeActions = [];
+
+  /// The compose resources fetched, by project id (issue #772).
+  final List<String> composeResourceIds = [];
+  ComposeResources composeResourcesResult = const ComposeResources();
+  Object? composeResourcesError;
+  var composeResourcesCalls = 0;
+
+  @override
+  Future<ComposeResources> composeResources(String id) async {
+    composeResourcesCalls++;
+    composeResourceIds.add(id);
+    final error = composeResourcesError;
+    if (error is Object) throw error;
+    return composeResourcesResult;
+  }
 
   /// The log lines the log stream yields.
   final StreamController<String> logLines =
@@ -71,6 +97,24 @@ class _FakeDockerClient extends DockerRepository {
   Stream<String> logs(String name, {bool follow = true}) {
     logNames.add(name);
     return logLines.stream;
+  }
+
+  @override
+  Future<DockerStats> stats(String name) async {
+    statsCalls++;
+    statsNames.add(name);
+    final error = statsError;
+    if (error is Object) throw error;
+    return statsResult;
+  }
+
+  @override
+  Future<DockerInspect> inspect(String name) async {
+    inspectCalls++;
+    inspectNames.add(name);
+    final error = inspectError;
+    if (error is Object) throw error;
+    return inspectResult;
   }
 
   @override
@@ -367,6 +411,171 @@ void main() {
       });
     });
 
+    group('metrics snapshot (issue #768)', () {
+      testWidgets('metrics are fetched only on request and rendered', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, rows: [_web]);
+        client.statsResult = const DockerStats(
+          cpuPercent: 0.15,
+          memoryUsageBytes: 12582912,
+          memoryLimitBytes: 2147483648,
+          memoryPercent: 0.59,
+          networkRxBytes: 1024,
+          networkTxBytes: 2048,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('container-web')));
+        await tester.pumpAndSettle();
+        expect(find.text('Metrics'), findsOneWidget);
+        expect(client.statsCalls, 0);
+        await tester.pump(const Duration(seconds: 5));
+        expect(client.statsCalls, 0);
+
+        await tester.tap(find.byKey(const ValueKey('docker-stats-load')));
+        await tester.pumpAndSettle();
+
+        expect(client.statsNames, ['web']);
+        expect(find.text('0.15%'), findsOneWidget);
+        expect(find.text('12 MiB / 2 GiB (0.59%)'), findsOneWidget);
+        expect(find.text('↓ 1 KiB · ↑ 2 KiB'), findsOneWidget);
+        // The snapshot is on request only: no follow-up poll.
+        await tester.pump(const Duration(seconds: 5));
+        expect(client.statsCalls, 1);
+      });
+
+      testWidgets('unknown metrics are shown explicitly, never zero', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, rows: [_web]);
+        client.statsResult = DockerStats.unknown;
+
+        await tester.tap(find.byKey(const ValueKey('container-web')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('docker-stats-load')));
+        await tester.pumpAndSettle();
+
+        for (final key in const [
+          'docker-stats-cpu',
+          'docker-stats-memory',
+          'docker-stats-network',
+        ]) {
+          final row = find.byKey(ValueKey(key));
+          expect(row, findsOneWidget);
+          expect(
+            find.descendant(of: row, matching: find.textContaining('Unknown')),
+            findsOneWidget,
+          );
+        }
+      });
+
+      testWidgets('a metrics failure leaves state and live logs available', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, rows: [_web]);
+        client.statsError = const DockerRepositoryError(502, 'unreachable');
+
+        await tester.tap(find.byKey(const ValueKey('container-web')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('docker-stats-load')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Could not load metrics (status 502).'),
+          findsOneWidget,
+        );
+        // State and the live log stream are unaffected.
+        expect(find.byKey(const ValueKey('state-exited')), findsOneWidget);
+        client.logLines.add('still alive');
+        await tester.pump();
+        await tester.pump();
+        expect(find.text('still alive'), findsOneWidget);
+      });
+    });
+
+    group('inspect snapshot (issue #769)', () {
+      testWidgets('inspect is fetched only on request and rendered', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, rows: [_web]);
+        client.inspectResult = const DockerInspect(
+          ports: ['80/tcp -> 0.0.0.0:8080', '443/tcp'],
+          volumes: ['web_data -> /data'],
+          networks: ['bridge (172.17.0.2)'],
+          environment: ['FOO=bar', 'PATH=/usr/bin'],
+          command: ['docker-entrypoint.sh', 'nginx'],
+        );
+
+        await tester.tap(find.byKey(const ValueKey('container-web')));
+        await tester.pumpAndSettle();
+        expect(find.text('Inspect'), findsOneWidget);
+        expect(client.inspectCalls, 0);
+        await tester.pump(const Duration(seconds: 5));
+        expect(client.inspectCalls, 0);
+
+        await tester.tap(find.byKey(const ValueKey('docker-inspect-load')));
+        await tester.pumpAndSettle();
+
+        expect(client.inspectNames, ['web']);
+        expect(find.text('80/tcp -> 0.0.0.0:8080; 443/tcp'), findsOneWidget);
+        expect(find.text('web_data -> /data'), findsOneWidget);
+        expect(find.text('bridge (172.17.0.2)'), findsOneWidget);
+        expect(find.text('FOO=bar; PATH=/usr/bin'), findsOneWidget);
+        expect(find.text('docker-entrypoint.sh nginx'), findsOneWidget);
+        // The snapshot is on request only: no follow-up poll.
+        await tester.pump(const Duration(seconds: 5));
+        expect(client.inspectCalls, 1);
+      });
+
+      testWidgets('empty inspect sections are shown as None', (tester) async {
+        final (client, _) = await _pumpTab(tester, rows: [_web]);
+        client.inspectResult = const DockerInspect();
+
+        await tester.tap(find.byKey(const ValueKey('container-web')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('docker-inspect-load')));
+        await tester.pumpAndSettle();
+
+        for (final key in const [
+          'docker-inspect-ports',
+          'docker-inspect-volumes',
+          'docker-inspect-networks',
+          'docker-inspect-environment',
+          'docker-inspect-command',
+        ]) {
+          final row = find.byKey(ValueKey(key));
+          expect(row, findsOneWidget);
+          expect(
+            find.descendant(of: row, matching: find.text('None')),
+            findsOneWidget,
+          );
+        }
+      });
+
+      testWidgets('an inspect failure leaves state and live logs available', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, rows: [_web]);
+        client.inspectError = const DockerRepositoryError(502, 'unreachable');
+
+        await tester.tap(find.byKey(const ValueKey('container-web')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('docker-inspect-load')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Could not load inspect (status 502).'),
+          findsOneWidget,
+        );
+        // State and the live log stream are unaffected.
+        expect(find.byKey(const ValueKey('state-exited')), findsOneWidget);
+        client.logLines.add('still alive');
+        await tester.pump();
+        await tester.pump();
+        expect(find.text('still alive'), findsOneWidget);
+      });
+    });
+
     group('live logs', () {
       testWidgets('the detail streams the container logs', (tester) async {
         final (client, _) = await _pumpTab(tester, rows: [_web]);
@@ -594,6 +803,192 @@ void main() {
         expect(client.composeActions, [(demo.id, ComposeAction.up, null)]);
       });
 
+      testWidgets('down requires confirmation before taking the action', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-proj|${demo.id}|down')),
+        );
+        await tester.pumpAndSettle();
+
+        // The dialog is shown, but nothing has been sent yet.
+        expect(find.text('Down this compose project?'), findsOneWidget);
+        expect(client.composeActions, isEmpty);
+
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        expect(client.composeActions, isEmpty);
+      });
+
+      testWidgets('confirming down takes the down action on the project', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-proj|${demo.id}|down')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('compose-down-confirm')));
+        await tester.pumpAndSettle();
+
+        expect(client.composeActions, [(demo.id, ComposeAction.down, null)]);
+      });
+
+      testWidgets('confirming down takes the down action on one service', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-svc|${demo.id}|web|down')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Down service "web"?'), findsOneWidget);
+        expect(client.composeActions, isEmpty);
+
+        await tester.tap(find.byKey(const ValueKey('compose-down-confirm')));
+        await tester.pumpAndSettle();
+
+        expect(client.composeActions, [(demo.id, ComposeAction.down, 'web')]);
+      });
+
+      testWidgets('recreating a service takes the recreate action on it', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-svc|${demo.id}|web|recreate')),
+        );
+        await tester.pump();
+
+        expect(client.composeActions, [
+          (demo.id, ComposeAction.recreate, 'web'),
+        ]);
+      });
+
+      testWidgets('a never-created service has no recreate button action', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+
+        // db has never been created, so its Recreate button is disabled.
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-svc|${demo.id}|db|recreate')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(client.composeActions, isEmpty);
+      });
+
+      testWidgets('Pull all takes the pull action on the whole project', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-proj|${demo.id}|pull')),
+        );
+        await tester.pump();
+
+        expect(client.composeActions, [(demo.id, ComposeAction.pull, null)]);
+      });
+
+      testWidgets('prune requires confirmation before taking the action', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-proj|${demo.id}|prune')),
+        );
+        await tester.pumpAndSettle();
+
+        // The dialog is shown, but nothing has been sent yet.
+        expect(find.text('Prune this compose project?'), findsOneWidget);
+        expect(client.composeActions, isEmpty);
+
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        expect(client.composeActions, isEmpty);
+      });
+
+      testWidgets('confirming prune takes the prune action on the project', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-proj|${demo.id}|prune')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('compose-prune-confirm')));
+        await tester.pumpAndSettle();
+
+        expect(client.composeActions, [(demo.id, ComposeAction.prune, null)]);
+      });
+
+      testWidgets('prune is a project action, not a per-service one', (
+        tester,
+      ) async {
+        await _pumpTab(tester, composeProjects: [demo]);
+
+        expect(
+          find.byKey(ValueKey('compose-btn-svc|${demo.id}|web|prune')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(ValueKey('compose-btn-proj|${demo.id}|prune')),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('prune clears the cached volumes and networks listing', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+        client.composeResourcesResult = const ComposeResources(
+          volumes: ['demo-data'],
+          networks: ['demo_default'],
+        );
+
+        await tester.tap(find.byKey(ValueKey('compose-resources-${demo.id}')));
+        await tester.pumpAndSettle();
+        expect(client.composeResourcesCalls, 1);
+
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-proj|${demo.id}|prune')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('compose-prune-confirm')));
+        await tester.pumpAndSettle();
+
+        // The cached listing was pruned away: loading again re-fetches.
+        await tester.tap(find.byKey(ValueKey('compose-resources-${demo.id}')));
+        await tester.pumpAndSettle();
+        expect(client.composeResourcesCalls, 2);
+      });
+
+      testWidgets('a never-created service has no down button action', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+
+        // db has never been created, so its Down button is disabled.
+        await tester.tap(
+          find.byKey(ValueKey('compose-btn-svc|${demo.id}|db|down')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Down service "db"?'), findsNothing);
+        expect(client.composeActions, isEmpty);
+      });
+
       testWidgets('a compose load failure shows the error', (tester) async {
         final client = _FakeDockerClient();
         client.composeError = const DockerRepositoryError(502, 'oops');
@@ -603,6 +998,70 @@ void main() {
           find.text('The bridge could not list compose projects (status 502).'),
           findsOneWidget,
         );
+      });
+
+      testWidgets(
+        'volumes and networks are fetched only on request and rendered',
+        (tester) async {
+          final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+          client.composeResourcesResult = const ComposeResources(
+            volumes: ['demo-data', 'demo-cache'],
+            networks: ['demo_default'],
+          );
+
+          expect(client.composeResourcesCalls, 0);
+          await tester.tap(
+            find.byKey(ValueKey('compose-resources-${demo.id}')),
+          );
+          await tester.pumpAndSettle();
+
+          expect(client.composeResourceIds, [demo.id]);
+          expect(find.text('demo-data; demo-cache'), findsOneWidget);
+          expect(find.text('demo_default'), findsOneWidget);
+          // The listing is on request only: no follow-up poll.
+          await tester.pump(const Duration(seconds: 5));
+          expect(client.composeResourcesCalls, 1);
+        },
+      );
+
+      testWidgets('empty volumes and networks are shown as None', (
+        tester,
+      ) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+        client.composeResourcesResult = const ComposeResources();
+
+        await tester.tap(find.byKey(ValueKey('compose-resources-${demo.id}')));
+        await tester.pumpAndSettle();
+
+        for (final key in const [
+          'compose-resources-volumes',
+          'compose-resources-networks',
+        ]) {
+          final row = find.byKey(ValueKey('$key-${demo.id}'));
+          expect(row, findsOneWidget);
+          expect(
+            find.descendant(of: row, matching: find.text('None')),
+            findsOneWidget,
+          );
+        }
+      });
+
+      testWidgets('a volumes/networks failure shows the error', (tester) async {
+        final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
+        client.composeResourcesError = const DockerRepositoryError(
+          502,
+          'unreachable',
+        );
+
+        await tester.tap(find.byKey(ValueKey('compose-resources-${demo.id}')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Could not load volumes and networks (status 502).'),
+          findsOneWidget,
+        );
+        // The project and its services are unaffected.
+        expect(find.text('demo'), findsOneWidget);
       });
 
       testWidgets('a compose action re-fetches the container list too', (

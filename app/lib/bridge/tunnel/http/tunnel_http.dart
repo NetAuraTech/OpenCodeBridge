@@ -70,32 +70,35 @@ const String tunnelDaemonStopPath = '/api/tunnel/daemon/stop';
 RouteTable tunnelRouteTable(
   TailscaleStatusDetector? tailscale,
   TailscaleServeController? serve,
-  TailscaleDaemonController? daemon,
-) => RouteTable([
+  TailscaleDaemonController? daemon, {
+  String? bridgeVersion,
+}) => RouteTable([
   RouteEntry.fixed(
     'GET',
     tunnelPath,
-    (request) => _tunnelStatus(request, tailscale, serve),
+    (request) => _tunnelStatus(request, tailscale, serve, bridgeVersion),
   ),
   RouteEntry.fixed(
     'POST',
     tunnelServePath,
-    (request) => _tunnelServe(request, serve, tailscale),
+    (request) => _tunnelServe(request, serve, tailscale, bridgeVersion),
   ),
   RouteEntry.fixed(
     'POST',
     tunnelServeResetPath,
-    (request) => _tunnelServeReset(request, serve, tailscale),
+    (request) => _tunnelServeReset(request, serve, tailscale, bridgeVersion),
   ),
   RouteEntry.fixed(
     'POST',
     tunnelDaemonStartPath,
-    (request) => _tunnelDaemon(request, daemon, true, tailscale, serve),
+    (request) =>
+        _tunnelDaemon(request, daemon, true, tailscale, serve, bridgeVersion),
   ),
   RouteEntry.fixed(
     'POST',
     tunnelDaemonStopPath,
-    (request) => _tunnelDaemon(request, daemon, false, tailscale, serve),
+    (request) =>
+        _tunnelDaemon(request, daemon, false, tailscale, serve, bridgeVersion),
   ),
 ]);
 
@@ -108,19 +111,26 @@ RouteTable tunnelRouteTable(
 Future<TunnelReport> _currentReport(
   TailscaleStatusDetector? tailscale,
   TailscaleServeController? serve,
+  String? bridgeVersion,
 ) async {
   if (tailscale == null) {
-    return const TunnelReport(status: TunnelStatus.notConfigured);
+    return TunnelReport(
+      status: TunnelStatus.notConfigured,
+      bridgeVersion: bridgeVersion,
+    );
   }
   final state = await tailscale.detect();
   if (serve == null || state.status != TunnelStatus.connected) {
-    return state.toReport();
+    return state.toReport(bridgeVersion: bridgeVersion);
   }
   final view = await serve.view(magicDnsName: state.magicDnsName);
   return state.toReport(
     serve: view.state,
     serveUrl: view.serveUrl,
     serveGuidance: view.guidance,
+    bridgeVersion: bridgeVersion,
+    diagnosticCategory: view.diagnosticCategory,
+    diagnosticGuidance: view.diagnosticGuidance,
   );
 }
 
@@ -131,11 +141,16 @@ Future<void> _tunnelStatus(
   HttpRequest request,
   TailscaleStatusDetector? tailscale,
   TailscaleServeController? serve,
+  String? bridgeVersion,
 ) async {
   final response = request.response;
   response.headers.contentType = ContentType.json;
   response.statusCode = HttpStatus.ok;
-  response.write(jsonEncode((await _currentReport(tailscale, serve)).toJson()));
+  response.write(
+    jsonEncode(
+      (await _currentReport(tailscale, serve, bridgeVersion)).toJson(),
+    ),
+  );
   await response.close();
 }
 
@@ -151,6 +166,7 @@ Future<void> _tunnelDaemon(
   bool start,
   TailscaleStatusDetector? tailscale,
   TailscaleServeController? serve,
+  String? bridgeVersion,
 ) async {
   final response = request.response;
   response.headers.contentType = ContentType.json;
@@ -171,14 +187,19 @@ Future<void> _tunnelDaemon(
     response.write(
       jsonEncode({
         'error': 'daemon_${start ? 'start' : 'stop'}_failed',
-        'details': e.message,
+        'diagnostic_category': e.category?.toWire(),
+        'diagnostic_guidance': e.message,
       }),
     );
     await response.close();
     return;
   }
   response.statusCode = HttpStatus.ok;
-  response.write(jsonEncode((await _currentReport(tailscale, serve)).toJson()));
+  response.write(
+    jsonEncode(
+      (await _currentReport(tailscale, serve, bridgeVersion)).toJson(),
+    ),
+  );
   await response.close();
 }
 
@@ -193,6 +214,7 @@ Future<void> _tunnelServe(
   HttpRequest request,
   TailscaleServeController? serve,
   TailscaleStatusDetector? tailscale,
+  String? bridgeVersion,
 ) async {
   final response = request.response;
   response.headers.contentType = ContentType.json;
@@ -207,13 +229,21 @@ Future<void> _tunnelServe(
   } on TailscaleServeError catch (e) {
     response.statusCode = HttpStatus.internalServerError;
     response.write(
-      jsonEncode({'error': 'serve_configure_failed', 'details': e.message}),
+      jsonEncode({
+        'error': 'serve_configure_failed',
+        'diagnostic_category': e.category?.toWire(),
+        'diagnostic_guidance': e.message,
+      }),
     );
     await response.close();
     return;
   }
   response.statusCode = HttpStatus.ok;
-  response.write(jsonEncode((await _currentReport(tailscale, serve)).toJson()));
+  response.write(
+    jsonEncode(
+      (await _currentReport(tailscale, serve, bridgeVersion)).toJson(),
+    ),
+  );
   await response.close();
 }
 
@@ -226,6 +256,7 @@ Future<void> _tunnelServeReset(
   HttpRequest request,
   TailscaleServeController? serve,
   TailscaleStatusDetector? tailscale,
+  String? bridgeVersion,
 ) async {
   final response = request.response;
   response.headers.contentType = ContentType.json;
@@ -240,12 +271,20 @@ Future<void> _tunnelServeReset(
   } on TailscaleServeError catch (e) {
     response.statusCode = HttpStatus.internalServerError;
     response.write(
-      jsonEncode({'error': 'serve_reset_failed', 'details': e.message}),
+      jsonEncode({
+        'error': 'serve_reset_failed',
+        'diagnostic_category': e.category?.toWire(),
+        'diagnostic_guidance': e.message,
+      }),
     );
     await response.close();
     return;
   }
   response.statusCode = HttpStatus.ok;
-  response.write(jsonEncode((await _currentReport(tailscale, serve)).toJson()));
+  response.write(
+    jsonEncode(
+      (await _currentReport(tailscale, serve, bridgeVersion)).toJson(),
+    ),
+  );
   await response.close();
 }

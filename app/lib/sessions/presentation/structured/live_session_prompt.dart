@@ -28,8 +28,12 @@ extension LiveSessionPrompt on LiveSession {
     final token = _sessionLoadToken;
     final sessionId = id;
     final client = _client;
-    if (client == null) return;
     final (files, skills) = _attachments(raw);
+    if (client == null) {
+      // No bridge bound (issue #778): queue instead of dropping the prompt.
+      _queuePendingPrompt(sessionId, text, files, skills);
+      return;
+    }
     _promptBusy = true;
     _notify();
     try {
@@ -52,14 +56,23 @@ extension LiveSessionPrompt on LiveSession {
       if (_atBottom) _window.evict();
     } on SessionsRepositoryError catch (e) {
       if (_alive && token == _sessionLoadToken) {
+        if (e.statusCode == 0) {
+          // Bridge unreachable (issue #778): persist the prompt as pending
+          // instead of losing it — the delivery (steer) semantics on a
+          // reachable bridge are unchanged. Other failures keep the text
+          // in the field for a retry, as before.
+          _queuePendingPrompt(sessionId, text, files, skills);
+          return;
+        }
         _snackBar(
-          'Could not send the message '
-          '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
+          _l10n.fmt(AppStringKey.couldNotSendMessageStatus, {
+            'status': e.statusCode,
+          }),
         );
       }
     } catch (_) {
       if (_alive && token == _sessionLoadToken) {
-        _snackBar('Could not send the message.');
+        _snackBar(_l10n.t(AppStringKey.couldNotSendMessage));
       }
     } finally {
       if (_alive && token == _sessionLoadToken) {
@@ -67,6 +80,120 @@ extension LiveSessionPrompt on LiveSession {
         _notify();
       }
     }
+  }
+
+  /// Queues an undelivered prompt (issue #778): persists it client-side,
+  /// shows it as pending for this session, and clears the field — the
+  /// pending panel now carries the prompt, so a retry is a cancel-and-retype
+  /// or the #779 replay, not a duplicate send.
+  void _queuePendingPrompt(
+    String sessionId,
+    String text,
+    List<Map<String, Object?>>? files,
+    List<Map<String, Object?>>? skills,
+  ) {
+    final queuedAt = DateTime.now().millisecondsSinceEpoch;
+    final queued = PendingPrompt(
+      id: '$queuedAt-${++_pendingPromptSeq}',
+      sessionId: sessionId,
+      text: text,
+      queuedAt: queuedAt,
+      files: files,
+      skills: skills,
+    );
+    _pendingPrompts = [..._pendingPrompts, queued];
+    _settings?.enqueuePendingPrompt(queued);
+    _prompt.clear();
+    _snackBar(_l10n.t(AppStringKey.promptQueued));
+    _notify();
+  }
+
+  /// Cancels a pending prompt (issue #778): removes it from this session's
+  /// pending list and from the persisted store, before any replay.
+  void cancelPendingPrompt(String promptId) {
+    if (!_pendingPrompts.any((prompt) => prompt.id == promptId)) return;
+    _removePendingPrompt(promptId);
+    _notify();
+  }
+
+  /// Removes one pending prompt from this session's list and from the
+  /// persisted store (shared by cancellation and a successful replay).
+  void _removePendingPrompt(String promptId) {
+    _pendingPrompts = _pendingPrompts
+        .where((prompt) => prompt.id != promptId)
+        .toList();
+    _settings?.cancelPendingPrompt(promptId);
+  }
+
+  /// Replays the queued prompts (issue #779) through the existing prompt
+  /// send path, in queue order, when the bridge answers again. Idempotent:
+  /// a replay already in flight is not started again, a prompt removed from
+  /// the queue (cancelled, or already delivered) is never re-sent, and a
+  /// prompt whose send fails stays queued for the next reconnection instead
+  /// of being re-enqueued. A prompt the bridge already accepted — the
+  /// authoritative history's newest message is that user prompt — is
+  /// dropped from the queue without a second send.
+  Future<void> replayPendingPrompts() async {
+    if (_promptBusy || _replayingPendingPrompts || _pendingPrompts.isEmpty) {
+      return;
+    }
+    final client = _client;
+    if (client == null) return;
+    _replayingPendingPrompts = true;
+    try {
+      final sessionId = id;
+      final queue = [..._pendingPrompts];
+      final last = messages.isNotEmpty ? messages.last : null;
+      final alreadyAccepted = last != null && last.role == 'user'
+          ? last.text
+          : null;
+      var alreadyAcceptedConsumed = false;
+      for (final pending in queue) {
+        if (!_alive) return;
+        // Cancelled (or already replayed) while this replay ran.
+        if (!_pendingPrompts.any((prompt) => prompt.id == pending.id)) {
+          continue;
+        }
+        if (!alreadyAcceptedConsumed && pending.text == alreadyAccepted) {
+          alreadyAcceptedConsumed = true;
+          _removePendingPrompt(pending.id);
+          continue;
+        }
+        try {
+          await client.prompt(
+            sessionId,
+            pending.text,
+            files: pending.files,
+            skills: pending.skills,
+          );
+        } on SessionsRepositoryError catch (e) {
+          if (e.statusCode == 0) break; // Still unreachable: keep the rest.
+          continue; // Keep this one queued; try the next.
+        } catch (_) {
+          continue;
+        }
+        if (!_alive) return;
+        _removePendingPrompt(pending.id);
+        // Show the delivered prompt at once, as a live send does.
+        final oldScroll = _scroll.hasClients ? _scroll.position.pixels : 0.0;
+        final oldMax = _scroll.hasClients
+            ? _scroll.position.maxScrollExtent
+            : 0.0;
+        _window.append(
+          SessionMessage(
+            role: 'user',
+            text: pending.text,
+            created: DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
+        _notify();
+        _compensateGrow(oldScroll, oldMax);
+        if (_atBottom) _window.evict();
+      }
+    } finally {
+      _replayingPendingPrompts = false;
+    }
+    if (_alive) _notify();
   }
 
   /// The prompt's committed attachments, in text order.
@@ -137,7 +264,7 @@ extension LiveSessionPrompt on LiveSession {
   Future<void> pasteFromClipboard() async {
     ClipboardImageRead read;
     try {
-      read = await (_imageReader ?? readClipboardImage)();
+      read = await (_imageReader ?? () => readClipboardImage(l10n: _l10n))();
     } catch (_) {
       read = const ClipboardImageRead();
     }
@@ -149,7 +276,7 @@ extension LiveSessionPrompt on LiveSession {
       return;
     }
     if (image.bytes.length > kMaxClipboardImageBytes) {
-      if (_alive) _snackBar('The clipboard image is over the 20 MiB limit.');
+      if (_alive) _snackBar(_l10n.t(AppStringKey.imageOverLimit));
       return;
     }
     if (!_alive) return;
@@ -224,12 +351,18 @@ extension LiveSessionPrompt on LiveSession {
     try {
       await client.setAgent(id, next);
       if (!_alive) return;
-      _snackBar('Mode: $next.');
+      _snackBar(_l10n.fmt(AppStringKey.modeSet, {'mode': next}));
       _normalize();
     } on SessionsRepositoryError catch (e) {
-      if (_alive) _snackBar('Could not switch the mode (${_describe(e)}).');
+      if (_alive) {
+        _snackBar(
+          _l10n.fmt(AppStringKey.couldNotSwitchModeDetail, {
+            'detail': _describe(e),
+          }),
+        );
+      }
     } catch (_) {
-      if (_alive) _snackBar('Could not switch the mode.');
+      if (_alive) _snackBar(_l10n.t(AppStringKey.couldNotSwitchMode));
     }
   }
 
@@ -253,7 +386,7 @@ extension LiveSessionPrompt on LiveSession {
       }
       if (model == null) {
         if (!_alive) return;
-        _snackBar('No model set for the session.');
+        _snackBar(_l10n.t(AppStringKey.noModelSet));
         return;
       }
       final named = [
@@ -262,7 +395,7 @@ extension LiveSessionPrompt on LiveSession {
       ];
       if (named.isEmpty) {
         if (!_alive) return;
-        _snackBar('No variants available.');
+        _snackBar(_l10n.t(AppStringKey.noVariants));
         return;
       }
       final variant = _nextVariant(current?.variant, named);
@@ -272,13 +405,21 @@ extension LiveSessionPrompt on LiveSession {
       );
       if (!_alive) return;
       _snackBar(
-        variant == null ? 'Variant set to none.' : 'Variant set to $variant.',
+        variant == null
+            ? _l10n.t(AppStringKey.variantSetNone)
+            : _l10n.fmt(AppStringKey.variantSet, {'variant': variant}),
       );
       _normalize();
     } on SessionsRepositoryError catch (e) {
-      if (_alive) _snackBar('Could not cycle the variant (${_describe(e)}).');
+      if (_alive) {
+        _snackBar(
+          _l10n.fmt(AppStringKey.couldNotCycleVariantDetail, {
+            'detail': _describe(e),
+          }),
+        );
+      }
     } catch (_) {
-      if (_alive) _snackBar('Could not cycle the variant.');
+      if (_alive) _snackBar(_l10n.t(AppStringKey.couldNotCycleVariant));
     }
   }
 
@@ -305,12 +446,13 @@ extension LiveSessionPrompt on LiveSession {
     } on SessionsRepositoryError catch (e) {
       if (_alive) {
         _snackBar(
-          'Could not reply to the permission request '
-          '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
+          _l10n.fmt(AppStringKey.couldNotReplyPermissionStatus, {
+            'status': _l10n.unreachableOrStatus(e.statusCode),
+          }),
         );
       }
     } catch (_) {
-      if (_alive) _snackBar('Could not reply to the permission request.');
+      if (_alive) _snackBar(_l10n.t(AppStringKey.couldNotReplyPermission));
     } finally {
       if (_alive) {
         _replyBusyId = null;
@@ -335,12 +477,13 @@ extension LiveSessionPrompt on LiveSession {
     } on SessionsRepositoryError catch (e) {
       if (_alive) {
         _snackBar(
-          'Could not submit the answer '
-          '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
+          _l10n.fmt(AppStringKey.couldNotSubmitAnswerStatus, {
+            'status': _l10n.unreachableOrStatus(e.statusCode),
+          }),
         );
       }
     } catch (_) {
-      if (_alive) _snackBar('Could not submit the answer.');
+      if (_alive) _snackBar(_l10n.t(AppStringKey.couldNotSubmitAnswer));
     } finally {
       if (_alive) {
         _answerBusyId = null;
@@ -362,12 +505,13 @@ extension LiveSessionPrompt on LiveSession {
     } on SessionsRepositoryError catch (e) {
       if (_alive) {
         _snackBar(
-          'Could not dismiss the question '
-          '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
+          _l10n.fmt(AppStringKey.couldNotDismissQuestionStatus, {
+            'status': _l10n.unreachableOrStatus(e.statusCode),
+          }),
         );
       }
     } catch (_) {
-      if (_alive) _snackBar('Could not dismiss the question.');
+      if (_alive) _snackBar(_l10n.t(AppStringKey.couldNotDismissQuestion));
     } finally {
       if (_alive) {
         _answerBusyId = null;

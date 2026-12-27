@@ -4,9 +4,13 @@ import 'package:opencodebridge/docker/model/container.dart';
 
 void main() {
   group('ComposeAction.fromWire', () {
-    test('parses the two actions', () {
+    test('parses the six actions', () {
       expect(ComposeAction.fromWire('up'), ComposeAction.up);
       expect(ComposeAction.fromWire('stop'), ComposeAction.stop);
+      expect(ComposeAction.fromWire('down'), ComposeAction.down);
+      expect(ComposeAction.fromWire('recreate'), ComposeAction.recreate);
+      expect(ComposeAction.fromWire('pull'), ComposeAction.pull);
+      expect(ComposeAction.fromWire('prune'), ComposeAction.prune);
     });
 
     test('an unknown value is a client error', () {
@@ -18,6 +22,10 @@ void main() {
     test('the wire values match the contract', () {
       expect(ComposeAction.up.wire, 'up');
       expect(ComposeAction.stop.wire, 'stop');
+      expect(ComposeAction.down.wire, 'down');
+      expect(ComposeAction.recreate.wire, 'recreate');
+      expect(ComposeAction.pull.wire, 'pull');
+      expect(ComposeAction.prune.wire, 'prune');
     });
   });
 
@@ -73,6 +81,19 @@ void main() {
       );
       expect(project.anyRunning, isTrue);
       expect(project.anyNotRunning, isTrue);
+      // db is never created, web is created: there is something to down.
+      expect(project.anyCreated, isTrue);
+    });
+
+    test('anyCreated is false when no service has been created', () {
+      final project = ComposeProject(
+        id: 'x',
+        project: 'proj',
+        path: '/repo',
+        composeFile: '/repo/docker-compose.yml',
+        services: [const ComposeService(name: 'web', state: null)],
+      );
+      expect(project.anyCreated, isFalse);
     });
 
     test('toJson / fromJson round-trip', () {

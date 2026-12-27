@@ -10,6 +10,8 @@
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/ui/locale.dart';
+
 import '../../model/message.dart';
 
 /// The in-flight provider retry line (issue #156, in-flow since issue #206):
@@ -26,7 +28,13 @@ import '../../model/message.dart';
 /// so a turn launched by another client shows it as soon as the history is
 /// read.
 class RetryNotice extends StatefulWidget {
-  const RetryNotice({super.key, required this.retry});
+  const RetryNotice({
+    super.key,
+    required this.retry,
+    this.l10n = const AppLocalizations(AppLocale.english),
+  });
+
+  final AppLocalizations l10n;
 
   /// The in-flight provider retry (the message's `retry`), `N` and the body
   /// read from it.
@@ -78,7 +86,7 @@ class RetryNoticeState extends State<RetryNotice> {
     final head = body != null && error.message.endsWith(body)
         ? error.message.substring(0, error.message.length - body.length)
         : error.message;
-    return 'Retry due · attempt ${widget.retry.attempt} · $head$_bodyShown';
+    return '${widget.l10n.fmt(AppStringKey.retryDue, {'attempt': widget.l10n.formatNumber(widget.retry.attempt)})} · $head$_bodyShown';
   }
 
   @override

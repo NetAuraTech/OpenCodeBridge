@@ -7,7 +7,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/events/event_publisher.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
+import 'package:opencodebridge/docker/model/compose_resources.dart';
 import 'package:opencodebridge/docker/model/container.dart';
+import 'package:opencodebridge/docker/model/inspect.dart';
+import 'package:opencodebridge/docker/model/stats.dart';
 
 import '../../support/posix_skip.dart';
 
@@ -323,6 +326,232 @@ void main() {
     });
   });
 
+  group('DockerRepository stats', () {
+    test('fetches a no-stream snapshot for the container', () async {
+      final fake = _FakeDocker();
+      fake.runResult = DockerCliResult(
+        exitCode: 0,
+        stdout:
+            '${jsonEncode({'BlockIO': '0B / 0B', 'CPUPerc': '0.15%', 'Container': 'abc', 'ID': 'abc', 'MemPerc': '0.59%', 'MemUsage': '12MiB / 2GiB', 'Name': 'web', 'NetIO': '1.2kB / 3.4kB', 'PIDs': '4'})}\n',
+        stderr: '',
+      );
+      final repository = fake.bind();
+      try {
+        final stats = await repository.stats('web');
+        expect(fake.runArgs.single, const [
+          'stats',
+          '--no-stream',
+          '--format',
+          '{{json .}}',
+          'web',
+        ]);
+        expect(
+          stats,
+          const DockerStats(
+            cpuPercent: 0.15,
+            memoryUsageBytes: 12582912,
+            memoryLimitBytes: 2147483648,
+            memoryPercent: 0.59,
+            networkRxBytes: 1200,
+            networkTxBytes: 3400,
+          ),
+        );
+      } finally {
+        await repository.close();
+      }
+    });
+
+    test('missing or N/A metrics stay unknown, never zero', () async {
+      final fake = _FakeDocker();
+      fake.runResult = DockerCliResult(
+        exitCode: 0,
+        stdout:
+            '${jsonEncode({'CPUPerc': 'N/A', 'MemPerc': '', 'MemUsage': '1.5MiB / N/A', 'NetIO': 'N/A / N/A'})}\n',
+        stderr: '',
+      );
+      final repository = fake.bind();
+      try {
+        final stats = await repository.stats('web');
+        expect(stats.cpuPercent, isNull);
+        expect(stats.memoryPercent, isNull);
+        expect(stats.memoryUsageBytes, 1572864);
+        expect(stats.memoryLimitBytes, isNull);
+        expect(stats.networkRxBytes, isNull);
+        expect(stats.networkTxBytes, isNull);
+      } finally {
+        await repository.close();
+      }
+    });
+
+    test('an unknown container is DockerNotFoundError', () async {
+      final fake = _FakeDocker();
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Error response from daemon: No such container: web',
+      );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.stats('web'),
+          throwsA(isA<DockerNotFoundError>()),
+        );
+      } finally {
+        await repository.close();
+      }
+    });
+
+    test('a daemon failure is DockerUnavailableError', () async {
+      final fake = _FakeDocker();
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Cannot connect to the Docker daemon',
+      );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.stats('web'),
+          throwsA(isA<DockerUnavailableError>()),
+        );
+      } finally {
+        await repository.close();
+      }
+    });
+  });
+
+  group('DockerRepository inspect', () {
+    test('fetches a read-only inspect snapshot for the container', () async {
+      final fake = _FakeDocker();
+      fake.runResult = DockerCliResult(
+        exitCode: 0,
+        stdout: jsonEncode([
+          {
+            'Config': {
+              'Env': ['FOO=bar', 'PATH=/usr/bin'],
+              'Cmd': ['nginx', '-g', 'daemon off;'],
+              'Entrypoint': ['docker-entrypoint.sh'],
+            },
+            'Mounts': [
+              {'Type': 'volume', 'Source': 'web_data', 'Destination': '/data'},
+              {
+                'Type': 'bind',
+                'Source': '/host/config',
+                'Destination': '/config',
+              },
+            ],
+            'NetworkSettings': {
+              'Ports': {
+                '80/tcp': [
+                  {'HostIp': '0.0.0.0', 'HostPort': '8080'},
+                ],
+                '443/tcp': null,
+              },
+              'Networks': {
+                'bridge': {'IPAddress': '172.17.0.2'},
+                'custom': {'IPAddress': ''},
+              },
+            },
+          },
+        ]),
+        stderr: '',
+      );
+      final repository = fake.bind();
+      try {
+        final inspect = await repository.inspect('web');
+        expect(fake.runArgs.single, const ['inspect', 'web']);
+        expect(
+          inspect,
+          const DockerInspect(
+            ports: ['80/tcp -> 0.0.0.0:8080', '443/tcp'],
+            volumes: ['web_data -> /data', '/host/config -> /config (bind)'],
+            networks: ['bridge (172.17.0.2)', 'custom'],
+            environment: ['FOO=bar', 'PATH=/usr/bin'],
+            command: ['docker-entrypoint.sh', 'nginx', '-g', 'daemon off;'],
+          ),
+        );
+      } finally {
+        await repository.close();
+      }
+    });
+
+    test('an unknown container is DockerNotFoundError', () async {
+      final fake = _FakeDocker();
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Error response from daemon: No such container: web',
+      );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.inspect('web'),
+          throwsA(isA<DockerNotFoundError>()),
+        );
+      } finally {
+        await repository.close();
+      }
+    });
+
+    test('a daemon failure is DockerUnavailableError', () async {
+      final fake = _FakeDocker();
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Cannot connect to the Docker daemon',
+      );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.inspect('web'),
+          throwsA(isA<DockerUnavailableError>()),
+        );
+      } finally {
+        await repository.close();
+      }
+    });
+  });
+
+  group('parseDockerInspect', () {
+    test('malformed or empty output is an empty snapshot', () {
+      expect(parseDockerInspect(''), const DockerInspect());
+      expect(parseDockerInspect('not json'), const DockerInspect());
+      expect(parseDockerInspect('[]'), const DockerInspect());
+      expect(
+        parseDockerInspect(
+          jsonEncode([
+            {'Config': {}},
+          ]),
+        ),
+        const DockerInspect(),
+      );
+    });
+
+    test('entrypoint as a string and a binding without host ip', () {
+      final inspect = parseDockerInspect(
+        jsonEncode([
+          {
+            'Config': {
+              'Entrypoint': '/entry',
+              'Cmd': ['run'],
+            },
+            'NetworkSettings': {
+              'Ports': {
+                '80/tcp': [
+                  {'HostIp': '', 'HostPort': '8080'},
+                ],
+              },
+              'Networks': {'bridge': {}},
+            },
+          },
+        ]),
+      );
+      expect(inspect.ports, ['80/tcp -> 8080']);
+      expect(inspect.networks, ['bridge']);
+      expect(inspect.command, ['/entry', 'run']);
+    });
+  });
+
   group('DockerRepository event watch', () {
     test('a clean die emits docker.container.stopped', () async {
       final fake = _FakeDocker();
@@ -578,6 +807,36 @@ void main() {
     });
   });
 
+  group('parseDockerStats', () {
+    test('parses decimal and binary byte units and percents', () {
+      final stats = parseDockerStats(
+        '{"CPUPerc": "0.00%", "MemPerc": "1.5%", '
+        '"MemUsage": "512KiB / 1GiB", "NetIO": "0B / 2MB"}\n',
+      );
+      expect(
+        stats,
+        const DockerStats(
+          cpuPercent: 0,
+          memoryUsageBytes: 524288,
+          memoryLimitBytes: 1073741824,
+          memoryPercent: 1.5,
+          networkRxBytes: 0,
+          networkTxBytes: 2000000,
+        ),
+      );
+    });
+
+    test('malformed or empty output is all unknowns', () {
+      const unknown = DockerStats();
+      expect(parseDockerStats(''), unknown);
+      expect(parseDockerStats('not json'), unknown);
+      expect(
+        parseDockerStats('{"CPUPerc": "garbage", "MemUsage": "???"}'),
+        unknown,
+      );
+    });
+  });
+
   group('DockerRepository.composeProjects', () {
     Future<Directory> repo() async {
       final dir = await Directory.systemTemp.createTemp('oc-compose-repo');
@@ -698,6 +957,378 @@ void main() {
       try {
         await repository.composeUp(dir.path, services: ['web']);
         expect(fake.runArgs.single, const ['compose', 'up', '-d', 'web']);
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('down the whole project removes containers and networks', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await repository.composeDown(dir.path);
+        expect(fake.runArgs.single, const ['compose', 'down']);
+        expect(fake.runWorkingDirs.single, dir.path);
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('down one service', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await repository.composeDown(dir.path, services: ['web']);
+        expect(fake.runArgs.single, const ['compose', 'down', 'web']);
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('down without a compose file is ComposeNotFoundError', () async {
+      final dir = await Directory.systemTemp.createTemp('oc-compose-none');
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composeDown(dir.path),
+          throwsA(isA<ComposeNotFoundError>()),
+        );
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('a down failure is DockerUnavailableError', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'no such service',
+      );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composeDown(dir.path),
+          throwsA(isA<DockerUnavailableError>()),
+        );
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('recreate one service rebuilds and restarts it', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await repository.composeRecreate(dir.path, services: ['web']);
+        expect(fake.runArgs.single, const [
+          'compose',
+          'up',
+          '-d',
+          '--build',
+          '--force-recreate',
+          'web',
+        ]);
+        expect(fake.runWorkingDirs.single, dir.path);
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('recreate the whole project rebuilds and restarts it', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await repository.composeRecreate(dir.path);
+        expect(fake.runArgs.single, const [
+          'compose',
+          'up',
+          '-d',
+          '--build',
+          '--force-recreate',
+        ]);
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('pull updates the project images', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await repository.composePull(dir.path);
+        expect(fake.runArgs.single, const ['compose', 'pull']);
+        expect(fake.runWorkingDirs.single, dir.path);
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('pull one service updates its image', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await repository.composePull(dir.path, services: ['web']);
+        expect(fake.runArgs.single, const ['compose', 'pull', 'web']);
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('recreate without a compose file is ComposeNotFoundError', () async {
+      final dir = await Directory.systemTemp.createTemp('oc-compose-none');
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composeRecreate(dir.path, services: ['web']),
+          throwsA(isA<ComposeNotFoundError>()),
+        );
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('pull without a compose file is ComposeNotFoundError', () async {
+      final dir = await Directory.systemTemp.createTemp('oc-compose-none');
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composePull(dir.path),
+          throwsA(isA<ComposeNotFoundError>()),
+        );
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('a recreate failure is DockerUnavailableError', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'no such service',
+      );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composeRecreate(dir.path, services: ['web']),
+          throwsA(isA<DockerUnavailableError>()),
+        );
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('a pull failure is DockerUnavailableError', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'cannot connect to the daemon',
+      );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composePull(dir.path),
+          throwsA(isA<DockerUnavailableError>()),
+        );
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test(
+      'prune removes only this project\'s unused volumes and networks',
+      () async {
+        final dir = await repo();
+        final fake = _FakeDocker();
+        final repository = fake.bind();
+        try {
+          await repository.composePrune(dir.path);
+          final filter =
+              'label=com.docker.compose.project=${_basename(dir.path)}';
+          expect(fake.runArgs, [
+            ['volume', 'prune', '--force', '--all', '--filter', filter],
+            ['network', 'prune', '--force', '--filter', filter],
+          ]);
+          // Both prunes carry the project label filter: no global prune.
+          expect(fake.runArgs.every((argv) => argv.contains(filter)), isTrue);
+          expect(fake.runWorkingDirs, [null, null]);
+        } finally {
+          await repository.close();
+          await dir.delete(recursive: true);
+        }
+      },
+    );
+
+    test('prune without a compose file is ComposeNotFoundError', () async {
+      final dir = await Directory.systemTemp.createTemp('oc-compose-none');
+      final fake = _FakeDocker();
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composePrune(dir.path),
+          throwsA(isA<ComposeNotFoundError>()),
+        );
+        expect(fake.runArgs, isEmpty);
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('a volume prune failure stops before the network prune', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Cannot connect to the Docker daemon',
+      );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composePrune(dir.path),
+          throwsA(isA<DockerUnavailableError>()),
+        );
+        expect(fake.runArgs, hasLength(1));
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('a network prune failure is DockerUnavailableError', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      fake.runResults
+        ..add(const DockerCliResult(exitCode: 0, stdout: '', stderr: ''))
+        ..add(
+          const DockerCliResult(
+            exitCode: 1,
+            stdout: '',
+            stderr: 'Cannot connect to the Docker daemon',
+          ),
+        );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composePrune(dir.path),
+          throwsA(isA<DockerUnavailableError>()),
+        );
+        expect(fake.runArgs, hasLength(2));
+      } finally {
+        await repository.close();
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test(
+      'composeResources lists the project volumes and networks by label',
+      () async {
+        final dir = await repo();
+        final fake = _FakeDocker();
+        fake.runResults
+          ..add(
+            const DockerCliResult(
+              exitCode: 0,
+              stdout:
+                  '{"Driver": "local", "Name": "proj-data", '
+                  '"Mountpoint": "/var/lib/docker/volumes/proj-data/_data"}\n'
+                  '{"Driver": "local", "Name": "proj-cache"}\n',
+              stderr: '',
+            ),
+          )
+          ..add(
+            const DockerCliResult(
+              exitCode: 0,
+              stdout:
+                  '{"ID": "abc", "Name": "proj_default", '
+                  '"Driver": "bridge", "Scope": "local"}\n',
+              stderr: '',
+            ),
+          );
+        final repository = fake.bind();
+        try {
+          final resources = await repository.composeResources(dir.path);
+          final filter =
+              'label=com.docker.compose.project=${_basename(dir.path)}';
+          expect(fake.runArgs, [
+            ['volume', 'ls', '--filter', filter, '--format', '{{json .}}'],
+            ['network', 'ls', '--filter', filter, '--format', '{{json .}}'],
+          ]);
+          expect(
+            resources,
+            const ComposeResources(
+              volumes: ['proj-data', 'proj-cache'],
+              networks: ['proj_default'],
+            ),
+          );
+        } finally {
+          await repository.close();
+          await dir.delete(recursive: true);
+        }
+      },
+    );
+
+    test(
+      'composeResources without a compose file is ComposeNotFoundError',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('oc-compose-none');
+        final fake = _FakeDocker();
+        final repository = fake.bind();
+        try {
+          await expectLater(
+            repository.composeResources(dir.path),
+            throwsA(isA<ComposeNotFoundError>()),
+          );
+          expect(fake.runArgs, isEmpty);
+        } finally {
+          await repository.close();
+          await dir.delete(recursive: true);
+        }
+      },
+    );
+
+    test('a composeResources CLI failure is DockerUnavailableError', () async {
+      final dir = await repo();
+      final fake = _FakeDocker();
+      fake.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Cannot connect to the Docker daemon',
+      );
+      final repository = fake.bind();
+      try {
+        await expectLater(
+          repository.composeResources(dir.path),
+          throwsA(isA<DockerUnavailableError>()),
+        );
       } finally {
         await repository.close();
         await dir.delete(recursive: true);

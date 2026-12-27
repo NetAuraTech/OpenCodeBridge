@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/locale.dart';
+
 import '../../orbs/model/orb.dart';
 import '../../orbs/model/orb_state_machine.dart';
 import '../../sessions/model/session.dart';
@@ -34,6 +36,10 @@ class SessionRow extends StatelessWidget {
     this.stopping = false,
     this.onPin,
     this.pinning = false,
+    this.multiSelectionMode = false,
+    this.multiSelected = false,
+    this.onLongPress,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   final Session session;
@@ -117,6 +123,19 @@ class SessionRow extends StatelessWidget {
   /// busy spinner and ignores further presses (one request per tap).
   final bool pinning;
 
+  /// Multi-selection mode (issue #789): rows show a selection indicator and
+  /// hide the Stop / pin / menu controls; a long-press enters the mode with
+  /// this row picked ([onLongPress]).
+  final bool multiSelectionMode;
+
+  /// Whether this row is picked in multi-selection mode.
+  final bool multiSelected;
+
+  /// Enters multi-selection mode picking this row (long-press).
+  final VoidCallback? onLongPress;
+
+  final AppLocalizations l10n;
+
   /// The status dot's color for its current state (issue #209): orange while
   /// waiting, green while active, violet while unread.
   Color get _dotColor => switch (dot) {
@@ -132,7 +151,7 @@ class SessionRow extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     if (orbId == null) {
       return Text(
-        'host',
+        l10n.t(AppStringKey.host),
         key: ValueKey('host-${session.id}'),
         style: TextStyle(fontSize: 12, color: scheme.outline),
       );
@@ -184,11 +203,23 @@ class SessionRow extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         child: Padding(
           key: ValueKey('session-${session.id}'),
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Row(
             children: [
+              if (multiSelectionMode) ...[
+                Icon(
+                  key: ValueKey('multi-select-${session.id}'),
+                  multiSelected ? Icons.check_circle : Icons.circle_outlined,
+                  size: 20,
+                  color: multiSelected
+                      ? Theme.of(context).colorScheme.primary
+                      : Theme.of(context).colorScheme.outline,
+                ),
+                const SizedBox(width: 8),
+              ],
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -266,10 +297,10 @@ class SessionRow extends StatelessWidget {
               // out on the bridge's `session.turn.cancelled` (in place, no
               // refetch) or the service's terminal `session.execution.interrupted`.
               // Busy (spinner, ignores presses) while the cancel is in flight.
-              if (session.active && onStop != null) ...[
+              if (session.active && onStop != null && !multiSelectionMode) ...[
                 IconButton(
                   key: ValueKey('stop-${session.id}'),
-                  tooltip: 'Stop the turn',
+                  tooltip: l10n.t(AppStringKey.stopTurn),
                   icon: stopping
                       ? const SizedBox(
                           width: 14,
@@ -289,10 +320,16 @@ class SessionRow extends StatelessWidget {
               // move preserves); gone while the row shows a progress spinner
               // (delete, archive, move, export); busy (spinner, ignores
               // presses) while the order write is in flight.
-              if (onPin != null && !deleting && !moving && !exporting) ...[
+              if (onPin != null &&
+                  !deleting &&
+                  !moving &&
+                  !exporting &&
+                  !multiSelectionMode) ...[
                 IconButton(
                   key: ValueKey('pin-${session.id}'),
-                  tooltip: session.pinned ? 'Unpin session' : 'Pin session',
+                  tooltip: session.pinned
+                      ? l10n.t(AppStringKey.unpinSession)
+                      : l10n.t(AppStringKey.pinSession),
                   icon: pinning
                       ? const SizedBox(
                           width: 14,
@@ -309,7 +346,9 @@ class SessionRow extends StatelessWidget {
                 ),
                 const SizedBox(width: 4),
               ],
-              deleting || archiving || moving || exporting
+              multiSelectionMode
+                  ? const SizedBox.shrink()
+                  : deleting || archiving || moving || exporting
                   ? const SizedBox(
                       width: 20,
                       height: 20,
@@ -317,7 +356,7 @@ class SessionRow extends StatelessWidget {
                     )
                   : PopupMenuButton<String>(
                       key: ValueKey('menu-${session.id}'),
-                      tooltip: 'More actions',
+                      tooltip: l10n.t(AppStringKey.moreActions),
                       onSelected: (action) {
                         switch (action) {
                           case 'delete':
@@ -340,42 +379,39 @@ class SessionRow extends StatelessWidget {
                         // carries the note instead. The row moves between
                         // surfaces on the event the route emits.
                         if (session.archived)
-                          const PopupMenuItem(
+                          PopupMenuItem(
                             value: 'unarchive',
-                            child: Text('Unarchive'),
+                            child: Text(l10n.t(AppStringKey.unarchive)),
                           )
                         else
-                          const PopupMenuItem(
+                          PopupMenuItem(
                             value: 'archive',
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text('Archive'),
-                                Text(
-                                  'Hides it from the list; you can '
-                                  'unarchive it later.',
-                                ),
+                                Text(l10n.t(AppStringKey.archive)),
+                                Text(l10n.t(AppStringKey.archiveHint)),
                               ],
                             ),
                           ),
                         // Orb sessions only (issue #98, spec §3.4): the
                         // `docker cp` export of the orb's workspace.
                         if (session.orb != null)
-                          const PopupMenuItem(
+                          PopupMenuItem(
                             value: 'export-workspace',
-                            child: Text('Export workspace…'),
+                            child: Text(l10n.t(AppStringKey.exportWorkspace)),
                           ),
                         // Host sessions only (issue #97): an orb session
                         // already lives on its orb.
                         if (session.orb == null)
-                          const PopupMenuItem(
+                          PopupMenuItem(
                             value: 'move-to-orb',
-                            child: Text('Move to orb…'),
+                            child: Text(l10n.t(AppStringKey.moveToOrb)),
                           ),
-                        const PopupMenuItem(
+                        PopupMenuItem(
                           value: 'delete',
-                          child: Text('Delete session…'),
+                          child: Text(l10n.t(AppStringKey.deleteSession)),
                         ),
                       ],
                     ),

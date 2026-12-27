@@ -8,6 +8,7 @@ import '../../core/app/app_mode.dart';
 // Hide the `AppMode` notifier class: this file only wants the enum.
 import '../../core/app/app_providers.dart' hide AppMode;
 import '../../core/net/bridge_base_providers.dart';
+import '../../core/ui/locale.dart';
 import '../../orbs/model/orb.dart';
 import '../../orbs/model/project.dart';
 import '../../orbs/orbs_providers.dart';
@@ -202,6 +203,10 @@ class SessionsTabController extends _$SessionsTabController {
 
   bool get _alive => !_disposed;
 
+  AppLocalizations get _l10n => AppLocalizations(
+    ref.read(appSettingsProvider)?.locale ?? AppLocale.english,
+  );
+
   void _update(SessionsTabState Function(SessionsTabState) update) {
     if (!_alive) return;
     state = update(state);
@@ -249,8 +254,10 @@ class SessionsTabController extends _$SessionsTabController {
       _update(
         (s) => s.copyWith(
           error: e.statusCode == 0
-              ? 'Cannot reach the bridge.'
-              : 'The bridge could not list sessions (status ${e.statusCode}).',
+              ? _l10n.t(AppStringKey.cannotReachBridge)
+              : _l10n.fmt(AppStringKey.couldNotListSessions, {
+                  'status': e.statusCode,
+                }),
           loading: false,
         ),
       );
@@ -259,7 +266,7 @@ class SessionsTabController extends _$SessionsTabController {
       if (quiet) return;
       _update(
         (s) => s.copyWith(
-          error: 'Could not load the session list.',
+          error: _l10n.t(AppStringKey.couldNotLoadSessionList),
           loading: false,
         ),
       );
@@ -356,13 +363,13 @@ class SessionsTabController extends _$SessionsTabController {
       return SessionActionResult(session: session);
     } on SessionsRepositoryError catch (e) {
       return SessionActionResult(
-        message:
-            'Could not create the session '
-            '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
+        message: _l10n.fmt(AppStringKey.couldNotCreateSessionStatus, {
+          'status': _l10n.unreachableOrStatus(e.statusCode),
+        }),
       );
     } catch (_) {
-      return const SessionActionResult(
-        message: 'Could not create the session.',
+      return SessionActionResult(
+        message: _l10n.t(AppStringKey.couldNotCreateSession),
       );
     } finally {
       _update((s) => s.copyWith(newSessionBusy: false));
@@ -385,13 +392,13 @@ class SessionsTabController extends _$SessionsTabController {
       return const SessionActionResult();
     } on SessionsRepositoryError catch (e) {
       return SessionActionResult(
-        message:
-            'Could not delete the session '
-            '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
+        message: _l10n.fmt(AppStringKey.couldNotDeleteSessionStatus, {
+          'status': _l10n.unreachableOrStatus(e.statusCode),
+        }),
       );
     } catch (_) {
-      return const SessionActionResult(
-        message: 'Could not delete the session.',
+      return SessionActionResult(
+        message: _l10n.t(AppStringKey.couldNotDeleteSession),
       );
     } finally {
       _update((s) => s.copyWith(deletingId: _clearSentinel));
@@ -413,13 +420,19 @@ class SessionsTabController extends _$SessionsTabController {
       await client.moveToOrb(id, name);
       if (!_alive) return const SessionActionResult();
       unawaited(load());
-      return SessionActionResult(message: 'Session moved to the orb "$name".');
+      return SessionActionResult(
+        message: _l10n.fmt(AppStringKey.sessionMoved, {'name': name}),
+      );
     } on SessionsRepositoryError catch (e) {
       return SessionActionResult(
-        message: 'Could not move the session: ${e.message}',
+        message: _l10n.fmt(AppStringKey.couldNotMoveSessionDetail, {
+          'detail': e.message,
+        }),
       );
     } catch (_) {
-      return const SessionActionResult(message: 'Could not move the session.');
+      return SessionActionResult(
+        message: _l10n.t(AppStringKey.couldNotMoveSession),
+      );
     } finally {
       _update((s) => s.copyWith(movingId: _clearSentinel));
     }
@@ -440,18 +453,24 @@ class SessionsTabController extends _$SessionsTabController {
     try {
       final path = await orbs.export(orbId);
       if (!_alive) return const SessionActionResult();
-      return SessionActionResult(message: 'Workspace exported to $path.');
+      return SessionActionResult(
+        message: _l10n.fmt(AppStringKey.workspaceExported, {'path': path}),
+      );
     } on OrbCreateError catch (e) {
       return SessionActionResult(
-        message: 'Could not export the workspace: ${e.details ?? e.code}',
+        message: _l10n.fmt(AppStringKey.couldNotExportWorkspaceDetail, {
+          'detail': e.details ?? e.code,
+        }),
       );
     } on OrbsRepositoryError catch (e) {
       return SessionActionResult(
-        message: 'Could not export the workspace: ${e.message}',
+        message: _l10n.fmt(AppStringKey.couldNotExportWorkspaceDetail, {
+          'detail': e.message,
+        }),
       );
     } catch (_) {
-      return const SessionActionResult(
-        message: 'Could not export the workspace.',
+      return SessionActionResult(
+        message: _l10n.t(AppStringKey.couldNotExportWorkspace),
       );
     } finally {
       _update((s) => s.copyWith(exportingId: _clearSentinel));
@@ -477,12 +496,14 @@ class SessionsTabController extends _$SessionsTabController {
       return const SessionActionResult();
     } on SessionsRepositoryError catch (e) {
       return SessionActionResult(
-        message:
-            'Could not stop the turn '
-            '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
+        message: _l10n.fmt(AppStringKey.couldNotStopTurnStatus, {
+          'status': _l10n.unreachableOrStatus(e.statusCode),
+        }),
       );
     } catch (_) {
-      return const SessionActionResult(message: 'Could not stop the turn.');
+      return SessionActionResult(
+        message: _l10n.t(AppStringKey.couldNotStopTurn),
+      );
     } finally {
       _update((s) => s.copyWith(stoppingId: _clearSentinel));
     }
@@ -507,13 +528,16 @@ class SessionsTabController extends _$SessionsTabController {
       return const SessionActionResult();
     } on SessionsRepositoryError catch (e) {
       return SessionActionResult(
-        message:
-            'Could not ${archived ? 'archive' : 'unarchive'} the session '
-            '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
+        message: _l10n.fmt(AppStringKey.couldNotArchiveSessionStatus, {
+          'action': _l10n.actionWord(archived),
+          'status': _l10n.unreachableOrStatus(e.statusCode),
+        }),
       );
     } catch (_) {
       return SessionActionResult(
-        message: 'Could not ${archived ? 'archive' : 'unarchive'} the session.',
+        message: _l10n.fmt(AppStringKey.couldNotArchiveSession, {
+          'action': _l10n.actionWord(archived),
+        }),
       );
     } finally {
       _update((s) => s.copyWith(archivingId: _clearSentinel));
@@ -554,17 +578,88 @@ class SessionsTabController extends _$SessionsTabController {
       return SessionActionResult(changed: changed);
     } on SessionsRepositoryError catch (e) {
       return SessionActionResult(
-        message:
-            'Could not ${pinning ? 'pin' : 'unpin'} the session '
-            '(status ${e.statusCode == 0 ? 'unreachable' : '${e.statusCode}'}).',
+        message: _l10n.fmt(AppStringKey.couldNotPinSessionStatus, {
+          'action': _l10n.pinActionWord(pinning),
+          'status': _l10n.unreachableOrStatus(e.statusCode),
+        }),
       );
     } catch (_) {
       return SessionActionResult(
-        message: 'Could not ${pinning ? 'pin' : 'unpin'} the session.',
+        message: _l10n.fmt(AppStringKey.couldNotPinSession, {
+          'action': _l10n.pinActionWord(pinning),
+        }),
       );
     } finally {
       _update((s) => s.copyWith(pinningId: _clearSentinel));
     }
+  }
+
+  /// Pins every selected session (issue #790), reusing the row pin's
+  /// [setOrder] endpoint per id — sequentially, in rows order, skipping
+  /// rows already pinned. Positions increase by one from the current epoch
+  /// millis so the pinned block keeps the selection's order. A failure on
+  /// one id does not stop the rest; the first failure's message is returned.
+  Future<SessionActionResult> batchPin(Set<String> ids) async {
+    if (!_alive || ids.isEmpty) return const SessionActionResult();
+    final client = ref.read(sessionsProvider);
+    if (client == null) return const SessionActionResult();
+    var changed = false;
+    String? firstError;
+    var offset = 0;
+    for (final session in _list.multiSelectedSessions) {
+      if (!ids.contains(session.id) || session.pinned) continue;
+      final result = await setPin(
+        session.id,
+        DateTime.now().millisecondsSinceEpoch + offset++,
+      );
+      if (!_alive) return const SessionActionResult();
+      if (result.changed) changed = true;
+      firstError ??= result.message;
+    }
+    return SessionActionResult(message: firstError, changed: changed);
+  }
+
+  /// Archives (or unarchives) every selected session (issue #790), reusing
+  /// the row archive endpoint per id — sequentially, in rows order, skipping
+  /// rows already in the target state. A failure on one id does not stop
+  /// the rest; the first failure's message is returned. The active-session
+  /// warning is the caller's (the tab confirms before calling this).
+  Future<SessionActionResult> batchArchive(
+    Set<String> ids,
+    bool archived,
+  ) async {
+    if (!_alive || ids.isEmpty) return const SessionActionResult();
+    final client = ref.read(sessionsProvider);
+    if (client == null) return const SessionActionResult();
+    String? firstError;
+    for (final session in _list.multiSelectedSessions) {
+      if (!ids.contains(session.id) || session.archived == archived) continue;
+      final result = await archive(session.id, archived);
+      if (!_alive) return const SessionActionResult();
+      firstError ??= result.message;
+    }
+    return SessionActionResult(message: firstError);
+  }
+
+  /// Deletes every selected session (issue #791), reusing the row delete
+  /// per id — sequentially, in rows order. The caller confirms first: no
+  /// session is deleted without confirmation. A failure on one id does not
+  /// stop the rest; the first failure's message is returned. The picked
+  /// rows are snapshotted first, since each delete re-fetches and prunes
+  /// its id from the pick.
+  Future<SessionActionResult> batchDelete(Set<String> ids) async {
+    if (!_alive || ids.isEmpty) return const SessionActionResult();
+    final client = ref.read(sessionsProvider);
+    if (client == null) return const SessionActionResult();
+    final picked = _list.multiSelectedSessions;
+    String? firstError;
+    for (final session in picked) {
+      if (!ids.contains(session.id)) continue;
+      final result = await delete(session.id);
+      if (!_alive) return const SessionActionResult();
+      firstError ??= result.message;
+    }
+    return SessionActionResult(message: firstError);
   }
 
   /// A project group's arm state (spec #407, T6): its resolved repo identity

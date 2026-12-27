@@ -10,6 +10,8 @@
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/ui/locale.dart';
+
 /// The neutral in-chat line of a STOPPED turn (issue #206): on the closing
 /// `idle` marker of a Turn whose `outcome` is `interrupted`, a plain "Turn
 /// stopped" line — the in-chat half of issue #164's cancel outcome (whose push
@@ -22,7 +24,12 @@ import 'package:material_ui/material_ui.dart';
 /// of its own: its content and the frozen turn-stats footer already mark its
 /// end.
 class TurnStoppedLine extends StatelessWidget {
-  const TurnStoppedLine({super.key});
+  const TurnStoppedLine({
+    super.key,
+    this.l10n = const AppLocalizations(AppLocale.english),
+  });
+
+  final AppLocalizations l10n;
 
   @override
   Widget build(BuildContext context) {
@@ -36,7 +43,7 @@ class TurnStoppedLine extends StatelessWidget {
           Icon(Icons.stop_circle_outlined, size: 16, color: scheme.outline),
           const SizedBox(width: 8),
           Text(
-            'Turn stopped',
+            l10n.t(AppStringKey.turnStopped),
             style: TextStyle(fontSize: 13, color: scheme.outline),
           ),
         ],

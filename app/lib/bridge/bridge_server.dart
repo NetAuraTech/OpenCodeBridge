@@ -77,6 +77,7 @@ import 'core/http/router.dart';
 /// the re-baseline note in `docs/execution/bridge-root-p8b-dag-audit.md`).
 class BridgeServer {
   BridgeServer._(
+    this._version,
     this._plumbing,
     this._health,
     this._sessions,
@@ -114,6 +115,11 @@ class BridgeServer {
   /// per-request dispatch (a single dispatch through the route table the
   /// composition root built, issue #253, C3).
   final BridgeServerPlumbing _plumbing;
+
+  /// The serving bridge version passed to [start] (`null` when none was
+  /// given): stamped into the default health report and carried on every
+  /// tunnel report (#776).
+  final String? _version;
 
   /// The health report served on every health request (the `start`
   /// parameter, or the scaffold default).
@@ -731,6 +737,7 @@ class BridgeServer {
             ),
           );
     final bridge = BridgeServer._(
+      version,
       plumbing,
       health ??
           BridgeServer._defaultHealth(bootstrapOpencode, version, dockerProbe),
@@ -1393,7 +1400,12 @@ class BridgeServer {
       // configuration + the daemon start/stop, ADR-0014/#654/#655/#656;
       // before the session matchers — see the dispatch-order doc on
       // [_buildRoutes]).
-      ...tunnelRouteTable(tailscale, tailscaleServe, tailscaleDaemon).entries,
+      ...tunnelRouteTable(
+        tailscale,
+        tailscaleServe,
+        tailscaleDaemon,
+        bridgeVersion: _version,
+      ).entries,
       // 9/9 — sessions (LAST — spec section 5 + the `/` command menu, issue
       // #46; its bare list paths precede its own session-id matchers, and the
       // command catch-all is the final entry — see the dispatch-order doc on

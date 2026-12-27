@@ -1,7 +1,9 @@
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../net/browser_opener.dart';
+import '../net/connection_monitor.dart';
 import '../../notify/deep_link_target.dart';
+import '../../settings/model/bridge_profile.dart';
 import 'app_mode.dart' as app_mode;
 
 part 'app_providers.g.dart';
@@ -146,8 +148,11 @@ class AppActionsBag {
     this.onPushProjectCommitted,
     this.onServiceAccountCommitted,
     this.onThemeModeChanged,
+    this.onLocaleChanged,
     this.onAfkChanged,
     this.onTailscaleReconfigure,
+    this.bridgeProfileHealthProbe,
+    this.onBridgeProfileSwitched,
   });
 
   /// Re-points the connection at the tunnel URL after it is committed.
@@ -172,6 +177,10 @@ class AppActionsBag {
   /// command call it after the choice is persisted.
   final void Function()? onThemeModeChanged;
 
+  /// Re-applies the persisted locale live (issue #784); the Settings tab's
+  /// Language section calls it after the choice is persisted.
+  final void Function()? onLocaleChanged;
+
   /// Hands the AFK settings to the bridge child process over the #511
   /// `POST api/afk/settings` handoff on every change (spec #376, T1, server
   /// mode): the next orb spawn reads the new cap, the next AFK session
@@ -186,6 +195,17 @@ class AppActionsBag {
   /// the flow itself (#657's [TailscaleSetupDialog]). `null`-tolerant like
   /// the bag's other fields.
   final void Function()? onTailscaleReconfigure;
+
+  /// The connection test a bridge-profile switch runs before rebinding
+  /// (issue #775): the existing health check ([HealthProbe]). `null`
+  /// falls back to the default health probe in the profiles section.
+  final HealthProbe? bridgeProfileHealthProbe;
+
+  /// Rebinds the client to a profile that passed its connection test
+  /// (issue #775); the root re-enters client mode at the profile's base.
+  /// Client mode only — server mode never switches profiles. `null` is a
+  /// no-op (the switch still marks the profile last-used).
+  final void Function(BridgeProfile profile)? onBridgeProfileSwitched;
 }
 
 /// The app-level, kept-alive home of the root's imperative app actions

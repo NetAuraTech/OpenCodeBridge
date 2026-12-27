@@ -11,6 +11,8 @@
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/ui/locale.dart';
+
 import '../../model/message.dart';
 import 'markdown.dart';
 
@@ -25,6 +27,7 @@ class CompactionPane extends StatelessWidget {
     required this.inFlight,
     this.copyKey,
     this.onCopy,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   final SessionMessage message;
@@ -37,6 +40,7 @@ class CompactionPane extends StatelessWidget {
   final String? copyKey;
 
   final Future<void> Function()? onCopy;
+  final AppLocalizations l10n;
 
   @override
   Widget build(BuildContext context) {
@@ -64,7 +68,9 @@ class CompactionPane extends StatelessWidget {
                       Icon(Icons.compress, size: 14, color: scheme.outline),
                     const SizedBox(width: 6),
                     Text(
-                      inFlight ? 'Compacting…' : 'Compacted context',
+                      inFlight
+                          ? l10n.t(AppStringKey.compacting)
+                          : l10n.t(AppStringKey.compactedContext),
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -86,7 +92,7 @@ class CompactionPane extends StatelessWidget {
                           size: 14,
                           color: Color(0xFF8F8F8F),
                         ),
-                        tooltip: 'Copy the summary',
+                        tooltip: l10n.t(AppStringKey.copySummary),
                         splashRadius: 12,
                         visualDensity: VisualDensity.compact,
                         padding: EdgeInsets.zero,

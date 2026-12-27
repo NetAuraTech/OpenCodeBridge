@@ -9,6 +9,7 @@ import 'package:opencodebridge/bridge/tunnel/tailscale_daemon.dart';
 import 'package:opencodebridge/bridge/tunnel/tailscale_serve.dart';
 import 'package:opencodebridge/bridge/tunnel/tailscale_status.dart';
 import 'package:opencodebridge/bridge/tunnel/tunnel_cli_contract.dart';
+import 'package:opencodebridge/tunnel/model/tunnel_report.dart';
 
 /// A fake CLI child: exits with [code], carrying [out] on stdout and [err]
 /// on stderr (the tailscale detector reads stdout; the elevation run reads
@@ -290,7 +291,28 @@ void main() {
         'serve': 'inactive',
         'serve_url': null,
         'serve_guidance': null,
+        'bridge_version': null,
+        'diagnostic_category': null,
+        'diagnostic_guidance': null,
       });
+    });
+
+    test('GET /api/tunnel carries the serving bridge version (#776)', () async {
+      final versioned = await BridgeServer.start(
+        port: 0,
+        version: '1.2.3-test',
+        tailscale: tailscale,
+        tailscaleServe: tailscaleServe,
+      );
+      addTearDown(versioned.stop);
+      final (status, reported) = await request(
+        versioned.baseUri,
+        'GET',
+        '/api/tunnel',
+      );
+      expect(status, HttpStatus.ok);
+      expect(reported['status'], 'connected');
+      expect(reported['bridge_version'], '1.2.3-test');
     });
 
     group('the four lifecycle states (#654)', () {
@@ -305,6 +327,9 @@ void main() {
           'serve': 'inactive',
           'serve_url': null,
           'serve_guidance': null,
+          'bridge_version': null,
+          'diagnostic_category': 'cli_missing',
+          'diagnostic_guidance': TunnelDiagnosticCategory.cliMissing.guidance,
         });
         // Restore the fake's defaults for the tests that follow.
         fakeTailscale.spawnFails = false;
@@ -522,7 +547,12 @@ void main() {
         );
         expect(status, HttpStatus.internalServerError);
         expect(reported['error'], 'serve_configure_failed');
-        expect(reported['details'], contains('invalid argument format'));
+        expect(reported['diagnostic_category'], 'nonzero_exit');
+        expect(
+          reported['diagnostic_guidance'],
+          TunnelDiagnosticCategory.nonzeroExit.guidance,
+        );
+        expect(reported.containsKey('details'), isFalse);
       });
 
       test('POST /api/tunnel/serve/reset clears the config and the report '
@@ -563,7 +593,8 @@ void main() {
         );
         expect(status, HttpStatus.internalServerError);
         expect(reported['error'], 'serve_reset_failed');
-        expect(reported['details'], contains('boom'));
+        expect(reported['diagnostic_category'], 'nonzero_exit');
+        expect(reported.containsKey('details'), isFalse);
       });
     });
 
@@ -767,7 +798,8 @@ void main() {
         );
         expect(status, HttpStatus.internalServerError);
         expect(reported['error'], 'daemon_start_failed');
-        expect(reported['details'], contains('login required'));
+        expect(reported['diagnostic_category'], 'nonzero_exit');
+        expect(reported.containsKey('details'), isFalse);
         await strictServer.stop();
       });
 
@@ -792,7 +824,8 @@ void main() {
         );
         expect(status, HttpStatus.internalServerError);
         expect(reported['error'], 'daemon_stop_failed');
-        expect(reported['details'], contains('cannot connect to tailscaled'));
+        expect(reported['diagnostic_category'], 'nonzero_exit');
+        expect(reported.containsKey('details'), isFalse);
         await strictServer.stop();
       });
     });
@@ -826,8 +859,31 @@ void main() {
         'serve': 'inactive',
         'serve_url': null,
         'serve_guidance': null,
+        'bridge_version': null,
+        'diagnostic_category': null,
+        'diagnostic_guidance': null,
       });
     });
+
+    test(
+      'not_configured still carries the serving bridge version (#776)',
+      () async {
+        final versioned = await BridgeServer.start(
+          port: 0,
+          tunnelEnabled: false,
+          version: '9.9.9-test',
+        );
+        addTearDown(versioned.stop);
+        final (status, reported) = await request(
+          versioned.baseUri,
+          'GET',
+          '/api/tunnel',
+        );
+        expect(status, HttpStatus.ok);
+        expect(reported['status'], 'not_configured');
+        expect(reported['bridge_version'], '9.9.9-test');
+      },
+    );
 
     test(
       'the serve and daemon actions answer 404 tunnel_not_configured',

@@ -16,6 +16,8 @@
 
 import 'package:material_ui/material_ui.dart';
 
+import 'locale.dart';
+
 /// A centered, padded message — a list's empty state, or a "no bridge
 /// configured" notice.
 ///
@@ -44,11 +46,13 @@ class ErrorState extends StatelessWidget {
     required this.message,
     required this.onRetry,
     this.retryKey,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   final String message;
   final VoidCallback onRetry;
   final Key? retryKey;
+  final AppLocalizations l10n;
 
   @override
   Widget build(BuildContext context) => Center(
@@ -62,7 +66,7 @@ class ErrorState extends StatelessWidget {
           FilledButton(
             key: retryKey,
             onPressed: onRetry,
-            child: const Text('Retry'),
+            child: Text(l10n.t(AppStringKey.retry)),
           ),
         ],
       ),

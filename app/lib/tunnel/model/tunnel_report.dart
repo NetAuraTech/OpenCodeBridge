@@ -75,13 +75,64 @@ extension TunnelServeStateJson on TunnelServeState {
   };
 }
 
+/// The stable category of a failing Tailscale probe (#777): what went wrong,
+/// without any raw CLI output. Guidance is fixed per category, so a failing
+/// probe never leaks credentials, tokens, or arbitrary CLI text into the
+/// report.
+enum TunnelDiagnosticCategory {
+  /// The `tailscale` binary could not be spawned (not on the PATH).
+  cliMissing,
+
+  /// The probe exited 0 but its output could not be understood.
+  malformedOutput,
+
+  /// The probe exited non-zero.
+  nonzeroExit,
+
+  /// The probe did not complete within its timeout.
+  timedOut,
+}
+
+extension TunnelDiagnosticCategoryJson on TunnelDiagnosticCategory {
+  String toWire() => switch (this) {
+    TunnelDiagnosticCategory.cliMissing => 'cli_missing',
+    TunnelDiagnosticCategory.malformedOutput => 'malformed_output',
+    TunnelDiagnosticCategory.nonzeroExit => 'nonzero_exit',
+    TunnelDiagnosticCategory.timedOut => 'probe_timeout',
+  };
+
+  /// The bounded, sanitized guidance for this category: a fixed sentence,
+  /// never derived from raw CLI output.
+  String get guidance => switch (this) {
+    TunnelDiagnosticCategory.cliMissing =>
+      'Tailscale CLI not found. Install Tailscale, then check again.',
+    TunnelDiagnosticCategory.malformedOutput =>
+      'The Tailscale probe returned output that could not be understood. '
+          'Check the Tailscale installation, then check again.',
+    TunnelDiagnosticCategory.nonzeroExit =>
+      'The Tailscale probe failed. Start Tailscale, then check again.',
+    TunnelDiagnosticCategory.timedOut =>
+      'The Tailscale probe timed out. Check that Tailscale is running, '
+          'then check again.',
+  };
+
+  static TunnelDiagnosticCategory? fromWire(Object? value) => switch (value) {
+    'cli_missing' => TunnelDiagnosticCategory.cliMissing,
+    'malformed_output' => TunnelDiagnosticCategory.malformedOutput,
+    'nonzero_exit' => TunnelDiagnosticCategory.nonzeroExit,
+    'probe_timeout' => TunnelDiagnosticCategory.timedOut,
+    _ => null,
+  };
+}
+
 /// The payload of the bridge's tunnel endpoints (`GET /api/tunnel`, and the
 /// `POST /api/tunnel/serve` / `POST /api/tunnel/serve/reset` / `POST
 /// /api/tunnel/daemon/start` / `POST /api/tunnel/daemon/stop` responses):
 /// the tailnet lifecycle state, and — when connected — the node's MagicDNS
 /// name and tailnet IP (the raw material for the serve URL, ADR-0014 /
 /// #654), plus the `tailscale serve` state (inactive / active + the tailnet
-/// HTTPS URL / denied + the operator-elevation guidance, ADR-0014 / #655).
+/// HTTPS URL / denied + the operator-elevation guidance, ADR-0014 / #655),
+/// and the version of the bridge serving the report (#776).
 class TunnelReport {
   const TunnelReport({
     required this.status,
@@ -90,6 +141,9 @@ class TunnelReport {
     this.serve = TunnelServeState.inactive,
     this.serveUrl,
     this.serveGuidance,
+    this.bridgeVersion,
+    this.diagnosticCategory,
+    this.diagnosticGuidance,
   });
 
   /// The tailnet lifecycle state.
@@ -117,6 +171,20 @@ class TunnelReport {
   /// unless [serve] is [TunnelServeState.denied].
   final String? serveGuidance;
 
+  /// The version of the bridge serving this report (the `version:` passed to
+  /// `BridgeServer.start`, #776), `null` when the bridge was started without
+  /// one. Carried on every lifecycle state, including `notConfigured`.
+  final String? bridgeVersion;
+
+  /// The stable category of a failing probe (#777), `null` when the probe
+  /// succeeded. Never carries raw CLI output.
+  final TunnelDiagnosticCategory? diagnosticCategory;
+
+  /// The bounded, sanitized guidance for [diagnosticCategory] (#777): a
+  /// fixed sentence per category, never derived from raw CLI output, so
+  /// credentials and tokens are never returned.
+  final String? diagnosticGuidance;
+
   Map<String, Object?> toJson() => {
     'status': status.toWire(),
     'magic_dns_name': magicDnsName,
@@ -124,10 +192,16 @@ class TunnelReport {
     'serve': serve.toWire(),
     'serve_url': serveUrl,
     'serve_guidance': serveGuidance,
+    'bridge_version': bridgeVersion,
+    'diagnostic_category': diagnosticCategory?.toWire(),
+    'diagnostic_guidance': diagnosticGuidance,
   };
 
   factory TunnelReport.fromJson(Object? json) {
     final map = json is Map<String, Object?> ? json : const <String, Object?>{};
+    final category = TunnelDiagnosticCategoryJson.fromWire(
+      map['diagnostic_category'],
+    );
     return TunnelReport(
       status: TunnelStatusJson.fromWire(map['status']),
       magicDnsName: map['magic_dns_name'] is String
@@ -141,6 +215,13 @@ class TunnelReport {
       serveGuidance: map['serve_guidance'] is String
           ? map['serve_guidance'] as String
           : null,
+      bridgeVersion: map['bridge_version'] is String
+          ? map['bridge_version'] as String
+          : null,
+      diagnosticCategory: category,
+      diagnosticGuidance: map['diagnostic_guidance'] is String
+          ? map['diagnostic_guidance'] as String
+          : category?.guidance,
     );
   }
 
@@ -152,7 +233,10 @@ class TunnelReport {
       other.tailnetIp == tailnetIp &&
       other.serve == serve &&
       other.serveUrl == serveUrl &&
-      other.serveGuidance == serveGuidance;
+      other.serveGuidance == serveGuidance &&
+      other.bridgeVersion == bridgeVersion &&
+      other.diagnosticCategory == diagnosticCategory &&
+      other.diagnosticGuidance == diagnosticGuidance;
 
   @override
   int get hashCode => Object.hash(
@@ -162,11 +246,17 @@ class TunnelReport {
     serve,
     serveUrl,
     serveGuidance,
+    bridgeVersion,
+    diagnosticCategory,
+    diagnosticGuidance,
   );
 
   @override
   String toString() =>
       'TunnelReport(${status.toWire()}, magicDnsName: $magicDnsName, '
       'tailnetIp: $tailnetIp, serve: ${serve.toWire()}, '
-      'serveUrl: $serveUrl, serveGuidance: $serveGuidance)';
+      'serveUrl: $serveUrl, serveGuidance: $serveGuidance, '
+      'bridgeVersion: $bridgeVersion, '
+      'diagnosticCategory: ${diagnosticCategory?.toWire()}, '
+      'diagnosticGuidance: $diagnosticGuidance)';
 }

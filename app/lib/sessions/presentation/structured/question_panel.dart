@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/ui/locale.dart';
 import '../../model/question.dart';
 
 /// The TUI-style question panel for the agent's `question` tool (issue #50).
@@ -29,6 +30,7 @@ class QuestionPanel extends StatelessWidget {
     required this.onSubmit,
     required this.onDismiss,
     this.busyId,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   /// The forms awaiting an answer (or a dismissal); empty renders nothing.
@@ -45,6 +47,8 @@ class QuestionPanel extends StatelessWidget {
   /// The form with an action in flight: its card shows progress instead of
   /// the Submit / Dismiss buttons.
   final String? busyId;
+
+  final AppLocalizations l10n;
 
   @override
   Widget build(BuildContext context) {
@@ -63,6 +67,7 @@ class QuestionPanel extends StatelessWidget {
         children: [
           for (final form in pending)
             _QuestionFormCard(
+              l10n: l10n,
               key: ValueKey('question-row-${form.id}'),
               form: form,
               busy: busyId == form.id,
@@ -82,12 +87,15 @@ class _QuestionFormCard extends StatefulWidget {
     required this.busy,
     required this.onSubmit,
     required this.onDismiss,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   final QuestionForm form;
   final bool busy;
   final void Function(List<List<String>> answers) onSubmit;
   final VoidCallback onDismiss;
+
+  final AppLocalizations l10n;
 
   @override
   State<_QuestionFormCard> createState() => _QuestionFormCardState();
@@ -212,7 +220,9 @@ class _QuestionFormCardState extends State<_QuestionFormCard> {
     final questions = widget.form.questions;
     final title = widget.form.title.isNotEmpty
         ? widget.form.title
-        : (questions.isNotEmpty ? questions.first.header : 'Question');
+        : (questions.isNotEmpty
+              ? questions.first.header
+              : widget.l10n.t(AppStringKey.question));
     final multi = questions.length > 1;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
@@ -225,7 +235,9 @@ class _QuestionFormCardState extends State<_QuestionFormCard> {
                 for (var i = 0; i < questions.length; i++)
                   questions[i].header.isNotEmpty
                       ? questions[i].header
-                      : 'Question ${i + 1}',
+                      : widget.l10n.fmt(AppStringKey.questionNumber, {
+                          'number': i + 1,
+                        }),
               ],
               selected: _recap ? -1 : _tab,
               enabled: !widget.busy,
@@ -235,6 +247,7 @@ class _QuestionFormCardState extends State<_QuestionFormCard> {
           ],
           if (_recap)
             _RecapColumn(
+              l10n: widget.l10n,
               formId: widget.form.id,
               questions: questions,
               answers: [
@@ -244,6 +257,7 @@ class _QuestionFormCardState extends State<_QuestionFormCard> {
             )
           else
             _QuestionBody(
+              l10n: widget.l10n,
               question: questions[_tab],
               index: _tab,
               formId: widget.form.id,
@@ -276,32 +290,32 @@ class _QuestionFormCardState extends State<_QuestionFormCard> {
                 TextButton(
                   key: ValueKey('question-dismiss-${widget.form.id}'),
                   onPressed: widget.onDismiss,
-                  child: const Text('Dismiss'),
+                  child: Text(widget.l10n.t(AppStringKey.dismiss)),
                 ),
                 if (multi) ...[
                   if (_tab > 0)
                     TextButton(
                       key: ValueKey('question-back-${widget.form.id}'),
                       onPressed: () => setState(() => _tab--),
-                      child: const Text('Back'),
+                      child: Text(widget.l10n.t(AppStringKey.back)),
                     ),
                   if (_recap)
                     FilledButton(
                       key: ValueKey('question-submit-${widget.form.id}'),
                       onPressed: () => widget.onSubmit(_answers()),
-                      child: const Text('Submit'),
+                      child: Text(widget.l10n.t(AppStringKey.submit)),
                     )
                   else
                     FilledButton(
                       key: ValueKey('question-next-${widget.form.id}'),
                       onPressed: () => setState(() => _tab++),
-                      child: const Text('Next'),
+                      child: Text(widget.l10n.t(AppStringKey.next)),
                     ),
                 ] else
                   FilledButton(
                     key: ValueKey('question-submit-${widget.form.id}'),
                     onPressed: () => widget.onSubmit(_answers()),
-                    child: const Text('Submit'),
+                    child: Text(widget.l10n.t(AppStringKey.submit)),
                   ),
               ],
             ],
@@ -367,12 +381,15 @@ class _RecapColumn extends StatelessWidget {
     required this.questions,
     required this.answers,
     required this.onEdit,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   final String formId;
   final List<Question> questions;
   final List<String?> answers;
   final ValueChanged<int> onEdit;
+
+  final AppLocalizations l10n;
 
   @override
   Widget build(BuildContext context) {
@@ -381,7 +398,7 @@ class _RecapColumn extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Recap',
+          l10n.t(AppStringKey.recap),
           style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
         ),
         const SizedBox(height: 8),
@@ -398,7 +415,9 @@ class _RecapColumn extends StatelessWidget {
                   Text(
                     questions[i].header.isNotEmpty
                         ? questions[i].header
-                        : 'Question ${i + 1}',
+                        : l10n.fmt(AppStringKey.questionNumber, {
+                            'number': i + 1,
+                          }),
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
                   Text(
@@ -424,6 +443,7 @@ class _QuestionBody extends StatelessWidget {
     required this.enabled,
     required this.onSelect,
     required this.onTextSubmitted,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   final Question question;
@@ -434,6 +454,8 @@ class _QuestionBody extends StatelessWidget {
   final bool enabled;
   final ValueChanged<String> onSelect;
   final VoidCallback onTextSubmitted;
+
+  final AppLocalizations l10n;
 
   @override
   Widget build(BuildContext context) {
@@ -472,7 +494,7 @@ class _QuestionBody extends StatelessWidget {
               onSubmitted: (_) => onTextSubmitted(),
               decoration: InputDecoration(
                 isDense: true,
-                hintText: 'Or type an answer…',
+                hintText: l10n.t(AppStringKey.orTypeAnswer),
                 border: const OutlineInputBorder(),
               ),
             ),

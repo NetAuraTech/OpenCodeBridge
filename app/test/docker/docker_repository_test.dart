@@ -4,7 +4,10 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/docker/docker_repository.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
+import 'package:opencodebridge/docker/model/compose_resources.dart';
 import 'package:opencodebridge/docker/model/container.dart';
+import 'package:opencodebridge/docker/model/inspect.dart';
+import 'package:opencodebridge/docker/model/stats.dart';
 
 void main() {
   late HttpServer server;
@@ -13,13 +16,19 @@ void main() {
   late List<String?> followQueries;
   late List<(String, String)> actions;
   late List<String> logNames;
+  late List<String> statsNames;
+  late List<String> inspectNames;
   late List<(String, String, String?)> composeActions;
+  late List<String> composeResourceIds;
 
   setUp(() async {
     followQueries = [];
     actions = [];
     logNames = [];
+    statsNames = [];
+    inspectNames = [];
     composeActions = [];
+    composeResourceIds = [];
     server = await HttpServer.bind('127.0.0.1', 0);
     base = Uri.parse('http://127.0.0.1:${server.port}');
     client = DockerRepository(base);
@@ -81,6 +90,72 @@ void main() {
       }
       if (request.method == 'GET' &&
           path.startsWith('/api/docker/containers/') &&
+          path.endsWith('/stats')) {
+        final name = path.substring(
+          '/api/docker/containers/'.length,
+          path.length - '/stats'.length,
+        );
+        statsNames.add(name);
+        response.headers.contentType = ContentType.json;
+        if (name == 'missing') {
+          response.statusCode = HttpStatus.notFound;
+          response.write(jsonEncode({'error': 'not_found'}));
+        } else {
+          response.statusCode = HttpStatus.ok;
+          response.write(
+            jsonEncode(
+              name == 'idle'
+                  ? {
+                      'cpuPercent': null,
+                      'memoryUsageBytes': null,
+                      'memoryLimitBytes': null,
+                      'memoryPercent': null,
+                      'networkRxBytes': null,
+                      'networkTxBytes': null,
+                    }
+                  : {
+                      'cpuPercent': 0.15,
+                      'memoryUsageBytes': 12582912,
+                      'memoryLimitBytes': 2147483648,
+                      'memoryPercent': 0.59,
+                      'networkRxBytes': 1200,
+                      'networkTxBytes': 3400,
+                    },
+            ),
+          );
+        }
+        await response.close();
+        return;
+      }
+      if (request.method == 'GET' &&
+          path.startsWith('/api/docker/containers/') &&
+          path.endsWith('/inspect')) {
+        final name = path.substring(
+          '/api/docker/containers/'.length,
+          path.length - '/inspect'.length,
+        );
+        inspectNames.add(name);
+        response.headers.contentType = ContentType.json;
+        if (name == 'missing') {
+          response.statusCode = HttpStatus.notFound;
+          response.write(jsonEncode({'error': 'not_found'}));
+        } else {
+          response.statusCode = HttpStatus.ok;
+          response.write(
+            jsonEncode({
+              'ports': ['80/tcp -> 0.0.0.0:8080'],
+              'volumes': ['web_data -> /data'],
+              'networks': ['bridge (172.17.0.2)'],
+              'environment': ['FOO=bar'],
+              'command': ['docker-entrypoint.sh', 'nginx'],
+            }),
+          );
+        }
+        await response.close();
+        return;
+      }
+      if (request.method == 'GET' &&
+          path.startsWith('/api/docker/containers/') &&
           path.endsWith('/logs')) {
         final name = path.substring(
           '/api/docker/containers/'.length,
@@ -130,6 +205,30 @@ void main() {
         await response.close();
         return;
       }
+      if (request.method == 'GET' &&
+          path.startsWith('/api/docker/compose/') &&
+          path.endsWith('/resources')) {
+        final id = path.substring(
+          '/api/docker/compose/'.length,
+          path.length - '/resources'.length,
+        );
+        composeResourceIds.add(id);
+        response.headers.contentType = ContentType.json;
+        if (Uri.decodeComponent(id) == '/repos/missing') {
+          response.statusCode = HttpStatus.notFound;
+          response.write(jsonEncode({'error': 'not_found'}));
+        } else {
+          response.statusCode = HttpStatus.ok;
+          response.write(
+            jsonEncode({
+              'volumes': ['proj-data', 'proj-cache'],
+              'networks': ['proj_default'],
+            }),
+          );
+        }
+        await response.close();
+        return;
+      }
       if (request.method == 'POST' &&
           path.startsWith('/api/docker/compose/') &&
           path.endsWith('/action')) {
@@ -148,7 +247,17 @@ void main() {
           }
         } catch (_) {}
         response.headers.contentType = ContentType.json;
-        if (action == null || !{'up', 'stop'}.contains(action)) {
+        // The full bridge contract (docker_http.dart): up, stop, down,
+        // recreate, pull, prune.
+        if (action == null ||
+            !{
+              'up',
+              'stop',
+              'down',
+              'recreate',
+              'pull',
+              'prune',
+            }.contains(action)) {
           response.statusCode = HttpStatus.badRequest;
           response.write(jsonEncode({'error': 'invalid_body'}));
         } else {
@@ -235,6 +344,72 @@ void main() {
       },
     );
 
+    test('stats decodes the metrics snapshot', () async {
+      final stats = await client.stats('web');
+      expect(
+        stats,
+        const DockerStats(
+          cpuPercent: 0.15,
+          memoryUsageBytes: 12582912,
+          memoryLimitBytes: 2147483648,
+          memoryPercent: 0.59,
+          networkRxBytes: 1200,
+          networkTxBytes: 3400,
+        ),
+      );
+      expect(statsNames, ['web']);
+    });
+
+    test('stats decodes explicit nulls as unknown metrics', () async {
+      final stats = await client.stats('idle');
+      expect(stats, DockerStats.unknown);
+      expect(statsNames, ['idle']);
+    });
+
+    test('inspect decodes the inspect snapshot', () async {
+      final inspect = await client.inspect('web');
+      expect(
+        inspect,
+        const DockerInspect(
+          ports: ['80/tcp -> 0.0.0.0:8080'],
+          volumes: ['web_data -> /data'],
+          networks: ['bridge (172.17.0.2)'],
+          environment: ['FOO=bar'],
+          command: ['docker-entrypoint.sh', 'nginx'],
+        ),
+      );
+      expect(inspectNames, ['web']);
+    });
+
+    test(
+      'inspect throws DockerRepositoryError with the bridge status',
+      () async {
+        await expectLater(
+          client.inspect('missing'),
+          throwsA(
+            isA<DockerRepositoryError>().having(
+              (e) => e.statusCode,
+              'statusCode',
+              HttpStatus.notFound,
+            ),
+          ),
+        );
+      },
+    );
+
+    test('stats throws DockerRepositoryError with the bridge status', () async {
+      await expectLater(
+        client.stats('missing'),
+        throwsA(
+          isA<DockerRepositoryError>().having(
+            (e) => e.statusCode,
+            'statusCode',
+            HttpStatus.notFound,
+          ),
+        ),
+      );
+    });
+
     test(
       'logs streams the data payloads and sends follow=1 by default',
       () async {
@@ -293,6 +468,36 @@ void main() {
       ]);
     });
 
+    test('composeResources decodes the volumes and networks', () async {
+      final resources = await client.composeResources(
+        Uri.encodeComponent('/repos/proj'),
+      );
+      expect(
+        resources,
+        const ComposeResources(
+          volumes: ['proj-data', 'proj-cache'],
+          networks: ['proj_default'],
+        ),
+      );
+      expect(composeResourceIds, [Uri.encodeComponent('/repos/proj')]);
+    });
+
+    test(
+      'composeResources throws DockerRepositoryError with the bridge status',
+      () async {
+        await expectLater(
+          client.composeResources(Uri.encodeComponent('/repos/missing')),
+          throwsA(
+            isA<DockerRepositoryError>().having(
+              (e) => e.statusCode,
+              'statusCode',
+              HttpStatus.notFound,
+            ),
+          ),
+        );
+      },
+    );
+
     test('composeAction posts the wire action for the whole project', () async {
       await client.composeAction(
         Uri.encodeComponent('/repos/proj'),
@@ -301,6 +506,17 @@ void main() {
       expect(composeActions, [('/repos/proj', 'up', null)]);
     });
 
+    test(
+      'composeAction posts prune for the whole project, with no service',
+      () async {
+        await client.composeAction(
+          Uri.encodeComponent('/repos/proj'),
+          ComposeAction.prune,
+        );
+        expect(composeActions, [('/repos/proj', 'prune', null)]);
+      },
+    );
+
     test('composeAction posts the service when one is given', () async {
       await client.composeAction(
         Uri.encodeComponent('/repos/proj'),
@@ -308,6 +524,57 @@ void main() {
         service: 'db',
       );
       expect(composeActions, [('/repos/proj', 'stop', 'db')]);
+    });
+
+    test('composeAction posts down for the whole project', () async {
+      await client.composeAction(
+        Uri.encodeComponent('/repos/proj'),
+        ComposeAction.down,
+      );
+      expect(composeActions, [('/repos/proj', 'down', null)]);
+    });
+
+    test('composeAction posts down for one service', () async {
+      await client.composeAction(
+        Uri.encodeComponent('/repos/proj'),
+        ComposeAction.down,
+        service: 'db',
+      );
+      expect(composeActions, [('/repos/proj', 'down', 'db')]);
+    });
+
+    test('composeAction posts recreate for the whole project', () async {
+      await client.composeAction(
+        Uri.encodeComponent('/repos/proj'),
+        ComposeAction.recreate,
+      );
+      expect(composeActions, [('/repos/proj', 'recreate', null)]);
+    });
+
+    test('composeAction posts recreate for one service', () async {
+      await client.composeAction(
+        Uri.encodeComponent('/repos/proj'),
+        ComposeAction.recreate,
+        service: 'web',
+      );
+      expect(composeActions, [('/repos/proj', 'recreate', 'web')]);
+    });
+
+    test('composeAction posts pull for the whole project', () async {
+      await client.composeAction(
+        Uri.encodeComponent('/repos/proj'),
+        ComposeAction.pull,
+      );
+      expect(composeActions, [('/repos/proj', 'pull', null)]);
+    });
+
+    test('composeAction posts pull for one service', () async {
+      await client.composeAction(
+        Uri.encodeComponent('/repos/proj'),
+        ComposeAction.pull,
+        service: 'web',
+      );
+      expect(composeActions, [('/repos/proj', 'pull', 'web')]);
     });
 
     test(

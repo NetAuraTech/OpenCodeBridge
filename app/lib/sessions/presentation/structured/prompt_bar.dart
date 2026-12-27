@@ -15,6 +15,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/ui/locale.dart';
 import 'prompt_menu.dart';
 import 'stop_control.dart';
 
@@ -33,6 +34,7 @@ class PromptBar extends StatefulWidget {
     required this.onStopTurn,
     required this.stopBusy,
     required this.canCancel,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   final TextEditingController controller;
@@ -89,6 +91,8 @@ class PromptBar extends StatefulWidget {
   /// service without the route would refuse every cancel with a 502, so the
   /// control stays visible but disabled rather than offered as a trap.
   final bool canCancel;
+
+  final AppLocalizations l10n;
 
   @override
   State<PromptBar> createState() => PromptBarState();
@@ -739,8 +743,8 @@ class PromptBarState extends State<PromptBar> {
                     minLines: 1,
                     maxLines: 5,
                     textInputAction: _textInputAction,
-                    decoration: const InputDecoration(
-                      hintText: 'Send a message… ( / for commands )',
+                    decoration: InputDecoration(
+                      hintText: widget.l10n.t(AppStringKey.promptHint),
                       border: OutlineInputBorder(),
                     ),
                     onSubmitted: (_) => _onSubmitted(),
@@ -758,6 +762,7 @@ class PromptBarState extends State<PromptBar> {
                 // but disabled (the turn is not Active, or the service has no
                 // interrupt route — offering it there would only 502).
                 StopControl(
+                  l10n: widget.l10n,
                   enabled: widget.turnActive && widget.canCancel,
                   busy: widget.stopBusy,
                   onStop: widget.onStopTurn,

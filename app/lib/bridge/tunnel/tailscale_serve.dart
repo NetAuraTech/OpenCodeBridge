@@ -23,6 +23,8 @@
 /// clears on the next applied configure or reset.
 library;
 
+import 'dart:io';
+
 import '../../tunnel/model/tunnel_report.dart';
 import 'cli_run_runner.dart';
 import 'operator_denial_contract.dart';
@@ -34,7 +36,13 @@ export 'operator_denial_contract.dart';
 /// The serve view of one report read: the state plus the URL (when active)
 /// or the guidance (when denied).
 class TunnelServeView {
-  const TunnelServeView(this.state, {this.serveUrl, this.guidance});
+  const TunnelServeView(
+    this.state, {
+    this.serveUrl,
+    this.guidance,
+    this.diagnosticCategory,
+    this.diagnosticGuidance,
+  });
 
   /// The serve state.
   final TunnelServeState state;
@@ -45,16 +53,27 @@ class TunnelServeView {
 
   /// The one-time-fix guidance, when [state] is [TunnelServeState.denied].
   final String? guidance;
+
+  /// The stable category of a failing serve probe (#777), `null` when the
+  /// probe succeeded.
+  final TunnelDiagnosticCategory? diagnosticCategory;
+
+  /// The bounded, sanitized guidance for [diagnosticCategory] (#777).
+  final String? diagnosticGuidance;
 }
 
 /// A failure of a serve configuration action that is not the operator
 /// denial (the CLI failed on its own merits, or timed out): the endpoint
-/// answers 500 with the message, never a raw CLI error.
+/// answers 500 with the stable diagnostic category and its fixed guidance
+/// (#777), never a raw CLI error — credentials and tokens are never returned.
 class TailscaleServeError implements Exception {
-  const TailscaleServeError(this.message);
+  const TailscaleServeError(this.message, {this.category});
 
-  /// The human-readable explanation, shown as-is.
+  /// The bounded, sanitized guidance for [category] (#777).
   final String message;
+
+  /// The stable category of the failure (#777).
+  final TunnelDiagnosticCategory? category;
 
   @override
   String toString() => 'TailscaleServeError: $message';
@@ -110,7 +129,8 @@ class TailscaleServeController {
   /// [magicDnsName] is the connected node's MagicDNS name (the trailing-dot
   /// form the CLI emits); the active URL is it over https, the dot trimmed.
   Future<TunnelServeView> view({String? magicDnsName}) async {
-    if (await _probeConfigured()) {
+    final (configured, failure) = await _probe();
+    if (configured) {
       _deniedGuidance = null;
       return TunnelServeView(
         TunnelServeState.active,
@@ -121,7 +141,11 @@ class TailscaleServeController {
     if (denied != null) {
       return TunnelServeView(TunnelServeState.denied, guidance: denied);
     }
-    return const TunnelServeView(TunnelServeState.inactive);
+    return TunnelServeView(
+      TunnelServeState.inactive,
+      diagnosticCategory: failure,
+      diagnosticGuidance: failure?.guidance,
+    );
   }
 
   /// Configures the serve edge: `tailscale serve --bg --https=443 --yes
@@ -180,7 +204,20 @@ class TailscaleServeController {
     List<String> argv, {
     required String reason,
   }) async {
-    final run = await _run(argv);
+    final CliRun run;
+    try {
+      run = await _run(argv);
+    } on ProcessException {
+      throw TailscaleServeError(
+        TunnelDiagnosticCategory.cliMissing.guidance,
+        category: TunnelDiagnosticCategory.cliMissing,
+      );
+    } on CliError {
+      throw TailscaleServeError(
+        TunnelDiagnosticCategory.timedOut.guidance,
+        category: TunnelDiagnosticCategory.timedOut,
+      );
+    }
     if (isOperatorDeniedRun(run)) {
       final elevated = await _elevate(argv, reason);
       if (elevated != null) {
@@ -193,9 +230,8 @@ class TailscaleServeController {
         }
         if (!elevated.success) {
           throw TailscaleServeError(
-            elevated.firstOutputLine.isNotEmpty
-                ? elevated.firstOutputLine
-                : 'the elevated serve command failed',
+            TunnelDiagnosticCategory.nonzeroExit.guidance,
+            category: TunnelDiagnosticCategory.nonzeroExit,
           );
         }
         _deniedGuidance = null;
@@ -209,9 +245,8 @@ class TailscaleServeController {
     }
     if (!run.success) {
       throw TailscaleServeError(
-        run.firstOutputLine.isNotEmpty
-            ? run.firstOutputLine
-            : 'the serve command failed',
+        TunnelDiagnosticCategory.nonzeroExit.guidance,
+        category: TunnelDiagnosticCategory.nonzeroExit,
       );
     }
     _deniedGuidance = null;
@@ -237,17 +272,22 @@ class TailscaleServeController {
   /// "No serve config" (the probe's measured empty shape) or a failed probe
   /// is "not configured"; anything else the CLI reports is a configured
   /// serve. The probe is best-effort: a spawn failure (the binary vanished)
-  /// reads as not configured, the conservative answer.
-  Future<bool> _probeConfigured() async {
+  /// reads as not configured, the conservative answer — carrying the stable
+  /// failure category (#777) instead of any raw CLI output.
+  Future<(bool, TunnelDiagnosticCategory?)> _probe() async {
     CliRun run;
     try {
       run = await _run(['tailscale', 'serve', 'status']);
+    } on ProcessException {
+      return (false, TunnelDiagnosticCategory.cliMissing);
+    } on CliError {
+      return (false, TunnelDiagnosticCategory.timedOut);
     } catch (_) {
-      return false;
+      return (false, TunnelDiagnosticCategory.cliMissing);
     }
-    if (!run.success) return false;
+    if (!run.success) return (false, TunnelDiagnosticCategory.nonzeroExit);
     final text = '${run.stdout}\n${run.stderr}'.toLowerCase();
-    return !text.contains('no serve config');
+    return (!text.contains('no serve config'), null);
   }
 
   /// The tailnet HTTPS URL of the serve edge: the MagicDNS name over https

@@ -9,6 +9,8 @@
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/ui/locale.dart';
+
 import '../../model/session_detail.dart';
 import 'live_session.dart';
 import 'markdown.dart';
@@ -26,6 +28,7 @@ class CostBar extends StatelessWidget {
     required this.contextUsed,
     required this.speed,
     this.outcome,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   final SessionDetail? detail;
@@ -45,13 +48,14 @@ class CostBar extends StatelessWidget {
   /// stale session-level `detail.outcome` across a turn boundary. `null`
   /// hides the chip.
   final String? outcome;
+  final AppLocalizations l10n;
 
   @override
   Widget build(BuildContext context) {
     final detail = this.detail;
     if (detail == null) return const SizedBox.shrink();
     final tokens = detail.tokens;
-    final tokenText = _tokenText(tokens);
+    final tokenText = _tokenText(tokens, l10n);
     final limit = detail.contextLimit;
     final used = contextUsed;
     final fraction = used != null && limit != null && limit > 0
@@ -81,7 +85,9 @@ class CostBar extends StatelessWidget {
             runSpacing: 4,
             children: [
               Text(
-                'Cost \$${detail.cost.toStringAsFixed(4)}',
+                l10n.fmt(AppStringKey.costLabel, {
+                  'value': '\$${l10n.money(detail.cost)}',
+                }),
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
               ..._identityChips(context, detail),
@@ -100,8 +106,8 @@ class CostBar extends StatelessWidget {
                   context,
                   const ValueKey('structured-context'),
                   limit == null
-                      ? 'context $used'
-                      : 'context $used / $limit · ${_percent(used, limit)}',
+                      ? '${l10n.t(AppStringKey.contextLabel)} ${l10n.formatNumber(used)}'
+                      : '${l10n.t(AppStringKey.contextLabel)} ${l10n.formatNumber(used)} / ${l10n.formatNumber(limit)} · ${l10n.formatPercent(used / limit * 100)}',
                 ),
               if (chipOutcome != null)
                 _chip(
@@ -116,7 +122,7 @@ class CostBar extends StatelessWidget {
               ValueListenableBuilder<SpeedState>(
                 valueListenable: speed,
                 builder: (context, value, _) {
-                  final text = _speedText(value);
+                  final text = _speedText(value, l10n);
                   if (text == null) return const SizedBox.shrink();
                   final colors = TuiSpeedColors.resolve(
                     Theme.of(context).brightness,
@@ -218,13 +224,33 @@ class CostBar extends StatelessWidget {
   /// omitted: local providers (llama.cpp) report no reasoning and no
   /// cache-write tokens, and the trailing zeros would only add noise. `null`
   /// when every field is zero.
-  static String? _tokenText(TokenUsage tokens) {
+  static String? _tokenText(TokenUsage tokens, AppLocalizations l10n) {
     final parts = <String>[];
-    if (tokens.input != 0) parts.add('${tokens.input} in');
-    if (tokens.output != 0) parts.add('${tokens.output} out');
-    if (tokens.reasoning != 0) parts.add('${tokens.reasoning} reasoning');
-    if (tokens.cacheRead != 0) parts.add('${tokens.cacheRead} cache read');
-    if (tokens.cacheWrite != 0) parts.add('${tokens.cacheWrite} cache write');
+    if (tokens.input != 0) {
+      parts.add(
+        '${l10n.formatNumber(tokens.input)} ${l10n.t(AppStringKey.tokenIn)}',
+      );
+    }
+    if (tokens.output != 0) {
+      parts.add(
+        '${l10n.formatNumber(tokens.output)} ${l10n.t(AppStringKey.tokenOut)}',
+      );
+    }
+    if (tokens.reasoning != 0) {
+      parts.add(
+        '${l10n.formatNumber(tokens.reasoning)} ${l10n.t(AppStringKey.tokenReasoning)}',
+      );
+    }
+    if (tokens.cacheRead != 0) {
+      parts.add(
+        '${l10n.formatNumber(tokens.cacheRead)} ${l10n.t(AppStringKey.tokenCacheRead)}',
+      );
+    }
+    if (tokens.cacheWrite != 0) {
+      parts.add(
+        '${l10n.formatNumber(tokens.cacheWrite)} ${l10n.t(AppStringKey.tokenCacheWrite)}',
+      );
+    }
     return parts.isEmpty ? null : parts.join(' · ');
   }
 
@@ -237,29 +263,31 @@ class CostBar extends StatelessWidget {
   /// end-of-step figure renders plain (and sticks until the next phase change
   /// or idle — the stickiness lives in [_applyStepSpeed], not here). The exact
   /// end-of-step frame may carry both figures: they join with ` · `.
-  static String? _speedText(SpeedState state) {
+  static String? _speedText(SpeedState state, AppLocalizations l10n) {
     if (state.phase == 'idle') return null;
     final parts = <String>[];
     final prefill = state.prefill;
     if (prefill != null) {
-      parts.add('prefill ${prefill.toStringAsFixed(0)} tok/s');
+      parts.add(
+        l10n.fmt(AppStringKey.prefillSpeed, {
+          'value': prefill.toStringAsFixed(0),
+        }),
+      );
     } else if (state.phase == 'prefill') {
-      parts.add('prefill…');
+      parts.add(l10n.t(AppStringKey.prefill));
     }
     final decode = state.decode;
     if (decode != null) {
       parts.add(
         state.estimated
-            ? 'decode ~${decode.toStringAsFixed(1)} tok/s'
-            : 'decode ${decode.toStringAsFixed(1)} tok/s',
+            ? l10n.fmt(AppStringKey.decodeEstimated, {
+                'value': decode.toStringAsFixed(1),
+              })
+            : l10n.fmt(AppStringKey.decode, {
+                'value': decode.toStringAsFixed(1),
+              }),
       );
     }
     return parts.isEmpty ? null : parts.join(' · ');
-  }
-
-  static String _percent(int used, int limit) {
-    final pct = used / limit * 100;
-    final text = pct < 10 ? pct.toStringAsFixed(1) : pct.toStringAsFixed(0);
-    return '$text%';
   }
 }

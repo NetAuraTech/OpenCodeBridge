@@ -3,6 +3,8 @@
 // returns per session (spec §5 endpoint 1, §6): the identity, the project
 // grouping, and the freshness facts.
 
+import 'command.dart';
+
 /// A project, the unit the home list groups sessions by (spec §5, §6).
 class SessionProject {
   const SessionProject({required this.id, required this.name});
@@ -46,6 +48,7 @@ class Session {
     this.waiting = false,
     this.pinned = false,
     this.archived = false,
+    this.model,
   });
 
   final String id;
@@ -86,6 +89,12 @@ class Session {
   /// `session.unarchived` events the same seam's copyWith exists for.
   final bool archived;
 
+  /// The session's model (the service's `Session.Info` `model`), or `null`
+  /// when the session has none set yet. Carried on the home-list row so the
+  /// home list can filter by model over the already-loaded rows (issue #766);
+  /// absent from older payloads, which read as no model.
+  final ModelRef? model;
+
   /// The row with the given fields replaced: the home list patches rows in
   /// place from live events (a title the agent assigns, the active dot moving)
   /// without a refetch. [waiting] is the row's waiting fact (issue #208),
@@ -112,6 +121,7 @@ class Session {
     waiting: waiting ?? this.waiting,
     pinned: pinned ?? this.pinned,
     archived: archived ?? this.archived,
+    model: model,
   );
 
   Map<String, Object?> toJson() => {
@@ -125,6 +135,7 @@ class Session {
     'waiting': waiting,
     'pinned': pinned,
     'archived': archived,
+    if (model != null) 'model': model!.toJson(),
   };
 
   factory Session.fromJson(Object? json) {
@@ -140,6 +151,9 @@ class Session {
       waiting: map['waiting'] as bool? ?? false,
       pinned: map['pinned'] as bool? ?? false,
       archived: map['archived'] as bool? ?? false,
+      model: map['model'] is Map<String, Object?>
+          ? ModelRef.fromJson(map['model'])
+          : null,
     );
   }
 
@@ -155,7 +169,8 @@ class Session {
       other.orb == orb &&
       other.waiting == waiting &&
       other.pinned == pinned &&
-      other.archived == archived;
+      other.archived == archived &&
+      other.model == model;
 
   @override
   int get hashCode => Object.hash(
@@ -169,9 +184,10 @@ class Session {
     waiting,
     pinned,
     archived,
+    model,
   );
 
   @override
   String toString() =>
-      'Session(id: $id, title: $title, project: $project, created: $created, location: $location, active: $active, orb: $orb, waiting: $waiting, pinned: $pinned, archived: $archived)';
+      'Session(id: $id, title: $title, project: $project, created: $created, location: $location, active: $active, orb: $orb, waiting: $waiting, pinned: $pinned, archived: $archived, model: $model)';
 }

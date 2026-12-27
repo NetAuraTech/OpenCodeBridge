@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/locale.dart';
 import 'app_mode.dart';
 // The commit's `AppMode` notifier class shadows the `AppMode` enum here:
 // keep only the enum in scope (the provider is `appModeProvider`).
@@ -51,6 +52,7 @@ class _ModeChoiceScreenState extends ConsumerState<ModeChoiceScreen> {
     // pending or the server start failed).
     final entry = ref.watch(appModeProvider);
     _selected ??= settings.lastMode ?? _defaultMode;
+    final l10n = AppLocalizations(settings.locale);
     return Scaffold(
       appBar: AppBar(title: const Text('OpenCodeBridge')),
       body: SafeArea(
@@ -60,12 +62,12 @@ class _ModeChoiceScreenState extends ConsumerState<ModeChoiceScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                'How do you want to run?',
+                l10n.t(AppStringKey.modeChoiceHeading),
                 style: Theme.of(context).textTheme.headlineSmall,
               ),
               const SizedBox(height: 4),
               Text(
-                'Your choice is preselected at the next launch.',
+                l10n.t(AppStringKey.modeChoiceSubtitle),
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               const SizedBox(height: 16),
@@ -77,18 +79,13 @@ class _ModeChoiceScreenState extends ConsumerState<ModeChoiceScreen> {
                   children: [
                     RadioListTile<AppMode>(
                       value: AppMode.server,
-                      title: const Text('Server'),
-                      subtitle: const Text(
-                        'Host the bridge on this machine (localhost '
-                        'only, remote through the tunnel).',
-                      ),
+                      title: Text(l10n.t(AppStringKey.modeServer)),
+                      subtitle: Text(l10n.t(AppStringKey.modeServerSubtitle)),
                     ),
                     RadioListTile<AppMode>(
                       value: AppMode.client,
-                      title: const Text('Client'),
-                      subtitle: const Text(
-                        'Connect to a bridge at the tunnel URL from Settings.',
-                      ),
+                      title: Text(l10n.t(AppStringKey.modeClient)),
+                      subtitle: Text(l10n.t(AppStringKey.modeClientSubtitle)),
                     ),
                   ],
                 ),
@@ -103,7 +100,10 @@ class _ModeChoiceScreenState extends ConsumerState<ModeChoiceScreen> {
                     ),
                   ),
                 ),
-              FilledButton(onPressed: _start, child: const Text('Start')),
+              FilledButton(
+                onPressed: _start,
+                child: Text(l10n.t(AppStringKey.modeStart)),
+              ),
             ],
           ),
         ),

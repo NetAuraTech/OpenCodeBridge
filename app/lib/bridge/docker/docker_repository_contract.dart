@@ -25,7 +25,10 @@
 library;
 
 import '../../docker/model/compose_project.dart';
+import '../../docker/model/compose_resources.dart';
 import '../../docker/model/container.dart';
+import '../../docker/model/inspect.dart';
+import '../../docker/model/stats.dart';
 
 /// The result of one short docker CLI invocation (the list and the
 /// start/stop/restart actions).
@@ -151,6 +154,18 @@ abstract interface class DockerRepositoryContract {
   /// Restart the container named [name] (issue #21).
   Future<void> restart(String name);
 
+  /// One on-request CPU/memory/network snapshot for the container named
+  /// [name] (issue #768), from `docker stats --no-stream`. Missing metrics are
+  /// `null` in the result; an unknown container surfaces as
+  /// [DockerNotFoundError] and a daemon failure as [DockerUnavailableError].
+  Future<DockerStats> stats(String name);
+
+  /// One on-request, read-only inspect snapshot for the container named
+  /// [name] (issue #769), from `docker inspect`: ports, volumes, networks,
+  /// environment, and command. An unknown container surfaces as
+  /// [DockerNotFoundError] and a daemon failure as [DockerUnavailableError].
+  Future<DockerInspect> inspect(String name);
+
   /// The container's log lines, one per line (issue #21). With [follow] the
   /// stream stays open and keeps yielding the container's new output; without
   /// it, the stream ends after the existing log. The CLI's errors (unknown
@@ -172,4 +187,33 @@ abstract interface class DockerRepositoryContract {
   /// Stop the compose services [services] in the project [dir] (keeping their
   /// containers, `docker compose stop`); `null` stops the whole project.
   Future<void> composeStop(String dir, {List<String>? services});
+
+  /// Stop the compose services [services] in the project [dir] and remove
+  /// their containers and networks (`docker compose down`, volumes kept);
+  /// `null` downs the whole project.
+  Future<void> composeDown(String dir, {List<String>? services});
+
+  /// Rebuild the compose services [services] in the project [dir] and
+  /// recreate (restart) their containers (`docker compose up -d --build
+  /// --force-recreate`); `null` recreates the whole project.
+  Future<void> composeRecreate(String dir, {List<String>? services});
+
+  /// Update the images of the compose services [services] in the project
+  /// [dir] (`docker compose pull`); `null` pulls the whole project.
+  Future<void> composePull(String dir, {List<String>? services});
+
+  /// The volumes and networks belonging to the compose project in [dir]
+  /// (issue #772), read-only: `docker volume ls` / `docker network ls`
+  /// filtered by the project's `com.docker.compose.project` label. A
+  /// directory with no compose file surfaces as [ComposeNotFoundError]
+  /// and a daemon failure as [DockerUnavailableError].
+  Future<ComposeResources> composeResources(String dir);
+
+  /// Prune the unused volumes and networks of the compose project in [dir]
+  /// (issue #773): `docker volume prune` / `docker network prune`, each
+  /// filtered by the project's `com.docker.compose.project` label — never
+  /// a global prune. A directory with no compose file surfaces as
+  /// [ComposeNotFoundError] and a daemon failure as
+  /// [DockerUnavailableError].
+  Future<void> composePrune(String dir);
 }

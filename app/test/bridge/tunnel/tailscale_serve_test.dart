@@ -133,17 +133,38 @@ void main() {
       expect(argvs.single.last, '49000');
     });
 
-    test('a non-zero, non-denial failure is a TailscaleServeError with the '
-        'first output line', () async {
+    test('a non-zero, non-denial failure is a sanitized TailscaleServeError '
+        '(#777)', () async {
       await expectLater(
         controllerWith(
           FakeServeCliProcess(code: 1, err: 'Error: invalid argument format'),
         ).configure(),
         throwsA(
+          isA<TailscaleServeError>()
+              .having(
+                (e) => e.message,
+                'message',
+                TunnelDiagnosticCategory.nonzeroExit.guidance,
+              )
+              .having(
+                (e) => e.category,
+                'category',
+                TunnelDiagnosticCategory.nonzeroExit,
+              ),
+        ),
+      );
+    });
+
+    test('a failure carrying a token never returns the token (#777)', () async {
+      await expectLater(
+        controllerWith(
+          FakeServeCliProcess(code: 1, err: 'Error: token=SECRET123'),
+        ).configure(),
+        throwsA(
           isA<TailscaleServeError>().having(
             (e) => e.message,
             'message',
-            contains('invalid argument format'),
+            isNot(contains('SECRET123')),
           ),
         ),
       );
@@ -384,31 +405,47 @@ void main() {
       expect(view.guidance, isNull);
     });
 
-    test('a failed serve-status probe reads as not configured (the '
-        'conservative answer)', () async {
-      final controller = TailscaleServeController(
-        spawner: (List<String> argv) async {
-          argvs.add(argv);
-          throw const ProcessException('tailscale', <String>[], 'not found', 2);
-        },
-        timeout: const Duration(milliseconds: 100),
-      );
+    test(
+      'a failed serve-status probe reads as not configured (the '
+      'conservative answer) with the cli_missing diagnostic (#777)',
+      () async {
+        final controller = TailscaleServeController(
+          spawner: (List<String> argv) async {
+            argvs.add(argv);
+            throw const ProcessException(
+              'tailscale',
+              <String>[],
+              'not found',
+              2,
+            );
+          },
+          timeout: const Duration(milliseconds: 100),
+        );
 
-      final view = await controller.view(
-        magicDnsName: 'test-host.tailnet-test.ts.net.',
-      );
-      expect(view.state, TunnelServeState.inactive);
-    });
+        final view = await controller.view(
+          magicDnsName: 'test-host.tailnet-test.ts.net.',
+        );
+        expect(view.state, TunnelServeState.inactive);
+        expect(view.diagnosticCategory, TunnelDiagnosticCategory.cliMissing);
+        expect(
+          view.diagnosticGuidance,
+          TunnelDiagnosticCategory.cliMissing.guidance,
+        );
+      },
+    );
 
-    test('a non-zero serve-status probe reads as not configured', () async {
+    test('a non-zero serve-status probe reads as not configured with the '
+        'nonzero_exit diagnostic (#777)', () async {
       final controller = controllerWith(
-        FakeServeCliProcess(code: 1, err: 'cannot connect to tailscaled'),
+        FakeServeCliProcess(code: 1, err: 'cannot connect token=SECRET123'),
       );
 
       final view = await controller.view(
         magicDnsName: 'test-host.tailnet-test.ts.net.',
       );
       expect(view.state, TunnelServeState.inactive);
+      expect(view.diagnosticCategory, TunnelDiagnosticCategory.nonzeroExit);
+      expect(view.diagnosticGuidance, isNot(contains('SECRET123')));
     });
   });
 }

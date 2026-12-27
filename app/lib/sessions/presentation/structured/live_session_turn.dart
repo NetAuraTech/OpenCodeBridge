@@ -144,6 +144,13 @@ extension _LiveSessionTurn on LiveSession {
       _notify();
       // A following reader sits on the anchor (offset 0), which is the new
       // newest message — nothing to re-settle.
+      // A successful read after a durable-seq gap proves the bridge answers
+      // again (issue #779): replay the queued prompts now, against this
+      // fresh authoritative history.
+      if (_replayPendingAfterGap) {
+        _replayPendingAfterGap = false;
+        unawaited(replayPendingPrompts());
+      }
     } on SessionsRepositoryError {
       // Transient (e.g. the service restarted): the next boundary re-fetches.
     } catch (_) {

@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/app/app_providers.dart';
 import '../../core/ui/centered_message.dart';
+import '../../core/ui/locale.dart';
 import '../../fs/fs_providers.dart';
 import '../../fs/fs_repository.dart';
 import '../../settings/settings_providers.dart';
@@ -18,6 +19,7 @@ import '../events_client.dart';
 import '../model/session.dart';
 import '../sessions_providers.dart';
 import '../sessions_repository.dart';
+import 'cost_aggregates_panel.dart';
 import 'home_list_state.dart';
 import 'move_to_orb_dialog.dart';
 import 'new_project_dialog.dart';
@@ -119,6 +121,9 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   /// features that read it (the sidebar-collapse persistence, the structured
   /// view's `/themes` command) are unavailable.
   SettingsRepository? get _settings => ref.read(appSettingsProvider);
+
+  AppLocalizations get _l10n =>
+      AppLocalizations(_settings?.locale ?? AppLocale.english);
 
   /// The tab's own subscription to [_events] (spec §8): the session-level
   /// events that change *which rows exist* — a spawned/created session, a
@@ -287,6 +292,124 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     setState(() {});
   }
 
+  // Multi-selection mode (issue #789): the pick lives in [HomeListState],
+  // independent of the detail pane's [selected]; leaving it does not change
+  // the single selection.
+
+  void _enterMultiSelection() {
+    if (!mounted) return;
+    setState(() => _controller.list.enterMultiSelection());
+  }
+
+  void _enterMultiSelectionWith(Session session) {
+    if (!mounted) return;
+    setState(() => _controller.list.enterMultiSelectionWith(session.id));
+  }
+
+  void _toggleMultiSelection(Session session) {
+    if (!mounted) return;
+    setState(() => _controller.list.toggleMultiSelection(session.id));
+  }
+
+  void _exitMultiSelection() {
+    if (!mounted) return;
+    setState(() => _controller.list.exitMultiSelection());
+  }
+
+  /// Batch pin (issue #790): pins every picked session through the existing
+  /// order endpoint, then leaves the mode on success.
+  Future<void> _batchPin() async {
+    final ids = _controller.list.multiSelectedIds;
+    if (ids.isEmpty) return;
+    final result = await _controller.batchPin(ids);
+    if (!mounted) return;
+    if (result.message != null) {
+      _snackBar(result.message!);
+      return;
+    }
+    setState(() => _controller.list.exitMultiSelection());
+  }
+
+  /// Batch archive (issue #790): warns first when a picked session is
+  /// active (it keeps running while archived); cancelling archives nothing.
+  /// On success the mode is left.
+  Future<void> _batchArchive() async {
+    final list = _controller.list;
+    final ids = list.multiSelectedIds;
+    if (ids.isEmpty) return;
+    if (list.hasActiveMultiSelected) {
+      final context = this.context;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(_l10n.t(AppStringKey.batchArchiveActiveTitle)),
+          content: Text(
+            _l10n.fmt(AppStringKey.batchArchiveActiveBody, {
+              'count': list.activeMultiSelectedCount,
+              'total': ids.length,
+            }),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(_l10n.t(AppStringKey.cancel)),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(_l10n.t(AppStringKey.archive)),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+    }
+    final result = await _controller.batchArchive(ids, true);
+    if (!mounted) return;
+    if (result.message != null) {
+      _snackBar(result.message!);
+      return;
+    }
+    setState(() => _controller.list.exitMultiSelection());
+  }
+
+  /// Batch delete (issue #791): confirms first, always — no session is
+  /// deleted without confirmation. Cancelling deletes nothing and keeps
+  /// the selection. On success the mode is left.
+  Future<void> _batchDelete() async {
+    final ids = _controller.list.multiSelectedIds;
+    if (ids.isEmpty) return;
+    final context = this.context;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          _l10n.fmt(AppStringKey.batchDeleteTitle, {'count': ids.length}),
+        ),
+        content: Text(
+          _l10n.fmt(AppStringKey.batchDeleteBody, {'count': ids.length}),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(_l10n.t(AppStringKey.cancel)),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(_l10n.t(AppStringKey.delete)),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    final result = await _controller.batchDelete(ids);
+    if (!mounted) return;
+    if (result.message != null) {
+      _snackBar(result.message!);
+      return;
+    }
+    setState(() => _controller.list.exitMultiSelection());
+  }
+
   void _snackBar(String message) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -340,19 +463,23 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     final state = ref.watch(sessionsTabControllerProvider);
     final client = _client;
     if (client == null) {
-      return const CenteredMessage(
-        text: 'No bridge configured. Set the tunnel URL in Settings.',
+      return CenteredMessage(
+        text: AppLocalizations(
+          ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
+        ).t(AppStringKey.noBridgeConfigured),
       );
     }
     if (state.loading && _controller.list.rows == null) {
       return const Center(child: CircularProgressIndicator());
     }
     if (_controller.list.rows == null) {
-      final error = state.error ?? 'Could not load the session list.';
+      final error =
+          state.error ?? _l10n.t(AppStringKey.couldNotLoadSessionList);
       return ErrorState(
         message: error,
         onRetry: () => unawaited(_controller.load()),
         retryKey: const ValueKey('sessions-retry'),
+        l10n: _l10n,
       );
     }
     return LayoutBuilder(
@@ -384,6 +511,7 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
         _SidebarToggleRail(
           collapsed: _sidebarCollapsed,
           onToggle: _toggleSidebar,
+          l10n: _l10n,
         ),
         if (!_sidebarCollapsed) ...[
           SizedBox(
@@ -428,7 +556,11 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
         Column(
           mainAxisSize: MainAxisSize.max,
           children: [
-            _NarrowTopBar(drawerOpen: _drawerOpen, onToggle: _toggleDrawer),
+            _NarrowTopBar(
+              drawerOpen: _drawerOpen,
+              onToggle: _toggleDrawer,
+              l10n: _l10n,
+            ),
             Expanded(
               child: KeyedSubtree(
                 key: const ValueKey('sessions-detail-pane'),
@@ -506,13 +638,23 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     final state = ref.watch(sessionsTabControllerProvider);
     final client = _client;
     return SessionList(
+      l10n: _l10n,
       state: state,
       list: _controller.list,
       onNewProject: _newProject,
       onCreateInProject: _createInProject,
       onToggleSurface: _toggleArchivedSurface,
+      onSearchChanged: _onSearchChanged,
+      onStatusChanged: _onStatusChanged,
       onAfkArmState: _controller.afkArmState,
       onAfkArmed: _onAfkArmed,
+      onEnterMultiSelection: _enterMultiSelection,
+      onEnterMultiSelectionWith: _enterMultiSelectionWith,
+      onToggleMultiSelection: _toggleMultiSelection,
+      onExitMultiSelection: _exitMultiSelection,
+      onBatchPin: client == null ? null : _batchPin,
+      onBatchArchive: client == null ? null : _batchArchive,
+      onBatchDelete: client == null ? null : _batchDelete,
       onSelect: client == null ? null : _selectSession,
       onDelete: _confirmDelete,
       onArchive: client == null
@@ -530,6 +672,7 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
           ref.read(homeNavigationProvider.notifier).orbChipTapped(orbId),
       onStop: client == null ? null : _stopTurn,
       onPin: client == null ? null : _setPin,
+      onShowCosts: client == null ? null : _showCosts,
       onRefresh: _controller.load,
     );
   }
@@ -537,9 +680,9 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   Widget _buildDetailPane({required bool showClose}) {
     final session = _controller.list.selected;
     if (session == null || _client == null) {
-      return const CenteredMessage(
-        key: ValueKey('sessions-detail-empty'),
-        text: 'Select a session to view its details.',
+      return CenteredMessage(
+        key: const ValueKey('sessions-detail-empty'),
+        text: _l10n.t(AppStringKey.selectSession),
       );
     }
     return StructuredSessionPanel(
@@ -567,8 +710,11 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     if (client == null || fs == null || _state.newSessionBusy) return;
     final session = await showDialog<Session>(
       context: context,
-      builder: (context) =>
-          NewProjectDialog(fs: fs, onCreate: client.createInDirectory),
+      builder: (context) => NewProjectDialog(
+        fs: fs,
+        onCreate: client.createInDirectory,
+        l10n: _l10n,
+      ),
     );
     if (session == null || !mounted) return; // The user cancelled.
     final result = await _controller.openNewSession(session);
@@ -599,19 +745,18 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Delete this session?'),
+        title: Text(_l10n.t(AppStringKey.deleteSessionTitle)),
         content: Text(
-          '"${session.title}" will be deleted from the opencode service. '
-          'This cannot be undone.',
+          _l10n.fmt(AppStringKey.deleteSessionBody, {'title': session.title}),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(_l10n.t(AppStringKey.cancel)),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
+            child: Text(_l10n.t(AppStringKey.delete)),
           ),
         ],
       ),
@@ -633,7 +778,8 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     if (_client == null || _state.movingId != null) return;
     final name = await showDialog<String>(
       context: context,
-      builder: (context) => MoveToOrbDialog(sessionTitle: session.title),
+      builder: (context) =>
+          MoveToOrbDialog(sessionTitle: session.title, l10n: _l10n),
     );
     if (name == null || name.isEmpty || !mounted) return;
     final result = await _controller.moveToOrb(session.id, name);
@@ -673,6 +819,20 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   void _toggleArchivedSurface() {
     if (!mounted) return;
     setState(() => _controller.list.toggleSurface());
+  }
+
+  /// The search query (issue #766): a client-side filter over the loaded
+  /// rows — no fetch, no bridge call.
+  void _onSearchChanged(String query) {
+    if (!mounted) return;
+    setState(() => _controller.list.setSearchQuery(query));
+  }
+
+  /// The status filter (issue #766): narrows the surface rows by live status
+  /// — no fetch, no bridge call.
+  void _onStatusChanged(HomeListStatusFilter filter) {
+    if (!mounted) return;
+    setState(() => _controller.list.setStatusFilter(filter));
   }
 
   /// The row's Archive / Unarchive (issue #235): the non-destructive exit
@@ -716,6 +876,49 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     }
   }
 
+  /// Opens the cost-aggregates view (issue #780) over the loaded rows.
+  Future<void> _showCosts() async {
+    final client = _client;
+    if (client == null) return;
+    final rows = _controller.list.rows ?? const <Session>[];
+    await showDialog<void>(
+      context: context,
+      builder: (context) => Dialog(
+        key: const ValueKey('cost-aggregates-dialog'),
+        child: SizedBox(
+          width: 560,
+          height: 520,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(child: Text(_l10n.t(AppStringKey.sessionCosts))),
+                    IconButton(
+                      key: const ValueKey('cost-aggregates-close'),
+                      icon: const Icon(Icons.close),
+                      onPressed: () => Navigator.pop(context),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: CostAggregatesPanel(
+                    l10n: _l10n,
+                    client: client,
+                    rows: rows,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   /// Flips a project group's arming (spec #407, T6): the controller persists
   /// the set and hands the fresh settings to the in-process bridge; the tab
   /// re-renders afterwards (the persistence's flip is not state the
@@ -732,7 +935,11 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
 /// the same whether it collapses the persistent column (wide) or opens and
 /// closes the overlay drawer (narrow).
 class _SidebarToggle extends StatelessWidget {
-  const _SidebarToggle({required this.collapsed, required this.onToggle});
+  const _SidebarToggle({
+    required this.collapsed,
+    required this.onToggle,
+    this.l10n = const AppLocalizations(AppLocale.english),
+  });
 
   /// True when the sidebar is not shown (the icon points outward): the wide
   /// rail's collapsed state, or the narrow drawer's closed state.
@@ -740,10 +947,14 @@ class _SidebarToggle extends StatelessWidget {
 
   final VoidCallback onToggle;
 
+  final AppLocalizations l10n;
+
   @override
   Widget build(BuildContext context) => IconButton(
     key: const ValueKey('sessions-sidebar-toggle'),
-    tooltip: collapsed ? 'Expand sidebar' : 'Collapse sidebar',
+    tooltip: collapsed
+        ? l10n.t(AppStringKey.expandSidebar)
+        : l10n.t(AppStringKey.collapseSidebar),
     icon: Icon(collapsed ? Icons.chevron_right : Icons.chevron_left),
     onPressed: onToggle,
   );
@@ -755,7 +966,11 @@ class _SidebarToggle extends StatelessWidget {
 /// only thing of the list pane that remains visible — no icons rail, no
 /// status dots.
 class _SidebarToggleRail extends StatelessWidget {
-  const _SidebarToggleRail({required this.collapsed, required this.onToggle});
+  const _SidebarToggleRail({
+    required this.collapsed,
+    required this.onToggle,
+    this.l10n = const AppLocalizations(AppLocale.english),
+  });
 
   /// The rail's width (and the toggle's): the detail pane starts right of it
   /// in both states, so collapsing never moves the toggle.
@@ -766,12 +981,18 @@ class _SidebarToggleRail extends StatelessWidget {
 
   final VoidCallback onToggle;
 
+  final AppLocalizations l10n;
+
   @override
   Widget build(BuildContext context) => SizedBox(
     width: width,
     child: Align(
       alignment: Alignment.topCenter,
-      child: _SidebarToggle(collapsed: collapsed, onToggle: onToggle),
+      child: _SidebarToggle(
+        collapsed: collapsed,
+        onToggle: onToggle,
+        l10n: l10n,
+      ),
     ),
   );
 }
@@ -783,13 +1004,19 @@ class _SidebarToggleRail extends StatelessWidget {
 /// "collapse" state and closes it, so it always stays reachable (the drawer
 /// and its scrim sit below this bar, never over it).
 class _NarrowTopBar extends StatelessWidget {
-  const _NarrowTopBar({required this.drawerOpen, required this.onToggle});
+  const _NarrowTopBar({
+    required this.drawerOpen,
+    required this.onToggle,
+    this.l10n = const AppLocalizations(AppLocale.english),
+  });
 
   /// True while the overlay drawer is open (the toggle shows the "collapse"
   /// state and closes it).
   final bool drawerOpen;
 
   final VoidCallback onToggle;
+
+  final AppLocalizations l10n;
 
   @override
   Widget build(BuildContext context) => Material(
@@ -799,13 +1026,20 @@ class _NarrowTopBar extends StatelessWidget {
       height: kToolbarHeight,
       child: Row(
         children: [
-          _SidebarToggle(collapsed: !drawerOpen, onToggle: onToggle),
+          _SidebarToggle(
+            collapsed: !drawerOpen,
+            onToggle: onToggle,
+            l10n: l10n,
+          ),
           Expanded(
             child: Padding(
               padding: const EdgeInsets.only(right: 8),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: Text('Sessions', overflow: TextOverflow.ellipsis),
+                child: Text(
+                  l10n.t(AppStringKey.sessions),
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
             ),
           ),

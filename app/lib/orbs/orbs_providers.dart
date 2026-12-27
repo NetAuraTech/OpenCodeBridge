@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../core/net/bridge_base_providers.dart';
+import '../core/ui/locale.dart';
+import '../settings/settings_providers.dart';
 import '../sessions/sessions_repository.dart';
 import '../sessions/model/session.dart';
 import 'model/orb.dart';
@@ -134,6 +136,10 @@ class OrbsTabController extends _$OrbsTabController {
 
   bool get _alive => !_disposed;
 
+  AppLocalizations get _l10n => AppLocalizations(
+    ref.read(appSettingsProvider)?.locale ?? AppLocale.english,
+  );
+
   void _update(OrbsTabState Function(OrbsTabState) update) {
     if (!_alive) return;
     state = update(state);
@@ -193,8 +199,10 @@ class OrbsTabController extends _$OrbsTabController {
       _update(
         (s) => s.copyWith(
           error: e.statusCode == 0
-              ? 'Cannot reach the bridge.'
-              : 'The bridge could not list orbs (status ${e.statusCode}).',
+              ? _l10n.t(AppStringKey.cannotReachBridge)
+              : _l10n.fmt(AppStringKey.couldNotListOrbs, {
+                  'status': e.statusCode,
+                }),
           loading: false,
           loadInFlight: false,
         ),
@@ -203,7 +211,7 @@ class OrbsTabController extends _$OrbsTabController {
       if (!_alive) return;
       _update(
         (s) => s.copyWith(
-          error: 'Could not load the orb list.',
+          error: _l10n.t(AppStringKey.couldNotLoadOrbList),
           loading: false,
           loadInFlight: false,
         ),
@@ -226,13 +234,17 @@ class OrbsTabController extends _$OrbsTabController {
       await repository.stop(id);
       _update((s) => s.copyWith(stopping: s.stopping.difference({id})));
       unawaited(load());
-      return const OrbActionResult(message: 'Orb stopped.');
+      return OrbActionResult(message: _l10n.t(AppStringKey.orbStopped));
     } on OrbsRepositoryError catch (e) {
       _update((s) => s.copyWith(stopping: s.stopping.difference({id})));
-      return OrbActionResult(message: 'Could not stop the orb: ${e.message}');
+      return OrbActionResult(
+        message: _l10n.fmt(AppStringKey.couldNotStopOrbDetail, {
+          'detail': e.message,
+        }),
+      );
     } catch (_) {
       _update((s) => s.copyWith(stopping: s.stopping.difference({id})));
-      return const OrbActionResult(message: 'Could not stop the orb.');
+      return OrbActionResult(message: _l10n.t(AppStringKey.couldNotStopOrb));
     }
   }
 
@@ -250,18 +262,24 @@ class OrbsTabController extends _$OrbsTabController {
       await repository.wake(id);
       _update((s) => s.copyWith(waking: s.waking.difference({id})));
       unawaited(load());
-      return const OrbActionResult(message: 'Orb woken.');
+      return OrbActionResult(message: _l10n.t(AppStringKey.orbWoken));
     } on OrbCreateError catch (e) {
       _update((s) => s.copyWith(waking: s.waking.difference({id})));
       return OrbActionResult(
-        message: 'Could not wake the orb: ${e.details ?? e.code}',
+        message: _l10n.fmt(AppStringKey.couldNotWakeOrbDetail, {
+          'detail': e.details ?? e.code,
+        }),
       );
     } on OrbsRepositoryError catch (e) {
       _update((s) => s.copyWith(waking: s.waking.difference({id})));
-      return OrbActionResult(message: 'Could not wake the orb: ${e.message}');
+      return OrbActionResult(
+        message: _l10n.fmt(AppStringKey.couldNotWakeOrbDetail, {
+          'detail': e.message,
+        }),
+      );
     } catch (_) {
       _update((s) => s.copyWith(waking: s.waking.difference({id})));
-      return const OrbActionResult(message: 'Could not wake the orb.');
+      return OrbActionResult(message: _l10n.t(AppStringKey.couldNotWakeOrb));
     }
   }
 
@@ -279,22 +297,24 @@ class OrbsTabController extends _$OrbsTabController {
       await repository.startWithFreshState(id);
       _update((s) => s.copyWith(freshStating: s.freshStating.difference({id})));
       unawaited(load());
-      return const OrbActionResult(message: 'Orb started with fresh state.');
+      return OrbActionResult(message: _l10n.t(AppStringKey.orbStartedFresh));
     } on OrbCreateError catch (e) {
       _update((s) => s.copyWith(freshStating: s.freshStating.difference({id})));
       return OrbActionResult(
-        message: 'Could not start with fresh state: ${e.details ?? e.code}',
+        message: _l10n.fmt(AppStringKey.couldNotFreshStateDetail, {
+          'detail': e.details ?? e.code,
+        }),
       );
     } on OrbsRepositoryError catch (e) {
       _update((s) => s.copyWith(freshStating: s.freshStating.difference({id})));
       return OrbActionResult(
-        message: 'Could not start with fresh state: ${e.message}',
+        message: _l10n.fmt(AppStringKey.couldNotFreshStateDetail, {
+          'detail': e.message,
+        }),
       );
     } catch (_) {
       _update((s) => s.copyWith(freshStating: s.freshStating.difference({id})));
-      return const OrbActionResult(
-        message: 'Could not start with fresh state.',
-      );
+      return OrbActionResult(message: _l10n.t(AppStringKey.couldNotFreshState));
     }
   }
 
@@ -324,20 +344,26 @@ class OrbsTabController extends _$OrbsTabController {
         (s) => s.copyWith(creatingSession: s.creatingSession.difference({id})),
       );
       return OrbActionResult(
-        message: 'Could not create the session: ${e.details ?? e.code}',
+        message: _l10n.fmt(AppStringKey.couldNotCreateOrbSessionDetail, {
+          'detail': e.details ?? e.code,
+        }),
       );
     } on OrbsRepositoryError catch (e) {
       _update(
         (s) => s.copyWith(creatingSession: s.creatingSession.difference({id})),
       );
       return OrbActionResult(
-        message: 'Could not create the session: ${e.message}',
+        message: _l10n.fmt(AppStringKey.couldNotCreateOrbSessionDetail, {
+          'detail': e.message,
+        }),
       );
     } catch (_) {
       _update(
         (s) => s.copyWith(creatingSession: s.creatingSession.difference({id})),
       );
-      return const OrbActionResult(message: 'Could not create the session.');
+      return OrbActionResult(
+        message: _l10n.t(AppStringKey.couldNotCreateOrbSession),
+      );
     }
   }
 
@@ -355,18 +381,24 @@ class OrbsTabController extends _$OrbsTabController {
       await repository.update(id);
       _update((s) => s.copyWith(updating: s.updating.difference({id})));
       unawaited(load());
-      return const OrbActionResult(message: 'Orb updated.');
+      return OrbActionResult(message: _l10n.t(AppStringKey.orbUpdated));
     } on OrbCreateError catch (e) {
       _update((s) => s.copyWith(updating: s.updating.difference({id})));
       return OrbActionResult(
-        message: 'Could not update the orb: ${e.details ?? e.code}',
+        message: _l10n.fmt(AppStringKey.couldNotUpdateOrbDetail, {
+          'detail': e.details ?? e.code,
+        }),
       );
     } on OrbsRepositoryError catch (e) {
       _update((s) => s.copyWith(updating: s.updating.difference({id})));
-      return OrbActionResult(message: 'Could not update the orb: ${e.message}');
+      return OrbActionResult(
+        message: _l10n.fmt(AppStringKey.couldNotUpdateOrbDetail, {
+          'detail': e.message,
+        }),
+      );
     } catch (_) {
       _update((s) => s.copyWith(updating: s.updating.difference({id})));
-      return const OrbActionResult(message: 'Could not update the orb.');
+      return OrbActionResult(message: _l10n.t(AppStringKey.couldNotUpdateOrb));
     }
   }
 
@@ -385,13 +417,17 @@ class OrbsTabController extends _$OrbsTabController {
       await repository.delete(id, force: true);
       _update((s) => s.copyWith(deleting: s.deleting.difference({id})));
       unawaited(load());
-      return const OrbActionResult(message: 'Orb deleted.');
+      return OrbActionResult(message: _l10n.t(AppStringKey.orbDeleted));
     } on OrbsRepositoryError catch (e) {
       _update((s) => s.copyWith(deleting: s.deleting.difference({id})));
-      return OrbActionResult(message: 'Could not delete the orb: ${e.message}');
+      return OrbActionResult(
+        message: _l10n.fmt(AppStringKey.couldNotDeleteOrbDetail, {
+          'detail': e.message,
+        }),
+      );
     } catch (_) {
       _update((s) => s.copyWith(deleting: s.deleting.difference({id})));
-      return const OrbActionResult(message: 'Could not delete the orb.');
+      return OrbActionResult(message: _l10n.t(AppStringKey.couldNotDeleteOrb));
     }
   }
 
@@ -404,9 +440,11 @@ class OrbsTabController extends _$OrbsTabController {
     try {
       await repository.deleteOrphan(id);
       if (_alive) unawaited(load());
-      return const OrbActionResult(message: 'Orphan cleaned up.');
+      return OrbActionResult(message: _l10n.t(AppStringKey.orphanCleanedUp));
     } catch (_) {
-      return const OrbActionResult(message: 'Could not clean up the orphan.');
+      return OrbActionResult(
+        message: _l10n.t(AppStringKey.couldNotCleanUpOrphan),
+      );
     }
   }
 
@@ -420,11 +458,13 @@ class OrbsTabController extends _$OrbsTabController {
       final tag = await repository.rebuildImage();
       _update((s) => s.copyWith(rebuildBusy: false));
       if (!_alive) return null;
-      return tag.isEmpty ? 'Image rebuild finished.' : 'Image rebuilt: $tag';
+      return tag.isEmpty
+          ? _l10n.t(AppStringKey.imageRebuildFinished)
+          : _l10n.fmt(AppStringKey.imageRebuilt, {'tag': tag});
     } catch (_) {
       _update((s) => s.copyWith(rebuildBusy: false));
       if (!_alive) return null;
-      return 'Could not rebuild the image.';
+      return _l10n.t(AppStringKey.couldNotRebuildImage);
     }
   }
 

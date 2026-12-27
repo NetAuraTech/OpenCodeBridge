@@ -17,12 +17,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/app/app_mode.dart';
+import '../../core/ui/locale.dart';
 // Hide the `AppMode` notifier class: this file only wants the enum.
 import '../../core/app/app_providers.dart' hide AppMode;
 import '../../settings/settings_providers.dart';
 import '../../settings/settings_repository.dart';
 import '../firebase_project.dart';
 import '../model/firebase_service_account.dart';
+import '../quiet_hours.dart';
 
 /// The Settings tab's notifications section (issue #24, the push toggles;
 /// the AFK run's own push toggle — spec #376, T5; the desktop session-sound
@@ -73,12 +75,13 @@ class _NotifySectionState extends ConsumerState<NotifySection> {
     // unchosen — the mode choice screen is up).
     final mode = ref.watch(appModeProvider).mode;
     final actions = ref.watch(appActionsProvider);
+    final l10n = AppLocalizations(settings.locale);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SwitchListTile(
           key: const ValueKey('notify-permission-asked'),
-          title: const Text('Permission requested'),
+          title: Text(l10n.t(AppStringKey.notifyPermissionAsked)),
           value: settings.notifyPermissionAsked,
           onChanged: (value) {
             setState(() => settings.notifyPermissionAsked = value);
@@ -87,7 +90,7 @@ class _NotifySectionState extends ConsumerState<NotifySection> {
         ),
         SwitchListTile(
           key: const ValueKey('notify-turn-ended'),
-          title: const Text('Turn ended'),
+          title: Text(l10n.t(AppStringKey.notifyTurnEnded)),
           value: settings.notifyTurnEnded,
           onChanged: (value) {
             setState(() => settings.notifyTurnEnded = value);
@@ -96,7 +99,7 @@ class _NotifySectionState extends ConsumerState<NotifySection> {
         ),
         SwitchListTile(
           key: const ValueKey('notify-docker-container'),
-          title: const Text('Docker container stopped or crashed'),
+          title: Text(l10n.t(AppStringKey.notifyDockerContainer)),
           value: settings.notifyDockerContainer,
           onChanged: (value) {
             setState(() => settings.notifyDockerContainer = value);
@@ -109,12 +112,20 @@ class _NotifySectionState extends ConsumerState<NotifySection> {
         // is a legitimate state.
         SwitchListTile(
           key: const ValueKey('notify-afk-run'),
-          title: const Text('AFK run: PR opened or failed'),
+          title: Text(l10n.t(AppStringKey.notifyAfkRun)),
           value: settings.notifyAfkRun,
           onChanged: (value) {
             setState(() => settings.notifyAfkRun = value);
             actions.onNotifyToggled?.call();
           },
+        ),
+        // Quiet hours (issue #783): an explicit interval and timezone,
+        // persisted and re-registered like the push toggles — the bridge's
+        // fan-out then suppresses this device's push during the interval.
+        _QuietHoursSection(
+          settings: settings,
+          l10n: l10n,
+          onChanged: actions.onNotifyToggled,
         ),
         // The desktop session-sound toggle (issue #246): on by default. It is
         // in the Notifications family like the push toggles above, but it
@@ -122,7 +133,7 @@ class _NotifySectionState extends ConsumerState<NotifySection> {
         // re-registration (the sound service reads the setting live).
         SwitchListTile(
           key: const ValueKey('sound-events'),
-          title: const Text('Sound on session events (desktop)'),
+          title: Text(l10n.t(AppStringKey.soundEvents)),
           value: settings.soundEvents,
           onChanged: (value) {
             setState(() => settings.soundEvents = value);
@@ -131,14 +142,135 @@ class _NotifySectionState extends ConsumerState<NotifySection> {
         if (mode == AppMode.client)
           _FirebaseProjectSection(
             settings: settings,
+            l10n: l10n,
             onCommitted: actions.onPushProjectCommitted,
           )
         else
           _ServiceAccountSection(
+            l10n: l10n,
             onCommitted: actions.onServiceAccountCommitted,
             path: widget.serviceAccountPath,
           ),
       ],
+    );
+  }
+}
+
+/// The quiet-hours editor (issue #783): an enable switch plus the
+/// explicit interval (`HH:mm` start/end) and IANA timezone. Every change
+/// persists through [SettingsRepository] and re-registers the device
+/// ([onChanged]), so the bridge's fan-out applies the new schedule
+/// immediately. Invalid times are ignored, keeping the last good value.
+class _QuietHoursSection extends StatefulWidget {
+  const _QuietHoursSection({
+    required this.settings,
+    required this.l10n,
+    this.onChanged,
+  });
+
+  final SettingsRepository settings;
+  final AppLocalizations l10n;
+  final VoidCallback? onChanged;
+
+  @override
+  State<_QuietHoursSection> createState() => _QuietHoursSectionState();
+}
+
+class _QuietHoursSectionState extends State<_QuietHoursSection> {
+  late final TextEditingController _startController;
+  late final TextEditingController _endController;
+
+  @override
+  void initState() {
+    super.initState();
+    final quiet = widget.settings.quietHours;
+    _startController = TextEditingController(
+      text: QuietHours.formatTimeOfDay(quiet.startMinutes),
+    );
+    _endController = TextEditingController(
+      text: QuietHours.formatTimeOfDay(quiet.endMinutes),
+    );
+  }
+
+  @override
+  void dispose() {
+    _startController.dispose();
+    _endController.dispose();
+    super.dispose();
+  }
+
+  void _commit(QuietHours quiet) {
+    widget.settings.quietHours = quiet;
+    setState(() {});
+    widget.onChanged?.call();
+  }
+
+  void _submitStart(String value) {
+    final minutes = QuietHours.parseTimeOfDay(value);
+    if (minutes == null) return;
+    _commit(widget.settings.quietHours.copyWith(startMinutes: minutes));
+  }
+
+  void _submitEnd(String value) {
+    final minutes = QuietHours.parseTimeOfDay(value);
+    if (minutes == null) return;
+    _commit(widget.settings.quietHours.copyWith(endMinutes: minutes));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final quiet = widget.settings.quietHours;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SwitchListTile(
+            key: const ValueKey('quiet-hours-enabled'),
+            title: Text(widget.l10n.t(AppStringKey.quietHoursEnabled)),
+            value: quiet.enabled,
+            onChanged: (value) => _commit(quiet.copyWith(enabled: value)),
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _startController,
+                  key: const ValueKey('quiet-hours-start'),
+                  decoration: InputDecoration(
+                    labelText: widget.l10n.t(AppStringKey.quietHoursFrom),
+                  ),
+                  onSubmitted: _submitStart,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  controller: _endController,
+                  key: const ValueKey('quiet-hours-end'),
+                  decoration: InputDecoration(
+                    labelText: widget.l10n.t(AppStringKey.quietHoursTo),
+                  ),
+                  onSubmitted: _submitEnd,
+                ),
+              ),
+            ],
+          ),
+          DropdownButton<String>(
+            key: const ValueKey('quiet-hours-timezone'),
+            isExpanded: true,
+            value: quiet.timezone,
+            items: [
+              for (final zone in QuietHours.knownTimezones)
+                DropdownMenuItem<String>(value: zone, child: Text(zone)),
+            ],
+            onChanged: (zone) {
+              if (zone == null) return;
+              _commit(quiet.copyWith(timezone: zone));
+            },
+          ),
+        ],
+      ),
     );
   }
 }
@@ -152,10 +284,12 @@ class _NotifySectionState extends ConsumerState<NotifySection> {
 class _FirebaseProjectSection extends StatefulWidget {
   const _FirebaseProjectSection({
     required this.settings,
+    required this.l10n,
     required this.onCommitted,
   });
 
   final SettingsRepository settings;
+  final AppLocalizations l10n;
   final VoidCallback? onCommitted;
 
   @override
@@ -180,7 +314,9 @@ class _FirebaseProjectSectionState extends State<_FirebaseProjectSection> {
   void _commit() {
     final raw = _controller.text.trim();
     if (raw.isNotEmpty && FirebaseProject.parse(raw) == null) {
-      setState(() => _problem = 'That is not a valid google-services.json.');
+      setState(
+        () => _problem = widget.l10n.t(AppStringKey.firebaseInvalidProblem),
+      );
       return;
     }
     widget.settings.firebaseProjectJson = raw;
@@ -200,9 +336,11 @@ class _FirebaseProjectSectionState extends State<_FirebaseProjectSection> {
           Text(
             storedProject == null
                 ? (stored.isEmpty
-                      ? 'Firebase project: not configured.'
-                      : 'Firebase project: saved value is not valid.')
-                : 'Firebase project: ${storedProject.options.projectId}.',
+                      ? widget.l10n.t(AppStringKey.firebaseNotConfigured)
+                      : widget.l10n.t(AppStringKey.firebaseInvalid))
+                : widget.l10n.fmt(AppStringKey.firebaseConfigured, {
+                    'projectId': storedProject.options.projectId,
+                  }),
             key: const ValueKey('push-project-status'),
             style: const TextStyle(fontSize: 12),
           ),
@@ -210,16 +348,14 @@ class _FirebaseProjectSectionState extends State<_FirebaseProjectSection> {
             controller: _controller,
             key: const ValueKey('push-project-field'),
             maxLines: 4,
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               labelText: 'google-services.json',
               // Without helperMaxLines the SDK truncates a helperText wider
               // than the field with an ellipsis (one line, cropped on a
               // phone); 4 lines keeps the whole sentence with text-scale
               // headroom.
               helperMaxLines: 4,
-              helperText:
-                  'Paste the JSON from the Firebase Console (Android app); '
-                  'it configures push on this device only.',
+              helperText: widget.l10n.t(AppStringKey.firebaseHelper),
             ),
           ),
           if (_problem != null)
@@ -238,7 +374,7 @@ class _FirebaseProjectSectionState extends State<_FirebaseProjectSection> {
             child: FilledButton(
               key: const ValueKey('push-project-save'),
               onPressed: _commit,
-              child: const Text('Save'),
+              child: Text(widget.l10n.t(AppStringKey.save)),
             ),
           ),
         ],
@@ -255,8 +391,13 @@ class _FirebaseProjectSectionState extends State<_FirebaseProjectSection> {
 /// [onCommitted] so the app reloads the running bridge's push dispatch
 /// with it (the bridge stays up; no restart).
 class _ServiceAccountSection extends StatefulWidget {
-  const _ServiceAccountSection({required this.onCommitted, this.path});
+  const _ServiceAccountSection({
+    required this.l10n,
+    required this.onCommitted,
+    this.path,
+  });
 
+  final AppLocalizations l10n;
   final VoidCallback? onCommitted;
 
   /// Where the service account file lives
@@ -292,7 +433,9 @@ class _ServiceAccountSectionState extends State<_ServiceAccountSection> {
   void _commit() {
     final raw = _controller.text.trim();
     if (raw.isEmpty) {
-      setState(() => _problem = 'Paste the service account JSON first.');
+      setState(
+        () => _problem = widget.l10n.t(AppStringKey.serviceAccountEmptyProblem),
+      );
       return;
     }
     try {
@@ -304,9 +447,14 @@ class _ServiceAccountSectionState extends State<_ServiceAccountSection> {
       });
       widget.onCommitted?.call();
     } on ArgumentError {
-      setState(() => _problem = 'That is not a valid service account JSON.');
+      setState(
+        () =>
+            _problem = widget.l10n.t(AppStringKey.serviceAccountInvalidProblem),
+      );
     } catch (_) {
-      setState(() => _problem = 'Could not write the service account file.');
+      setState(
+        () => _problem = widget.l10n.t(AppStringKey.serviceAccountWriteProblem),
+      );
     }
   }
 
@@ -320,8 +468,10 @@ class _ServiceAccountSectionState extends State<_ServiceAccountSection> {
         children: [
           Text(
             account == null
-                ? 'Service account: not configured.'
-                : 'Service account: ${account.email}.',
+                ? widget.l10n.t(AppStringKey.serviceAccountNotConfigured)
+                : widget.l10n.fmt(AppStringKey.serviceAccountConfigured, {
+                    'email': account.email,
+                  }),
             key: const ValueKey('service-account-status'),
             style: const TextStyle(fontSize: 12),
           ),
@@ -329,17 +479,14 @@ class _ServiceAccountSectionState extends State<_ServiceAccountSection> {
             controller: _controller,
             key: const ValueKey('service-account-field'),
             maxLines: 4,
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               labelText: 'service-account.json',
               // Without helperMaxLines the SDK truncates a helperText wider
               // than the field with an ellipsis (one line, cropped on a
               // phone); 4 lines keeps the whole sentence with text-scale
               // headroom.
               helperMaxLines: 4,
-              helperText:
-                  'Paste the JSON from the Firebase Console (Project settings → '
-                  'Service accounts); it is saved on this host and lets the '
-                  'bridge send push.',
+              helperText: widget.l10n.t(AppStringKey.serviceAccountHelper),
             ),
           ),
           if (_problem != null)
@@ -358,7 +505,7 @@ class _ServiceAccountSectionState extends State<_ServiceAccountSection> {
             child: FilledButton(
               key: const ValueKey('service-account-save'),
               onPressed: _commit,
-              child: const Text('Save'),
+              child: Text(widget.l10n.t(AppStringKey.save)),
             ),
           ),
         ],

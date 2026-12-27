@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/locale.dart';
 import '../model/container.dart';
 
 /// One row of the container list (issue #21): the name, the image, the state
@@ -13,10 +14,12 @@ class DockerContainerRow extends StatelessWidget {
     super.key,
     required this.container,
     required this.onTap,
+    this.l10n = const AppLocalizations(AppLocale.english),
   });
 
   final DockerContainer container;
   final VoidCallback onTap;
+  final AppLocalizations l10n;
 
   @override
   Widget build(BuildContext context) => Material(
@@ -54,7 +57,7 @@ class DockerContainerRow extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             Text(
-              container.uptime ?? container.state.wire,
+              container.uptime ?? l10n.dockerState(container.state),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
