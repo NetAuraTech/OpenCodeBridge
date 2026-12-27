@@ -444,6 +444,9 @@ class _FakeEventsSource implements EventSource {
   Stream<SessionGap> get gaps => _gaps.stream;
 
   @override
+  Stream<void> get reconnected => const Stream.empty();
+
+  @override
   Future<void> connect() async {}
 
   @override

@@ -55,6 +55,12 @@ abstract class EventSource {
   /// across a reconnect), so a listener can catch up on its session.
   Stream<SessionGap> get gaps;
 
+  /// Successful reconnects (issue #797): emitted when a connection is
+  /// re-established after a previous successful connection, distinct from a
+  /// durable-seq [gaps] signal — so consumers can catch up even when no
+  /// following durable event arrives.
+  Stream<void> get reconnected;
+
   /// Open the stream and start receiving events. Idempotent.
   Future<void> connect();
 
@@ -93,6 +99,13 @@ class EventsClient implements EventSource {
       StreamController<BridgeEvent>.broadcast();
   final StreamController<SessionGap> _gaps =
       StreamController<SessionGap>.broadcast();
+  final StreamController<void> _reconnected =
+      StreamController<void>.broadcast();
+
+  /// Whether any connection has ever answered `200 OK`. The first success
+  /// establishes the baseline; only a subsequent success is a reconnect
+  /// (issue #797). Survives [disconnect]/[reconnect].
+  bool _everConnected = false;
 
   /// The per-session durable seq last seen, keyed by session id. Preserved
   /// across reconnects so a gap spanning a disconnect is detected.
@@ -111,6 +124,10 @@ class EventsClient implements EventSource {
   /// Gaps detected in a session's durable seq.
   @override
   Stream<SessionGap> get gaps => _gaps.stream;
+
+  /// Successful reconnects, distinct from durable-seq gaps.
+  @override
+  Stream<void> get reconnected => _reconnected.stream;
 
   /// Open the SSE stream and start receiving events. Idempotent.
   @override
@@ -174,6 +191,10 @@ class EventsClient implements EventSource {
           'events stream was not ok',
         );
       }
+      // Successful (re)establishment only: emit before consuming frames so
+      // the catch-up precedes any event from the new connection.
+      if (_everConnected && !_reconnected.isClosed) _reconnected.add(null);
+      _everConnected = true;
       final payloads = sseDataLines(response.transform(const Utf8Decoder()));
       await for (final payload in payloads) {
         if (_stopped) return;

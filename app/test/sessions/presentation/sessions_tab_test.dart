@@ -490,6 +490,7 @@ class _FakeFsClient extends FsRepository {
 class _FakeEventsSource implements EventSource {
   final _controller = StreamController<BridgeEvent>.broadcast();
   final _gaps = StreamController<SessionGap>.broadcast();
+  final _reconnected = StreamController<void>.broadcast();
 
   @override
   Stream<BridgeEvent> get events => _controller.stream;
@@ -498,13 +499,20 @@ class _FakeEventsSource implements EventSource {
   Stream<SessionGap> get gaps => _gaps.stream;
 
   @override
+  Stream<void> get reconnected => _reconnected.stream;
+
+  @override
   Future<void> connect() async {}
 
   @override
   Future<void> disconnect() async {
     await _controller.close();
     await _gaps.close();
+    await _reconnected.close();
   }
+
+  /// Emits a successful reconnect (issue #797).
+  void emitReconnect() => _reconnected.add(null);
 
   /// Emits a bridge event on the stream frontier (the tab's own list
   /// subscription and the detail pane's both hear it).
@@ -1714,6 +1722,52 @@ void main() {
           expect(find.text('refactor auth'), findsOneWidget);
         },
       );
+    });
+
+    group('reconnect resync (issue #797)', () {
+      testWidgets(
+        'a host-created session appears on reconnect with no event after it',
+        (tester) async {
+          final events = _FakeEventsSource();
+          final client = await _pumpTab(tester, rows: [_one], events: events);
+          expect(find.text('refactor auth'), findsNothing);
+
+          client.rows.insert(0, _two);
+          events.emitReconnect();
+          await tester.pumpAndSettle();
+
+          expect(client.listCalls, 2);
+          expect(find.text('refactor auth'), findsOneWidget);
+        },
+      );
+
+      testWidgets('a reconnect during a load queues one extra load, not a '
+          'duplicate', (tester) async {
+        final events = _FakeEventsSource();
+        final client = await _pumpTab(tester, rows: [_one], events: events);
+        final gate = Completer<void>();
+        client.listGate = gate;
+
+        // First reconnect starts a load, held in flight.
+        events.emitReconnect();
+        await tester.pump();
+        await tester.pump();
+        expect(client.listCalls, 2);
+
+        // A second reconnect while it is in flight is queued, not started.
+        client.rows.insert(0, _two);
+        events.emitReconnect();
+        await tester.pumpAndSettle();
+        expect(client.listCalls, 2);
+        expect(find.text('refactor auth'), findsNothing);
+
+        gate.complete();
+        await tester.pumpAndSettle();
+
+        // Exactly one queued load runs, with the fresh row.
+        expect(client.listCalls, 3);
+        expect(find.text('refactor auth'), findsOneWidget);
+      });
     });
 
     group('two-pane deep link and settings (issue #131)', () {

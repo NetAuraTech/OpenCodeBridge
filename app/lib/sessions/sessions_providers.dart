@@ -309,6 +309,23 @@ class SessionsTabController extends _$SessionsTabController {
       await load();
       return;
     }
+    await _quietResyncLoop();
+  }
+
+  /// Resyncs the list on a successful SSE reconnect (issue #797), distinct
+  /// from a durable-seq gap: the authoritative re-fetch the event stream
+  /// cannot provide when no further event arrives. Quiet and coalesced like
+  /// [resyncOnForeground]; before the first load the initial load carries
+  /// the facts, so it is a no-op.
+  Future<void> resyncOnReconnect() async {
+    if (!_alive || _list.rows == null) return;
+    await _quietResyncLoop();
+  }
+
+  /// The shared quiet, coalesced resync loop (#796 / #797): one load per
+  /// wave, queued waves run as one extra load, failures keep the rows and
+  /// are retried on the next event or return.
+  Future<void> _quietResyncLoop() async {
     if (!_list.requestReload()) return; // Queued behind an in-flight reload.
     try {
       do {

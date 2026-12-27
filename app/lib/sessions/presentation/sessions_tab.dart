@@ -132,6 +132,7 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   /// service's events on this one stream (issue #95); the detail pane holds
   /// its own subscription for the turn's content.
   StreamSubscription<BridgeEvent>? _eventsSub;
+  StreamSubscription<void>? _reconnectedSub;
 
   /// The sidebar's collapsed choice (issue #132): restored from the settings
   /// at the launch, persisted on every toggle. Collapsed, the list pane is
@@ -215,6 +216,7 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _eventsSub?.cancel();
+    _reconnectedSub?.cancel();
     super.dispose();
   }
 
@@ -227,6 +229,15 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   void _attachEvents(EventSource? source) {
     _eventsSub?.cancel();
     _eventsSub = source?.events.listen(_onBridgeEvent);
+    _reconnectedSub?.cancel();
+    _reconnectedSub = source?.reconnected.listen(_onReconnected);
+  }
+
+  /// A successful SSE reconnect (issue #797): refresh the list even when no
+  /// further event arrives.
+  void _onReconnected(void _) {
+    if (!mounted || _client == null) return;
+    unawaited(_controller.resyncOnReconnect());
   }
 
   /// Hands the git-identity resolver to the tab's controller (spec #407, T6).

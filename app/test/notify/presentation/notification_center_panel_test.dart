@@ -18,6 +18,9 @@ class _IdleEventsSource implements EventSource {
   Stream<SessionGap> get gaps => const Stream.empty();
 
   @override
+  Stream<void> get reconnected => const Stream.empty();
+
+  @override
   Future<void> connect() async {}
 
   @override
