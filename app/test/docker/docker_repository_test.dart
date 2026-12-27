@@ -247,7 +247,17 @@ void main() {
           }
         } catch (_) {}
         response.headers.contentType = ContentType.json;
-        if (action == null || !{'up', 'stop', 'prune'}.contains(action)) {
+        // The full bridge contract (docker_http.dart): up, stop, down,
+        // recreate, pull, prune.
+        if (action == null ||
+            !{
+              'up',
+              'stop',
+              'down',
+              'recreate',
+              'pull',
+              'prune',
+            }.contains(action)) {
           response.statusCode = HttpStatus.badRequest;
           response.write(jsonEncode({'error': 'invalid_body'}));
         } else {
@@ -514,6 +524,57 @@ void main() {
         service: 'db',
       );
       expect(composeActions, [('/repos/proj', 'stop', 'db')]);
+    });
+
+    test('composeAction posts down for the whole project', () async {
+      await client.composeAction(
+        Uri.encodeComponent('/repos/proj'),
+        ComposeAction.down,
+      );
+      expect(composeActions, [('/repos/proj', 'down', null)]);
+    });
+
+    test('composeAction posts down for one service', () async {
+      await client.composeAction(
+        Uri.encodeComponent('/repos/proj'),
+        ComposeAction.down,
+        service: 'db',
+      );
+      expect(composeActions, [('/repos/proj', 'down', 'db')]);
+    });
+
+    test('composeAction posts recreate for the whole project', () async {
+      await client.composeAction(
+        Uri.encodeComponent('/repos/proj'),
+        ComposeAction.recreate,
+      );
+      expect(composeActions, [('/repos/proj', 'recreate', null)]);
+    });
+
+    test('composeAction posts recreate for one service', () async {
+      await client.composeAction(
+        Uri.encodeComponent('/repos/proj'),
+        ComposeAction.recreate,
+        service: 'web',
+      );
+      expect(composeActions, [('/repos/proj', 'recreate', 'web')]);
+    });
+
+    test('composeAction posts pull for the whole project', () async {
+      await client.composeAction(
+        Uri.encodeComponent('/repos/proj'),
+        ComposeAction.pull,
+      );
+      expect(composeActions, [('/repos/proj', 'pull', null)]);
+    });
+
+    test('composeAction posts pull for one service', () async {
+      await client.composeAction(
+        Uri.encodeComponent('/repos/proj'),
+        ComposeAction.pull,
+        service: 'web',
+      );
+      expect(composeActions, [('/repos/proj', 'pull', 'web')]);
     });
 
     test(
