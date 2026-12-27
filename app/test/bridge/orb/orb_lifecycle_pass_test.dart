@@ -524,6 +524,11 @@ void main() {
         gh: withGh ? gh.run : null,
         repoFor: withGh ? (projectId) async => 'o/r' : null,
         opencodeCli: cli.run,
+        // The host endpoint the stop's import targets (issue #792): the
+        // explicit `--server` + `OPENCODE_PASSWORD` overlay, never the
+        // CLI's default (managed service) resolution.
+        hostEndpoint: () async =>
+            (url: 'http://127.0.0.1:49374', password: 'host-pw'),
         checkoutFor: (projectId) async => '${root.path}/checkout',
         hostSessions: _FakeHost(),
         orbServiceFor: busyReadFails
@@ -589,7 +594,9 @@ void main() {
         expect(row.state, 'exited');
         expect(argsIndex(docker.runArgs, ['stop', 'orb-a1']), isNonNegative);
         expect(cli.argvs.any((a) => a[1] == 'export'), isTrue);
-        expect(cli.argvs.any((a) => a[1] == 'import'), isTrue);
+        // The import targets the explicit host endpoint (issue #792).
+        final import = cli.argvs.firstWhere((a) => a[1] == 'import');
+        expect(import, containsAll(['--server', 'http://127.0.0.1:49374']));
         expect(orbService.deleted, ['ses_1']);
         expect(
           File('${stateRoot.path}/a1/stopped').existsSync(),
