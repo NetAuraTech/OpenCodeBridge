@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -194,10 +196,14 @@ void main() {
   testWidgets('SettingsTab French server mode: AFK and service account', (
     tester,
   ) async {
+    // Point at a nonexistent file so the test does not read the host's
+    // real service-account.json (present on a configured machine).
+    final tmp = Directory.systemTemp.createTempSync('ocb-i18n-');
     await _pumpSettings(
       tester,
       mode: AppMode.server,
       localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
+      serviceAccountPath: '${tmp.path}/service-account.json',
     );
     await _scroll(tester, find.byKey(const ValueKey('afk-parallel-orbs')));
     expect(find.text('Orbs parallèles'), findsOneWidget);
