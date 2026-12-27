@@ -338,6 +338,16 @@ void main() {
         expect(status, 502);
         expect(body, {'error': 'docker_build_failed'});
       });
+
+      test(
+        'an unmapped error maps to 500 internal_error (issue #798)',
+        () async {
+          orbs.deleteError = StateError('unmapped failure');
+          final (status, body) = await send('DELETE', '/api/orbs/any');
+          expect(status, 500);
+          expect(body, {'error': 'internal_error', 'type': 'StateError'});
+        },
+      );
     },
   );
 

@@ -346,9 +346,10 @@ void _dockerUnavailable(HttpResponse response) {
 /// handler's body runs inside [handler]; a family member that propagates out
 /// of it is mapped here — the status + body written, the response closed.
 /// The success path is the handler's own: it writes and closes its response
-/// and returns, and the adapter returns with it. Every other error
-/// propagates untouched — the router's dispatch catch-all owns it, exactly
-/// as before the collapse.
+/// and returns, and the adapter returns with it. Any error not mapped above
+/// is a catch-all 500 `internal_error` (the exception type only, no task
+/// claim): an unmapped failure must never fall through to a default 200
+/// with an empty body, which would look like a successful dispatch.
 Future<void> _withOrbErrorMapping(
   HttpResponse response,
   Future<void> Function() handler,
@@ -436,6 +437,14 @@ Future<void> _withOrbErrorMapping(
         'error': 'opencode_unreachable',
       });
     }
+  } catch (e) {
+    // Catch-all (issue #798): an unmapped failure must never fall through to
+    // a default 200 with an empty body — that would look like a successful
+    // dispatch. The exception type only, no task claim.
+    _writeOrbError(response, HttpStatus.internalServerError, {
+      'error': 'internal_error',
+      'type': e.runtimeType.toString(),
+    });
   }
   await response.close();
 }
@@ -1038,6 +1047,16 @@ Future<void> _handleOrbMessage(
       throw OrbPermissionError(orbId);
     }
     await sessions.service.prompt(orbSession, text);
+    // The prompt landed: arm (or re-arm) the session's task record so the
+    // watcher settles this turn and delivers its completion (issue #798).
+    // A running task is kept unchanged (a steer); a settled one re-arms; an
+    // idle session with no record gets a fresh record bound to the caller.
+    await tasks.armMessageTurn(
+      orbId: orbId,
+      session: orbSession,
+      text: text,
+      callerSession: callerSession,
+    );
     // The sessions prompt endpoint's answer: accepted (202), not processed —
     // the service queues a mid-turn steer when the orb is running.
     response.statusCode = HttpStatus.accepted;

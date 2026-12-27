@@ -469,11 +469,28 @@ class _FakeOpencode implements OpencodeService {
     return payload;
   }
 
-  @override
-  Future<Map<String, String>> projectNames() async => Map.of(names);
+  int projectNamesCalls = 0;
+  int projectNamesFailFirst = 0;
+  int activeCalls = 0;
+  int activeFailFirst = 0;
 
   @override
-  Future<Set<String>> activeSessionIds() async => Set.of(active);
+  Future<Map<String, String>> projectNames() async {
+    projectNamesCalls++;
+    if (projectNamesCalls <= projectNamesFailFirst) {
+      throw StateError('projectNames transient failure');
+    }
+    return Map.of(names);
+  }
+
+  @override
+  Future<Set<String>> activeSessionIds() async {
+    activeCalls++;
+    if (activeCalls <= activeFailFirst) {
+      throw StateError('activeSessionIds transient failure');
+    }
+    return Set.of(active);
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
@@ -2548,6 +2565,58 @@ void main() {
           expect(row.orb, orbId);
         },
       );
+
+      test(
+        'post-creation read failures keep the session id (issue #798)',
+        () async {
+          addOrb(port: 49153);
+          final orb = _FakeOpencode()
+            ..nextCreated = OpencodeSession(
+              id: 's-new',
+              title: 'New session',
+              projectId: 'proj-orb',
+              created: 1700000000001,
+              location: '/workspace',
+            )
+            ..names['proj-orb'] = 'workspace'
+            ..active.add('s-new')
+            ..projectNamesFailFirst = 99
+            ..activeFailFirst = 99;
+
+          final row = await service(orbServiceFor: (url, password) => orb)
+              .createSessionOnOrb(orbId);
+
+          expect(row.id, 's-new');
+          expect(row.orb, orbId);
+          // Each read was retried once before the empty fallback answered.
+          expect(orb.projectNamesCalls, 2);
+          expect(orb.activeCalls, 2);
+        },
+      );
+
+      test('a transient post-creation read failure recovers on retry '
+          '(issue #798)', () async {
+        addOrb(port: 49153);
+        final orb = _FakeOpencode()
+          ..nextCreated = OpencodeSession(
+            id: 's-new',
+            title: 'New session',
+            projectId: 'proj-orb',
+            created: 1700000000001,
+            location: '/workspace',
+          )
+          ..names['proj-orb'] = 'workspace'
+          ..active.add('s-new')
+          ..projectNamesFailFirst = 1
+          ..activeFailFirst = 1;
+
+        final row = await service(orbServiceFor: (url, password) => orb)
+            .createSessionOnOrb(orbId);
+
+        expect(row.id, 's-new');
+        expect(row.project.name, 'workspace');
+        expect(row.active, isTrue);
+      });
 
       test('refuses a stopped orb with notRunning', () async {
         addOrb(state: 'exited');
