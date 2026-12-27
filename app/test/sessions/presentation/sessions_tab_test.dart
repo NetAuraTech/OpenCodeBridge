@@ -193,6 +193,11 @@ class _FakeSessionsRepository extends SessionsRepository {
 
   var listCalls = 0;
 
+  /// When set, the next `list` call awaits it before returning its snapshot
+  /// (the snapshot is captured at entry, like a server read whose response
+  /// is delayed): holds one load in flight while another completes.
+  Completer<void>? listGate;
+
   /// The cancel calls (`cancel`), in order (issue #165's row Stop).
   final List<String> cancelled = [];
 
@@ -243,7 +248,15 @@ class _FakeSessionsRepository extends SessionsRepository {
         (id) => store[id],
       ),
     );
-    return decodeSessionList([for (final row in pinned) row.toJson()]);
+    final snapshot = decodeSessionList([
+      for (final row in pinned) row.toJson(),
+    ]);
+    final gate = listGate;
+    if (gate != null) {
+      listGate = null;
+      await gate.future;
+    }
+    return snapshot;
   }
 
   @override
@@ -1582,6 +1595,125 @@ void main() {
 
         expect(client.listCalls, 2);
       });
+
+      Future<void> suspendAndResume(WidgetTester tester) async {
+        for (final state in const [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+          AppLifecycleState.paused,
+          AppLifecycleState.hidden,
+          AppLifecycleState.inactive,
+          AppLifecycleState.resumed,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+        }
+        await tester.pump();
+      }
+
+      testWidgets(
+        'a host-created session appears on return with no event after '
+        'reconnect (issue #796)',
+        (tester) async {
+          final events = _FakeEventsSource();
+          final client = await _pumpTab(tester, rows: [_one], events: events);
+          expect(find.text('refactor auth'), findsNothing);
+
+          // While backgrounded the stream is down and a session is created
+          // on the host; its first durable event only establishes a seq
+          // baseline, so no gap and no event catch it up.
+          client.rows.insert(0, _two);
+
+          await suspendAndResume(tester);
+          await tester.pumpAndSettle();
+
+          expect(client.listCalls, 2);
+          expect(find.text('refactor auth'), findsOneWidget);
+        },
+      );
+
+      testWidgets('a slow resumed load does not overwrite a fresher event load '
+          '(issue #796)', (tester) async {
+        final events = _FakeEventsSource();
+        final client = await _pumpTab(tester, rows: [_one], events: events);
+        final gate = Completer<void>();
+        client.listGate = gate;
+
+        // The resumed load starts and captures the pre-creation snapshot,
+        // then is held in flight.
+        for (final state in const [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+          AppLifecycleState.paused,
+          AppLifecycleState.hidden,
+          AppLifecycleState.inactive,
+          AppLifecycleState.resumed,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+        }
+        await tester.pump();
+        await tester.pump();
+        expect(client.listCalls, 2);
+
+        // The host creates a session and the reconnected stream delivers
+        // its create event: the event load lands first, with the new row.
+        client.rows.insert(0, _two);
+        events.emit(
+          BridgeEvent(
+            id: 'evt_created',
+            created: 0,
+            type: 'session.created',
+            data: const {'sessionID': 'ses_2'},
+            durable: Durable(aggregateID: 'ses_2', seq: 1),
+          ),
+        );
+        // Coalesced behind the in-flight resumed load: no second load
+        // yet, the event is queued as one extra load.
+        await tester.pumpAndSettle();
+        expect(client.listCalls, 2);
+        expect(find.text('refactor auth'), findsNothing);
+
+        // The resumed load returns its old snapshot; the queued wave
+        // then runs one fresh load, which surfaces the new row.
+        gate.complete();
+        await tester.pumpAndSettle();
+        expect(client.listCalls, 3);
+        expect(find.text('refactor auth'), findsOneWidget);
+        expect(find.text('fix the flaky test'), findsOneWidget);
+      });
+
+      testWidgets(
+        'a failed foreground refresh keeps rows and retries on the next '
+        'event (issue #796)',
+        (tester) async {
+          final events = _FakeEventsSource();
+          final client = await _pumpTab(tester, rows: [_one], events: events);
+
+          client.listError = const SessionsRepositoryError(0, 'refused');
+          await suspendAndResume(tester);
+          await tester.pumpAndSettle();
+
+          // Rows stay on screen; no error flash over them.
+          expect(find.text('fix the flaky test'), findsOneWidget);
+          expect(find.text('Cannot reach the bridge.'), findsNothing);
+
+          // The bridge is back and a host-created row exists. The next
+          // event (an in-place turn boundary, not a reload verdict) must
+          // still retry the failed foreground refresh.
+          client.listError = null;
+          client.rows.insert(0, _two);
+          events.emit(
+            BridgeEvent(
+              id: 'evt_started',
+              created: 0,
+              type: 'session.execution.started',
+              data: const {'sessionID': 'ses_1'},
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.text('refactor auth'), findsOneWidget);
+        },
+      );
     });
 
     group('two-pane deep link and settings (issue #131)', () {
