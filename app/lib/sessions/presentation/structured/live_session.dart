@@ -356,6 +356,11 @@ class LiveSession extends _$LiveSession {
 
   StreamSubscription<BridgeEvent>? _eventsSub;
   StreamSubscription<SessionGap>? _gapsSub;
+  StreamSubscription<void>? _reconnectedSub;
+
+  /// A reconnect resync queued while a normalize or the initial load is in
+  /// flight (issue #797): runs once when the in-flight work lands.
+  bool _resyncQueued = false;
 
   /// The pending-delta flush in flight, or `null` between flushes. The
   /// buffers it applies live in the [EventWindow]; the timer and the scroll
@@ -548,6 +553,7 @@ class LiveSession extends _$LiveSession {
     _disposed = true;
     _eventsSub?.cancel();
     _gapsSub?.cancel();
+    _reconnectedSub?.cancel();
     _flush?.cancel();
     _turnTick?.cancel();
     _retryPoll?.cancel();
@@ -562,6 +568,8 @@ class LiveSession extends _$LiveSession {
     _eventsSub = null;
     _gapsSub?.cancel();
     _gapsSub = null;
+    _reconnectedSub?.cancel();
+    _reconnectedSub = null;
     final source = _source;
     final stream = source?.events;
     if (stream != null) {
@@ -570,6 +578,10 @@ class LiveSession extends _$LiveSession {
     final gaps = source?.gaps;
     if (gaps != null) {
       _gapsSub = gaps.listen(_onGap);
+    }
+    final reconnected = source?.reconnected;
+    if (reconnected != null) {
+      _reconnectedSub = reconnected.listen(_onReconnected);
     }
   }
 
@@ -660,6 +672,10 @@ class LiveSession extends _$LiveSession {
       // The newest message is the list's anchor (offset 0), so the open lands
       // on it for free — no settle, no crawl.
       _stick = true;
+      if (_resyncQueued) {
+        _resyncQueued = false;
+        unawaited(_normalize());
+      }
     } on SessionsRepositoryError catch (e) {
       if (!_alive || token != _sessionLoadToken) return;
       _loadError = e.statusCode == 0
@@ -675,6 +691,23 @@ class LiveSession extends _$LiveSession {
       _loading = false;
       _notify();
     }
+  }
+
+  /// Resyncs the open session on foreground return (issue #795): the
+  /// authoritative re-fetch ([_normalize]) the turn boundaries and durable
+  /// gaps already run — detail, current turn, permissions and questions,
+  /// reconciling the turn's active state and timers — without switching
+  /// sessions or relaunching. The bridge does not replay missed events, so
+  /// a turn that ended (or a permission / question that arrived) while
+  /// backgrounded would otherwise stay stale until a later event lands.
+  /// Marking the re-fetch as reconnect evidence also replays any queued
+  /// prompts once it succeeds, exactly as a durable-seq gap does; the
+  /// [_normalizing] guard and the [_alive] / token checks in [_normalize]
+  /// keep a duplicate or disposed resync from writing state.
+  void resyncOnForeground() {
+    if (!_alive || _loading) return;
+    _replayPendingAfterGap = true;
+    unawaited(_normalize());
   }
 
   /// The row's copy button (issue #198).

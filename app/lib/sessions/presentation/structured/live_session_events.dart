@@ -155,6 +155,20 @@ extension _LiveSessionEvents on LiveSession {
     }
   }
 
+  /// A successful SSE reconnect (issue #797), distinct from a durable-seq
+  /// gap: resync authoritatively even if no further event arrives. If a
+  /// normalize or the initial load is in flight, queue the resync instead of
+  /// duplicating work; the in-flight work's completion runs it once.
+  void _onReconnected(void _) {
+    if (!_alive) return;
+    _replayPendingAfterGap = true;
+    if (_loading || _normalizing) {
+      _resyncQueued = true;
+      return;
+    }
+    unawaited(_normalize());
+  }
+
   /// The in-flight assistant message id from a `session.*` payload.
   String? _messageId(Map<String, Object?> data) =>
       data['assistantMessageID'] is String

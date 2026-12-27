@@ -132,6 +132,7 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   /// service's events on this one stream (issue #95); the detail pane holds
   /// its own subscription for the turn's content.
   StreamSubscription<BridgeEvent>? _eventsSub;
+  StreamSubscription<void>? _reconnectedSub;
 
   /// The sidebar's collapsed choice (issue #132): restored from the settings
   /// at the launch, persisted on every toggle. Collapsed, the list pane is
@@ -180,8 +181,11 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     // go out again, so rows that changed while backgrounded (a session closed
     // on the host, a turn ended) show up on return. The shared event
     // stream's reconnection on resume is the app root's (issue #41); the tab
-    // only re-fetches the list.
-    unawaited(_controller.load());
+    // only re-fetches the list. The resync is quiet, coalesced and
+    // authoritative (issue #796): it does not wait for an event after the
+    // reconnect, keeps the rows on failure, and a stale in-flight load
+    // cannot overwrite fresher rows.
+    unawaited(_controller.resyncOnForeground());
   }
 
   /// Opens the provider's deep-link target when it is a session (issue
@@ -212,6 +216,7 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _eventsSub?.cancel();
+    _reconnectedSub?.cancel();
     super.dispose();
   }
 
@@ -224,6 +229,15 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   void _attachEvents(EventSource? source) {
     _eventsSub?.cancel();
     _eventsSub = source?.events.listen(_onBridgeEvent);
+    _reconnectedSub?.cancel();
+    _reconnectedSub = source?.reconnected.listen(_onReconnected);
+  }
+
+  /// A successful SSE reconnect (issue #797): refresh the list even when no
+  /// further event arrives.
+  void _onReconnected(void _) {
+    if (!mounted || _client == null) return;
+    unawaited(_controller.resyncOnReconnect());
   }
 
   /// Hands the git-identity resolver to the tab's controller (spec #407, T6).
@@ -256,21 +270,29 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     if (verdict == ListStateVerdict.reload) {
       // Coalesced and quiet: the rows stay on screen while the load runs.
       unawaited(_controller.refreshFromEvents());
-    } else if (verdict == ListStateVerdict.reDeriveWaiting) {
-      final id = event.sessionId;
-      if (id != null) {
-        // The controller patches the row when it disagrees; only then does
-        // the tab rebuild (the verdict's rebuild comes from the tab, not
-        // from the controller).
-        unawaited(
-          _controller.setWaiting(id).then((patched) {
-            if (patched && mounted) setState(() {});
-          }),
-        );
-      }
     } else {
-      // The event was merged in place: rebuild from the module's state.
-      setState(() {});
+      if (_controller.foregroundRetryPending) {
+        // A failed foreground resync retries on the next event, even one
+        // merged in place (issue #796): the new row may only arrive with
+        // the authoritative re-fetch.
+        unawaited(_controller.resyncOnForeground());
+      }
+      if (verdict == ListStateVerdict.reDeriveWaiting) {
+        final id = event.sessionId;
+        if (id != null) {
+          // The controller patches the row when it disagrees; only then does
+          // the tab rebuild (the verdict's rebuild comes from the tab, not
+          // from the controller).
+          unawaited(
+            _controller.setWaiting(id).then((patched) {
+              if (patched && mounted) setState(() {});
+            }),
+          );
+        }
+      } else {
+        // The event was merged in place: rebuild from the module's state.
+        setState(() {});
+      }
     }
   }
 

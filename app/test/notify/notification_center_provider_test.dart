@@ -26,6 +26,9 @@ class _FakeEventsSource implements EventSource {
   @override
   Stream<SessionGap> get gaps => const Stream.empty();
 
+  @override
+  Stream<void> get reconnected => const Stream.empty();
+
   void emit(BridgeEvent event) => _controller.add(event);
 
   @override

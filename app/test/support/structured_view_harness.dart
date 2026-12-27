@@ -732,16 +732,20 @@ class RetryReplayClient extends FakeClient {
 /// [gaps]; [connect] / [disconnect] / [reconnect] are no-ops (the test's
 /// StreamController owns the stream's lifetime).
 class FakeEventsSource implements EventSource {
-  FakeEventsSource(this._events, [this._gaps]);
+  FakeEventsSource(this._events, [this._gaps, this._reconnected]);
 
   final Stream<BridgeEvent> _events;
   final Stream<SessionGap>? _gaps;
+  final Stream<void>? _reconnected;
 
   @override
   Stream<BridgeEvent> get events => _events;
 
   @override
   Stream<SessionGap> get gaps => _gaps ?? const Stream.empty();
+
+  @override
+  Stream<void> get reconnected => _reconnected ?? const Stream.empty();
 
   @override
   Future<void> connect() async {}
@@ -757,6 +761,7 @@ Future<StreamController<BridgeEvent>> pump(
   WidgetTester tester, {
   required FakeClient client,
   Stream<SessionGap>? gaps,
+  Stream<void>? reconnected,
   ClipboardImageReader? imageReader,
   DateTime Function()? clock,
   void Function()? exitApp,
@@ -781,7 +786,7 @@ Future<StreamController<BridgeEvent>> pump(
         sessionsProvider.overrideWithValue(client),
         eventsSourceProvider.overrideWithValue(
           wireEvents
-              ? FakeEventsSource(events.stream, gaps)
+              ? FakeEventsSource(events.stream, gaps, reconnected)
               : FakeEventsSource(const Stream.empty()),
         ),
         if (settings != null) appSettingsProvider.overrideWithValue(settings),

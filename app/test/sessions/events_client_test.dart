@@ -163,6 +163,66 @@ void main() {
       },
     );
 
+    test('a successful reconnect emits reconnected with no following event '
+        '(issue #797)', () async {
+      final client = EventsClient(base, reconnectDelay: _tick);
+      try {
+        framesFor = (n) =>
+            n == 1 ? [_payload(seq: 1), _payload(seq: 2)] : const <String>[];
+        holdFor = (n) => n == 2;
+        final events = <BridgeEvent>[];
+        final gaps = <SessionGap>[];
+        final reconnected = <void>[];
+        final eventsSub = client.events.listen(events.add);
+        final gapsSub = client.gaps.listen(gaps.add);
+        final reconnectedSub = client.reconnected.listen(reconnected.add);
+        await client.connect();
+        await _until(
+          () => connections >= 2 && reconnected.length == 1,
+          message: 'expected a reconnected signal on the second connection',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        expect(reconnected, hasLength(1));
+        expect(events.map((e) => e.durable?.seq), [
+          1,
+          2,
+        ], reason: 'no event follows the reconnect');
+        expect(_gapTuples(gaps), isEmpty);
+        await eventsSub.cancel();
+        await gapsSub.cancel();
+        await reconnectedSub.cancel();
+      } finally {
+        await client.disconnect();
+      }
+    });
+
+    test(
+      'the first successful connection is not a reconnect (issue #797)',
+      () async {
+        final client = EventsClient(base, reconnectDelay: _tick);
+        try {
+          statusFor = (n) =>
+              n == 1 ? HttpStatus.internalServerError : HttpStatus.ok;
+          framesFor = (n) => n == 1 ? const <String>[] : [_payload(seq: 1)];
+          holdFor = (n) => n == 2;
+          final reconnected = <void>[];
+          final events = <BridgeEvent>[];
+          final reconnectedSub = client.reconnected.listen(reconnected.add);
+          final eventsSub = client.events.listen(events.add);
+          await client.connect();
+          await _until(() => connections >= 2 && events.length == 1);
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+
+          expect(reconnected, isEmpty);
+          await eventsSub.cancel();
+          await reconnectedSub.cancel();
+        } finally {
+          await client.disconnect();
+        }
+      },
+    );
+
     test('no false gap across a reconnect when the per-session seq stays '
         'continuous', () async {
       final client = EventsClient(base, reconnectDelay: _tick);

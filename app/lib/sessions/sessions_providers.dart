@@ -176,6 +176,16 @@ class SessionsTabController extends _$SessionsTabController {
   /// writes to a disposed provider (which would throw).
   bool _disposed = false;
 
+  /// The latest started load's generation (issue #796): a load that started
+  /// before a newer one discards its result instead of applying it, so a
+  /// slow resumed load cannot overwrite fresher rows an event load landed.
+  int _loadGeneration = 0;
+
+  /// True when the last foreground resync failed while rows were on screen
+  /// (issue #796): the next event retries it, not only a reload-verdict
+  /// event or the next return.
+  bool _foregroundRetryPending = false;
+
   @override
   SessionsTabState build() {
     ref.onDispose(() {
@@ -228,9 +238,12 @@ class SessionsTabController extends _$SessionsTabController {
   /// load's); a failure leaves them too. A successful load (quiet or not)
   /// bumps [SessionsTabState.loadCount] — the tab's deep-link listener opens
   /// the model's held target (issue #24, #287) on every increment.
-  Future<void> load({bool quiet = false}) async {
+  /// Answers whether the read landed: a load superseded by a newer one
+  /// discards its result (issue #796) and answers `false`.
+  Future<bool> load({bool quiet = false}) async {
     final client = ref.read(sessionsProvider);
-    if (client == null) return;
+    if (client == null) return false;
+    final generation = ++_loadGeneration;
     // The start update always clears the last error (even a quiet refresh),
     // and flips the spinner only when the rows are not on screen yet.
     _update(
@@ -239,7 +252,7 @@ class SessionsTabController extends _$SessionsTabController {
     );
     try {
       final rows = await client.list();
-      if (!_alive) return;
+      if (!_alive || generation != _loadGeneration) return false;
       // The read is authoritative and pre-sorted (pinned-first): the stale
       // in-place positions (the exact pin times we learned from echoes) are
       // no longer needed — a fresh list starts the in-place reorder fresh
@@ -248,9 +261,12 @@ class SessionsTabController extends _$SessionsTabController {
       _list.applyRead(rows);
       _update((s) => s.copyWith(loading: false, loadCount: s.loadCount + 1));
       unawaited(_loadRowSideFacts());
+      return true;
     } on SessionsRepositoryError catch (e) {
-      if (!_alive) return;
-      if (quiet) return; // Keep the rows on screen: the next event retries.
+      if (!_alive || generation != _loadGeneration) return false;
+      if (quiet) {
+        return false; // Keep the rows on screen: the next event retries.
+      }
       _update(
         (s) => s.copyWith(
           error: e.statusCode == 0
@@ -261,15 +277,65 @@ class SessionsTabController extends _$SessionsTabController {
           loading: false,
         ),
       );
+      return false;
     } catch (_) {
-      if (!_alive) return;
-      if (quiet) return;
+      if (!_alive || generation != _loadGeneration) return false;
+      if (quiet) return false;
       _update(
         (s) => s.copyWith(
           error: _l10n.t(AppStringKey.couldNotLoadSessionList),
           loading: false,
         ),
       );
+      return false;
+    }
+  }
+
+  /// Whether a foreground resync failed while rows were on screen and
+  /// awaits a retry (issue #796).
+  bool get foregroundRetryPending => _foregroundRetryPending;
+
+  /// Resyncs the list on foreground return (issue #796): the authoritative
+  /// re-fetch the event stream cannot provide — a session created on the
+  /// host while backgrounded establishes only a seq baseline on its first
+  /// durable event, so gap detection never catches it, and the bridge does
+  /// not replay missed events. Quiet and coalesced like [refreshFromEvents]:
+  /// the current rows stay on screen, a failure keeps them and is retried on
+  /// the next event or return, and a queued wave runs as one extra load.
+  /// Before the first successful load there is nothing to keep on screen,
+  /// so the load is non-quiet (spinner / error surface).
+  Future<void> resyncOnForeground() async {
+    if (!_alive) return;
+    if (_list.rows == null) {
+      await load();
+      return;
+    }
+    await _quietResyncLoop();
+  }
+
+  /// Resyncs the list on a successful SSE reconnect (issue #797), distinct
+  /// from a durable-seq gap: the authoritative re-fetch the event stream
+  /// cannot provide when no further event arrives. Quiet and coalesced like
+  /// [resyncOnForeground]; before the first load the initial load carries
+  /// the facts, so it is a no-op.
+  Future<void> resyncOnReconnect() async {
+    if (!_alive || _list.rows == null) return;
+    await _quietResyncLoop();
+  }
+
+  /// The shared quiet, coalesced resync loop (#796 / #797): one load per
+  /// wave, queued waves run as one extra load, failures keep the rows and
+  /// are retried on the next event or return.
+  Future<void> _quietResyncLoop() async {
+    if (!_list.requestReload()) return; // Queued behind an in-flight reload.
+    try {
+      do {
+        _foregroundRetryPending = false;
+        final landed = await load(quiet: true);
+        if (!landed) _foregroundRetryPending = true;
+      } while (_alive && _list.drainReload());
+    } finally {
+      _list.endReload();
     }
   }
 

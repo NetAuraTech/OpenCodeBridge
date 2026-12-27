@@ -156,8 +156,8 @@ class StructuredSessionPanel extends ConsumerStatefulWidget {
       _StructuredSessionPanelState();
 }
 
-class _StructuredSessionPanelState
-    extends ConsumerState<StructuredSessionPanel> {
+class _StructuredSessionPanelState extends ConsumerState<StructuredSessionPanel>
+    with WidgetsBindingObserver {
   /// The message list's `SelectionArea` focus node (issue #197).
   ///
   /// The `SelectionArea` is built as a `SelectableRegion`, whose `Focus` node
@@ -288,6 +288,24 @@ class _StructuredSessionPanelState
   }
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    if (state != AppLifecycleState.resumed) return;
+    // Returning to the foreground (issue #795): the open session resyncs
+    // through the notifier — the panel has the BuildContext / lifecycle,
+    // the notifier owns the re-fetch. The tab-level re-fetch on resume
+    // (SessionsTab) only refreshes the list; the shared SSE stream's
+    // reconnection is the app root's.
+    _session.resyncOnForeground();
+  }
+
+  @override
   void deactivate() {
     super.deactivate();
     // The panel is leaving the tree (the session's detail pane is dropped,
@@ -307,6 +325,7 @@ class _StructuredSessionPanelState
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _selectionFocus.dispose();
     _findController.dispose();
     _findFocus.dispose();

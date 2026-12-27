@@ -157,6 +157,10 @@ extension _LiveSessionTurn on LiveSession {
       // Same: a normalize failure never breaks the view.
     } finally {
       if (token == _sessionLoadToken) _normalizing = false;
+      if (_resyncQueued && _alive) {
+        _resyncQueued = false;
+        unawaited(_normalize());
+      }
     }
   }
 
