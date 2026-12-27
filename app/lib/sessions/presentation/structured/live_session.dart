@@ -677,6 +677,23 @@ class LiveSession extends _$LiveSession {
     }
   }
 
+  /// Resyncs the open session on foreground return (issue #795): the
+  /// authoritative re-fetch ([_normalize]) the turn boundaries and durable
+  /// gaps already run — detail, current turn, permissions and questions,
+  /// reconciling the turn's active state and timers — without switching
+  /// sessions or relaunching. The bridge does not replay missed events, so
+  /// a turn that ended (or a permission / question that arrived) while
+  /// backgrounded would otherwise stay stale until a later event lands.
+  /// Marking the re-fetch as reconnect evidence also replays any queued
+  /// prompts once it succeeds, exactly as a durable-seq gap does; the
+  /// [_normalizing] guard and the [_alive] / token checks in [_normalize]
+  /// keep a duplicate or disposed resync from writing state.
+  void resyncOnForeground() {
+    if (!_alive || _loading) return;
+    _replayPendingAfterGap = true;
+    unawaited(_normalize());
+  }
+
   /// The row's copy button (issue #198).
   Future<void> copyMessage(int index) async {
     final list = messages;
