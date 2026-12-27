@@ -4636,6 +4636,35 @@ void main() {
       );
     });
 
+    test('a spawn onto a woken orphan whose session create fails leaves a '
+        'failed adoption record (issue #798)', () async {
+      // The wake path: the orb already exists with no creating record, and
+      // the post-wake session create fails — the failed record must still
+      // carry the creating edge, so canControl answers true for the caller.
+      orbs.listResult = [_runningOrb(id: 'orb757', name: 'do-it')];
+      orbs.sessionError = const OpencodeServiceError(502, 'orb unreachable');
+      scriptDispatch();
+
+      await expectLater(
+        service.spawn(
+          task: 'do the thing',
+          orb: 'do-it',
+          wait: false,
+          callerSession: 'ses_caller',
+        ),
+        throwsA(isA<OpencodeServiceError>()),
+      );
+
+      final edges = service.tasks.where((t) => t.orb == 'orb757').toList();
+      expect(edges, hasLength(1));
+      expect(edges.single.status, 'failed');
+      expect(edges.single.createdOrb, isTrue);
+      expect(
+        await service.canControl(callerSession: 'ses_caller', orbId: 'orb757'),
+        isTrue,
+      );
+    });
+
     test(
       'a spawn onto an orphan container adopts it — canControl answers '
       'true for the adopting caller and false for an unrelated session',
@@ -4749,6 +4778,100 @@ void main() {
         expect(service.tasks.where((t) => t.createdOrb), hasLength(1));
       },
     );
+  });
+
+  // Issue #798: orb_message arms a task record for the session so the
+  // watcher settles the turn and delivers its completion.
+  group('armMessageTurn (issue #798)', () {
+    test('an idle session with no record gets a record that settles and '
+        'delivers', () async {
+      orbs.listResult = [_runningOrb()];
+      backend.opencode.detailOf = (id) => _detail(id, outcome: 'succeeded');
+      backend.opencode.messagesResult = [
+        const SessionMessage(
+          id: 'm1',
+          role: 'assistant',
+          text: 'Follow-up done.',
+        ),
+      ];
+
+      final armed = await service.armMessageTurn(
+        orbId: 'a1b2c3',
+        session: 'ses_task',
+        text: 'follow up',
+        callerSession: 'ses_caller',
+      );
+
+      expect(armed.session, 'ses_task');
+      expect(armed.callerSession, 'ses_caller');
+      expect(armed.createdOrb, isFalse);
+      expect(service.tasks, hasLength(1));
+
+      await until(() => armed.isDone);
+      expect(armed.status, 'succeeded');
+      expect(
+        backend.opencode.landed.any(
+          (prompt) =>
+              prompt.$1 == 'ses_caller' &&
+              prompt.$2.contains('Orb worker done'),
+        ),
+        isTrue,
+      );
+    });
+
+    test(
+      'a steer on a running task keeps the single record unchanged',
+      () async {
+        orbs.listResult = const [];
+        orbs.createResult = _runningOrb();
+        scriptDispatch();
+        final spawned = await service.spawn(
+          task: 'do the thing',
+          wait: false,
+          callerSession: 'ses_caller',
+        );
+
+        final armed = await service.armMessageTurn(
+          orbId: 'a1b2c3',
+          session: spawned.session,
+          text: 'steer',
+          callerSession: 'ses_caller',
+        );
+
+        expect(armed.id, spawned.id);
+        expect(armed.task, 'do the thing');
+        expect(service.tasks, hasLength(1));
+      },
+    );
+
+    test('a settled record re-arms in place and settles again', () async {
+      scriptCompletedTask();
+      final spawned = await service.spawn(
+        task: 'do the thing',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      await until(() => spawned.isDone);
+      final landedBefore = backend.opencode.landed.length;
+
+      final armed = await service.armMessageTurn(
+        orbId: 'a1b2c3',
+        session: spawned.session,
+        text: 'second turn',
+        callerSession: 'ses_caller',
+      );
+
+      expect(armed.id, spawned.id);
+      expect(armed.status, 'running');
+      expect(armed.completed, isNull);
+      expect(armed.resumed, isTrue);
+      expect(armed.task, 'second turn');
+      expect(service.tasks, hasLength(1));
+
+      await until(() => armed.isDone);
+      expect(armed.status, 'succeeded');
+      expect(backend.opencode.landed.length, greaterThan(landedBefore));
+    });
   });
 
   // Issue #757: the discovery agreement — the orb-session discovery read

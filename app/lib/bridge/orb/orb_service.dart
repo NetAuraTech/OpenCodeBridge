@@ -1581,9 +1581,19 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       '/workspace',
       model: model,
     );
+    // The session id is captured before the post-creation reads (issue
+    // #798): a failure there must never lose the created session — each read
+    // is retried once, then falls back to empty, so the row still returns
+    // with the session's id.
     await _applyDefaultModel(service, session.id, model);
-    final names = await service.projectNames();
-    final active = await service.activeSessionIds();
+    final names = await _readBestEffort<Map<String, String>>(
+      service.projectNames,
+      const {},
+    );
+    final active = await _readBestEffort<Set<String>>(
+      service.activeSessionIds,
+      const {},
+    );
     // The row's flags are composed through the one home-list row composer
     // (W7b, issue #289): the orb's create no longer hand-builds its own
     // `Session`. The `orb` fact is stamped here because the raw orb service's
@@ -1591,6 +1601,20 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     // list, but a create bypasses the composite).
     return SessionRowComposer.composerFor(service)
         .row(session, names, active, orb: id);
+  }
+
+  /// Best-effort read with one retry: a transient failure is retried once,
+  /// then [fallback] answers — the read never loses the caller (issue #798).
+  Future<T> _readBestEffort<T>(Future<T> Function() read, T fallback) async {
+    try {
+      return await read();
+    } catch (_) {
+      try {
+        return await read();
+      } catch (_) {
+        return fallback;
+      }
+    }
   }
 
   /// The model (with its thinking level / variant) to apply to a new orb

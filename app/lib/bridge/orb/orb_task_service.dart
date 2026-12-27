@@ -938,13 +938,26 @@ class OrbTaskService {
         orphan.summary = 'the spawn failed before it dispatched the task: $e';
         orphan.completed = DateTime.now().millisecondsSinceEpoch;
         _persist();
-      } else if (created && !recordSettled) {
+      } else if ((created || adopted) &&
+          !recordSettled &&
+          !(e is OrbRefusalError && e.code == OrbRefusalError.orbBusy)) {
         // The spawn's window before the record was written (the session
         // create on the orb, the model probe): the throw left the created
         // orb without a record — exactly the unrecorded-container state
         // part 2's adoption repairs, but a settled record written here
         // makes the edge exist from the start (no adoption window, no
         // window where a concurrent `canControl` answers "human-created").
+        // The wake path (issue #798): a woken orphan's failure must leave the
+        // same failed/adoption record, carrying the creating edge — only the
+        // `orbBusy` refusal is excluded, since the orb already runs a task
+        // whose own record owns its edge. The caller-orb lookup is
+        // best-effort: it must never lose the fallback record.
+        String? callerOrb;
+        try {
+          callerOrb = await _hostOrbOf(callerSession ?? '');
+        } catch (_) {
+          // Best-effort: the record still carries the creating edge.
+        }
         final failed = OrbTask(
           id: 'task_${_token()}',
           orb: record.id,
@@ -954,8 +967,8 @@ class OrbTaskService {
           session: '',
           callerSession: callerSession,
           callerDirectory: callerDirectory,
-          callerOrb: await _hostOrbOf(callerSession ?? ''),
-          createdOrb: true,
+          callerOrb: callerOrb,
+          createdOrb: created || adopted,
           task: task,
           created: DateTime.now().millisecondsSinceEpoch,
           status: 'failed',
@@ -1559,6 +1572,112 @@ class OrbTaskService {
       if (task.session == session) return task.orb;
     }
     return null;
+  }
+
+  /// Arm (or re-arm) the task record bound to [session] after an
+  /// `orb_message` prompt landed (issue #798): the prompt alone leaves an
+  /// idle session with no watcher surface — a settled record's re-arm only
+  /// fires on a live active read, and a session never dispatched via
+  /// `orb_spawn` has no record at all — so the turn would never settle or
+  /// deliver its completion.
+  ///
+  /// - A **running** task for the session is a steer: returned unchanged, no
+  ///   duplicate record.
+  /// - A **settled** task is re-armed in place: back to `running`, the resume
+  ///   marker stamped, the caller / text / text-hash updated to this message,
+  ///   the window stamps cleared, and the watcher restarted.
+  /// - **No task** for the session: a fresh running record is written bound to
+  ///   the session and caller (orb row / caller-orb lookups best-effort), so
+  ///   the watcher settles the turn through the same `_check` → `_settle`
+  ///   path and delivers its completion to the caller.
+  Future<OrbTask> armMessageTurn({
+    required String orbId,
+    required String session,
+    required String text,
+    String? callerSession,
+  }) async {
+    for (final existing in _tasks) {
+      if (existing.session != session) continue;
+      if (!existing.isDone) return existing;
+      // Re-arm by replacing the record with the same id (the dispatch
+      // identity fields are final): the new turn's text / hash / caller ride
+      // on the replacement, the delivery facts carry over, and the id — the
+      // caller's handle — does not change.
+      final reArmed = OrbTask(
+        id: existing.id,
+        orb: existing.orb,
+        project: existing.project,
+        orbName: existing.orbName,
+        branch: existing.branch,
+        session: existing.session,
+        callerSession: callerSession != null && callerSession.isNotEmpty
+            ? callerSession
+            : existing.callerSession,
+        callerDirectory: existing.callerDirectory,
+        callerOrb: existing.callerOrb,
+        createdOrb: existing.createdOrb,
+        task: text,
+        textHash: _textHash(text),
+        dispatchId: existing.dispatchId,
+        created: existing.created,
+        status: 'running',
+        summary: '',
+        pr: null,
+        sha: null,
+        completed: null,
+        deliveryOwed: existing.deliveryOwed,
+        fallbackSent: existing.fallbackSent,
+        toolchain: existing.toolchain,
+        resumed: true,
+        resumedAt: DateTime.now().millisecondsSinceEpoch,
+      );
+      _tasks.remove(existing);
+      _tasks.insert(0, reArmed);
+      _idleSince.remove(reArmed.id);
+      _missingSince.remove(reArmed.id);
+      _stalledSince.remove(reArmed.id);
+      _resumeActiveSince.remove(reArmed.id);
+      _resumeWatched.remove(reArmed.id);
+      _persist();
+      _startWatching();
+      return reArmed;
+    }
+    OrbRecord? row;
+    try {
+      for (final candidate in await _listOrbs()) {
+        if (candidate.id == orbId) {
+          row = candidate;
+          break;
+        }
+      }
+    } catch (_) {
+      // Best-effort: the record still binds session + caller without the row.
+    }
+    String? callerOrb;
+    try {
+      callerOrb = await _hostOrbOf(callerSession ?? '');
+    } catch (_) {
+      // Best-effort: an unknown caller orb never blocks the arm.
+    }
+    final armed = OrbTask(
+      id: 'task_${_token()}',
+      orb: orbId,
+      project: row?.project ?? '',
+      orbName: row?.name ?? '',
+      branch: row?.branch ?? 'orb/$orbId',
+      session: session,
+      callerSession: callerSession,
+      callerOrb: callerOrb,
+      createdOrb: false,
+      task: text,
+      textHash: _textHash(text),
+      created: DateTime.now().millisecondsSinceEpoch,
+      toolchain: OrbEmbedded.toolchain,
+    );
+    _tasks.insert(0, armed);
+    _persist();
+    _startWatching();
+    return armed;
   }
 
   /// The orb the session [session] runs inside, or `null` when it is a host
