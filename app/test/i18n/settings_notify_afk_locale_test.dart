@@ -3,40 +3,13 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
 import 'package:opencodebridge/core/app/app_providers.dart' hide AppMode;
 import 'package:opencodebridge/core/ui/locale.dart';
-import 'package:opencodebridge/notify/center_notification.dart';
-import 'package:opencodebridge/notify/notification_center_providers.dart';
-import 'package:opencodebridge/notify/presentation/notification_center_panel.dart';
-import 'package:opencodebridge/sessions/events_client.dart';
-import 'package:opencodebridge/sessions/model/opencode_event_types.dart';
-import 'package:opencodebridge/sessions/sessions_providers.dart';
 import 'package:opencodebridge/settings/presentation/settings_tab.dart';
 import 'package:opencodebridge/settings/settings_providers.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
-class _IdleEventsSource implements EventSource {
-  @override
-  Stream<BridgeEvent> get events => const Stream.empty();
-
-  @override
-  Stream<SessionGap> get gaps => const Stream.empty();
-
-  @override
-  Stream<void> get reconnected => const Stream.empty();
-
-  @override
-  Future<void> connect() async {}
-
-  @override
-  Future<void> disconnect() async {}
-
-  @override
-  Future<void> reconnect() async {}
-}
 
 Future<SettingsRepository> _frenchSettings() async {
   SharedPreferences.setMockInitialValues({});
@@ -82,81 +55,6 @@ Future<void> _scroll(WidgetTester tester, Finder target) async {
 }
 
 void main() {
-  group('centerNotificationFromEvent French (issue #787)', () {
-    final fr = const AppLocalizations(AppLocale.french);
-
-    test('permission, turn and docker titles follow the locale', () {
-      final permission = centerNotificationFromEvent(
-        BridgeEvent(
-          id: 'evt_p',
-          created: 1000,
-          type: OpencodeEventType.permissionAsked,
-          data: {'sessionID': 'ses_1'},
-        ),
-        fr,
-      );
-      expect(permission?.title, 'Permission demandée');
-
-      final failed = centerNotificationFromEvent(
-        BridgeEvent(
-          id: 'evt_t',
-          created: 1000,
-          type: OpencodeEventType.sessionExecutionFailed,
-          data: {'sessionID': 'ses_1'},
-        ),
-        fr,
-      );
-      expect(failed?.title, 'Tour en échec');
-
-      final crashed = centerNotificationFromEvent(
-        BridgeEvent(
-          id: 'evt_d',
-          created: 1000,
-          type: BridgeEventType.dockerContainerCrashed,
-          data: {'name': 'postgres', 'exitCode': 137},
-        ),
-        fr,
-      );
-      expect(crashed?.title, 'Conteneur en échec');
-      expect(crashed?.body, 'postgres (sortie 137)');
-    });
-
-    test('AFK titles and needs-triage body follow the locale', () {
-      final opened = centerNotificationFromEvent(
-        BridgeEvent(
-          id: 'evt_a',
-          created: 1000,
-          type: BridgeEventType.afkPrOpen,
-          data: {
-            'repo': 'o/r',
-            'issueNumber': 41,
-            'title': 'Fix thing',
-            'prUrl': 'https://github.com/o/r/pull/7',
-          },
-        ),
-        fr,
-      );
-      expect(opened?.title, 'AFK : PR ouverte');
-
-      final failed = centerNotificationFromEvent(
-        BridgeEvent(
-          id: 'evt_f',
-          created: 1000,
-          type: BridgeEventType.afkFailed,
-          data: {
-            'repo': 'o/r',
-            'issueNumber': 41,
-            'title': 'Fix thing',
-            'reason': 'agent failed',
-          },
-        ),
-        fr,
-      );
-      expect(failed?.title, 'AFK en échec');
-      expect(failed?.body, 'Fix thing · #41 — à trier');
-    });
-  });
-
   testWidgets(
     'SettingsTab French client mode: explainer, profiles, notify, Firebase',
     (tester) async {
@@ -226,57 +124,5 @@ void main() {
 
     await _scroll(tester, find.byKey(const ValueKey('service-account-status')));
     expect(find.text('Compte de service : non configuré.'), findsOneWidget);
-  });
-
-  testWidgets('NotificationCenterPanel renders French entries', (tester) async {
-    final settings = await _frenchSettings();
-    final container = ProviderContainer(
-      overrides: [
-        appSettingsProvider.overrideWithValue(settings),
-        eventsSourceProvider.overrideWithValue(_IdleEventsSource()),
-      ],
-    );
-    container
-        .read(notificationCenterProvider.notifier)
-        .ingest(
-          BridgeEvent(
-            id: 'evt_1',
-            created: 1000,
-            type: 'permission.asked',
-            data: {'sessionID': 'ses_1'},
-          ),
-        );
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: const MaterialApp(
-          home: Scaffold(body: NotificationCenterPanel()),
-        ),
-      ),
-    );
-    await tester.pump();
-    expect(find.text('Permission demandée'), findsOneWidget);
-    container.dispose();
-  });
-
-  testWidgets('NotificationCenterPanel empty state is French', (tester) async {
-    final settings = await _frenchSettings();
-    final container = ProviderContainer(
-      overrides: [
-        appSettingsProvider.overrideWithValue(settings),
-        eventsSourceProvider.overrideWithValue(_IdleEventsSource()),
-      ],
-    );
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: const MaterialApp(
-          home: Scaffold(body: NotificationCenterPanel()),
-        ),
-      ),
-    );
-    await tester.pump();
-    expect(find.text('Aucune notification pour le moment.'), findsOneWidget);
-    container.dispose();
   });
 }

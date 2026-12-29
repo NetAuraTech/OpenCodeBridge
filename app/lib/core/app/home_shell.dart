@@ -5,8 +5,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../notify/deep_link.dart';
 import '../../notify/deep_link_target.dart';
-import '../../notify/notification_center_providers.dart';
-import '../../notify/presentation/notification_center_panel.dart';
 import '../net/net_providers.dart';
 import '../ui/connection_indicator.dart';
 import '../ui/locale.dart';
@@ -47,32 +45,6 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     ref.read(deepLinkTargetProvider.notifier).consume();
   }
 
-  /// Opens the notification center (issue #782): marks every retained
-  /// entry as seen, then shows the panel as a dialog over the tabs.
-  void _openNotificationCenter() {
-    ref.read(notificationCenterProvider.notifier).markAllRead();
-    final l10n = AppLocalizations(
-      ref.read(appSettingsProvider)?.locale ?? AppLocale.english,
-    );
-    showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(l10n.t(AppStringKey.notifications)),
-        content: const SizedBox(
-          width: 520,
-          height: 480,
-          child: NotificationCenterPanel(),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: Text(l10n.t(AppStringKey.close)),
-          ),
-        ],
-      ),
-    );
-  }
-
   @override
   void initState() {
     super.initState();
@@ -99,7 +71,6 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     final l10n = AppLocalizations(
       ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
     );
-    final unread = ref.watch(notificationCenterProvider).unreadCount;
     // A tapped notification (issue #24): switch to its tab. The target to
     // open is on the provider (the notify layer put it there) — an external
     // target is opened in the browser (there is no in-app tab to switch to);
@@ -193,30 +164,6 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                 builder: (context, _) =>
                     ConnectionIndicator(state: monitor.state, l10n: l10n),
               ),
-            ),
-          ),
-          // The notification center's bell (issue #782), left of the
-          // connection indicator: the unread count badges it, and a tap
-          // opens the center.
-          Positioned(
-            top: 0,
-            bottom: 0,
-            right: 36,
-            child: Center(
-              child: unread == 0
-                  ? IconButton(
-                      key: const Key('notification-bell'),
-                      icon: const Icon(Icons.notifications_outlined),
-                      onPressed: _openNotificationCenter,
-                    )
-                  : Badge(
-                      label: Text(l10n.formatNumber(unread)),
-                      child: IconButton(
-                        key: const Key('notification-bell'),
-                        icon: const Icon(Icons.notifications_outlined),
-                        onPressed: _openNotificationCenter,
-                      ),
-                    ),
             ),
           ),
         ],
