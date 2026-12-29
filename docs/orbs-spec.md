@@ -1,6 +1,6 @@
 # Orbs — consolidated feature spec
 
-**Status**: locked. This is the hand-off spec of the Orbs feature for the implementation effort — its entry point.
+**Status**: locked. This is the hand-off spec of the Orbs feature for the implementation effort — its entry point. *Historical spec, extended by later work*: the orb system has since grown the per-orb session list and detail view (#722/#728), bridge-injected orb notifications and host-injected "Host" labels (#754/#756, #761/#762), spawn atomicity (#758), stop-import and `moveSessionToOrb` export (#792/#794), and spawn reliability (#798/#800) — for current truth, read [`GLOSSARY.md`](../GLOSSARY.md) (the Orb terms) and the orb code (`app/lib/bridge/orb/`, `app/lib/orbs/`).
 **Source**: wayfinder map [#76 Orbs — spec: opencode agents coding in Docker sandboxes](https://github.com/NetAuraTech/OpenCodeBridge/issues/76). Every section cites the ticket that decided it (GitHub issue numbers). The tickets' resolution comments hold the full deliberation; this document is the consolidated, normative view.
 
 **Domain**: Flutter app OpenCodeBridge; the **bridge** (server mode) is the single API of the app. The orb host is the machine running the bridge — local Docker, Windows and Linux (no WSL). Vocabulary: [`GLOSSARY.md`](../GLOSSARY.md) (Orb, Orb session, Stop, Wake, Move, Seed, Broken orb, Session, Project, Bridge, Server mode).
