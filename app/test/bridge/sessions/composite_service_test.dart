@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -308,6 +309,44 @@ class FakeService implements OpencodeService {
   Future<void> reload() async {}
 }
 
+/// A [FakeService] whose [listSessions] blocks exactly once — on its
+/// [blockCall]-th call (1-based) — holding that call open on [gate] after
+/// signalling through [entered]. The concurrency regression (issue #811)
+/// uses it to hold a home-list read's merge-loop call open **mid-iteration**
+/// of the composite's live upstream map, while a concurrent reconcile
+/// mutates the map: the iterator the live code runs over the map would throw
+/// [ConcurrentModificationError] when it resumes.
+class _GatedListFake extends FakeService {
+  _GatedListFake({
+    required List<OpencodeSession> sessions,
+    required this.blockCall,
+  }) : super(sessions: sessions);
+
+  /// The one [listSessions] call number that blocks (1-based).
+  final int blockCall;
+
+  /// The [listSessions] calls served so far (the block is one-shot: later
+  /// calls pass straight through).
+  int listCalls = 0;
+
+  /// Completed when the blocking call starts — the test's rendezvous: the
+  /// read has reached the iteration the reconcile is about to mutate.
+  final Completer<void> entered = Completer();
+
+  /// The block itself: completed by the test to release the call.
+  final Completer<void> gate = Completer();
+
+  @override
+  Future<List<OpencodeSession>> listSessions() async {
+    listCalls++;
+    if (listCalls == blockCall) {
+      entered.complete();
+      await gate.future;
+    }
+    return super.listSessions();
+  }
+}
+
 const hostSession = OpencodeSession(
   id: 'ses_host',
   title: 'host',
@@ -322,6 +361,16 @@ const orbSession = OpencodeSession(
   projectId: 'p1',
   created: 200,
   location: '/orb',
+);
+
+// The second orb of the concurrency regression (issue #811): the spawn that
+// lands mid-read, discovered by the reconcile racing the reader.
+const orb2Session = OpencodeSession(
+  id: 'ses_orb2',
+  title: 'orb2',
+  projectId: 'p1',
+  created: 300,
+  location: '/orb2',
 );
 
 // An archived session (issue #234): the flag rides the row, and the
@@ -509,6 +558,66 @@ void main() {
         composite.listSessions(),
         throwsA(isA<OpencodeServiceError>()),
       );
+    });
+  });
+
+  // Issue #811: a concurrent orb-spawn burst reconciles the live upstream
+  // map while a home-list read iterates it across awaits — the map iterator
+  // throws ConcurrentModificationError, the read dies, and the sessions it
+  // was merging are lost (the symptom the host task log recorded during the
+  // spawn bursts). The readers snapshot the map before iterating (the fix
+  // this test pins): a spawn mid-read rides the next refresh, and the read
+  // answers from its snapshot.
+  group('CompositeOpencodeService concurrent reconcile (issue #811)', () {
+    test('a spawn-burst reconcile during a home-list read does not throw '
+        'ConcurrentModificationError', () async {
+      final host = FakeService(sessions: [hostSession]);
+      final orbs = [runningOrb('orb1')];
+      // orb1's listSessions call numbers: the prime pass's register (1),
+      // the prime pass's merge loop (2), the racing read's register (3),
+      // and the racing read's merge loop (4) — the fourth is the one held
+      // open, mid-iteration of the live upstream map.
+      final orb1 = _GatedListFake(sessions: [orbSession], blockCall: 4);
+      final orb2 = FakeService(sessions: [orb2Session]);
+      final composite = makeComposite(
+        host: host,
+        orbs: () async => orbs,
+        passwords: (id) async => id == 'orb2' ? 'pw2' : 'pw1',
+        upstreams: {
+          'http://127.0.0.1:41234|pw1': orb1,
+          'http://127.0.0.1:41235|pw2': orb2,
+        },
+      );
+      await composite.listSessions(); // prime: upstreams + table wired.
+
+      // The racing read: its refresh completes, then its merge loop opens
+      // the iteration over the live map and blocks on orb1's held call.
+      final read = composite.listSessions();
+      await orb1.entered.future;
+
+      // The spawn burst lands mid-read: the new orb passes the gate, and a
+      // concurrent per-session op (the prompt's route) runs the reconcile
+      // that adds it to the live map while the read still iterates it.
+      orbs.add(runningOrb('orb2', url: 'http://127.0.0.1:41235'));
+      await composite.prompt('ses_orb', 'burst');
+
+      // Release the read: it resumes the iteration over the map the
+      // reconcile just mutated — the snapshot (issue #811) carries it.
+      orb1.gate.complete();
+      final all = await read;
+
+      // The read answers from its snapshot: the spawn's rows ride the next
+      // refresh, and the read never threw ConcurrentModificationError.
+      expect(all.map((s) => s.id), ['ses_host', 'ses_orb']);
+      expect(all.firstWhere((s) => s.id == 'ses_orb').orb, 'orb1');
+
+      // The next refresh discovers the spawn.
+      final next = await composite.listSessions();
+      expect(
+        next.map((s) => s.id),
+        containsAll(['ses_host', 'ses_orb', 'ses_orb2']),
+      );
+      expect(next.firstWhere((s) => s.id == 'ses_orb2').orb, 'orb2');
     });
   });
 
