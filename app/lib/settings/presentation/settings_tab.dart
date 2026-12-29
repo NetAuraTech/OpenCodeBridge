@@ -84,8 +84,9 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
     // access work.
     final showTailscaleExplainer =
         mode == AppMode.client && !settings.tailscaleExplainerDismissed;
-    return ListView(
-      padding: const EdgeInsets.all(8),
+
+    final generalPage = _SettingsPage(
+      key: const PageStorageKey<String>('settings-general'),
       children: [
         if (showTailscaleExplainer)
           _TailscaleExplainerCard(
@@ -104,9 +105,22 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
         _SectionLabel(l10n.t(AppStringKey.language)),
         _LanguageSection(
           settings: settings,
+          l10n: l10n,
           onChanged: actions.onLocaleChanged,
+          onRelaunchApp: actions.onRelaunchApp,
         ),
         const SizedBox(height: 8),
+        _SectionLabel(l10n.t(AppStringKey.about)),
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text('OpenCodeBridge v$kAppVersion'),
+        ),
+      ],
+    );
+
+    final connectionPage = _SettingsPage(
+      key: const PageStorageKey<String>('settings-connection'),
+      children: [
         _SectionLabel(l10n.t(AppStringKey.hostConnection)),
         // Bridge profiles (issue #774): client mode only, managed by the
         // settings domain's [BridgeProfilesSection]; server mode stays
@@ -125,33 +139,99 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
             ),
           ),
         const SizedBox(height: 8),
-        // The AFK agent (spec #376, T1): a server-mode-only section (the AFK
-        // system runs on the host that owns the bridge; client mode has no
-        // bridge to arm it on). It sits after "Host connection" and holds the
-        // arming toggle (default off), the parallel-orbs cap (1–10, default 5),
-        // and the model (free text; empty = inherit the service's default) —
-        // the afk domain's own presentation ([AfkSection], issue #711); the
-        // server-mode branch below is the tab's render seam, the section's
-        // behavior lives in the afk domain.
-        if (mode == AppMode.server) ...[
-          _SectionLabel(l10n.t(AppStringKey.afkAgent)),
-          const AfkSection(),
-          const SizedBox(height: 8),
-        ],
         _SectionLabel(l10n.t(AppStringKey.tunnel)),
         const TunnelSection(),
-        const SizedBox(height: 8),
-        _SectionLabel(l10n.t(AppStringKey.notifications)),
-        NotifySection(serviceAccountPath: widget.serviceAccountPath),
-        const SizedBox(height: 8),
-        _SectionLabel(l10n.t(AppStringKey.about)),
-        Padding(
-          padding: const EdgeInsets.all(16),
-          child: Text('OpenCodeBridge v$kAppVersion'),
-        ),
       ],
     );
+
+    // The AFK agent (spec #376, T1): server mode only — the AFK system runs
+    // on the host that owns the bridge; client mode has no bridge to arm it
+    // on, and the tab itself is absent there (issue #804). It holds the
+    // parallel-orbs cap (1–10, default 5) and the model (free text; empty =
+    // inherit the service's default) — the afk domain's own presentation
+    // ([AfkSection], issue #711); this page is the tab's render seam.
+    final afkPage = _SettingsPage(
+      key: const PageStorageKey<String>('settings-afk'),
+      children: [
+        _SectionLabel(l10n.t(AppStringKey.afkAgent)),
+        const AfkSection(),
+      ],
+    );
+
+    final notificationsPage = _SettingsPage(
+      key: const PageStorageKey<String>('settings-notifications'),
+      children: [
+        _SectionLabel(l10n.t(AppStringKey.notifications)),
+        NotifySection(serviceAccountPath: widget.serviceAccountPath),
+      ],
+    );
+
+    final tabs = <_SettingsTabSpec>[
+      _SettingsTabSpec(
+        key: const ValueKey<String>('settings-tab-general'),
+        label: l10n.t(AppStringKey.settingsGeneral),
+        page: generalPage,
+      ),
+      _SettingsTabSpec(
+        key: const ValueKey<String>('settings-tab-connection'),
+        label: l10n.t(AppStringKey.settingsConnection),
+        page: connectionPage,
+      ),
+      if (mode == AppMode.server)
+        _SettingsTabSpec(
+          key: const ValueKey<String>('settings-tab-afk'),
+          label: l10n.t(AppStringKey.settingsAfk),
+          page: afkPage,
+        ),
+      _SettingsTabSpec(
+        key: const ValueKey<String>('settings-tab-notifications'),
+        label: l10n.t(AppStringKey.settingsNotifications),
+        page: notificationsPage,
+      ),
+    ];
+
+    return DefaultTabController(
+      key: ValueKey('settings-tabs-${tabs.length}'),
+      length: tabs.length,
+      child: Column(
+        children: [
+          // Scrollable tabs keep the labels readable on phone widths without
+          // overflowing the row (issue #804: responsive presentation).
+          TabBar(
+            isScrollable: true,
+            tabs: [for (final tab in tabs) Tab(key: tab.key, text: tab.label)],
+          ),
+          Expanded(
+            child: TabBarView(children: [for (final tab in tabs) tab.page]),
+          ),
+        ],
+      ),
+    );
   }
+}
+
+class _SettingsTabSpec {
+  const _SettingsTabSpec({
+    required this.key,
+    required this.label,
+    required this.page,
+  });
+
+  final Key key;
+  final String label;
+  final Widget page;
+}
+
+/// One settings tab page: the same scrollable padding the tab had when all
+/// sections shared a single ListView (issue #804).
+class _SettingsPage extends StatelessWidget {
+  const _SettingsPage({super.key, required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) =>
+      ListView(padding: const EdgeInsets.all(8), children: children);
 }
 
 /// The theme choice (issue #49): Light, Dark, or System (follow the OS).
@@ -209,17 +289,29 @@ class _ThemeSectionState extends State<_ThemeSection> {
 }
 
 /// The language choice (issue #784): English or French. The choice
-/// persists on change and re-applies live across the app (no restart),
-/// like the theme.
+/// persists on change; the app is only partially translated until the next
+/// launch, so the change prompts the user to relaunch or continue with the
+/// partial language (issue #804).
 class _LanguageSection extends StatefulWidget {
-  const _LanguageSection({required this.settings, required this.onChanged});
+  const _LanguageSection({
+    required this.settings,
+    required this.l10n,
+    required this.onChanged,
+    this.onRelaunchApp,
+  });
 
   final SettingsRepository settings;
+  final AppLocalizations l10n;
 
   /// Re-localizes the whole app live after the choice is persisted
   /// (issue #784); `null` leaves the choice persisted but unapplied
   /// until a relaunch.
   final VoidCallback? onChanged;
+
+  /// Soft-relaunches the app (issue #804) when the user confirms the
+  /// language-switch prompt's "Relaunch the app" action; `null` is a no-op
+  /// (the choice still persists for the next launch).
+  final VoidCallback? onRelaunchApp;
 
   @override
   State<_LanguageSection> createState() => _LanguageSectionState();
@@ -228,15 +320,46 @@ class _LanguageSection extends StatefulWidget {
 class _LanguageSectionState extends State<_LanguageSection> {
   late AppLocale _selected = widget.settings.locale;
 
+  Future<void> _onChanged(AppLocale? value) async {
+    if (value == null || value == _selected) return;
+    setState(() => _selected = value);
+    widget.settings.locale = value;
+    widget.onChanged?.call();
+    if (!mounted) return;
+    // The prompt speaks the locale the UI was already showing: the rest of
+    // the app has not relaunched yet, so it stays readable in the current
+    // (still mostly translated) language.
+    final l10n = widget.l10n;
+    final relaunch = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        key: const ValueKey('language-switch-dialog'),
+        title: Text(l10n.t(AppStringKey.languageSwitchTitle)),
+        content: Text(l10n.t(AppStringKey.languageSwitchBody)),
+        actions: [
+          TextButton(
+            key: const ValueKey('language-switch-continue'),
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.t(AppStringKey.languageSwitchContinue)),
+          ),
+          FilledButton(
+            key: const ValueKey('language-switch-relaunch'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.t(AppStringKey.languageSwitchRelaunch)),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (relaunch == true) {
+      widget.onRelaunchApp?.call();
+    }
+  }
+
   @override
   Widget build(BuildContext context) => RadioGroup<AppLocale>(
     groupValue: _selected,
-    onChanged: (value) {
-      if (value == null) return;
-      setState(() => _selected = value);
-      widget.settings.locale = value;
-      widget.onChanged?.call();
-    },
+    onChanged: _onChanged,
     child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [

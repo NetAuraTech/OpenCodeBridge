@@ -71,6 +71,14 @@ Future<void> _pumpSettings(
   await tester.pump();
 }
 
+Future<void> _openTab(WidgetTester tester, String key) async {
+  final tab = find.byKey(ValueKey<String>(key));
+  await tester.ensureVisible(tab);
+  await tester.pumpAndSettle();
+  await tester.tap(tab);
+  await tester.pumpAndSettle();
+}
+
 Future<void> _scroll(WidgetTester tester, Finder target) async {
   await tester.dragUntilVisible(
     target,
@@ -166,12 +174,14 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Compris'), findsOneWidget);
+      await _openTab(tester, 'settings-tab-connection');
       await _scroll(tester, find.byKey(const ValueKey('bridge-profile-add')));
       expect(find.text('Nom du profil'), findsOneWidget);
       expect(find.text('URL du tailnet'), findsOneWidget);
       expect(find.text('Ajouter un profil'), findsOneWidget);
       expect(find.text('Aucun profil de pont pour le moment.'), findsOneWidget);
 
+      await _openTab(tester, 'settings-tab-notifications');
       await _scroll(
         tester,
         find.byKey(const ValueKey('notify-permission-asked')),
@@ -208,6 +218,7 @@ void main() {
       localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
       serviceAccountPath: '${tmp.path}/service-account.json',
     );
+    await _openTab(tester, 'settings-tab-afk');
     await _scroll(tester, find.byKey(const ValueKey('afk-parallel-orbs')));
     expect(find.text('Orbs parallèles'), findsOneWidget);
     expect(find.text('Modèle'), findsOneWidget);
@@ -224,6 +235,7 @@ void main() {
     await tester.pump();
     expect(find.textContaining('entre 1 et 10'), findsOneWidget);
 
+    await _openTab(tester, 'settings-tab-notifications');
     await _scroll(tester, find.byKey(const ValueKey('service-account-status')));
     expect(find.text('Compte de service : non configuré.'), findsOneWidget);
   });
