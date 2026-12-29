@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_http_service.dart';
@@ -417,6 +419,47 @@ void main() {
       });
     });
   });
+
+  group('the pooled HttpClient (issue #812)', () {
+    test('one client per service: every request reuses the pooled client, '
+        'closed only on dispose', () async {
+      final client = _CountingHttpClient();
+      final service = OpencodeHttpService(
+        baseUrl: base,
+        password: password,
+        httpClient: client,
+      );
+      await service.listSessions();
+      await service.listSessions();
+      await service.projects();
+      // Three requests, one client: the pool is opened once and reused —
+      // the per-request client burned a file descriptor per request (the
+      // EMFILE the issue reports).
+      expect(client.openUrlCalls, 3);
+      expect(client.closeCalls, 0);
+      service.dispose();
+      expect(client.closeCalls, 1);
+      expect(client.closedWithForce, isTrue);
+      // Idempotent: a second dispose is a no-op.
+      service.dispose();
+      expect(client.closeCalls, 1);
+    });
+
+    test('the injected transport seam builds no client at all', () async {
+      final client = _CountingHttpClient();
+      final service = OpencodeHttpService(
+        baseUrl: base,
+        password: password,
+        transport: (_) async =>
+            (statusCode: 200, body: '{"data":[]}', timedOut: false),
+        httpClient: client,
+      );
+      await service.listSessions();
+      expect(client.openUrlCalls, 0);
+      service.dispose();
+      expect(client.closeCalls, 1);
+    });
+  });
 }
 
 /// A fake transport failure, standing in for a socket-level error.
@@ -427,4 +470,95 @@ class SocketFailure implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// A counting [HttpClient] fake (the repo's `noSuchMethod` fake pattern, as
+/// the proxy-policy spy): records every `openUrl` and every `close`, and
+/// answers a canned 200 with the empty list envelope. The unimplemented
+/// surface of the interface throws on touch (the pooling tests never
+/// reach it).
+class _CountingHttpClient implements HttpClient {
+  int openUrlCalls = 0;
+  int closeCalls = 0;
+  bool closedWithForce = false;
+
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri uri) async {
+    openUrlCalls++;
+    return _FakeRequest();
+  }
+
+  @override
+  void close({bool force = false}) {
+    closeCalls++;
+    closedWithForce = force;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// The pooled client's one request shape: the headers recorded, the write
+/// a no-op (the pooling tests ride reads), the close answering the canned
+/// 200.
+class _FakeRequest implements HttpClientRequest {
+  final _FakeHeaders _headers = _FakeHeaders();
+
+  @override
+  HttpHeaders get headers => _headers;
+
+  @override
+  void write(Object? obj) {}
+
+  @override
+  Future<HttpClientResponse> close() async => _FakeResponse('{"data":[]}');
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// The header surface the pooled transport touches: `set` records, the
+/// rest throws on touch.
+class _FakeHeaders implements HttpHeaders {
+  final Map<String, String> values = {};
+
+  @override
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {
+    values[name] = '$value';
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// The canned reply: a 200 whose body is the empty list envelope — a real
+/// [Stream] surface (`listen` + `transform`) so the transport's
+/// `transform(Utf8Decoder()).join()` decode runs unchanged.
+class _FakeResponse implements HttpClientResponse {
+  _FakeResponse(this._body);
+
+  final String _body;
+
+  @override
+  int get statusCode => 200;
+
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int> event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => Stream<List<int>>.value(utf8.encode(_body)).listen(
+    onData,
+    onError: onError,
+    onDone: onDone,
+    cancelOnError: cancelOnError,
+  );
+
+  @override
+  Stream<R> transform<R>(StreamTransformer<List<int>, R> streamTransformer) =>
+      streamTransformer.bind(this);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
