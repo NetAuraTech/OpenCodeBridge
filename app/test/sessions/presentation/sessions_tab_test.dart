@@ -123,17 +123,6 @@ const _modelB = Session(
   model: ModelRef(id: 'claude-sonnet', providerId: 'anthropic'),
 );
 
-/// A waiting session (issue #766's status filter): idle otherwise.
-const _waiting = Session(
-  id: 'ses_wait',
-  title: 'waiting work',
-  project: SessionProject(id: 'p1', name: 'app'),
-  created: 150,
-  location: '/code/app',
-  active: false,
-  waiting: true,
-);
-
 /// A session living on a running orb (spec §9.2), built per call so each test
 /// gets its own list (a `const` fixture would be canonicalised in the cache).
 Session _orbSession() => Session(
@@ -1427,7 +1416,7 @@ void main() {
       });
     });
 
-    group('search and status filter (issue #766)', () {
+    group('search (issue #766)', () {
       final searchField = find.byKey(const ValueKey('sessions-search'));
 
       testWidgets('search matches title case-insensitively', (tester) async {
@@ -1465,33 +1454,6 @@ void main() {
           findsOneWidget,
         );
         expect(find.byKey(const ValueKey('session-ses_model_a')), findsNothing);
-      });
-
-      testWidgets('status chips filter by live status', (tester) async {
-        await _pumpTab(tester, rows: [_two, _one, _waiting]);
-
-        await tester.tap(find.byKey(const ValueKey('sessions-status-active')));
-        await tester.pump();
-        expect(find.byKey(const ValueKey('session-ses_2')), findsOneWidget);
-        expect(find.byKey(const ValueKey('session-ses_1')), findsNothing);
-        expect(find.byKey(const ValueKey('session-ses_wait')), findsNothing);
-
-        await tester.tap(find.byKey(const ValueKey('sessions-status-waiting')));
-        await tester.pump();
-        expect(find.byKey(const ValueKey('session-ses_wait')), findsOneWidget);
-        expect(find.byKey(const ValueKey('session-ses_2')), findsNothing);
-
-        await tester.tap(find.byKey(const ValueKey('sessions-status-idle')));
-        await tester.pump();
-        expect(find.byKey(const ValueKey('session-ses_1')), findsOneWidget);
-        expect(find.byKey(const ValueKey('session-ses_wait')), findsNothing);
-        expect(find.byKey(const ValueKey('session-ses_2')), findsNothing);
-
-        await tester.tap(find.byKey(const ValueKey('sessions-status-all')));
-        await tester.pump();
-        expect(find.byKey(const ValueKey('session-ses_1')), findsOneWidget);
-        expect(find.byKey(const ValueKey('session-ses_2')), findsOneWidget);
-        expect(find.byKey(const ValueKey('session-ses_wait')), findsOneWidget);
       });
 
       testWidgets('search respects the Active surface', (tester) async {

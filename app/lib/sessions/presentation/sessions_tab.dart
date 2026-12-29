@@ -19,7 +19,6 @@ import '../events_client.dart';
 import '../model/session.dart';
 import '../sessions_providers.dart';
 import '../sessions_repository.dart';
-import 'cost_aggregates_panel.dart';
 import 'home_list_state.dart';
 import 'move_to_orb_dialog.dart';
 import 'new_project_dialog.dart';
@@ -667,7 +666,6 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
       onCreateInProject: _createInProject,
       onToggleSurface: _toggleArchivedSurface,
       onSearchChanged: _onSearchChanged,
-      onStatusChanged: _onStatusChanged,
       onAfkArmState: _controller.afkArmState,
       onAfkArmed: _onAfkArmed,
       onEnterMultiSelection: _enterMultiSelection,
@@ -694,7 +692,6 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
           ref.read(homeNavigationProvider.notifier).orbChipTapped(orbId),
       onStop: client == null ? null : _stopTurn,
       onPin: client == null ? null : _setPin,
-      onShowCosts: client == null ? null : _showCosts,
       onRefresh: _controller.load,
     );
   }
@@ -850,13 +847,6 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     setState(() => _controller.list.setSearchQuery(query));
   }
 
-  /// The status filter (issue #766): narrows the surface rows by live status
-  /// — no fetch, no bridge call.
-  void _onStatusChanged(HomeListStatusFilter filter) {
-    if (!mounted) return;
-    setState(() => _controller.list.setStatusFilter(filter));
-  }
-
   /// The row's Archive / Unarchive (issue #235): the non-destructive exit
   /// beside Delete. Archive hides the session from the Active surface — the
   /// session itself keeps running and stays fully usable per-id (the
@@ -896,49 +886,6 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
       // The in-place patch moved the row: re-render from the module's state.
       setState(() {});
     }
-  }
-
-  /// Opens the cost-aggregates view (issue #780) over the loaded rows.
-  Future<void> _showCosts() async {
-    final client = _client;
-    if (client == null) return;
-    final rows = _controller.list.rows ?? const <Session>[];
-    await showDialog<void>(
-      context: context,
-      builder: (context) => Dialog(
-        key: const ValueKey('cost-aggregates-dialog'),
-        child: SizedBox(
-          width: 560,
-          height: 520,
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Expanded(child: Text(_l10n.t(AppStringKey.sessionCosts))),
-                    IconButton(
-                      key: const ValueKey('cost-aggregates-close'),
-                      icon: const Icon(Icons.close),
-                      onPressed: () => Navigator.pop(context),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Expanded(
-                  child: CostAggregatesPanel(
-                    l10n: _l10n,
-                    client: client,
-                    rows: rows,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
   }
 
   /// Flips a project group's arming (spec #407, T6): the controller persists
