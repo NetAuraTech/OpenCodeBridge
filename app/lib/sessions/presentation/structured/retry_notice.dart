@@ -57,9 +57,18 @@ class RetryNoticeState extends State<RetryNotice> {
   /// when the row unmounts (the retry cleared) and a later retry re-mounts it.
   bool _expanded = false;
 
-  /// The provider's raw body (the `retry.error.response.body`), or `null` when
-  /// the error carried none (then nothing is truncated or expandable).
-  String? get _body => widget.retry.error.body?.toString();
+  /// The truncatable body of the line: the provider's raw body (the
+  /// `retry.error.response.body`) when the error carried one; otherwise the
+  /// error message itself when it is long enough to truncate. Some provider
+  /// failures (e.g. `provider.invalid-output`) carry no separate
+  /// `response.body` and append their long JSON detail to `message` instead,
+  /// so the message is the body to truncate and expand (issue #805).
+  String? get _body {
+    final body = widget.retry.error.body?.toString();
+    if (body != null) return body;
+    final message = widget.retry.error.message;
+    return message.length > _collapsedBodyLength ? message : null;
+  }
 
   /// True when the body is long enough that the collapsed form truncates it
   /// (and so the row offers the expand affordance).
@@ -79,7 +88,8 @@ class RetryNoticeState extends State<RetryNotice> {
   /// The verbatim line (the TUI's copy, issue #156): `Retry due · attempt N ·
   /// {error message}`. The message already ends with the provider body, so the
   /// body is the part that may be truncated; the head stays verbatim. When the
-  /// error carries no body, the head is the whole message.
+  /// error carries no body and the message is short, the head is the whole
+  /// message; a long body-less message is itself the truncatable body.
   String get _line {
     final error = widget.retry.error;
     final body = _body;

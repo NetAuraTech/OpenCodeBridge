@@ -8,6 +8,7 @@ import 'package:opencodebridge/core/app/app_mode.dart';
 // `hide AppMode`: the providers file carries a notifier class with the enum's
 // name; this file wants the enum only.
 import 'package:opencodebridge/core/app/app_providers.dart' hide AppMode;
+import 'package:opencodebridge/core/ui/locale.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/bridge/sessions/sessions_repository.dart'
     as bridge_sessions;
@@ -369,10 +370,14 @@ class _FakeSessionsRepository extends SessionsRepository {
     outcome: null,
   );
 
-  @override
-  Future<List<SessionMessage>> getMessages(String id) async => const [
+  /// The history the detail pane reads for a selected session (issue #805:
+  /// tests can script an in-flight retry row).
+  List<SessionMessage> messagesResult = const [
     SessionMessage(role: 'user', text: 'hello'),
   ];
+
+  @override
+  Future<List<SessionMessage>> getMessages(String id) async => messagesResult;
 
   @override
   Future<MessagePage> getMessagesPage(
@@ -380,10 +385,7 @@ class _FakeSessionsRepository extends SessionsRepository {
     int limit = 50,
     String? cursor,
   }) async {
-    return const MessagePage(
-      messages: [SessionMessage(role: 'user', text: 'hello')],
-      nextCursor: null,
-    );
+    return MessagePage(messages: messagesResult, nextCursor: null);
   }
 
   @override
@@ -1197,6 +1199,117 @@ void main() {
           // The list still shows both rows.
           expect(find.byKey(const ValueKey('session-ses_1')), findsOneWidget);
           expect(find.byKey(const ValueKey('session-ses_3')), findsOneWidget);
+        },
+      );
+    });
+
+    group('embedded retry line (issue #805)', () {
+      // The reported #879-shaped failure: provider output validation failed on
+      // a non-finite value, the error carries no `response.body` and embeds
+      // the provider's long JSON payload in `message` instead — attempt 3 on
+      // an orb session, read in French through the real `SessionsTab` host.
+      const nonFiniteBody =
+          '{"id":"chatcmpl-9f1b2c","object":"chat.completion","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"write","arguments":"{\\"path\\":\\"/x\\",\\"value\\":NaN}"}}]}}],"usage":{"prompt_tokens":1234,"completion_tokens":567,"total_tokens":1801}}';
+      const nonFiniteMessage = 'Non-finite model output: $nonFiniteBody';
+      const retryError = StructuredError(
+        type: 'provider.invalid-output',
+        message: nonFiniteMessage,
+        status: 200,
+      );
+      final retryHistory = [
+        const SessionMessage(
+          id: 'msg_u',
+          role: 'user',
+          text: 'Reply with exactly: one',
+          created: 1794332639928,
+        ),
+        const SessionMessage(
+          id: 'msg_a',
+          role: 'assistant',
+          created: 1794332643517,
+          retry: MessageRetry(attempt: 3, at: 1794332647492, error: retryError),
+        ),
+      ];
+      final notice = find.byKey(const ValueKey('message-retry'));
+      Text noticeLine(WidgetTester tester) => tester.widget<Text>(
+        find.descendant(of: notice, matching: find.byType(Text)),
+      );
+
+      testWidgets(
+        'tap expands and collapses the long message body on an orb session '
+        'in French (issue #805)',
+        (tester) async {
+          SharedPreferences.setMockInitialValues({});
+          final settings = await SettingsRepository.load();
+          settings.locale = AppLocale.french;
+          // The sidebar is collapsed and the session is opened through a deep
+          // link: the real tab host renders the detail pane without the list
+          // pane (which overflows in French with the test font).
+          settings.sessionsSidebarCollapsed = true;
+          final client = _FakeSessionsRepository(rows: [_orbSession()])
+            ..messagesResult = retryHistory;
+          final container = ProviderContainer(
+            overrides: [
+              sessionsProvider.overrideWithValue(client),
+              eventsSourceProvider.overrideWithValue(_FakeEventsSource()),
+              fsProvider.overrideWithValue(_FakeFsClient()),
+              orbsProvider.overrideWithValue(_FakeOrbsRepository()),
+              appSettingsProvider.overrideWithValue(settings),
+              appModeProvider.overrideWithValue(const AppModeEntry()),
+              appActionsProvider.overrideWithValue(const AppActionsBag()),
+            ],
+          );
+          container
+              .read(deepLinkTargetProvider.notifier)
+              .apply(DeepLink.session('ses_orb1'));
+
+          await tester.pumpWidget(
+            UncontrolledProviderScope(
+              container: container,
+              child: MaterialApp(home: Scaffold(body: SessionsTab())),
+            ),
+          );
+          // The panel's history future resolves over a few frames; pump
+          // manually rather than settle, since the live turn tick and retry
+          // poll timers never settle.
+          for (var i = 0; i < 5; i++) {
+            await tester.pump();
+          }
+
+          expect(
+            find.byKey(const ValueKey('sessions-list-pane')),
+            findsNothing,
+          );
+          expect(find.byType(StructuredSessionPanel), findsOneWidget);
+          expect(notice, findsOneWidget);
+          // Collapsed: the French copy on one line.
+          var line = noticeLine(tester);
+          expect(line.data, startsWith('Nouvelle tentative due · essai 3 · '));
+          expect(line.maxLines, 1);
+
+          // Tap: the line expands to the full message (the reported failure:
+          // before the fix the tap leaves the line truncated).
+          await tester.tap(notice);
+          await tester.pump();
+          line = noticeLine(tester);
+          expect(line.maxLines, isNull);
+          expect(line.data, contains(nonFiniteMessage));
+          expect(find.byIcon(Icons.expand_less), findsOneWidget);
+
+          // Tap again: back to the truncated one-line form — the long JSON is
+          // cut short with an ellipsis and the expand affordance.
+          await tester.tap(notice);
+          await tester.pump();
+          line = noticeLine(tester);
+          expect(line.maxLines, 1);
+          expect(line.data, isNot(contains(nonFiniteBody)));
+          expect(line.data, endsWith('…'));
+          expect(find.byIcon(Icons.expand_more), findsOneWidget);
+
+          // Dispose the active panel and its container so the turn tick and
+          // retry poll timers are cancelled.
+          await tester.pumpWidget(const SizedBox());
+          container.dispose();
         },
       );
     });
