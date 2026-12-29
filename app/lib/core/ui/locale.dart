@@ -11,7 +11,6 @@ library;
 
 import '../../docker/model/compose_project.dart';
 import '../../docker/model/container.dart';
-import '../../sessions/model/cost_aggregate.dart';
 import '../../tunnel/model/tunnel_report.dart';
 
 enum AppLocale {
@@ -61,7 +60,6 @@ enum AppStringKey {
   about,
   noBridgeConfigured,
   // Sessions domain (#785).
-  costs,
   noSearchMatches,
   noArchivedSessions,
   noSessionsYet,
@@ -69,9 +67,6 @@ enum AppStringKey {
   newProject,
   active,
   archived,
-  all,
-  waiting,
-  idle,
   searchSessions,
   clearSearch,
   newSession,
@@ -92,7 +87,6 @@ enum AppStringKey {
   moveToOrbBody,
   orbName,
   orbNameExample,
-  sessionCosts,
   selectMode,
   selectedCount,
   batchPin,
@@ -202,14 +196,6 @@ enum AppStringKey {
   couldNotRebuildImage,
   couldNotLoadOrbSessions,
   noSessionsOnOrb,
-  // Cost aggregates (#785).
-  csvCopied,
-  noSessionsToAggregate,
-  loadingCosts,
-  couldNotLoadCosts,
-  total,
-  exportCsv,
-  topExpensive,
   // New project dialog (#785).
   back,
   newFolder,
@@ -293,9 +279,6 @@ enum AppStringKey {
   creationFailed,
   waitingBoot,
   orbSessionsTitle,
-  periodDay,
-  periodWeek,
-  periodMonth,
   couldNotListDirectoriesGeneric,
   copiedMessage,
   compacting,
@@ -574,7 +557,6 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.about: 'About',
   AppStringKey.noBridgeConfigured:
       'No bridge configured. Set the tunnel URL in Settings.',
-  AppStringKey.costs: 'Costs',
   AppStringKey.noSearchMatches: 'No sessions match your search.',
   AppStringKey.noArchivedSessions: 'No archived sessions yet.',
   AppStringKey.noSessionsYet: 'No sessions yet.',
@@ -582,9 +564,6 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.newProject: 'New project',
   AppStringKey.active: 'Active',
   AppStringKey.archived: 'Archived',
-  AppStringKey.all: 'All',
-  AppStringKey.waiting: 'Waiting',
-  AppStringKey.idle: 'Idle',
   AppStringKey.searchSessions: 'Search sessions',
   AppStringKey.clearSearch: 'Clear search',
   AppStringKey.newSession: 'New session',
@@ -606,7 +585,6 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.moveToOrbBody: '"{title}" will be moved onto the orb named below. The orb is created with a full boot when absent, and the move runs to completion before the list refreshes.',
   AppStringKey.orbName: 'Orb name',
   AppStringKey.orbNameExample: 'e.g. dev',
-  AppStringKey.sessionCosts: 'Session costs',
   AppStringKey.selectMode: 'Select',
   AppStringKey.selectedCount: '{count} selected',
   AppStringKey.batchPin: 'Pin selected',
@@ -729,13 +707,6 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.couldNotLoadOrbSessions:
       'Could not load the sessions (status {status}).',
   AppStringKey.noSessionsOnOrb: 'No sessions on this orb.',
-  AppStringKey.csvCopied: 'Cost aggregates CSV copied to clipboard.',
-  AppStringKey.noSessionsToAggregate: 'No sessions to aggregate.',
-  AppStringKey.loadingCosts: 'Loading cost aggregates…',
-  AppStringKey.couldNotLoadCosts: 'Could not load session costs.',
-  AppStringKey.total: 'Total',
-  AppStringKey.exportCsv: 'Export CSV',
-  AppStringKey.topExpensive: 'Top expensive sessions',
   AppStringKey.back: 'Back',
   AppStringKey.newFolder: 'New folder',
   AppStringKey.folderName: 'Folder name',
@@ -827,9 +798,6 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.creationFailed: 'The orb could not be created.',
   AppStringKey.waitingBoot: 'Waiting for the boot to start…',
   AppStringKey.orbSessionsTitle: '{name} — sessions',
-  AppStringKey.periodDay: 'Day',
-  AppStringKey.periodWeek: 'Week',
-  AppStringKey.periodMonth: 'Month',
   AppStringKey.couldNotListDirectoriesGeneric:
       'Could not list the directories.',
   AppStringKey.copiedMessage: 'Copied the message.',
@@ -1195,7 +1163,6 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.about: 'À propos',
   AppStringKey.noBridgeConfigured:
       'Aucun pont configuré. Définissez l’URL du tunnel dans Paramètres.',
-  AppStringKey.costs: 'Coûts',
   AppStringKey.noSearchMatches:
       'Aucune session ne correspond à votre recherche.',
   AppStringKey.noArchivedSessions: 'Aucune session archivée pour le moment.',
@@ -1204,9 +1171,6 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.newProject: 'Nouveau projet',
   AppStringKey.active: 'Actives',
   AppStringKey.archived: 'Archivées',
-  AppStringKey.all: 'Toutes',
-  AppStringKey.waiting: 'En attente',
-  AppStringKey.idle: 'Inactives',
   AppStringKey.searchSessions: 'Rechercher des sessions',
   AppStringKey.clearSearch: 'Effacer la recherche',
   AppStringKey.newSession: 'Nouvelle session',
@@ -1228,7 +1192,6 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.moveToOrbBody: '« {title} » sera déplacée sur l’orb nommé ci-dessous. L’orb est créé avec un démarrage complet s’il est absent, et le déplacement se termine avant le rafraîchissement de la liste.',
   AppStringKey.orbName: 'Nom de l’orb',
   AppStringKey.orbNameExample: 'ex. dev',
-  AppStringKey.sessionCosts: 'Coûts des sessions',
   AppStringKey.selectMode: 'Sélectionner',
   AppStringKey.selectedCount: '{count} sélectionnée(s)',
   AppStringKey.batchPin: 'Épingler la sélection',
@@ -1356,14 +1319,6 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.couldNotLoadOrbSessions:
       'Impossible de charger les sessions (statut {status}).',
   AppStringKey.noSessionsOnOrb: 'Aucune session sur cet orb.',
-  AppStringKey.csvCopied: 'CSV des coûts copié dans le presse-papiers.',
-  AppStringKey.noSessionsToAggregate: 'Aucune session à agréger.',
-  AppStringKey.loadingCosts: 'Chargement des coûts…',
-  AppStringKey.couldNotLoadCosts:
-      'Impossible de charger les coûts des sessions.',
-  AppStringKey.total: 'Total',
-  AppStringKey.exportCsv: 'Exporter CSV',
-  AppStringKey.topExpensive: 'Sessions les plus coûteuses',
   AppStringKey.back: 'Retour',
   AppStringKey.newFolder: 'Nouveau dossier',
   AppStringKey.folderName: 'Nom du dossier',
@@ -1455,9 +1410,6 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.creationFailed: 'L’orb n’a pas pu être créé.',
   AppStringKey.waitingBoot: 'En attente du démarrage du boot…',
   AppStringKey.orbSessionsTitle: '{name} — sessions',
-  AppStringKey.periodDay: 'Jour',
-  AppStringKey.periodWeek: 'Semaine',
-  AppStringKey.periodMonth: 'Mois',
   AppStringKey.couldNotListDirectoriesGeneric:
       'Impossible de lister les répertoires.',
   AppStringKey.copiedMessage: 'Message copié.',
@@ -1845,28 +1797,6 @@ class AppLocalizations {
         : '${formatNumber(count)} sessions (${formatNumber(active)} $word)';
   }
 
-  String tokensLine(
-    int input,
-    int output,
-    int reasoning,
-    int cacheRead,
-    int cacheWrite,
-  ) => isFrench
-      ? '${formatNumber(input)} entrées · ${formatNumber(output)} sorties · '
-            '${formatNumber(reasoning)} raisonnement · '
-            '${formatNumber(cacheRead)} cache lu · '
-            '${formatNumber(cacheWrite)} cache écrit'
-      : '${formatNumber(input)} in · ${formatNumber(output)} out · '
-            '${formatNumber(reasoning)} reasoning · '
-            '${formatNumber(cacheRead)} cache read · '
-            '${formatNumber(cacheWrite)} cache write';
-
-  String skippedCost(int skipped) => isFrench
-      ? '${formatNumber(skipped)} coût${skipped == 1 ? '' : 's'} de session '
-            'n’a pas pu être chargé et ${skipped == 1 ? 'est' : 'sont'} exclu${skipped == 1 ? '' : 's'}.'
-      : '${formatNumber(skipped)} session cost${skipped == 1 ? '' : 's'} could not '
-            'be loaded and ${skipped == 1 ? 'is' : 'are'} excluded.';
-
   String attempts(int attempts) =>
       '${formatNumber(attempts)} ${attempts == 1 ? t(AppStringKey.attempt) : t(AppStringKey.attemptsPlural)}';
 
@@ -1895,12 +1825,6 @@ class AppLocalizations {
     final parts = fixed.split('.');
     return '${formatNumber(int.parse(parts[0]))}$decimal${parts[1]}';
   }
-
-  String periodLabel(CostPeriod period) => switch (period) {
-    CostPeriod.day => t(AppStringKey.periodDay),
-    CostPeriod.week => t(AppStringKey.periodWeek),
-    CostPeriod.month => t(AppStringKey.periodMonth),
-  };
 
   String detailTokens(int input, int output, int reasoning) =>
       fmt(AppStringKey.tokensInOutReasoning, {

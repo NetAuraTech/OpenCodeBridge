@@ -733,7 +733,6 @@ void main() {
     test('defaults show every surface row, unfiltered', () {
       readSearchable();
       expect(list.searchQuery, '');
-      expect(list.statusFilter, HomeListStatusFilter.all);
       expect(list.visibleRows.map((s) => s.id).toList(), [
         'ses_active',
         'ses_waiting',
@@ -783,31 +782,6 @@ void main() {
       expect(list.visibleRows.map((s) => s.id).toList(), ['ses_model']);
     });
 
-    test('status filters active, waiting, and idle independently', () {
-      readSearchable();
-      list.setStatusFilter(HomeListStatusFilter.active);
-      expect(list.visibleRows.map((s) => s.id).toList(), ['ses_active']);
-      list.setStatusFilter(HomeListStatusFilter.waiting);
-      expect(list.visibleRows.map((s) => s.id).toList(), ['ses_waiting']);
-      list.setStatusFilter(HomeListStatusFilter.idle);
-      expect(list.visibleRows.map((s) => s.id).toList(), ['ses_idle']);
-      list.setStatusFilter(HomeListStatusFilter.all);
-      expect(list.visibleRows.map((s) => s.id).toList(), [
-        'ses_active',
-        'ses_waiting',
-        'ses_idle',
-      ]);
-    });
-
-    test('query and status combine (both must hold)', () {
-      readSearchable();
-      list.setSearchQuery('glm');
-      list.setStatusFilter(HomeListStatusFilter.idle);
-      expect(list.visibleRows.map((s) => s.id).toList(), ['ses_idle']);
-      list.setStatusFilter(HomeListStatusFilter.active);
-      expect(list.visibleRows.map((s) => s.id).toList(), ['ses_active']);
-    });
-
     test('search respects the surface: archived matches stay hidden until '
         'the Archived surface', () {
       readSearchable();
@@ -815,11 +789,6 @@ void main() {
       // Active surface: the archived match does not pollute results.
       expect(list.visibleRows.map((s) => s.id).toList(), ['ses_active']);
       list.toggleSurface();
-      expect(list.visibleRows.map((s) => s.id).toList(), ['ses_arch']);
-      // Status still applies on the Archived surface.
-      list.setStatusFilter(HomeListStatusFilter.idle);
-      expect(list.visibleRows, isEmpty);
-      list.setStatusFilter(HomeListStatusFilter.active);
       expect(list.visibleRows.map((s) => s.id).toList(), ['ses_arch']);
     });
 

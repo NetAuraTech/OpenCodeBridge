@@ -30,7 +30,6 @@ class SessionList extends StatelessWidget {
     required this.onCreateInProject,
     required this.onToggleSurface,
     required this.onSearchChanged,
-    required this.onStatusChanged,
     required this.onAfkArmState,
     required this.onAfkArmed,
     required this.onDelete,
@@ -50,7 +49,6 @@ class SessionList extends StatelessWidget {
     this.onOrbChipTapped,
     this.onStop,
     this.onPin,
-    this.onShowCosts,
     this.l10n = const AppLocalizations(AppLocale.english),
   });
 
@@ -75,9 +73,6 @@ class SessionList extends StatelessWidget {
   /// The search query (issue #766): a client-side filter over the loaded
   /// rows, matched against title, project, and model.
   final ValueChanged<String> onSearchChanged;
-
-  /// The status filter (issue #766): narrows the surface rows by live status.
-  final ValueChanged<HomeListStatusFilter> onStatusChanged;
 
   /// Resolves a project group's arm state (spec #407, T6): `null` when the
   /// group is not armable (no resolvable `origin`, or not in server mode),
@@ -150,10 +145,6 @@ class SessionList extends StatelessWidget {
   /// The pull-to-refresh's load.
   final Future<void> Function() onRefresh;
 
-  /// Opens the cost-aggregates view (issue #780); `null` when there is no
-  /// client to fetch session details from.
-  final VoidCallback? onShowCosts;
-
   final AppLocalizations l10n;
 
   @override
@@ -179,15 +170,6 @@ class SessionList extends StatelessWidget {
                       onPressed: onNewProject,
                     ),
                   ),
-                  if (onShowCosts != null) ...[
-                    const SizedBox(width: 8),
-                    TextButton.icon(
-                      key: const ValueKey('sessions-costs'),
-                      onPressed: onShowCosts,
-                      icon: const Icon(Icons.attach_money, size: 18),
-                      label: Text(l10n.t(AppStringKey.costs)),
-                    ),
-                  ],
                 ],
               ),
             ),
@@ -209,11 +191,6 @@ class SessionList extends StatelessWidget {
             l10n: l10n,
             initialQuery: list.searchQuery,
             onChanged: onSearchChanged,
-          ),
-          _StatusFilter(
-            l10n: l10n,
-            selected: list.statusFilter,
-            onChanged: onStatusChanged,
           ),
           if (rows.isEmpty)
             CenteredMessage(
@@ -557,9 +534,11 @@ class _SurfaceChip extends StatelessWidget {
 }
 
 /// The home list's search field (issue #766): filters the already-loaded
-/// rows by title, project, and model. Stateful so its controller survives
-/// parent rebuilds (the parent re-renders on every keystroke via the tab's
-/// `setState`, which would reset a stateless field's text and focus).
+/// rows by title, project, and model. Slimmed by issue #803 — a dense,
+/// compact field so the search sits quietly under the surface filter.
+/// Stateful so its controller survives parent rebuilds (the parent
+/// re-renders on every keystroke via the tab's `setState`, which would
+/// reset a stateless field's text and focus).
 class _SearchField extends StatefulWidget {
   const _SearchField({
     required this.l10n,
@@ -608,15 +587,21 @@ class _SearchFieldState extends State<_SearchField> {
       key: const ValueKey('sessions-search'),
       controller: _controller,
       onChanged: widget.onChanged,
+      style: const TextStyle(fontSize: 13),
       decoration: InputDecoration(
         hintText: widget.l10n.t(AppStringKey.searchSessions),
-        prefixIcon: const Icon(Icons.search),
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        prefixIcon: const Icon(Icons.search, size: 18),
         suffixIcon: _controller.text.isEmpty
             ? null
             : IconButton(
                 key: const ValueKey('sessions-search-clear'),
-                icon: const Icon(Icons.clear),
+                icon: const Icon(Icons.clear, size: 18),
                 tooltip: widget.l10n.t(AppStringKey.clearSearch),
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
                 onPressed: () {
                   _controller.clear();
                   widget.onChanged('');
@@ -624,62 +609,6 @@ class _SearchFieldState extends State<_SearchField> {
               ),
         border: const OutlineInputBorder(),
       ),
-    ),
-  );
-}
-
-/// The home list's status filter (issue #766): narrows the surface rows by
-/// live status — all, active, waiting, or idle. A render filter over the
-/// loaded rows: no fetch, no bridge call.
-class _StatusFilter extends StatelessWidget {
-  const _StatusFilter({
-    required this.l10n,
-    required this.selected,
-    required this.onChanged,
-  });
-
-  final AppLocalizations l10n;
-
-  final HomeListStatusFilter selected;
-  final ValueChanged<HomeListStatusFilter> onChanged;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    key: const ValueKey('sessions-status-filter'),
-    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-    child: Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: [
-        for (final entry in <(HomeListStatusFilter, String, String)>[
-          (
-            HomeListStatusFilter.all,
-            l10n.t(AppStringKey.all),
-            'sessions-status-all',
-          ),
-          (
-            HomeListStatusFilter.active,
-            l10n.t(AppStringKey.active),
-            'sessions-status-active',
-          ),
-          (
-            HomeListStatusFilter.waiting,
-            l10n.t(AppStringKey.waiting),
-            'sessions-status-waiting',
-          ),
-          (
-            HomeListStatusFilter.idle,
-            l10n.t(AppStringKey.idle),
-            'sessions-status-idle',
-          ),
-        ])
-          _SurfaceChip(
-            key: ValueKey(entry.$3),
-            label: entry.$2,
-            selected: selected == entry.$1,
-            onTap: selected == entry.$1 ? null : () => onChanged(entry.$1),
-          ),
-      ],
     ),
   );
 }
