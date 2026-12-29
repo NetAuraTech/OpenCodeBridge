@@ -176,7 +176,10 @@ state — *Tailscale not installed* / *installed, daemon not running* /
 MagicDNS name and tailnet IP) — plus the serve state: the **serve URL**
 (`https://<host>.<tailnet>.ts.net`) when serve is active, or the
 one-time-fix guidance when the serve config was denied, or the
-not-fronted note.
+not-fronted note. Every lifecycle state also shows the diagnostic fields
+(#776) — the MagicDNS name and tailnet IP (`—` when the node is not
+connected), the serve state, and the serving bridge version — and a probe
+failure answers with bounded, sanitized guidance (#777).
 
 - **Start** runs `tailscale up` (the CLI may open the browser SSO login when
   the node is not signed in).
@@ -205,14 +208,16 @@ The lifecycle:
 1. Install + sign in the **Tailscale app** on the phone; confirm it is on the
    same tailnet as the host.
 2. Open OpenCodeBridge → **Settings → Host connection** (client mode) and
-   enter the **Tailnet URL** field — the serve URL of the host:
+   add a **bridge profile** — a name and the serve URL of the host:
 
    ```
    https://<host>.<tailnet>.ts.net
    ```
 
    (A bare hostname also works — the app prepends `https://`. For the
-   plain-HTTP serve variant, enter the explicit `http://…` URL.)
+   plain-HTTP serve variant, enter the explicit `http://…` URL.) Switch to
+   the profile: the switch tests its health endpoint first and only then
+   binds the client (#774/#775).
 3. Done. The app connects, streams, and shows data with no login of any
    kind. The identity headers serve injects (`Tailscale-User-Login`,
    `Tailscale-User-Name`, `Tailscale-User-Profile-Pic`) are available to the
