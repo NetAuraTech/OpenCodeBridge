@@ -30,7 +30,9 @@ import '../events/orb_upstream_source.dart';
 ///
 /// Degradation: a host failure propagates (the host is primary); a per-orb
 /// failure is swallowed (that orb's rows/routing degrade for this pass and
-/// the next refresh re-tries).
+/// the next refresh re-tries). The readers snapshot the upstream set before
+/// iterating across awaits, so a reconcile racing a read (a spawn burst)
+/// degrades per-entry, never throws ConcurrentModificationError (issue #811).
 class CompositeOpencodeService implements OpencodeService {
   CompositeOpencodeService({
     required this.host,
@@ -74,7 +76,13 @@ class CompositeOpencodeService implements OpencodeService {
     await _refresh();
     final all = <OpencodeSession>[];
     all.addAll(await host.listSessions()); // A host failure propagates.
-    for (final entry in _upstreams.entries) {
+    // Issue #811: the live map is snapshotted before the iteration crosses
+    // awaits — a concurrent `_reconcileUpstreams` (a spawn burst's route)
+    // mutates `_upstreams` mid-iteration, and the map iterator would throw
+    // ConcurrentModificationError. The snapshot's entries are immutable
+    // (_OrbUpstream is const): an orb dropped mid-read degrades per-entry
+    // below (its rows skip this pass), a spawned one rides the next refresh.
+    for (final entry in _upstreams.entries.toList()) {
       try {
         all.addAll([
           for (final session in await entry.value.service.listSessions())
@@ -103,7 +111,8 @@ class CompositeOpencodeService implements OpencodeService {
   Future<Map<String, String>> projectNames() async {
     await _refresh();
     final names = <String, String>{};
-    for (final entry in _upstreams.entries) {
+    // Issue #811: snapshot before iterating across awaits (see listSessions).
+    for (final entry in _upstreams.entries.toList()) {
       try {
         names.addAll(await entry.value.service.projectNames());
       } catch (_) {
@@ -118,7 +127,8 @@ class CompositeOpencodeService implements OpencodeService {
   Future<Set<String>> activeSessionIds() async {
     await _refresh();
     final active = <String>{...await host.activeSessionIds()};
-    for (final entry in _upstreams.entries) {
+    // Issue #811: snapshot before iterating across awaits (see listSessions).
+    for (final entry in _upstreams.entries.toList()) {
       try {
         active.addAll(await entry.value.service.activeSessionIds());
       } catch (_) {
@@ -436,7 +446,11 @@ class CompositeOpencodeService implements OpencodeService {
   /// id belongs to the host). A degraded orb is simply absent for this pass;
   /// an earlier entry stands until its orb is dropped.
   Future<void> _registerOwners() async {
-    for (final entry in _upstreams.entries) {
+    // Issue #811: snapshot before iterating across awaits (see listSessions) —
+    // the same live-map shape as the readers above; the snapshot keeps this
+    // pass safe against a reconcile mutating `_upstreams` mid-iteration
+    // however the coalesced passes interleave.
+    for (final entry in _upstreams.entries.toList()) {
       try {
         final sessions = await entry.value.service.listSessions();
         for (final session in sessions) {
