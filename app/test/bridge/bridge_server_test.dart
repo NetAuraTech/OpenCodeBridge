@@ -368,7 +368,17 @@ void main() {
       final fakeDocker = File('${dir.path}/fake-docker');
       await fakeDocker.writeAsString('#!/bin/sh\nexit 0\n');
       await Process.run('chmod', ['+x', fakeDocker.path]);
-      final adapter = FakeHostPlatformAdapter()
+      // The fake's home is the group's temp dir, NOT the Windows-profile
+      // default: BridgeServer.start's composition materializes the agent
+      // tools and the build context into the adapter's home, and a
+      // Windows-shaped home (`C:\Users\tester`) would materialize a literal
+      // `C:\Users\…` directory under the test's cwd on Linux (issue #821 —
+      // the backslash and colon are legal filename characters there). The
+      // docker resolution this test drives is the adapter's PATH lookup
+      // (`findOnPath`, scripted below) — home-independent — so rooting the
+      // home in the temp dir keeps the coverage and leaves no stray behind
+      // (the group's tearDown deletes the dir).
+      final adapter = FakeHostPlatformAdapter(home: dir.path)
         ..pathHits['docker'] = fakeDocker.path;
       final server = await BridgeServer.start(port: 0, hostPlatform: adapter);
       try {
