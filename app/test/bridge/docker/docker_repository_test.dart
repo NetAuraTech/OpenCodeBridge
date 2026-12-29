@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:opencodebridge/bridge/docker/docker_cli_log.dart';
 import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/events/event_publisher.dart';
 import 'package:opencodebridge/docker/model/compose_project.dart';
@@ -600,6 +601,39 @@ void main() {
     );
 
     test(
+      'a die/kill/stop event is captured in the lifecycle log (issue #814)',
+      () async {
+        final fake = _FakeDocker();
+        final child = _FakeProcess();
+        fake.processes.add(child);
+        final repository = fake.bind(watch: true);
+        final lines = <String>[];
+        dockerCliLogSink = lines.add;
+        addTearDown(() => dockerCliLogSink = null);
+        try {
+          await _until(() => fake.spawnArgs.length == 1);
+
+          child.stdout.add(_dieEvent('orb-x', '130'));
+          child.stdout.add(_dieEvent('orb-y', '0', action: 'stop'));
+          child.stdout.add(_dieEvent('orb-z', '130', action: 'kill'));
+          await _until(() => lines.length == 3);
+
+          expect(lines[0], contains('event=die'));
+          expect(lines[0], contains('container=orb-x'));
+          expect(lines[0], contains('exitCode=130'));
+          expect(lines[1], contains('event=stop'));
+          expect(lines[1], contains('container=orb-y'));
+          expect(lines[2], contains('event=kill'));
+          expect(lines[2], contains('container=orb-z'));
+          // The fan-out is unchanged: the non-zero die still crashes.
+          expect(fake.emitted, isNotEmpty);
+        } finally {
+          await repository.close();
+        }
+      },
+    );
+
+    test(
       'non-die actions, malformed lines, and nameless dies are ignored',
       () async {
         final fake = _FakeDocker();
@@ -753,6 +787,32 @@ void main() {
         await findHostDocker(path: '/definitely/not/a/path-$_pid'),
         isNull,
       );
+    });
+  });
+
+  posixSkipGroup('docker CLI argv logging (issue #814)', () {
+    // The host run/spawn chokepoint spawns a real child, so this leg needs the
+    // POSIX exec-bit PATH scan internals (issue #539's skip family).
+    test('a docker CLI call made by the bridge produces a log line', () async {
+      final dir = await Directory.systemTemp.createTemp('oc-docker-argv-log');
+      try {
+        final binary = File('${dir.path}/docker');
+        await binary.writeAsString('#!/bin/sh\nexit 0\n');
+        Process.runSync('chmod', ['755', binary.path]);
+        final lines = <String>[];
+        dockerCliLogSink = lines.add;
+        addTearDown(() => dockerCliLogSink = null);
+        final repository = await DockerRepository.host(path: dir.path);
+        expect(repository, isNotNull);
+        await repository!.stop('orb-x');
+        expect(lines, hasLength(1));
+        expect(lines.single, contains('docker-cli'));
+        expect(lines.single, contains('stop orb-x'));
+        expect(lines.single, contains('target=orb-x'));
+        await repository.close();
+      } finally {
+        await dir.delete(recursive: true);
+      }
     });
   });
 
