@@ -12,6 +12,7 @@ import '../../docker/model/inspect.dart';
 import '../../docker/model/stats.dart';
 import '../events/bridge_event.dart';
 import '../events/event_publisher.dart';
+import 'docker_cli_log.dart';
 import 'docker_repository_contract.dart';
 
 // The docker CLI seam types and the cross-domain docker exceptions
@@ -423,7 +424,10 @@ class DockerRepository implements DockerRepositoryContract {
   }
 
   /// One `docker events --format '{{json .}}'` line: the `die` of a
-  /// container is its exit — clean (exit 0) or crashed (non-zero).
+  /// container is its exit — clean (exit 0) or crashed (non-zero). The
+  /// lifecycle actions (`die` / `kill` / `stop`) are additionally logged with
+  /// their timestamp (issue #814), so a signal arriving from outside the bridge
+  /// is recoverable from the log; the fan-out below is unchanged.
   void _handleEventLine(String line) {
     final emit = _emit;
     if (emit == null) return;
@@ -434,12 +438,30 @@ class DockerRepository implements DockerRepositoryContract {
       return; // A malformed line is not an event.
     }
     if (decoded is! Map<String, Object?>) return;
-    if (decoded['Action'] != 'die') return; // Only container exits.
     final actor = decoded['Actor'];
     if (actor is! Map<String, Object?>) return;
     final attributes = actor['Attributes'];
     if (attributes is! Map<String, Object?>) return;
+    final action = decoded['Action'];
     final name = attributes['name'];
+    // Issue #814 (observability): capture the container lifecycle events — a
+    // `die` / `kill` / `stop` — with the wall-clock timestamp and the exit code
+    // / signal Docker exposes, so an externally-arriving signal is attributable
+    // to a time and (where Docker reports it) the acting container. Additive
+    // only: the `die` fan-out below is untouched.
+    if (action is String &&
+        name is String &&
+        name.isNotEmpty &&
+        (action == 'die' || action == 'kill' || action == 'stop')) {
+      logDockerContainerEvent(
+        action: action,
+        actorId: actor['ID'] is String ? actor['ID'] as String : null,
+        name: name,
+        exitCode: attributes['exitCode'],
+        signal: attributes['signal'],
+      );
+    }
+    if (action != 'die') return; // Only container exits fan out.
     if (name is! String || name.isEmpty) return;
     final exitCode = _intValue(attributes['exitCode']) ?? 0;
     if (exitCode == 0) {
@@ -813,6 +835,12 @@ Future<DockerCliResult> _hostRun(
   List<String> argv, {
   String? workingDirectory,
 }) async {
+  // Issue #814 (observability): record every docker CLI invocation the bridge
+  // issues — argv + timestamp + target — before the child runs, so a
+  // bridge-initiated stop/kill is tied to wall-clock time whatever the command's
+  // outcome. Additive only: the command's behavior and exit handling are
+  // unchanged.
+  logDockerCliInvocation(binary: binary, argv: argv);
   final result = await Process.run(
     binary,
     argv,
@@ -832,6 +860,10 @@ Future<DockerProcess> _hostSpawn(
   List<String> argv, {
   String? workingDirectory,
 }) async {
+  // Issue #814 (observability): the spawned children (`docker logs --follow`,
+  // the `docker events` watch) are docker CLI invocations too — logged at the
+  // spawn, before the child starts. Additive only.
+  logDockerCliInvocation(binary: binary, argv: argv);
   final process = await Process.start(
     binary,
     argv,
