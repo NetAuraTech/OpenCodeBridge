@@ -149,6 +149,7 @@ class AppActionsBag {
     this.onServiceAccountCommitted,
     this.onThemeModeChanged,
     this.onLocaleChanged,
+    this.onRelaunchApp,
     this.onAfkChanged,
     this.onTailscaleReconfigure,
     this.bridgeProfileHealthProbe,
@@ -180,6 +181,11 @@ class AppActionsBag {
   /// Re-applies the persisted locale live (issue #784); the Settings tab's
   /// Language section calls it after the choice is persisted.
   final void Function()? onLocaleChanged;
+
+  /// Soft-relaunches the app (issue #804): the root re-runs its boot so the
+  /// persisted locale applies to the whole UI. The Settings tab's
+  /// language-switch prompt calls it when the user chooses "Relaunch the app".
+  final void Function()? onRelaunchApp;
 
   /// Hands the AFK settings to the bridge child process over the #511
   /// `POST api/afk/settings` handoff on every change (spec #376, T1, server

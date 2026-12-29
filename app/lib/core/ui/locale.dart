@@ -519,6 +519,15 @@ enum AppStringKey {
   clipboardNeedsXclip,
   helpAlso,
   tailscaleInstallReason,
+  // Settings tabs and language-switch prompt (issue #804).
+  settingsGeneral,
+  settingsConnection,
+  settingsAfk,
+  settingsNotifications,
+  languageSwitchTitle,
+  languageSwitchBody,
+  languageSwitchRelaunch,
+  languageSwitchContinue,
 }
 
 const Map<AppStringKey, String> _english = {
@@ -1112,6 +1121,16 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.helpAlso: ' (also {aliases})',
   AppStringKey.tailscaleInstallReason:
       'install Tailscale (the tailscale system service)',
+  AppStringKey.settingsGeneral: 'General',
+  AppStringKey.settingsConnection: 'Connection',
+  AppStringKey.settingsAfk: 'AFK',
+  AppStringKey.settingsNotifications: 'Notifications',
+  AppStringKey.languageSwitchTitle: 'Language changed',
+  AppStringKey.languageSwitchBody:
+      'The app is partially translated until the next launch. '
+      'Relaunch the app now to apply the new language everywhere.',
+  AppStringKey.languageSwitchRelaunch: 'Relaunch the app',
+  AppStringKey.languageSwitchContinue: 'Continue with the partial language',
 };
 
 const Map<AppStringKey, String> _french = {
@@ -1716,6 +1735,17 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.helpAlso: ' (aussi {aliases})',
   AppStringKey.tailscaleInstallReason:
       'installer Tailscale (le service système tailscale)',
+  AppStringKey.settingsGeneral: 'Général',
+  AppStringKey.settingsConnection: 'Connexion',
+  AppStringKey.settingsAfk: 'AFK',
+  AppStringKey.settingsNotifications: 'Notifications',
+  AppStringKey.languageSwitchTitle: 'Langue modifiée',
+  AppStringKey.languageSwitchBody:
+      'L’application est partiellement traduite jusqu’au prochain lancement. '
+      'Relancez l’application maintenant pour appliquer la nouvelle langue '
+      'partout.',
+  AppStringKey.languageSwitchRelaunch: 'Relancer l’application',
+  AppStringKey.languageSwitchContinue: 'Continuer avec la langue partielle',
 };
 
 /// Localized lookup and formatting for one [AppLocale].

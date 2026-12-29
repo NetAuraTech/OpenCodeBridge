@@ -207,6 +207,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    // The Tunnel section lives on the Connection Settings tab (issue #804).
+    final tab = find.byKey(const ValueKey('settings-tab-connection'));
+    await tester.ensureVisible(tab);
+    await tester.pumpAndSettle();
+    await tester.tap(tab);
+    await tester.pumpAndSettle();
     await tester.dragUntilVisible(
       find.byKey(const ValueKey('tunnel-status')),
       find.byType(ListView),

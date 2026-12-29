@@ -67,6 +67,14 @@ void main() {
       ),
     );
     await tester.pump();
+    if (mode == AppMode.server) {
+      // Server mode's AFK section lives on its own Settings tab (issue #804).
+      final tab = find.byKey(const ValueKey('settings-tab-afk'));
+      await tester.ensureVisible(tab);
+      await tester.pumpAndSettle();
+      await tester.tap(tab);
+      await tester.pumpAndSettle();
+    }
     return settings;
   }
 
@@ -111,6 +119,8 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       await pumpSettings(tester, mode: AppMode.client);
 
+      // Client mode has no AFK tab at all (issue #804).
+      expect(find.byKey(const ValueKey('settings-tab-afk')), findsNothing);
       expect(find.byKey(const ValueKey('afk-enabled')), findsNothing);
       expect(find.byKey(const ValueKey('afk-parallel-orbs')), findsNothing);
       expect(find.byKey(const ValueKey('afk-model')), findsNothing);

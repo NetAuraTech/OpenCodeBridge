@@ -104,16 +104,20 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   /// second tap is ignored (no double respawn).
   bool _relaunching = false;
 
+  /// Whether the soft app relaunch is in flight (issue #804): a second
+  /// request is ignored while the old runtime tears down and the boot
+  /// re-runs.
+  bool _appRelaunching = false;
+
   /// The app-level Riverpod container (ADR-0011): the kept-alive home of the
   /// settings, which the presentation reads through its providers. The root
-  /// owns it for the app's life (created here, disposed in [dispose]), and
-  /// seeds its providers from the objects it builds imperatively during the
-  /// boot — the root's collapse to providers is a later phase.
-  /// [widget.overrides] is the test seam (the connection monitor faked for
-  /// the child-dies test, for instance).
-  late final ProviderContainer _container = ProviderContainer(
-    overrides: widget.overrides,
-  );
+  /// owns it for the app's life (created in [initState], disposed in
+  /// [dispose] — and replaced by a fresh container on a soft relaunch,
+  /// issue #804), and seeds its providers from the objects it builds
+  /// imperatively during the boot — the root's collapse to providers is a
+  /// later phase. [widget.overrides] is the test seam (the connection
+  /// monitor faked for the child-dies test, for instance).
+  late ProviderContainer _container;
 
   /// The subscription feeding the tapped-notification links into the
   /// one-shot deep-link target (issue #287): the notify layer stays a
@@ -197,11 +201,19 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // The root's imperative app actions (issue #469): bound once, before the
-    // boot can trigger a first build. The closures read the root's live
-    // fields at call time (a re-entry, a new notifications service), so the
-    // binding stays valid for the app's life; the presentation calls them
-    // through `ref.watch(appActionsProvider)` instead of a callback chain.
+    _container = ProviderContainer(overrides: widget.overrides);
+    _bindAppActions();
+    _boot();
+  }
+
+  /// Binds the root's imperative app actions (issue #469) onto the
+  /// kept-alive [appActionsProvider], before the boot can trigger a first
+  /// build. The closures read the root's live fields at call time (a
+  /// re-entry, a new notifications service, a fresh container), so the
+  /// binding stays valid for the app's life; the presentation calls them
+  /// through `ref.watch(appActionsProvider)` instead of a callback chain.
+  /// A soft relaunch (issue #804) recreates the container and binds again.
+  void _bindAppActions() {
     _container
         .read(appActionsProvider.notifier)
         .bind(
@@ -249,6 +261,12 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
               // rebuild re-localizes from the same settings (issue #784).
               if (mounted) setState(() {});
             },
+            onRelaunchApp: () {
+              // The language-switch prompt's "Relaunch the app" action
+              // (issue #804): re-run the boot from a fresh container so the
+              // persisted locale applies to the whole UI.
+              unawaited(relaunchApp());
+            },
             bridgeProfileHealthProbe: ConnectionMonitor.probeHealth,
             onBridgeProfileSwitched: (BridgeProfile profile) {
               // Issue #775: the profile already passed its connection test
@@ -266,7 +284,6 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
             },
           ),
         );
-    _boot();
   }
 
   @override
@@ -454,6 +471,43 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
       );
     } else {
       status.report(null);
+    }
+  }
+
+  /// The soft app relaunch (issue #804): re-runs the boot from a fresh
+  /// provider container so the whole UI — including const widgets and
+  /// pre-translated state — picks up the persisted locale. It mirrors a real
+  /// launch closely without exiting the process: tears down the old
+  /// runtime (monitor listener, deep links, notifications, bridge child),
+  /// drops the old container, then boots again. On desktop the fresh boot
+  /// lands on the mode choice screen (every launch does); on the client-only
+  /// platforms it enters client mode straight away — each in the newly
+  /// persisted locale.
+  Future<void> relaunchApp() async {
+    if (_appRelaunching) return;
+    _appRelaunching = true;
+    try {
+      final oldContainer = _container;
+      oldContainer
+          .read(connectionMonitorProvider)
+          .removeListener(_onMonitorState);
+      _clearDeepLinkTarget();
+      final notifications = _notifications;
+      _notifications = null;
+      unawaited(notifications?.stop());
+      await _launcher.stop();
+      if (!mounted) return;
+      oldContainer.dispose();
+      setState(() {
+        _settings = null;
+        _childHealthUri = null;
+        _relaunching = false;
+      });
+      _container = ProviderContainer(overrides: widget.overrides);
+      _bindAppActions();
+      await _boot();
+    } finally {
+      _appRelaunching = false;
     }
   }
 

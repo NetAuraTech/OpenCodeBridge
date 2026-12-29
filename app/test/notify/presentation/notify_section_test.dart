@@ -72,6 +72,14 @@ void main() {
       ),
     );
     await tester.pump();
+    // The Notifications section lives on its own Settings tab (issue #804);
+    // ensure it is horizontally visible in the scrollable tab strip first
+    // (phone-width tests).
+    final tab = find.byKey(const ValueKey('settings-tab-notifications'));
+    await tester.ensureVisible(tab);
+    await tester.pumpAndSettle();
+    await tester.tap(tab);
+    await tester.pumpAndSettle();
     return settings;
   }
 

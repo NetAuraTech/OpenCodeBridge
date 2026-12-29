@@ -58,6 +58,7 @@ void main() {
           await tester.tap(find.text('Start')); // server (preselected)
           await tester.pump();
           await _deliverToStandIn(tester); // the seed + tunnel-report GETs
+          await _dismissFirstLaunchPrompt(tester);
 
           // Settings tab → the tunnel section (the report landed: the section
           // renders its buttons, server mode).
@@ -68,6 +69,21 @@ void main() {
             ),
           );
           await tester.pump();
+          await _deliverToStandIn(tester);
+
+          // The Tunnel section lives on the Connection Settings tab (issue
+          // #804). No pumpAndSettle anywhere in this harness (see below), so
+          // drive the tab-switch animation with explicit pumps.
+          final connectionTab = find.byKey(
+            const ValueKey('settings-tab-connection'),
+          );
+          await tester.ensureVisible(connectionTab);
+          await tester.tap(connectionTab);
+          // The first pump starts the tab-switch ticker at elapsed 0; the
+          // next four cover the 300 ms transition with margin.
+          for (var i = 0; i < 5; i++) {
+            await tester.pump(const Duration(milliseconds: 100));
+          }
           await _deliverToStandIn(tester);
 
           // No pumpAndSettle anywhere in this harness: the connection
@@ -154,6 +170,7 @@ void main() {
         await tester.tap(find.text('Start')); // server (preselected)
         await tester.pump();
         await _deliverToStandIn(tester); // the seed + orb-list GETs
+        await _dismissFirstLaunchPrompt(tester);
 
         // Orbs tab → the New-orb FAB: the sheet's build reads
         // orbCreationProvider (the same crash shape as the wizard).
@@ -187,6 +204,18 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     });
   });
+}
+
+/// Dismisses the desktop first-launch Tailscale prompt if the stand-in's
+/// not-installed first report raised it (issue #670, #804): the Settings
+/// tabs load the tunnel section only when their tab is opened, so the prompt
+/// no longer races the section's own report GET.
+Future<void> _dismissFirstLaunchPrompt(WidgetTester tester) async {
+  if (find.text('Later').evaluate().isEmpty) return;
+  await tester.tap(find.text('Later'));
+  for (var i = 0; i < 4; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
 }
 
 /// Unmounts the app tree (the container's disposal cancels the monitor's
