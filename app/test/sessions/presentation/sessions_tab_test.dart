@@ -1314,6 +1314,182 @@ void main() {
       );
     });
 
+    group('embedded turn-failure body (issue #806)', () {
+      // The audit counterpart of the #805 retry line: the turn-failure
+      // block's provider body (three lines, expand on tap) checked against
+      // the retry-line root cause in the real `SessionsTab` host. The #879-
+      // shaped terminal failure carries no `response.body` and embeds the
+      // provider's long JSON in `message` instead; the rate-limit shape
+      // carries the body and exercises the expand/collapse.
+      const nonFiniteBody =
+          '{"id":"chatcmpl-9f1b2c","object":"chat.completion","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"write","arguments":"{\\"path\\":\\"/x\\",\\"value\\":NaN}"}}]}}],"usage":{"prompt_tokens":1234,"completion_tokens":567,"total_tokens":1801}}';
+      const nonFiniteMessage = 'Non-finite model output: $nonFiniteBody';
+      // A provider raw body for the error shape that carries one (the 429).
+      const rateLimitBody =
+          '{"error":{"message":"Rate limit reached for gpt-4o in organization org-abc on requests per min (RPM): limit 3, current usage 5. Please retry after 20 seconds.","type":"requests","param":null,"code":"rate_limit_exceeded"}}';
+      final failureBlock = find.byKey(const ValueKey('turn-failure'));
+      final bodyKey = find.byKey(const ValueKey('turn-failure-body'));
+      Text bodyText(WidgetTester tester) => tester.widget<Text>(
+        find.descendant(of: bodyKey, matching: find.byType(Text)),
+      );
+
+      // The harness the #805 repro established: French locale, orb session,
+      // collapsed sidebar (the list pane overflows in French with the test
+      // font), deep link into the detail pane, manual pumps — the history
+      // future resolves over a few frames and settle never completes.
+      Future<ProviderContainer> pumpFailedTurn(
+        WidgetTester tester,
+        List<SessionMessage> history,
+      ) async {
+        SharedPreferences.setMockInitialValues({});
+        final settings = await SettingsRepository.load();
+        settings.locale = AppLocale.french;
+        settings.sessionsSidebarCollapsed = true;
+        final client = _FakeSessionsRepository(rows: [_orbSession()])
+          ..messagesResult = history;
+        final container = ProviderContainer(
+          overrides: [
+            sessionsProvider.overrideWithValue(client),
+            eventsSourceProvider.overrideWithValue(_FakeEventsSource()),
+            fsProvider.overrideWithValue(_FakeFsClient()),
+            orbsProvider.overrideWithValue(_FakeOrbsRepository()),
+            appSettingsProvider.overrideWithValue(settings),
+            appModeProvider.overrideWithValue(const AppModeEntry()),
+            appActionsProvider.overrideWithValue(const AppActionsBag()),
+          ],
+        );
+        container
+            .read(deepLinkTargetProvider.notifier)
+            .apply(DeepLink.session('ses_orb1'));
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(home: Scaffold(body: SessionsTab())),
+          ),
+        );
+        for (var i = 0; i < 5; i++) {
+          await tester.pump();
+        }
+
+        expect(find.byKey(const ValueKey('sessions-list-pane')), findsNothing);
+        expect(find.byType(StructuredSessionPanel), findsOneWidget);
+        return container;
+      }
+
+      testWidgets(
+        'the turn-failure body expands and collapses on tap in the real host '
+        '(issue #806)',
+        (tester) async {
+          // The exhausted-retry shape: the terminal error rides the assistant
+          // row (the closing idle marker carries no error), so the block
+          // renders on it; the error carries the provider's raw body.
+          final history = [
+            const SessionMessage(
+              id: 'msg_u',
+              role: 'user',
+              text: 'Reply with exactly: one',
+              created: 1794332639928,
+            ),
+            const SessionMessage(
+              id: 'msg_a',
+              role: 'assistant',
+              created: 1794332643517,
+              error: StructuredError(
+                type: 'provider.rate-limit',
+                message: 'Provider request failed with HTTP 429: (see body)',
+                status: 429,
+                body: rateLimitBody,
+              ),
+            ),
+            const SessionMessage(id: 'msg_i', role: 'idle', outcome: 'failed'),
+          ];
+          final container = await pumpFailedTurn(tester, history);
+
+          expect(failureBlock, findsOneWidget);
+          // The terminal line is the provider's message, verbatim.
+          expect(
+            find.text('Provider request failed with HTTP 429: (see body)'),
+            findsOneWidget,
+          );
+          // The body renders, truncated by default (three lines, ellipsis).
+          expect(bodyKey, findsOneWidget);
+          var body = bodyText(tester);
+          expect(body.data, rateLimitBody);
+          expect(body.maxLines, 3);
+
+          // Tap: the body expands to the full string (no clamp).
+          await tester.tap(bodyKey);
+          await tester.pump();
+          body = bodyText(tester);
+          expect(body.data, rateLimitBody);
+          expect(body.maxLines, isNull);
+
+          // Tap again: back to the clamped three-line form.
+          await tester.tap(bodyKey);
+          await tester.pump();
+          body = bodyText(tester);
+          expect(body.data, rateLimitBody);
+          expect(body.maxLines, 3);
+
+          // Dispose the active panel and its container so the timers are
+          // cancelled.
+          await tester.pumpWidget(const SizedBox());
+          container.dispose();
+        },
+      );
+
+      testWidgets(
+        'the #879-shaped body-less terminal error renders its long message '
+        'verbatim with no truncated-but-dead tap (issue #806)',
+        (tester) async {
+          // The reported error shape at the terminal boundary: no
+          // `response.body`, the provider's long JSON embedded in `message`.
+          final history = [
+            const SessionMessage(
+              id: 'msg_u',
+              role: 'user',
+              text: 'Reply with exactly: one',
+              created: 1794332639928,
+            ),
+            const SessionMessage(
+              id: 'msg_a',
+              role: 'assistant',
+              created: 1794332643517,
+              error: StructuredError(
+                type: 'provider.invalid-output',
+                message: nonFiniteMessage,
+                status: 200,
+              ),
+            ),
+            const SessionMessage(id: 'msg_i', role: 'idle', outcome: 'failed'),
+          ];
+          final container = await pumpFailedTurn(tester, history);
+
+          expect(failureBlock, findsOneWidget);
+          // The reported error's type, from the durable state.
+          expect(find.text('provider.invalid-output'), findsOneWidget);
+          // The terminal line is the provider's message verbatim — the long
+          // JSON embedded in it renders whole and unclamped (the TUI's
+          // verbatim copy): the block never truncates the message, so there
+          // is nothing to expand and no dead tap. The #805 mismatch (the
+          // tap gated on `error.body` while truncation shows elsewhere)
+          // cannot arise here: the body line and its tap share the one
+          // source, and the message is never truncated.
+          final message = find.text(nonFiniteMessage);
+          expect(message, findsOneWidget);
+          expect(tester.widget<Text>(message).maxLines, isNull);
+          // No body line: the error carried no `response.body`.
+          expect(bodyKey, findsNothing);
+
+          // Dispose the active panel and its container so the timers are
+          // cancelled.
+          await tester.pumpWidget(const SizedBox());
+          container.dispose();
+        },
+      );
+    });
+
     group('delete', () {
       testWidgets('delete a session created from the app', (tester) async {
         final client = await _pumpTab(tester, rows: [_four, _one]);
