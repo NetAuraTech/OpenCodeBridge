@@ -486,6 +486,15 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// The boot wait's poll pace.
   final Duration pollInterval;
 
+  /// The per-orb `server password` cache (issue #812): the password is
+  /// stable for the life of the container, so [lastPassword] reads
+  /// `docker logs` only on a miss — the reconcile path no longer re-runs
+  /// the log read per orb per pass. Seeded from the boot result on every
+  /// start ([create], [wake], a running [update]) and dropped wherever the
+  /// container goes away ([stop], [delete], [deleteOrphan], an [update]'s
+  /// recreate) — an entry never outlives the container that minted it.
+  final Map<String, String> _passwords = {};
+
   /// Create the orb [name] in [project] (the project's canonical checkout is
   /// [checkout]) and wait for its boot (spec §2.3). The password is derived
   /// and verified internally (ADR-0001: it is never exposed through the
@@ -586,6 +595,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       // container-local gitconfig — spec §6.3) then `opencode serve`, and the
       // boot wait — the start-path module's one boot (ticket #702).
       final boot = await startPath.boot(id, container: container);
+      _passwords[id] = boot.password;
       unbooted = false;
       return OrbRecord(
         id: id,
@@ -942,6 +952,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
         if (name == 'orb-$id-workspace' || name == 'orb-$id-data') name,
     ];
     if (present.isEmpty) throw OrbOrphanNotFoundError(id);
+    _passwords.remove(id);
     for (final name in present) {
       await _runOrThrow(['volume', 'rm', name]);
     }
@@ -1257,6 +1268,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       // `docker stop` last — only after every session has moved to the
       // host.
       await _runOrThrow(['stop', 'orb-$id']);
+      _passwords.remove(id);
       // The wake's gate (issue #97, spec §2.4), behind the marker seam.
       await markers.setStopped(id);
     } finally {
@@ -1406,6 +1418,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       container: container,
       skipStalePasswords: true,
     );
+    _passwords[id] = boot.password;
     // The wake's last steps, behind the marker seam (issue #281, S11c).
     await markers.clearStopped(id);
     await markers.clearCleanupPending(id);
@@ -1781,6 +1794,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     // cleaner may need a throwaway container (below).
     final image = await _containerImage(id);
     await _runOrThrow(['rm', '-f', 'orb-$id']);
+    _passwords.remove(id);
     // The state dir before the volumes: if its container-side clean fails,
     // the volumes still mark the orb and a retry re-enters through the
     // orphan cleanup — nothing left dangling.
@@ -1895,6 +1909,12 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     // committed under are kept, spec §3.1).
     final env = await _orbEnv(container);
     final newTag = await imageBuilder.ensureImage();
+    // The recreate mints a fresh container — and a fresh log (a fresh
+    // password on its next start): the cached password dies with the
+    // container it was read from (issue #812). A stopped orb's recreate
+    // never boots, so nothing re-seeds there — the drop is the cache's
+    // whole lifecycle on that path.
+    _passwords.remove(id);
     if (running) {
       await _runOrThrow(['stop', container]);
     }
@@ -1934,6 +1954,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     // A fresh container holds a fresh log: no stale password lines to
     // skip. The start-path module's one boot (ticket #702).
     final boot = await startPath.boot(id, container: container);
+    _passwords[id] = boot.password;
     return OrbRecord(
       id: id,
       name: record.name,
@@ -2197,10 +2218,25 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// line of its container log (spec §7.1: the password is re-derived at
   /// every start — the last line wins on a respawn). `null` when the
   /// container log cannot be read (the orb is gone or docker is down).
-  /// Delegates to the start-path module (ticket #702), which owns the log
-  /// read and the password parse.
+  /// The read is cached per orb for the life of the container (issue
+  /// #812): the password is stable until the next start, so the reconcile
+  /// path's per-orb password read (LiveOrbUpstreams, the session
+  /// creation) hits the cache instead of re-running `docker logs` every
+  /// pass. Every start reseeds ([create], [wake], a running [update]) and
+  /// every container removal drops the entry ([stop], [delete],
+  /// [deleteOrphan], an [update]'s recreate) — the cache never outlives
+  /// the container that minted the value. A `null` read (the log is
+  /// unreadable — still booting, or docker down) is never cached: an
+  /// unroutable orb stays retryable. Delegates to the start-path module
+  /// (ticket #702), which owns the log read and the password parse.
   @override
-  Future<String?> lastPassword(String id) => startPath.lastPassword(id);
+  Future<String?> lastPassword(String id) async {
+    final cached = _passwords[id];
+    if (cached != null) return cached;
+    final password = await startPath.lastPassword(id);
+    if (password != null) _passwords[id] = password;
+    return password;
+  }
 
   /// The last boot stage word of [log] (the entrypoint's
   /// `[orb] stage: <word>` lines — spec §9.3), or `null` when the log has

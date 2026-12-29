@@ -7,6 +7,7 @@ import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
+import 'package:opencodebridge/bridge/orb/orb_upstreams.dart';
 import 'package:opencodebridge/core/host/host_path_join.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_cli.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
@@ -111,6 +112,16 @@ class _FakeDocker {
   /// move-to-orb's create path); `null` mints one.
   int? defaultRestartPort;
 
+  /// The container env the `inspect --format '{{json .Config.Env}}'`
+  /// answers (the update's recreate re-applies it); `null` answers an
+  /// empty env.
+  String? containerEnv;
+
+  /// The number of plain `docker logs` reads (the password cache's seam,
+  /// issue #812): the boot follow stream rides `spawn`, not `run`, so only
+  /// the full-log reads are counted here.
+  int logsCalls = 0;
+
   /// A hook for the unified event ordering (the tests interleave the CLI
   /// calls and the docker calls into one list).
   void Function(List<String>)? onRun;
@@ -162,6 +173,11 @@ class _FakeDocker {
         }
         row.state = 'exited';
         row.port = null;
+        return ok;
+      case 'rm':
+        // `docker rm [-f] <container>`: the row goes (the update's
+        // recreate and the delete paths).
+        rows.removeWhere((r) => r.container == argv.last);
         return ok;
       case 'start':
         final row = _row(argv[1]);
@@ -215,6 +231,7 @@ class _FakeDocker {
         }
         return ok;
       case 'logs':
+        logsCalls++;
         final row = _row(argv.last);
         if (row == null) {
           return const DockerCliResult(
@@ -267,6 +284,12 @@ class _FakeDocker {
                 })
                 .join('\n');
             return DockerCliResult(exitCode: 0, stdout: ports, stderr: '');
+          case '{{json .Config.Env}}':
+            return DockerCliResult(
+              exitCode: 0,
+              stdout: containerEnv ?? '[]',
+              stderr: '',
+            );
           case '{{.Id}}':
             final row = _row(names.single);
             if (row == null) {
@@ -1804,6 +1827,83 @@ void main() {
           service().wake('ffffffff'),
           throwsA(isA<OrbNotFoundError>()),
         );
+      });
+    });
+
+    // ----------------------------------------------------------------------
+    // The per-orb password cache (issue #812): `docker logs` runs once per
+    // container life, not once per reconcile pass.
+
+    group('the orb password cache (issue #812)', () {
+      test('repeated lastPassword reads run docker logs once', () async {
+        addOrb(port: 49153);
+        final orb = service();
+
+        expect(await orb.lastPassword(orbId), orbPassword);
+        expect(await orb.lastPassword(orbId), orbPassword);
+        expect(docker.logsCalls, 1);
+      });
+
+      test('the wake seeds the cache from the boot it just ran', () async {
+        final http = await bootServer();
+        addOrb(state: 'exited', restartPort: http.port);
+        stateDir();
+        setMarker();
+        hostConfig();
+        File(joinUnderHome(home.path, '.local/share/opencode/auth.json'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('{}\n');
+
+        final orb = service();
+        await orb.wake(orbId);
+        await http.close(force: true);
+
+        // The boot minted the fresh password (boot 2) and seeded the
+        // cache: the read after it adds no docker logs call.
+        final before = docker.logsCalls;
+        expect(await orb.lastPassword(orbId), 'pw-orb-1-2');
+        expect(docker.logsCalls, before);
+      });
+
+      test('the reconcile path reads the password once per container, not '
+          'per pass', () async {
+        addOrb(port: 49153);
+        final upstreams = LiveOrbUpstreams(orbService: service());
+
+        final first = await upstreams.live();
+        final firstLogs = docker.logsCalls;
+        final second = await upstreams.live();
+        final secondLogs = docker.logsCalls;
+
+        expect(first.single.password, orbPassword);
+        expect(second.single.password, orbPassword);
+        // The first pass: the list's own log read + the seam's first read.
+        expect(firstLogs, 2);
+        // The second pass: the list's read only — the cache answers the
+        // seam (the per-reconcile `docker logs` the issue reports).
+        expect(secondLogs - firstLogs, 1);
+      });
+
+      test("a stopped orb's update drops the cached password (the recreate "
+          'has a fresh log)', () async {
+        addOrb(state: 'exited');
+        stateDir();
+        setMarker();
+        hostConfig();
+        File(joinUnderHome(home.path, '.local/share/opencode/auth.json'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('{}\n');
+        checkoutEnv();
+        docker.containerEnv = jsonEncode([
+          'ORB_REPO=https://github.com/acme/app.git',
+        ]);
+
+        final orb = service(checkoutFor: (projectId) async => checkout.path);
+        expect(await orb.lastPassword(orbId), orbPassword);
+        await orb.update(orbId);
+        // The recreate never boots: the fresh log holds no password, and
+        // the stale cached one is gone — the read stays retryable (null).
+        expect(await orb.lastPassword(orbId), isNull);
       });
     });
 

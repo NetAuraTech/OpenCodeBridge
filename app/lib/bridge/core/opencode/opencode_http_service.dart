@@ -37,25 +37,82 @@ typedef OpencodeTransportReply = ({int statusCode, String body, bool timedOut});
 /// vocabulary — NOT part of the [OpencodeService] interface — so no consumer
 /// of the service sees it; its tests inject a fake to exercise endpoint
 /// behavior (auth, pagination, the interrupt-route probe, the wait-idle
-/// long-poll) without binding a real socket. The default adapter is
-/// [_perCallHttpTransport], the existing per-call client (the per-call
-/// connect is preserved on this hop — ADR-0012 scoped the kept-open decision
-/// to the client half).
+/// long-poll) without binding a real socket. The default adapter is the
+/// service's pooled client (issue #812): one [HttpClient] per service
+/// instance, reused across requests, closed only on [OpencodeHttpService
+/// .dispose].
 typedef OpencodeHttpTransport = Future<OpencodeTransportReply> Function(
   OpencodeTransportRequest request,
 );
 
-/// The default transport adapter: the existing per-call [HttpClient] — one
-/// client per request, closed after the reply (the per-call connect this
-/// hop preserves). A timeout aborts the request and answers
-/// `timedOut: true`; a transport failure is rethrown for the client's
-/// helpers to map to the status-0 [OpencodeServiceError] taxonomy.
-Future<OpencodeTransportReply> _perCallHttpTransport(
-  OpencodeTransportRequest request,
-) async {
-  final client = HttpClient();
-  try {
-    final req = await client.openUrl(request.method, request.uri);
+/// The real [OpencodeService]: HTTP over the shared opencode service, using
+/// the service's Basic auth. The bridge holds these credentials and never
+/// exposes them (ADR-0001).
+///
+/// Maps the service's endpoints to the operations the sessions slice
+/// needs (spec §5, §6, §7):
+/// - `GET /api/session` (cursor-paginated) -> the session list;
+/// - `GET /api/project` -> the project list (names + canonical dirs);
+/// - `GET /api/session/active` -> the TUI-attached / agent-working set;
+/// - `POST /api/session` -> create a session in a project;
+/// - `DELETE /api/session/{id}` -> deletion.
+///
+/// The wire decode of the message / tool / question shapes is the pure
+/// [opencode_wire_codec] module (issue #622); every request leaves through
+/// the one internal [OpencodeHttpTransport] seam, defaulting to the pooled
+/// client — one [HttpClient] per service instance, reused across requests
+/// (issue #812: a per-request client exhausted the bridge's
+/// file-descriptor budget under reconcile load) and closed only by
+/// [dispose].
+class OpencodeHttpService implements OpencodeService {
+  OpencodeHttpService({
+    required Uri baseUrl,
+    required String password,
+    OpencodeHttpTransport? transport,
+    HttpClient? httpClient,
+  }) : _base = baseUrl,
+       _auth =
+           'Basic ${base64Encode(utf8.encode("$kOpencodeBasicUser:$password"))}',
+       _injectedTransport = transport,
+       _injectedClient = httpClient {
+    if (!_base.isScheme('http')) {
+      throw ArgumentError('baseUrl must be http, got $_base');
+    }
+  }
+
+  final Uri _base;
+  final String _auth;
+
+  /// The injected transport seam (the tests'), `null` for the default
+  /// pooled adapter below.
+  final OpencodeHttpTransport? _injectedTransport;
+
+  /// The injected [HttpClient] (a test counting the pool's opens and
+  /// closes), `null` for the service-owned client — created lazily on the
+  /// first request, never before (issue #812).
+  final HttpClient? _injectedClient;
+  HttpClient? _ownedClient;
+  bool _disposed = false;
+
+  /// The one internal seam (issue #622): the injected transport, else the
+  /// service's pooled default (issue #812).
+  OpencodeHttpTransport get _transport =>
+      _injectedTransport ?? _pooledHttpTransport;
+
+  /// The pooled client (issue #812): the service's ONE [HttpClient],
+  /// created on first use and reused by every request — the reconcile load
+  /// no longer opens a client (and burns a file descriptor) per request.
+  HttpClient get _client => _injectedClient ?? (_ownedClient ??= HttpClient());
+
+  /// The pooled default adapter: the service's one [_client], reused
+  /// across requests and never closed per call — the close is the
+  /// disposal's (below). A timeout aborts the request and answers
+  /// `timedOut: true`; a transport failure is rethrown for the client's
+  /// helpers to map to the status-0 [OpencodeServiceError] taxonomy.
+  Future<OpencodeTransportReply> _pooledHttpTransport(
+    OpencodeTransportRequest request,
+  ) async {
+    final req = await _client.openUrl(request.method, request.uri);
     req.headers.set(HttpHeaders.authorizationHeader, request.auth);
     final body = request.body;
     if (body != null) {
@@ -86,44 +143,20 @@ Future<OpencodeTransportReply> _perCallHttpTransport(
     } finally {
       timer?.cancel();
     }
-  } finally {
-    client.close(force: true);
-  }
-}
-
-/// The real [OpencodeService]: HTTP over the shared opencode service, using
-/// the service's Basic auth. The bridge holds these credentials and never
-/// exposes them (ADR-0001).
-///
-/// Maps the service's endpoints to the operations the sessions slice
-/// needs (spec §5, §6, §7):
-/// - `GET /api/session` (cursor-paginated) -> the session list;
-/// - `GET /api/project` -> the project list (names + canonical dirs);
-/// - `GET /api/session/active` -> the TUI-attached / agent-working set;
-/// - `POST /api/session` -> create a session in a project;
-/// - `DELETE /api/session/{id}` -> deletion.
-///
-/// The wire decode of the message / tool / question shapes is the pure
-/// [opencode_wire_codec] module (issue #622); every request leaves through
-/// the one internal [OpencodeHttpTransport] seam, defaulting to the
-/// per-call client.
-class OpencodeHttpService implements OpencodeService {
-  OpencodeHttpService({
-    required Uri baseUrl,
-    required String password,
-    OpencodeHttpTransport? transport,
-  }) : _base = baseUrl,
-       _auth =
-           'Basic ${base64Encode(utf8.encode("$kOpencodeBasicUser:$password"))}',
-       _transport = transport ?? _perCallHttpTransport {
-    if (!_base.isScheme('http')) {
-      throw ArgumentError('baseUrl must be http, got $_base');
-    }
   }
 
-  final Uri _base;
-  final String _auth;
-  final OpencodeHttpTransport _transport;
+  /// Closes the service's pooled client (issue #812) — the one place the
+  /// [HttpClient] is closed, `force: true` dropping any idle keep-alive
+  /// connection still held. Idempotent: a second call is a no-op. An
+  /// injected client is closed here too (its lifecycle stays with the
+  /// injecter).
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    final client = _ownedClient ?? _injectedClient;
+    _ownedClient = null;
+    client?.close(force: true);
+  }
 
   /// Builds the service client from the shared-service descriptor the opencode
   /// service publishes at `~/.local/state/opencode/service.json` (`url` +
