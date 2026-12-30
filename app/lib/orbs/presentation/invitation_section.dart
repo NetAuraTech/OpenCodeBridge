@@ -1,11 +1,15 @@
-/// The Orbs tab's **invitation section** (spec #846, issue #872): the
-/// persistent migration invitation — the projects **without** an image
-/// default (GLOSSARY: Image default, Invitation). A project with a default
-/// is not listed; when every project has one the section hides; it has no
-/// dismiss button and no snooze (there is no "seen" flag anywhere): its
-/// presence follows the data, so it re-appears whenever a project lacks a
-/// default — the human dismisses it by configuring a default, not by
-/// dismissing the section. The one control is the fold toggle: folding
+/// The Orbs tab's **invitation section** (spec #846, issues #872 and
+/// #873): the persistent migration invitation — the projects **without**
+/// an image default (GLOSSARY: Image default, Invitation) — carrying the
+/// five-point tutorial (issue #873): an inline paragraph and the
+/// "What is an image preset?" sheet trigger, so the human understands the
+/// model (catalogue presets, the mechanism base, the per-project default)
+/// before configuring one. A project with a default is not listed; when
+/// every project has one the section hides; it has no dismiss button and
+/// no snooze (there is no "seen" flag anywhere): its presence follows the
+/// data, so it re-appears whenever a project lacks a default — the human
+/// dismisses it by configuring a default, not by dismissing the section.
+/// The controls are the fold toggle and the tutorial trigger: folding
 /// hides the rows, never the section.
 ///
 /// The read (issue #872): one image-default fetch per project over the
@@ -26,6 +30,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/ui/locale.dart';
 import '../../settings/settings_providers.dart';
 import '../orbs_providers.dart';
+import 'image_preset_tutorial.dart';
 
 class InvitationSection extends ConsumerWidget {
   const InvitationSection({super.key});
@@ -68,9 +73,10 @@ class InvitationSection extends ConsumerWidget {
         key: const ValueKey('invitation-section'),
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // The fold toggle — the section's only control (no dismiss, no
-          // snooze: the invitation is persistent, issue #872). Folding
-          // hides the rows; the header stays.
+          // The fold toggle (no dismiss, no snooze: the invitation is
+          // persistent, issue #872). Folding hides the rows; the header
+          // stays. The section's other control is the tutorial trigger
+          // below (issue #873).
           InkWell(
             key: const ValueKey('invitation-toggle'),
             onTap: () =>
@@ -94,6 +100,33 @@ class InvitationSection extends ConsumerWidget {
                   ),
                 ),
               ],
+            ),
+          ),
+          // The tutorial (issue #873): the inline paragraph and the sheet
+          // trigger — the explainer the invitation carries. Both stay
+          // visible while folded (the fold hides the rows, never the
+          // section's explanation).
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              key: const ValueKey('invitation-paragraph'),
+              l10n.t(AppStringKey.imageDefaultInvitationParagraph),
+              style: TextStyle(fontSize: 12, color: scheme.outline),
+            ),
+          ),
+          InkWell(
+            key: const ValueKey('invitation-tutorial-trigger'),
+            onTap: () => showImagePresetTutorial(context),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Text(
+                l10n.t(AppStringKey.whatIsImagePreset),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: scheme.primary,
+                  decoration: TextDecoration.underline,
+                ),
+              ),
             ),
           ),
           if (!state.collapsed)
