@@ -93,6 +93,15 @@ ARG MYSQL_VERSION=8.4.13
 # pin is the immutable release's full identity: the version + the build date
 # (`3.13.18+20261215` — the release tag is the build date), no rolling latest.
 ARG PYTHON_VERSION=3.13.18+20261215
+# go's pins live here for the Catalogue's single source (issue #354) — the
+# base image itself does not install go: its binaries ride a preset's recipe
+# (issue #858, the official dl.google.com/go tarball). The pin is the exact
+# version the tarball's file name carries — no `v` prefix — and its published
+# sha256 rides beside it as the pinned checksum (the typesense idiom): the
+# recipe verifies the download with `sha256sum -c` before install, a mismatch
+# fails the build.
+ARG GO_VERSION=1.27.5
+ARG GO_SHA256=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
 ARG GIT_VERSION=2.43
 ARG OPENCODE_VERSION=2.2.7
 ARG GH_VERSION=2.103.3

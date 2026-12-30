@@ -49,7 +49,7 @@ const String orbImageRebuildPath = '/api/orb/image/rebuild';
 /// pinned version, the pins the shipped image carries (the embedded
 /// Dockerfile's ARG defaults — [OrbCatalogue]). Read-only: what an image
 /// preset can pick and at which version; the catalogue grows with app
-/// releases (python joined with issue #857, mysql with #859, go lands with
+/// releases (python joined with issue #857, mysql with #859, go with
 /// #858), never with a rolling `latest`.
 const String orbCataloguePath = '/api/orb/catalogue';
 

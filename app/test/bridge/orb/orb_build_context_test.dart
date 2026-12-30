@@ -274,6 +274,13 @@ void main() {
       // python: its binaries ride a preset's recipe — the pin is the full
       // version + build date of the immutable release).
       'PYTHON_VERSION=3.13.18+20261215',
+      // go's pins ride the same parse (issue #858 — the catalogue's single
+      // source, issue #354; the base image itself does not install go: its
+      // binaries ride a preset's recipe — the bare version, no `v` prefix,
+      // and the published sha256 the recipe verifies before install).
+      'GO_VERSION=1.27.5',
+      'GO_SHA256='
+          '174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91',
       'GIT_VERSION=2.43',
       'OPENCODE_VERSION=2.2.7',
       'GH_VERSION=2.103.3',
@@ -330,6 +337,9 @@ void main() {
         'MAILHOG_VERSION=1.0.1',
         'MYSQL_VERSION=8.4.13',
         'PYTHON_VERSION=3.13.18+20261215',
+        'GO_VERSION=1.27.5',
+        'GO_SHA256='
+            '174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91',
         'GIT_VERSION=2.43',
         'OPENCODE_VERSION=2.2.7',
         'GH_VERSION=2.103.3',
