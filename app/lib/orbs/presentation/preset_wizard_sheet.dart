@@ -1,13 +1,14 @@
-/// The image-preset wizard's bottom sheet (spec #846, issues #868 and
-/// #869): one scrollable sheet mirroring the create-orb sheet's shape
+/// The image-preset wizard's bottom sheet (spec #846, issues #868, #869
+/// and #870): one scrollable sheet mirroring the create-orb sheet's shape
 /// (ADR-0011), scaffolded in three sections — **SOURCE** (pick an existing
 /// preset or create a new one) → **COMPOSITION** → **PREVIEW**. #868 built
 /// the scaffold and the SOURCE section; #869 builds the COMPOSITION
 /// section in full — the grouped catalogue toolchain and service chips
 /// pre-selected from the stack detection, the free apt packages and
 /// sources, and the editable name with its slug validation surfaced as
-/// named errors; PREVIEW (#870–#871) stays a scaffold slot — its section
-/// container stands, its content does not.
+/// named errors; #870 builds the PREVIEW section in full — the semantic
+/// composition summary and the `.env` coherence alert; the confirm
+/// (#871) stays a scaffold slot.
 ///
 /// SOURCE lists the stored presets over the tab-scoped autoDispose
 /// [orbPresetsProvider] — the client half's tier over the bridge's preset
@@ -31,6 +32,17 @@
 /// Without a project there is no detection and the composition starts
 /// empty (stacks can be added manually); an existing pick binds as-is at
 /// the confirm (#871) — the COMPOSITION is the new flow's composition.
+///
+/// PREVIEW (issue #870) is the composition's semantic summary — the
+/// Catalogue picks at their **resolved pins** (the descriptor never
+/// freezes a version; the build installs the catalogue's current pin,
+/// spec §5.1), the free apt packages and sources on top, in the
+/// descriptor's field order — and the `.env` **coherence alert**: a
+/// service the project's `.env` declares (issue #867's detection set —
+/// the entrypoint's exact keys with the local-host rule) that the
+/// composition does not carry fails the boot at the services stage (issue
+/// #862's coherence rule), so the alert surfaces it at creation time
+/// instead. The confirm (#871) acts on the previewed composition.
 ///
 /// The SOURCE pick is one exclusive radio group (the settings' selection
 /// idiom): the preset names and [newPresetSource] — nothing is picked until
@@ -124,6 +136,14 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
   /// composition starts empty — stacks can be added manually).
   Set<String>? _detected;
 
+  /// The `.env`-declared services (issue #870's coherence alert): the
+  /// detection's service-kind names — issue #867's detection set, the
+  /// entrypoint's exact `.env` keys with the local-host rule (the set
+  /// #862's boot check runs against), fresh at open. `null` until the read
+  /// answers; a failed read declares nothing (no alert — the composition
+  /// starts empty, stacks added manually).
+  Set<String>? _declaredServices;
+
   @override
   void initState() {
     super.initState();
@@ -179,6 +199,14 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
       if (!mounted) return;
       setState(() {
         _detected = {for (final stack in stacks) stack.name};
+        // The `.env`-declared services (issue #870): the detection's
+        // service-kind names — the entrypoint's exact keys with the
+        // local-host rule (#867), the set #862's coherence check runs
+        // against.
+        _declaredServices = {
+          for (final stack in stacks)
+            if (stack.kind == OrbCatalogueKind.service) stack.name,
+        };
         _applyDetection();
       });
     } catch (_) {
@@ -398,6 +426,9 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
           decoration: InputDecoration(
             labelText: l10n.t(AppStringKey.presetPackages),
           ),
+          // The PREVIEW (#870) summarizes the free lists: typing rebuilds
+          // the sheet so the summary keeps up (the name field's idiom).
+          onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 12),
         TextFormField(
@@ -408,6 +439,7 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
           decoration: InputDecoration(
             labelText: l10n.t(AppStringKey.presetSources),
           ),
+          onChanged: (_) => setState(() {}),
         ),
       ],
     );
@@ -481,17 +513,144 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
     return null;
   }
 
-  /// The **PREVIEW** slot (spec #846): the scaffold's section container —
-  /// #870–#871 build the content (the semantic summary, the `.env`
-  /// coherence alert, the confirm: "create the preset and set as default"
-  /// or "set as default"). The container stands until then.
+  /// The **PREVIEW** section (spec #846, issue #870): the composition's
+  /// semantic summary — the Catalogue picks at their **resolved pins**
+  /// (the descriptor never freezes a version; the build installs the
+  /// catalogue's current pin, spec §5.1), the free apt packages and
+  /// sources on top, in the descriptor's field order — one segment per
+  /// line (the Image presets section's row idiom, #865). Below it, the
+  /// `.env` **coherence alert**: a service the project's `.env` declares
+  /// (issue #867's detection set — the entrypoint's exact keys with the
+  /// local-host rule) that the composition does not carry fails the boot
+  /// at the services stage (issue #862's coherence rule), so the alert
+  /// surfaces it at creation time instead. The confirm (#871) acts on the
+  /// previewed composition.
   Widget _previewSection(AppLocalizations l10n) {
+    final scheme = Theme.of(context).colorScheme;
+    final rows = _catalogue ?? const <OrbCatalogueRow>[];
+    final toolchains = [
+      for (final row in rows)
+        if (row.kind == OrbCatalogueKind.toolchain &&
+            _picked.contains(row.name))
+          row,
+    ];
+    final services = [
+      for (final row in rows)
+        if (row.kind == OrbCatalogueKind.service && _picked.contains(row.name))
+          row,
+    ];
+    final packages = _parseTokens(_packages.text);
+    final sources = _parseTokens(_sources.text);
+    final missing = _missingDeclaredServices();
+    final lines = <Widget>[
+      if (toolchains.isNotEmpty)
+        _summaryLine(l10n, AppStringKey.presetToolchains, [
+          for (final row in toolchains) _resolvedLabel(row),
+        ]),
+      if (services.isNotEmpty)
+        _summaryLine(l10n, AppStringKey.presetServices, [
+          for (final row in services) _resolvedLabel(row),
+        ]),
+      if (packages.isNotEmpty)
+        _summaryLine(l10n, AppStringKey.presetPackages, packages),
+      if (sources.isNotEmpty)
+        _summaryLine(l10n, AppStringKey.presetSources, sources),
+    ];
     return Column(
       key: const ValueKey('preset-wizard-preview-section'),
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
-      children: [_sectionHeader(l10n, AppStringKey.presetWizardPreview)],
+      children: [
+        _sectionHeader(l10n, AppStringKey.presetWizardPreview),
+        const SizedBox(height: 8),
+        if (lines.isEmpty)
+          // The composition carries nothing: the row idiom says so (#865).
+          Text(
+            l10n.t(AppStringKey.presetNoPicks),
+            style: TextStyle(fontSize: 13, color: scheme.outline),
+          )
+        else
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < lines.length; i++) ...[
+                if (i > 0) const SizedBox(height: 4),
+                lines[i],
+              ],
+            ],
+          ),
+        if (missing.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.error_outline, size: 16, color: scheme.error),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  key: const ValueKey('preset-wizard-coherence-alert'),
+                  l10n.fmt(AppStringKey.presetCoherenceAlert, {
+                    'services': missing.join(', '),
+                  }),
+                  style: TextStyle(fontSize: 13, color: scheme.error),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
     );
+  }
+
+  /// One summary line (issue #870): the segment's label and its values —
+  /// the Image presets section's row idiom (#865), one segment per line.
+  Widget _summaryLine(
+    AppLocalizations l10n,
+    AppStringKey label,
+    List<String> values,
+  ) {
+    return Text(
+      '${l10n.t(label)}: ${values.join(', ')}',
+      style: const TextStyle(fontSize: 13),
+    );
+  }
+
+  /// One catalogue pick rendered semantically (issue #870): its name and
+  /// its **resolved pin** — the catalogue's explicit version (the
+  /// descriptor never freezes one; the build installs the catalogue's
+  /// current pin, spec §5.1). A row whose version degraded to empty
+  /// renders by name alone.
+  String _resolvedLabel(OrbCatalogueRow row) =>
+      row.version.isEmpty ? row.name : '${row.name} ${row.version}';
+
+  /// The comma-separated field back to its tokens (the preset form
+  /// dialog's idiom, #866): trimmed, empty tokens dropped.
+  static List<String> _parseTokens(String value) => [
+    for (final part in value.split(','))
+      if (part.trim().isNotEmpty) part.trim(),
+  ];
+
+  /// The `.env`-declared services the composition does not carry (issue
+  /// #870's coherence alert): the detection's service-kind names — issue
+  /// #867's detection set, the entrypoint's exact `.env` keys with the
+  /// local-host rule (the set #862's boot check runs against) — minus the
+  /// composition's service picks. Empty when there is no detection (no
+  /// project, or the read failed) or every declared service is carried.
+  List<String> _missingDeclaredServices() {
+    final declared = _declaredServices;
+    if (declared == null || declared.isEmpty) return const [];
+    final carried = <String>{
+      for (final row in _catalogue ?? const <OrbCatalogueRow>[])
+        if (row.kind == OrbCatalogueKind.service && _picked.contains(row.name))
+          row.name,
+    };
+    // The detection's order (the catalogue's enumeration): the alert names
+    // the missing services deterministically.
+    return [
+      for (final name in declared)
+        if (!carried.contains(name)) name,
+    ];
   }
 
   /// The section header (the Image presets section's heading idiom, #865):
