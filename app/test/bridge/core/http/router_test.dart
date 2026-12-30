@@ -280,11 +280,12 @@ void main() {
         'the entry count and forces the table to be re-read', () {
       // The pinned count is the seam: a new route (or a rename that changes a
       // fixed path) changes it, so the table — not a chain — is what a route
-      // change touches. 63 with issue #772's compose resources listing (`GET
-      // /api/docker/compose/{id}/resources`) — the 62 (issue #769's container
-      // inspect snapshot) plus that one.
+      // change touches. 64 with issue #847's catalogue read (`GET
+      // /api/orb/catalogue`) — the 63 (issue #772's compose resources listing,
+      // itself the 62 of issue #769's container inspect snapshot plus that
+      // one) plus the catalogue.
       final table = server.routes;
-      expect(table.entries.length, 63);
+      expect(table.entries.length, 64);
       // The order is load-bearing (a fixed path is matched before the
       // parameterised matchers that would read its bare path as an id, and the
       // per-session command catch-all reads the bare session subpath). The
@@ -317,6 +318,7 @@ void main() {
         ('GET', '/api/docker/containers'),
         ('GET', '/api/docker/compose'),
         ('POST', '/api/orb/image/rebuild'),
+        ('GET', '/api/orb/catalogue'),
         ('POST', '/api/orbs'),
         ('GET', '/api/orbs'),
         ('POST', '/api/orb/spawn'),
