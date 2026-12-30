@@ -266,6 +266,7 @@ Installers run **once, at create** (deps live in the persistent workspace volume
 
 postgres, redis, typesense, mailhog, mysql — started **only when declared** by `.env*` local-host detection (host ∈ {127.0.0.1, localhost, ::1}; other hosts logged + ignored):
 
+- **Coherence with the image** (issue #862, spec #846): the image carries a service through the base image (postgres, redis, typesense, mailhog) or the preset's Catalogue recipe (mysql — #859); a `.env*` declaring a local service the image does not carry is incoherent with the image the orb was built from — the boot fails at the services stage with the reason naming the service, before any start attempt or the health gate: a failure distinct from a service that is present but fails to start, or that starts but never becomes healthy (§6.5).
 - The service binds to the **host:port the app's `.env` expects** — 127.0.0.1 **inside the container**, port from the `.env` when present else the service's conventional default (5432 / 6379 / 8108 / 8025 / 3306) — so app code and `.env` work unmodified. Bound inside the container ⇒ no host port collision, no dynamic allocation.
 - **Data**: the dedicated named volume `orb-<id>-data`, **not mounted into the workspace** — the agent reaches services by port only and cannot see or tamper with raw service state. Survives container recreation (the per-orb "update").
 - **Idempotent**: health-check before start (`pg_isready`, `redis-cli ping`, `mysqladmin ping`, service health endpoints).

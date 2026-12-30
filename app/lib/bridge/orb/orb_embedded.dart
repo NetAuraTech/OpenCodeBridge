@@ -304,7 +304,8 @@ ENTRYPOINT ["/usr/local/bin/orb-entrypoint"]
   ///      127.0.0.1 in-container on the `.env` port else the conventional
   ///      default, data on the data volume (never the workspace),
   ///      health-checked before start (idempotent), provisioned from the
-  ///      `.env`;
+  ///      `.env`; a declared service the image does not carry fails the boot
+  ///      with the reason named (issue #862, the coherence rule);
   ///   5. every start: the health gate (spec §6.5) — wait for every
   ///      declared service to become healthy (SERVICE_HEALTH_TIMEOUT_SECONDS,
   ///      ~30 s) before serving; a timeout exits non-zero and the bridge
@@ -368,7 +369,9 @@ ENTRYPOINT ["/usr/local/bin/orb-entrypoint"]
 #      typesense, mailhog, mysql — started only when the project's `.env*`
 #      files declare a local host (127.0.0.1, localhost, ::1), bound to
 #      127.0.0.1 inside the container, data on the data volume,
-#      health-checked before start, provisioned from the `.env`;
+#      health-checked before start, provisioned from the `.env`; a declared
+#      service the image does not carry fails the boot with the reason named
+#      (issue #862, the coherence rule);
 #   5. every start: the health gate (spec §6.5) — wait for every declared
 #      service to become healthy (SERVICE_HEALTH_TIMEOUT_SECONDS) before
 #      serving; a timeout exits non-zero, the bridge surfaces the failure
@@ -532,6 +535,14 @@ fi
 # Data lives on the data volume, never the workspace. Every service is
 # health-checked before start, so a wake of an orb whose data volume
 # persists is idempotent.
+#
+# The coherence rule (issue #862, spec #846): the image must carry every
+# declared service — its binaries ride the base image or the preset's
+# Catalogue recipe (mysql, #859). A declaration the image does not carry is
+# incoherent with the image the orb was built from: the boot fails here,
+# before any start attempt or the health gate, with the reason naming the
+# service — distinct from a service that is present but fails to start, or
+# starts but never becomes healthy.
 log "stage: services"
 
 # Print the value of $1 across the merged `.env*` files (later files win).
@@ -559,6 +570,20 @@ is_local_host() {
         127.0.0.1 | localhost | ::1) return 0 ;;
         *) return 1 ;;
     esac
+}
+
+# Fail the boot: the `.env` declares a service the image does not carry
+# (issue #862, the coherence rule). The reason names the service — the
+# human knows which `.env` declaration is incoherent with the image the orb
+# was built from — and the boot fails here, before any start attempt or the
+# health gate: the misconfiguration strikes at boot with the reason (the
+# health-gate philosophy), never silently at runtime. Distinct from a
+# service that is present but fails to start, or starts but never becomes
+# healthy (the §6.5 gate's timeout).
+image_lacks() {
+    log "FATAL: $1 is declared in the project's .env but the image does not carry it — the boot fails"
+    log "$1: the image has no $2 — rebuild the orb from an image that carries $1, or drop the declaration from the .env"
+    exit 1
 }
 
 PG_BIN=$(pg_config --bindir 2>/dev/null) || PG_BIN=/usr/lib/postgresql/16/bin
@@ -590,6 +615,9 @@ pg_host=$(env_value PG_HOST)
 [ -n "$pg_host" ] || pg_host=$(env_value PGHOST)
 if [ -n "$pg_host" ]; then
     if is_local_host "$pg_host"; then
+        # Coherence (issue #862): the image must carry the binaries the
+        # family starts — pg_config resolved the bindir above.
+        [ -x "$PG_BIN/pg_ctl" ] || image_lacks postgres "$PG_BIN/pg_ctl"
         pg_port=$(env_value PG_PORT)
         [ -n "$pg_port" ] || pg_port=$(env_value PGPORT)
         [ -n "$pg_port" ] || pg_port=5432
@@ -646,6 +674,8 @@ fi
 redis_host=$(env_value REDIS_HOST)
 if [ -n "$redis_host" ]; then
     if is_local_host "$redis_host"; then
+        # Coherence (issue #862): the image must carry redis-server.
+        command -v redis-server >/dev/null 2>&1 || image_lacks redis redis-server
         redis_port=$(env_value REDIS_PORT)
         [ -n "$redis_port" ] || redis_port=6379
         declared="$declared redis"
@@ -667,6 +697,8 @@ fi
 ts_host=$(env_value TYPESENSE_HOST)
 if [ -n "$ts_host" ]; then
     if is_local_host "$ts_host"; then
+        # Coherence (issue #862): the image must carry typesense-server.
+        command -v typesense-server >/dev/null 2>&1 || image_lacks typesense typesense-server
         ts_port=$(env_value TYPESENSE_PORT)
         [ -n "$ts_port" ] || ts_port=8108
         declared="$declared typesense"
@@ -698,6 +730,8 @@ fi
 mh_host=$(env_value MAILHOG_HOST)
 if [ -n "$mh_host" ]; then
     if is_local_host "$mh_host"; then
+        # Coherence (issue #862): the image must carry mailhog.
+        command -v mailhog >/dev/null 2>&1 || image_lacks mailhog mailhog
         mh_port=$(env_value MAILHOG_PORT)
         [ -n "$mh_port" ] || mh_port=8025
         declared="$declared mailhog"
@@ -729,6 +763,9 @@ fi
 mysql_host=$(env_value MYSQL_HOST)
 if [ -n "$mysql_host" ]; then
     if is_local_host "$mysql_host"; then
+        # Coherence (issue #862): the image must carry mysqld — the #859
+        # recipe's binaries; a preset built without the mysql pick has none.
+        command -v mysqld >/dev/null 2>&1 || image_lacks mysql mysqld
         mysql_port=$(env_value MYSQL_PORT)
         [ -n "$mysql_port" ] || mysql_port=3306
         # The paths the provisioning (#861, after the health gate) reads too:

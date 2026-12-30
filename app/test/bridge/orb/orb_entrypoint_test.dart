@@ -91,7 +91,13 @@ class _Harness {
   /// first-start clone path runs; [script] overrides the embedded
   /// entrypoint (the gate-timeout tests shorten the named constant);
   /// [stateFiles] pre-seed the fake health state (services already up);
-  /// [env] adds env for the fakes (e.g. `FAKE_NPM_EXIT`).
+  /// [env] adds env for the fakes (e.g. `FAKE_NPM_EXIT`);
+  /// [absentBinaries] are the fake binaries the image does not carry
+  /// (issue #862's coherence rule): removed from the harness's bins, and
+  /// PATH shrinks to the fake bins + the coreutils — the sandbox's own
+  /// toolchain (this dev container ships redis-server etc. under
+  /// /usr/local/bin) must not answer `command -v` for a service the image
+  /// lacks.
   Future<_Run> run({
     Map<String, String> workspaceFiles = const {},
     bool firstStart = false,
@@ -99,6 +105,7 @@ class _Harness {
     String? script,
     Map<String, String> stateFiles = const {},
     Map<String, String> env = const {},
+    Set<String> absentBinaries = const {},
   }) async {
     for (final entry in workspaceFiles.entries) {
       File('${workspace.path}/${entry.key}').writeAsStringSync(entry.value);
@@ -123,11 +130,24 @@ class _Harness {
     for (final entry in stateFiles.entries) {
       File('${fakeState.path}/${entry.key}').writeAsStringSync(entry.value);
     }
+    // The image does not carry these binaries (issue #862's coherence
+    // rule): remove the fakes, and shrink PATH to the fake bins + the
+    // coreutils the entrypoint itself needs (/usr/bin, /bin) — the
+    // sandbox's own toolchain must not answer `command -v` for a service
+    // the image lacks (see [run]'s [absentBinaries]).
+    for (final name in absentBinaries) {
+      for (final dir in [bin, pgbin]) {
+        final fake = File('${dir.path}/$name');
+        if (fake.existsSync()) fake.deleteSync();
+      }
+    }
 
     final entrypoint = File('${root.path}/entrypoint.sh')
       ..writeAsStringSync(script ?? OrbEmbedded.files['orb-entrypoint.sh']!);
     final environment = <String, String>{
-      'PATH': '${bin.path}:${Platform.environment['PATH']!}',
+      'PATH': absentBinaries.isEmpty
+          ? '${bin.path}:${Platform.environment['PATH']!}'
+          : '${bin.path}:/usr/bin:/bin',
       'HOME': '${root.path}/home',
       'ORB_WORKSPACE': workspace.path,
       'ORB_DATA_DIR': data.path,
@@ -1184,6 +1204,157 @@ void main() {
         expect(r.called('mysql '), isFalse);
         expect(r.stdout, contains('mysql: host'));
         expect(r.stdout, contains('not local'));
+      });
+    });
+
+    group('the coherence rule (issue #862, spec #846)', () {
+      // The image the orb was built from carries a service through the base
+      // image (postgres, redis, typesense, mailhog) or the preset's
+      // Catalogue recipe (mysql — #859's tarball): an image built without
+      // the recipe does not carry it. An `.env` declaring a local service
+      // the image lacks is incoherent with the image — the boot fails at
+      // the services stage with the reason naming the service, before any
+      // start attempt or the health gate (the health-gate philosophy: the
+      // misconfiguration strikes at boot with the reason, never silently
+      // at runtime). The harness's `absentBinaries` models the image that
+      // does not carry the service (the fakes removed, the sandbox's own
+      // toolchain off PATH); the assertions observe the boot's output only.
+
+      test('a .env-declared mysql the image does not carry fails the boot with '
+          'the reason named', () async {
+        final r = await h.run(
+          firstStart: true,
+          workspaceFiles: {'.env': 'MYSQL_HOST=127.0.0.1\n'},
+          absentBinaries: {'mysqld', 'mysqladmin', 'mysql'},
+        );
+        expect(
+          r.exitCode,
+          isNot(0),
+          reason: 'the entrypoint exits non-zero: the boot fails',
+        );
+        expect(
+          r.stdout,
+          contains(
+            "FATAL: mysql is declared in the project's .env "
+            'but the image does not carry it',
+          ),
+        );
+        expect(r.stdout, contains('the image has no mysqld'));
+        expect(r.called('mysqld'), isFalse, reason: 'no start was attempted');
+        expect(r.called('mysqladmin'), isFalse, reason: 'the gate never ran');
+        expect(r.called('opencode'), isFalse, reason: 'the orb never comes up');
+        expect(
+          r.stages,
+          isNot(contains('health')),
+          reason: 'the health gate is never reached',
+        );
+        expect(r.stages, isNot(contains('ready')));
+
+        // Every start: a wake of the same incoherent orb fails the same
+        // way — the rule is not create-only, so a wake can never come up
+        // ready behind an incoherent `.env`.
+        final wake = await h.run(
+          absentBinaries: {'mysqld', 'mysqladmin', 'mysql'},
+        );
+        expect(wake.exitCode, isNot(0));
+        expect(wake.stdout, contains('FATAL: mysql is declared'));
+      });
+
+      test(
+        'the coherence failure is distinct from a service-start failure',
+        () async {
+          // The start-failure shape: the service IS in the image, the start
+          // is attempted, the service never becomes healthy — the boot dies
+          // at the gate with the gate's own reason.
+          final h2 = _Harness();
+          addTearDown(h2.dispose);
+          final startScript = OrbEmbedded.files['orb-entrypoint.sh']!
+              .replaceFirst(
+                'SERVICE_HEALTH_TIMEOUT_SECONDS=30',
+                'SERVICE_HEALTH_TIMEOUT_SECONDS=1',
+              );
+          final startFailure = await h2.run(
+            firstStart: true,
+            script: startScript,
+            workspaceFiles: {'.env': 'MYSQL_HOST=127.0.0.1\n'},
+            stateFiles: {'mysql-never': ''},
+          );
+          expect(startFailure.exitCode, isNot(0));
+          expect(
+            startFailure.called('mysqld'),
+            isTrue,
+            reason: 'the start was attempted',
+          );
+          expect(startFailure.stdout, contains('not healthy after'));
+
+          // The coherence shape: the service is NOT in the image — no start
+          // is attempted, the gate is never reached, and the reason is the
+          // coherence's own, never the gate's.
+          final absent = await h.run(
+            firstStart: true,
+            workspaceFiles: {'.env': 'MYSQL_HOST=127.0.0.1\n'},
+            absentBinaries: {'mysqld', 'mysqladmin', 'mysql'},
+          );
+          expect(absent.exitCode, isNot(0));
+          expect(
+            absent.called('mysqld'),
+            isFalse,
+            reason: 'no start was attempted',
+          );
+          expect(
+            absent.stdout,
+            isNot(contains('mysql: starting')),
+            reason: 'the start was never announced',
+          );
+          expect(absent.stdout, contains('FATAL: mysql is declared'));
+          expect(
+            absent.stdout,
+            isNot(contains('not healthy after')),
+            reason: "the reason is not the health gate's",
+          );
+        },
+      );
+
+      test('a .env-declared postgres the image does not carry fails the boot '
+          'the same way', () async {
+        // The rule covers every family, not only the preset services: the
+        // postgres binaries live under the bindir pg_config resolves (the
+        // family's own resolution), so an image whose bindir carries none
+        // of them fails the boot with postgres named.
+        final r = await h.run(
+          firstStart: true,
+          workspaceFiles: {'.env': 'PG_HOST=127.0.0.1\n'},
+          absentBinaries: {'pg_isready', 'initdb', 'pg_ctl', 'psql'},
+        );
+        expect(r.exitCode, isNot(0));
+        expect(
+          r.stdout,
+          contains(
+            "FATAL: postgres is declared in the project's .env "
+            'but the image does not carry it',
+          ),
+        );
+        expect(r.called('initdb'), isFalse, reason: 'no start was attempted');
+        expect(r.called('pg_ctl'), isFalse);
+        expect(r.called('opencode'), isFalse);
+      });
+
+      test('a non-local declaration is not coherence-checked: the orb still '
+          'boots', () async {
+        // The rule binds the service the entrypoint would serve
+        // in-container: a non-local host is logged and ignored (§6.4)
+        // whatever the image carries — the remote database is the
+        // project's own, never the orb's.
+        final r = await h.run(
+          firstStart: true,
+          workspaceFiles: {'.env': 'MYSQL_HOST=db.internal.example.com\n'},
+          absentBinaries: {'mysqld', 'mysqladmin', 'mysql'},
+        );
+        expect(r.exitCode, 0);
+        expect(r.stdout, contains('mysql: host'));
+        expect(r.stdout, contains('not local'));
+        expect(r.stdout, isNot(contains('FATAL')));
+        expect(r.called('opencode'), isTrue, reason: 'the orb still boots');
       });
     });
 
