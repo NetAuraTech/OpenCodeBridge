@@ -241,6 +241,12 @@ enum AppStringKey {
   tutorialLegacyBody,
   // Image provenance on the orb card (spec #846, issue #875).
   legacyImage,
+  // Preset wizard (spec #846, issue #868).
+  presetWizard,
+  presetWizardSource,
+  presetWizardComposition,
+  presetWizardPreview,
+  presetSourceCreateNew,
   // New project dialog (#785).
   back,
   newFolder,
@@ -751,6 +757,11 @@ const Map<AppStringKey, String> _english = {
       'image or the preset\'s name — which is why legacy orbs update '
       'differently.',
   AppStringKey.legacyImage: 'legacy image',
+  AppStringKey.presetWizard: 'Image preset wizard',
+  AppStringKey.presetWizardSource: 'Source',
+  AppStringKey.presetWizardComposition: 'Composition',
+  AppStringKey.presetWizardPreview: 'Preview',
+  AppStringKey.presetSourceCreateNew: 'Create a new one',
   AppStringKey.couldNotLoadOrbList: 'Could not load the orb list.',
   AppStringKey.couldNotListOrbs:
       'The bridge could not list orbs (status {status}).',
@@ -1442,6 +1453,11 @@ const Map<AppStringKey, String> _french = {
       'nomme la provenance — image héritée ou le nom du préréglage — '
       'c’est pourquoi les orbs hérités se mettent à jour différemment.',
   AppStringKey.legacyImage: 'image héritée',
+  AppStringKey.presetWizard: 'Assistant de préréglage d’image',
+  AppStringKey.presetWizardSource: 'Source',
+  AppStringKey.presetWizardComposition: 'Composition',
+  AppStringKey.presetWizardPreview: 'Aperçu',
+  AppStringKey.presetSourceCreateNew: 'En créer un nouveau',
   AppStringKey.couldNotLoadOrbList: 'Impossible de charger la liste des orbs.',
   AppStringKey.couldNotListOrbs:
       'Le pont n’a pas pu lister les orbs (statut {status}).',
