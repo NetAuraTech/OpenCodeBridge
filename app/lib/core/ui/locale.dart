@@ -258,6 +258,8 @@ enum AppStringKey {
   presetWizardChange,
   presetBound,
   couldNotSetImageDefault,
+  // Create-orb gate (spec #846, issue #874).
+  createOrbGateHint,
   // New project dialog (#785).
   back,
   newFolder,
@@ -790,6 +792,10 @@ const Map<AppStringKey, String> _english = {
       'Image preset "{name}" is now the project\'s image default.',
   AppStringKey.couldNotSetImageDefault:
       'Could not set the image default: {detail}',
+  AppStringKey.createOrbGateHint:
+      'This project has no image default — creating its orb opens the '
+      'image preset wizard first; you come right back here to finish '
+      'creating.',
   AppStringKey.couldNotLoadOrbList: 'Could not load the orb list.',
   AppStringKey.couldNotListOrbs:
       'The bridge could not list orbs (status {status}).',
@@ -1504,6 +1510,10 @@ const Map<AppStringKey, String> _french = {
       'projet.',
   AppStringKey.couldNotSetImageDefault:
       'Impossible de définir le défaut d’image : {detail}',
+  AppStringKey.createOrbGateHint:
+      'Ce projet n’a pas de défaut d’image — créer son orb ouvre '
+      'd’abord l’assistant de préréglage d’image ; vous revenez ici '
+      'même pour terminer la création.',
   AppStringKey.couldNotLoadOrbList: 'Impossible de charger la liste des orbs.',
   AppStringKey.couldNotListOrbs:
       'Le pont n’a pas pu lister les orbs (statut {status}).',

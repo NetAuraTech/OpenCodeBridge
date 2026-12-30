@@ -15,6 +15,7 @@ import 'package:opencodebridge/sessions/sessions_providers.dart';
 import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
+import 'package:opencodebridge/orbs/model/orb_catalogue.dart';
 import 'package:opencodebridge/orbs/model/orb_preset.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/orbs/model/project.dart';
@@ -322,6 +323,19 @@ class _FakeOrbsRepository extends OrbsRepository {
   Object? imageDefaultError;
   final List<String> imageDefaultIds = [];
 
+  /// The (issue #874) bind script: the (project, preset) pairs the gate's
+  /// wizard confirms over ([setImageDefault] records them). The bind
+  /// mutates [imageDefaults] in place — the gate's next read answers the
+  /// configured default, exactly as the bridge's store does.
+  final List<(String, String)> binds = [];
+
+  /// The (issue #874) wizard's composition reads: the catalogue rows and
+  /// the detected stacks the preset wizard answers — empty by default (the
+  /// wizard degrades to an empty composition), scripted per test so no
+  /// test reaches a real bridge.
+  List<OrbCatalogueRow> catalogue = const [];
+  List<OrbStackRow> stacks = const [];
+
   var listCalls = 0;
   final List<bool> listIncludePr = [];
   final List<(String, String)> createdRequests = [];
@@ -549,6 +563,22 @@ class _FakeOrbsRepository extends OrbsRepository {
     final error = imageDefaultError;
     if (error is Object) throw error;
     return imageDefaults[projectId];
+  }
+
+  @override
+  Future<void> setImageDefault(String projectId, String preset) async {
+    binds.add((projectId, preset));
+    imageDefaults[projectId] = preset;
+  }
+
+  @override
+  Future<List<OrbCatalogueRow>> listCatalogue() async {
+    return catalogue;
+  }
+
+  @override
+  Future<List<OrbStackRow>> listStacks(String projectId) async {
+    return stacks;
   }
 }
 
@@ -2392,7 +2422,13 @@ void main() {
       testWidgets('the form validates the name and submits the pick', (
         tester,
       ) async {
-        final tab = await _pumpTab(tester, projects: [_project]);
+        // p1 carries an image default (issue #874's gate): the create
+        // goes straight through, the wizard never routes here.
+        final tab = await _pumpTab(
+          tester,
+          projects: [_project],
+          imageDefaults: {'p1': 'web-stack'},
+        );
         tab.orbs.createGate = Completer<void>();
 
         await _openWizard(tester);
@@ -2434,6 +2470,9 @@ void main() {
             tester,
             orbs: [_running],
             projects: [_project],
+            // The gate (issue #874): p1 carries a default, the create
+            // goes straight through.
+            imageDefaults: {'p1': 'web-stack'},
           );
           tab.orbs.createGate = Completer<void>();
 
@@ -2459,6 +2498,9 @@ void main() {
             tester,
             orbs: [_running],
             projects: [_project],
+            // The gate (issue #874): p1 carries a default, the create
+            // goes straight through.
+            imageDefaults: {'p1': 'web-stack'},
           );
           tab.orbs.createGate = Completer<void>();
 
@@ -2482,6 +2524,9 @@ void main() {
           tester,
           orbs: [_running],
           projects: [_project],
+          // The gate (issue #874): p1 carries a default, the create
+          // goes straight through.
+          imageDefaults: {'p1': 'web-stack'},
         );
         final gate = Completer<void>();
         tab.orbs.createGate = gate;
@@ -2502,7 +2547,13 @@ void main() {
       testWidgets('a name refusal lands on the failed phase with its details', (
         tester,
       ) async {
-        final tab = await _pumpTab(tester, projects: [_project]);
+        final tab = await _pumpTab(
+          tester,
+          projects: [_project],
+          // The gate (issue #874): p1 carries a default, the create
+          // goes straight through.
+          imageDefaults: {'p1': 'web-stack'},
+        );
         final gate = Completer<void>();
         tab.orbs.createGate = gate;
         tab.orbs.createError = const OrbCreateError(
@@ -2528,7 +2579,13 @@ void main() {
       testWidgets('a failed boot lands on the failed phase with its log tail', (
         tester,
       ) async {
-        final tab = await _pumpTab(tester, projects: [_project]);
+        final tab = await _pumpTab(
+          tester,
+          projects: [_project],
+          // The gate (issue #874): p1 carries a default, the create
+          // goes straight through.
+          imageDefaults: {'p1': 'web-stack'},
+        );
         final gate = Completer<void>();
         tab.orbs.createGate = gate;
         tab.orbs.createError = const OrbCreateError(
@@ -2556,6 +2613,9 @@ void main() {
           tester,
           orbs: [_running],
           projects: [_project],
+          // The gate (issue #874): p1 carries a default, the create
+          // goes straight through.
+          imageDefaults: {'p1': 'web-stack'},
         );
         final gate = Completer<void>();
         tab.orbs.createGate = gate;
@@ -2590,6 +2650,231 @@ void main() {
         await _openWizard(tester);
 
         expect(find.text('Could not load the projects.'), findsOneWidget);
+      });
+    });
+
+    group('create-orb gate (issue #874)', () {
+      testWidgets(
+        'the gate routes a create for a project without a default through '
+        'the wizard',
+        (tester) async {
+          final tab = await _pumpTab(tester, projects: [_projectNoDefault]);
+
+          await _openWizard(tester);
+
+          // The hint names the routing while the invited project is the
+          // pick — the create flow says it before the submit…
+          await tester.tap(find.byKey(const ValueKey('orb-project-p2')));
+          await tester.pump();
+          expect(
+            find.byKey(const ValueKey('create-orb-gate-hint')),
+            findsOneWidget,
+          );
+          await tester.enterText(
+            find.byKey(const ValueKey('orb-name')),
+            'worker',
+          );
+          await tester.pump();
+
+          // …and the submit routes through the wizard instead of creating:
+          // the POST never goes out, the wizard stands in its place.
+          await tester.tap(find.byKey(const ValueKey('create-orb')));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+          await tester.pumpAndSettle();
+          expect(tab.orbs.createdRequests, isEmpty);
+          expect(
+            find.byKey(const ValueKey('preset-wizard-source-section')),
+            findsOneWidget,
+          );
+          // The gate read the project's default over the client tier —
+          // the #855 store's read, the invitation's own read.
+          expect(tab.orbs.imageDefaultIds, contains('p2'));
+        },
+      );
+
+      testWidgets('after configuring through the wizard, the human returns '
+          'continuously to the create flow', (tester) async {
+        final tab = await _pumpTab(
+          tester,
+          projects: [_projectNoDefault],
+          presets: [_webStackPreset],
+        );
+
+        await _openWizard(tester);
+        await tester.tap(find.byKey(const ValueKey('orb-project-p2')));
+        await tester.pump();
+        await tester.enterText(
+          find.byKey(const ValueKey('orb-name')),
+          'worker',
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('create-orb')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+
+        // The gate routed here: the wizard stands, the create held.
+        expect(tab.orbs.createdRequests, isEmpty);
+        await tester.tap(find.byKey(const ValueKey('preset-source-web-stack')));
+        await tester.pump();
+        final confirm = find.byKey(const ValueKey('preset-wizard-confirm'));
+        await tester.ensureVisible(confirm);
+        await tester.tap(confirm);
+        await tester.pumpAndSettle();
+
+        // The confirm bound the preset as the project's image default
+        // (#871's output — the default the gate asked for).
+        expect(tab.orbs.binds, [('p2', 'web-stack')]);
+        expect(
+          find.byKey(const ValueKey('preset-wizard-bound')),
+          findsOneWidget,
+        );
+
+        // The human closes the wizard — and the create flow is right
+        // there: the same sheet, the pick and the name intact (the
+        // thread between configuring and creating is never lost).
+        await tester.tap(find.byKey(const ValueKey('preset-wizard-close')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('preset-wizard-bound')), findsNothing);
+        expect(find.text('New orb'), findsOneWidget);
+        expect(
+          tester
+              .widget<ChoiceChip>(find.byKey(const ValueKey('orb-project-p2')))
+              .selected,
+          isTrue,
+        );
+        expect(find.text('worker'), findsOneWidget);
+        // The invitation followed the data: the project now carries a
+        // default, so the hint is gone (issue #872's persistence).
+        expect(
+          find.byKey(const ValueKey('create-orb-gate-hint')),
+          findsNothing,
+        );
+
+        // Submitting creates: the gate passes over the configured
+        // default, the POST fires, the sheet boots it.
+        tab.orbs.createGate = Completer<void>();
+        await tester.tap(find.byKey(const ValueKey('create-orb')));
+        await tester.pump();
+        await tester.pump();
+        expect(tab.orbs.createdRequests, [('p2', 'worker')]);
+        expect(find.byKey(const ValueKey('boot-log')), findsOneWidget);
+      });
+
+      testWidgets(
+        'declining the gate returns to the create flow with the thread '
+        'intact — nothing is created',
+        (tester) async {
+          final tab = await _pumpTab(tester, projects: [_projectNoDefault]);
+
+          await _openWizard(tester);
+          await tester.tap(find.byKey(const ValueKey('orb-project-p2')));
+          await tester.pump();
+          await tester.enterText(
+            find.byKey(const ValueKey('orb-name')),
+            'worker',
+          );
+          await tester.pump();
+          await tester.tap(find.byKey(const ValueKey('create-orb')));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+          await tester.pumpAndSettle();
+
+          // The gate routed through the wizard…
+          expect(
+            find.byKey(const ValueKey('preset-wizard-source-section')),
+            findsOneWidget,
+          );
+
+          // …and the human declines: closes it without configuring.
+          await tester.tap(find.byKey(const ValueKey('preset-wizard-close')));
+          await tester.pumpAndSettle();
+
+          // The create flow stands — the thread intact, nothing created.
+          expect(find.text('New orb'), findsOneWidget);
+          expect(find.text('worker'), findsOneWidget);
+          expect(tab.orbs.createdRequests, isEmpty);
+          expect(tab.orbs.binds, isEmpty);
+          // The invitation still names the project (no default was set):
+          // the hint stands, and the section behind it too (#872).
+          expect(
+            find.byKey(const ValueKey('create-orb-gate-hint')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('invitation-section')),
+            findsOneWidget,
+          );
+        },
+      );
+
+      testWidgets(
+        'a project with a default creates straight through the gate',
+        (tester) async {
+          final tab = await _pumpTab(
+            tester,
+            projects: [_projectWithDefault],
+            imageDefaults: {'p3': 'web-stack'},
+          );
+
+          await _openWizard(tester);
+          await tester.tap(find.byKey(const ValueKey('orb-project-p3')));
+          await tester.pump();
+          await tester.enterText(
+            find.byKey(const ValueKey('orb-name')),
+            'worker',
+          );
+          await tester.pump();
+          await tester.tap(find.byKey(const ValueKey('create-orb')));
+          await tester.pump();
+
+          // The gate passes: the POST fires straight, no wizard, no hint.
+          expect(tab.orbs.createdRequests, [('p3', 'worker')]);
+          expect(
+            find.byKey(const ValueKey('preset-wizard-source-section')),
+            findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey('create-orb-gate-hint')),
+            findsNothing,
+          );
+        },
+      );
+
+      testWidgets('the gate renders in the chosen locale (FR)', (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final settings = await SettingsRepository.load();
+        settings.locale = AppLocale.french;
+        await _pumpTab(
+          tester,
+          projects: [_projectNoDefault],
+          settings: settings,
+        );
+
+        await _openWizard(tester);
+        await tester.tap(find.byKey(const ValueKey('orb-project-p2')));
+        await tester.pump();
+        expect(
+          find.text(
+            'Ce projet n’a pas de défaut d’image — créer son orb ouvre '
+            'd’abord l’assistant de préréglage d’image ; vous revenez ici '
+            'même pour terminer la création.',
+          ),
+          findsOneWidget,
+        );
+
+        // The wizard the gate opens renders in French too.
+        await tester.enterText(
+          find.byKey(const ValueKey('orb-name')),
+          'worker',
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('create-orb')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(find.text('Assistant de préréglage d’image'), findsOneWidget);
       });
     });
 
