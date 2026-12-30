@@ -622,6 +622,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
         created: created,
         url: boot.url,
         base: base,
+        image: image,
       );
     } finally {
       if (unbooted) await _cleanupUnbooted(id);
@@ -931,6 +932,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     url: record.url,
     pr: pr,
     base: record.base,
+    image: record.image,
     pushFailing: record.pushFailing,
     ghAuthFailed: record.ghAuthFailed,
     bootReason: record.bootReason,
@@ -1459,6 +1461,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       created: record.created,
       url: boot.url,
       base: record.base,
+      image: record.image,
     );
   }
 
@@ -2032,6 +2035,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       created: record.created,
       url: boot.url,
       base: record.base,
+      image: record.image,
     );
   }
 
@@ -2567,6 +2571,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     url: null,
     pr: record.pr,
     base: record.base,
+    image: record.image,
     pushFailing: record.pushFailing,
     ghAuthFailed: record.ghAuthFailed,
     bootReason: record.bootReason,

@@ -21,6 +21,7 @@ import 'package:opencodebridge/orbs/model/project.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
+import 'package:opencodebridge/orbs/presentation/orb_card.dart';
 import 'package:opencodebridge/orbs/presentation/orbs_tab.dart';
 import 'package:opencodebridge/sessions/presentation/structured/structured_session_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -154,6 +155,32 @@ const _ghAuthFailing = OrbRecord(
   state: 'running',
   created: '2025-01-01T00:00:00Z',
   ghAuthFailed: 'The token in default is invalid.',
+);
+
+/// A running orb created from the `web-stack` image preset (spec #846,
+/// issue #853): the bridge recorded the preset image's tag as the
+/// `ocb.image` label at create — the card's provenance line reads it and
+/// shows the preset name the tag carries.
+const _presetImageOrb = OrbRecord(
+  id: 'orb_20',
+  name: 'built',
+  project: 'p1',
+  branch: 'orb/orb_20',
+  state: 'running',
+  created: '2025-01-01T00:00:00Z',
+  image: 'orb:web-stack-abc123def456',
+);
+
+/// A legacy orb kept on the retired all-in-one image (GLOSSARY: Legacy
+/// image, spec #846): its create named no image, so no `ocb.image` label
+/// was recorded — the card's provenance line says `legacy image`.
+const _legacyOrb = OrbRecord(
+  id: 'orb_21',
+  name: 'kept',
+  project: 'p1',
+  branch: 'orb/orb_21',
+  state: 'running',
+  created: '2025-01-01T00:00:00Z',
 );
 
 const _sessionA = Session(
@@ -1842,6 +1869,65 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text('Supprimer ce préréglage ?'), findsOneWidget);
+      });
+    });
+
+    group('image provenance line (issue #875)', () {
+      testWidgets(
+        "a preset orb's card shows the preset name its image tag carries",
+        (tester) async {
+          await _pumpTab(tester, orbs: [_presetImageOrb]);
+
+          // The recorded `ocb.image` tag (`orb:<slug>-<hash>`) resolves to
+          // the preset name — the slug IS the preset's immutable name.
+          expect(find.text('web-stack'), findsOneWidget);
+          expect(find.text('legacy image'), findsNothing);
+        },
+      );
+
+      testWidgets('a legacy orb\'s card shows "legacy image"', (tester) async {
+        await _pumpTab(tester, orbs: [_legacyOrb]);
+
+        // No `ocb.image` label was recorded at the create: the retired
+        // all-in-one image (GLOSSARY: Legacy image) is named as such.
+        expect(find.text('legacy image'), findsOneWidget);
+      });
+
+      testWidgets('the provenance line renders in French (FR)', (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final settings = await SettingsRepository.load();
+        settings.locale = AppLocale.french;
+        // The card renders here directly, not through the grid: the grid's
+        // fixed cardHeight overflows the FR card labels (a pre-existing
+        // card issue — the #865/#866 FR tests' note), and the FR card
+        // layout is the FR audit's surface. The cell is sized to the
+        // card's FR content, which is what lets the line render here.
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [appSettingsProvider.overrideWithValue(settings)],
+            child: MaterialApp(
+              home: Scaffold(
+                body: Row(
+                  children: [
+                    for (final orb in [_presetImageOrb, _legacyOrb])
+                      SizedBox(
+                        width: cardWidth,
+                        height: 340,
+                        child: OrbCard(orb: orb, onNewSession: (_) {}),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // The preset name is data (the tag's slug): it renders the same in
+        // every locale. The legacy word is the localized string — the EN
+        // one must not leak into the FR card.
+        expect(find.text('web-stack'), findsOneWidget);
+        expect(find.text('image héritée'), findsOneWidget);
+        expect(find.text('legacy image'), findsNothing);
       });
     });
 

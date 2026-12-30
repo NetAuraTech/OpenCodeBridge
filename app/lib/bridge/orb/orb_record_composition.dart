@@ -96,6 +96,7 @@ OrbRecord? composeOrbRow({
     created: labels['ocb.created'] as String? ?? '',
     url: url,
     base: labels['ocb.base'] as String?,
+    image: labels['ocb.image'] as String?,
   );
 
   // The boot-failure reason (issue #149, spec §6.8): the shell probe's fatal
@@ -127,6 +128,7 @@ OrbRecord orphanOrbRow(String id, Map<String, Object?> labels) => OrbRecord(
   state: OrbState.orphanWire,
   created: labels['ocb.created'] as String? ?? '',
   base: labels['ocb.base'] as String?,
+  image: labels['ocb.image'] as String?,
 );
 
 /// The orb id a labeled volume name encodes (`orb-<id>-workspace` /
@@ -170,6 +172,7 @@ OrbRecord _withBootReason(OrbRecord record, String reason) => OrbRecord(
   url: record.url,
   pr: record.pr,
   base: record.base,
+  image: record.image,
   pushFailing: record.pushFailing,
   ghAuthFailed: record.ghAuthFailed,
   bootReason: reason,
@@ -187,6 +190,7 @@ OrbRecord _withPushFailing(OrbRecord record) => OrbRecord(
   url: record.url,
   pr: record.pr,
   base: record.base,
+  image: record.image,
   pushFailing: true,
   ghAuthFailed: record.ghAuthFailed,
   bootReason: record.bootReason,
@@ -204,6 +208,7 @@ OrbRecord _withGhAuthFailure(OrbRecord record, String reason) => OrbRecord(
   url: record.url,
   pr: record.pr,
   base: record.base,
+  image: record.image,
   pushFailing: record.pushFailing,
   ghAuthFailed: reason,
   bootReason: record.bootReason,
