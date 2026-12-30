@@ -84,6 +84,18 @@ _Avoid_: bulk actions, multi-select
 A Docker container running its own opencode service on a dedicated clone of one project — the long-lived sandboxed workspace of that project.
 _Avoid_: container (too generic), sandbox, devcontainer
 
+**Orb image**:
+The Docker image an orb's container runs: the orb-mechanism base (git, gh, the opencode CLI, ssh, the boot entrypoint) plus what its image preset installs — toolchains and packages. An image is built from exactly one preset; no implicit all-in-one image exists.
+_Avoid_: base image, sandbox image (those name the mechanism, not the artefact)
+
+**Image preset**:
+A named, reusable definition of what an orb image installs: toolchain picks from the app's catalogue, extra apt packages, and extra apt sources. A project references one preset as its image default; an agent picks one when spawning an orb.
+_Avoid_: image profile, image template, flavour
+
+**Toolchain**:
+A language/runtime stack an orb image can install, pinned to an explicit version by the app's catalogue (flutter, node, php, rust…). A preset picks toolchains; apt packages and sources are the user's free additions outside the catalogue.
+_Avoid_: dependency, package (a package is an apt addition, not a catalogue toolchain)
+
 **Orb session**:
 A session hosted on an orb's service, as opposed to a session on the host's shared service.
 _Avoid_: child session, subagent session (those are subagent sessions)
