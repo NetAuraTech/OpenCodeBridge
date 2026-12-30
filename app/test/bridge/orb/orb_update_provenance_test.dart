@@ -5,9 +5,15 @@
 // #856), over the same volumes (the workspace preserved), and carries the
 // label forward so the provenance survives the recreate. A legacy orb (no
 // label — kept on the retired all-in-one image) updates on the base image
-// ensured here, as before; the migration onto a configured default is the
-// referencing ticket's (#877). Wake keeps the image: a woken orb is not
-// recreated (the create-only pattern `branch` established, issue #853).
+// ensured here, as before, when the project carries no image default. The
+// migration onto a configured default (issue #877, spec #846 §2.8
+// reconciliation, decision 6) is tested here too: a legacy update migrates
+// onto the project's configured image default — the preset's image built
+// lazily through the two-tier ensure chain, and the `ocb.image` label
+// stamped on the recreated container (the orb is no longer legacy) — while
+// the no-default legacy update keeps the base-image behavior. Wake keeps
+// the image: a woken orb is not recreated (the create-only pattern
+// `branch` established, issue #853).
 //
 // The seam is the real OrbService over a fake docker CLI (the orb service
 // seam): the assertions are the docker argv the update issues and the
@@ -22,6 +28,9 @@ import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
+import 'package:opencodebridge/bridge/orb/orb_image_default_store.dart';
+import 'package:opencodebridge/bridge/orb/orb_preset_dockerfile.dart';
+import 'package:opencodebridge/bridge/orb/orb_preset_store.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/core/host/host_path_join.dart';
 
@@ -382,6 +391,24 @@ class _IdleOrbService implements OpencodeService {
       throw UnimplementedError('${invocation.memberName}');
 }
 
+/// The orb's opencode service for the update's busy check (spec §2.10.1):
+/// an active session — the orb is busy, the update must refuse (issue
+/// #877: the refusal lands before the migration, nothing is built or
+/// recreated).
+class _BusyOrbService implements OpencodeService {
+  var disposals = 0;
+
+  @override
+  void dispose() => disposals++;
+
+  @override
+  Future<Set<String>> activeSessionIds() async => {'sess-1'};
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
+}
+
 void main() {
   group('OrbService update provenance (issue #876)', () {
     late Directory root;
@@ -398,6 +425,12 @@ void main() {
     /// The orb's own recorded image tag — a preset image (issues #853/
     /// #856): distinct from the base image's expected tag.
     const ownTag = 'orb:dev-0123456789ab';
+
+    /// The preset the project's image default names in the migration
+    /// tests (issue #877): a catalogue toolchain (`node` — its recipe
+    /// ships in the image), so the generated context and the preset tag
+    /// are real.
+    const presetName = 'node-dev';
 
     setUp(() async {
       root = await Directory.systemTemp.createTemp('oc-orb-prov');
@@ -424,6 +457,7 @@ void main() {
     /// descriptor's password in its log so a running row composes
     /// `running` (not `preparing`).
     _Row addOrb({
+      String id = orbId,
       String state = 'running',
       int? port,
       String? log,
@@ -432,7 +466,7 @@ void main() {
       String? image,
     }) {
       final row = _Row(
-        id: orbId,
+        id: id,
         name: name,
         project: project,
         state: state,
@@ -445,9 +479,8 @@ void main() {
       return row;
     }
 
-    void stateDir() {
-      Directory(joinUnderHome(stateRoot.path, orbId))
-          .createSync(recursive: true);
+    void stateDir([String id = orbId]) {
+      Directory(joinUnderHome(stateRoot.path, id)).createSync(recursive: true);
     }
 
     void setMarker() {
@@ -468,16 +501,60 @@ void main() {
           .writeAsStringSync('{}\n');
     }
 
+    /// The app-owned image-defaults file (issue #855's store, under the
+    /// fake home) — the path [writeImageDefault] writes and the store the
+    /// migration tests wire reads.
+    File imageDefaultsFile() => File(
+      joinUnderHome(home.path, '.config/opencodebridge/image-defaults.json'),
+    );
+
     /// The project's image default (issue #855's store file, under the
     /// fake home): the preset [preset] the project falls back to when a
-    /// spawn names none. Written to pin that the UPDATE never consults
-    /// it (spec #846 §2.8 amendment: the update follows the orb's own
-    /// provenance, never the project default).
+    /// spawn names none. Written for the migration tests (issue #877: a
+    /// legacy orb's update migrates onto it) and, on the labeled-orb
+    /// tests, to pin that the update never consults it.
     void writeImageDefault(String preset) {
-      final file = File(
-        joinUnderHome(home.path, '.config/opencodebridge/image-defaults.json'),
-      )..createSync(recursive: true);
+      final file = imageDefaultsFile()..createSync(recursive: true);
       file.writeAsStringSync(jsonEncode({project: preset}));
+    }
+
+    /// The preset descriptor store over the fake context's preset tier
+    /// (issue #850) — the seam [OrbService.update]'s migration resolves
+    /// the default through (issue #877).
+    OrbPresetStore presets() => OrbPresetStore(dir: context.presetsDir);
+
+    /// The image-default store over the fake home's state file (issue
+    /// #855) — the seam [OrbService.update]'s migration reads the
+    /// project's default from (issue #877).
+    OrbImageDefaultStore imageDefaults() =>
+        OrbImageDefaultStore(file: imageDefaultsFile());
+
+    /// Script the migration's preset side (issue #877): the preset
+    /// descriptor created ([presetName], a catalogue toolchain), the
+    /// project's image default written to it, the generated context
+    /// pre-materialized (so [OrbBuildContext.expectedPresetTag] can
+    /// compute the tag the builder will produce — the materialization is
+    /// deterministic, the same bytes), both images scripted missing (the
+    /// lazy two-tier ensure chain builds them), and two pre-exited build
+    /// processes queued (the base build, then the preset build). Returns
+    /// the preset image tag the update must land on.
+    Future<String> scriptMigration() async {
+      final store = presets();
+      await store.create(name: presetName, toolchains: const ['node']);
+      writeImageDefault(presetName);
+      final descriptor = await store.require(presetName);
+      await OrbPresetDockerfile.materialize(
+        context: context,
+        descriptor: descriptor,
+      );
+      final presetTag = context.expectedPresetTag(presetName);
+      docker.missingImages
+        ..add(context.expectedTag())
+        ..add(presetTag);
+      docker.processes
+        ..add(_FakeProcess()..exit(0))
+        ..add(_FakeProcess()..exit(0));
+      return presetTag;
     }
 
     /// The container env the update's recreate re-applies (the repo and
@@ -503,6 +580,8 @@ void main() {
 
     OrbService service({
       OpencodeService Function(String url, String password)? orbServiceFor,
+      OrbPresetStore? presets,
+      OrbImageDefaultStore? imageDefaults,
     }) {
       final (run, spawn) = docker.bind();
       return OrbService(
@@ -515,6 +594,8 @@ void main() {
         bridgePort: 48201,
         hostIp: () async => '10.1.2.3',
         orbServiceFor: orbServiceFor,
+        presets: presets,
+        imageDefaults: imageDefaults,
         bootTimeout: const Duration(minutes: 10),
         pollInterval: const Duration(milliseconds: 5),
       );
@@ -573,7 +654,15 @@ void main() {
       // it — the orb's own provenance is the only image it follows.
       writeImageDefault('prod');
 
-      final record = await service().update(orbId);
+      // The migration seams are wired (issue #877): a LABELED orb's
+      // update never consults the default, so the migration never runs —
+      // a leak would resolve `prod` through the preset store (the tier
+      // carries no such preset: the named `preset_not_found` would
+      // throw), which is exactly what this test pins cannot happen.
+      final record = await service(
+        presets: presets(),
+        imageDefaults: imageDefaults(),
+      ).update(orbId);
 
       expect(record.state, 'stopped');
       expect(createArgv().last, ownTag);
@@ -617,40 +706,269 @@ void main() {
       expect(docker.rows.single.labels['ocb.image'], ownTag);
     });
 
-    test('a legacy orb (no `ocb.image` label) updates on the base image — '
+    test('a legacy orb with no image default updates on the base image — '
         'built lazily if missing — and stays legacy (issue #876)', () async {
-      // The retired all-in-one orb: no `ocb.image` label. Even with a
-      // project default configured, the legacy update keeps the
-      // all-in-one behavior (the migration onto the default is #877).
+      // The retired all-in-one orb: no `ocb.image` label, and the project
+      // carries NO image default (issue #877's no-default branch): the
+      // legacy update keeps the base-image behavior — the recreate stays
+      // legacy (no label), the base image builds lazily if missing.
       addOrb(state: 'exited');
       stateDir();
       setMarker();
       hostConfig();
       orbEnv();
-      writeImageDefault('prod');
       // The base image is gone: the legacy ensure chain builds it
       // lazily (the behavior preserved from issue #849).
       docker.missingImages.add(context.expectedTag());
       docker.processes.add(_FakeProcess()..exit(0));
 
-      final record = await service().update(orbId);
+      final record = await service(
+        presets: presets(),
+        imageDefaults: imageDefaults(),
+      ).update(orbId);
 
       expect(record.state, 'stopped');
+      // The stopped orb stays stopped: the marker is untouched.
+      expect(markerPresent(), isTrue);
       // The ensure chain ran: the base image inspected, then built.
       expect(docker.spawnArgs, [
         ['build', '-t', context.expectedTag(), context.baseDir.path],
       ]);
       expect(createArgv().last, context.expectedTag());
-      expect(
-        docker.runArgs.every((a) => !a.join(' ').contains('prod')),
-        isTrue,
-        reason:
-            'the legacy update never consults the project default '
-            '(the migration is #877)',
-      );
       // The recreated container stays legacy: no `ocb.image` label is
       // written (the create's pattern — only a named image labels).
       expect(docker.rows.single.labels.containsKey('ocb.image'), isFalse);
+    });
+
+    test('a legacy orb with a configured image default migrates onto it — '
+        'the preset image built lazily, the `ocb.image` label stamped '
+        '(issue #877)', () async {
+      // The retired all-in-one orb, and the project carries an image
+      // default: the update migrates the orb onto the default's preset
+      // image (the two-tier ensure chain builds both tiers lazily),
+      // stamps the `ocb.image` label on the recreate — the orb is no
+      // longer legacy (spec #846 §2.8 reconciliation, decision 6: the
+      // migration is the human-explicit update, never automatic).
+      final presetTag = await scriptMigration();
+      addOrb(state: 'exited');
+      stateDir();
+      setMarker();
+      hostConfig();
+      orbEnv();
+
+      final record = await service(
+        presets: presets(),
+        imageDefaults: imageDefaults(),
+      ).update(orbId);
+
+      expect(record.state, 'stopped');
+      // The stopped orb stays stopped: the marker is untouched.
+      expect(markerPresent(), isTrue);
+      // The two-tier ensure chain ran: the base image, then the preset
+      // image from its generated context (both were missing).
+      expect(docker.spawnArgs, [
+        ['build', '-t', context.expectedTag(), context.baseDir.path],
+        ['build', '-t', presetTag, context.presetContextDir(presetName).path],
+      ]);
+      // The recreate lands on the preset image tag, and stamps the
+      // label: the recreated container is no longer legacy.
+      expect(createArgv().last, presetTag);
+      expect(presetTag, matches('^orb:$presetName-[0-9a-f]{12}\$'));
+      expect(docker.rows.single.labels['ocb.image'], presetTag);
+      // The workspace is preserved: the orb's own volumes, none removed.
+      expect(
+        docker.volumeRmNames,
+        isEmpty,
+        reason: 'the migration never removes a volume',
+      );
+    });
+
+    test('a running legacy orb with a configured default migrates and '
+        'comes back running on the preset image (issue #877)', () async {
+      final http = await bootServer();
+      docker.defaultRestartPort = http.port;
+      final presetTag = await scriptMigration();
+      addOrb(state: 'running', port: 49321);
+      stateDir();
+      hostConfig();
+      orbEnv();
+
+      final record = await service(
+        orbServiceFor: (url, password) => _IdleOrbService(),
+        presets: presets(),
+        imageDefaults: imageDefaults(),
+      ).update(orbId);
+      await http.close(force: true);
+
+      // The running orb comes back running, with a fresh boot — on the
+      // preset image the migration resolved, stamped.
+      expect(record.state, 'running');
+      expect(record.url, isNotNull);
+      // The two-tier ensure chain ran: the base, then the preset; the
+      // boot follows the fresh container's log.
+      expect(docker.spawnArgs.take(2), [
+        ['build', '-t', context.expectedTag(), context.baseDir.path],
+        ['build', '-t', presetTag, context.presetContextDir(presetName).path],
+      ]);
+      expect(docker.spawnArgs.last, ['logs', '--follow', 'orb-$orbId']);
+      expect(createArgv().last, presetTag);
+      expect(docker.rows.single.labels['ocb.image'], presetTag);
+    });
+
+    test('the migration is per-orb — updating one legacy orb never '
+        'touches another orb of the same project (issue #877)', () async {
+      const otherId = 'e5f6a7b8';
+      final presetTag = await scriptMigration();
+      final other = addOrb(id: otherId, state: 'exited');
+      stateDir(otherId);
+      addOrb(state: 'exited');
+      stateDir();
+
+      final record = await service(
+        presets: presets(),
+        imageDefaults: imageDefaults(),
+      ).update(orbId);
+
+      expect(record.id, orbId);
+      // The other orb's row is the very one added — untouched: still
+      // legacy, no recreate, and no docker argv names it.
+      expect(docker.rows.firstWhere((r) => r.id == otherId), same(other));
+      expect(other.labels.containsKey('ocb.image'), isFalse);
+      expect(
+        [
+          ...docker.runArgs,
+          ...docker.spawnArgs,
+        ].where((a) => a.join(' ').contains('orb-$otherId')),
+        isEmpty,
+        reason: 'the migration touches only the updated orb',
+      );
+      // The updated orb is the one that migrated onto the default.
+      expect(
+        docker.rows.firstWhere((r) => r.id == orbId).labels['ocb.image'],
+        presetTag,
+      );
+    });
+
+    test('a busy legacy orb refuses the update — no migration, no '
+        'recreate (issue #877)', () async {
+      await scriptMigration();
+      final row = addOrb(state: 'running', port: 49321);
+      stateDir();
+      hostConfig();
+      orbEnv();
+      final busy = _BusyOrbService();
+
+      await expectLater(
+        service(
+          orbServiceFor: (url, password) => busy,
+          presets: presets(),
+          imageDefaults: imageDefaults(),
+        ).update(orbId),
+        throwsA(
+          isA<OrbRefusalError>().having(
+            (e) => e.code,
+            'code',
+            OrbRefusalError.updateBusy,
+          ),
+        ),
+      );
+
+      // The refusal settles nothing: the row is the very one added —
+      // still legacy — and no container was stopped, removed, or
+      // created, and no image built (the busy check precedes the
+      // migration).
+      expect(docker.rows.single, same(row));
+      expect(row.labels.containsKey('ocb.image'), isFalse);
+      expect(
+        docker.runArgs.where((a) => a.first == 'stop' || a.first == 'rm'),
+        isEmpty,
+        reason: 'the busy refusal never touches the container',
+      );
+      expect(
+        docker.spawnArgs,
+        isEmpty,
+        reason: 'the busy refusal never builds',
+      );
+      expect(busy.disposals, 1, reason: 'the busy-check service is closed');
+    });
+
+    test('a default referencing a deleted preset refuses the migration '
+        'with the named error — nothing built, nothing touched '
+        '(issue #877)', () async {
+      // The store keeps references (issue #855/#864): a preset deleted
+      // after being referenced stays referenced — the consumer-side
+      // fallout is this ticket's: the update refuses with the family's
+      // named `preset_not_found`, never a silent fallback.
+      final store = presets();
+      await store.create(name: presetName, toolchains: const ['node']);
+      writeImageDefault(presetName);
+      await store.delete(presetName);
+      addOrb(state: 'exited');
+      stateDir();
+      setMarker();
+      hostConfig();
+      orbEnv();
+
+      await expectLater(
+        service(presets: store, imageDefaults: imageDefaults()).update(orbId),
+        throwsA(
+          isA<OrbPresetNotFoundError>().having(
+            (e) => e.name,
+            'name',
+            presetName,
+          ),
+        ),
+      );
+
+      // The refusal settles nothing: the row is untouched, no image
+      // built, no container touched.
+      expect(docker.rows.single.labels.containsKey('ocb.image'), isFalse);
+      expect(
+        docker.spawnArgs,
+        isEmpty,
+        reason: 'nothing is built for a dead reference',
+      );
+      expect(
+        docker.runArgs.where(
+          (a) => a.first == 'stop' || a.first == 'rm' || a.first == 'create',
+        ),
+        isEmpty,
+      );
+    });
+
+    test('a legacy orb with a default but no preset store wired refuses '
+        'with the named image_unavailable — nothing touched (issue '
+        '#877)', () async {
+      // The spawn's pattern (issue #853): a default naming a preset with
+      // no pipeline wired is the named refusal, never a silent fallback.
+      writeImageDefault(presetName);
+      addOrb(state: 'exited');
+      stateDir();
+      setMarker();
+      hostConfig();
+      orbEnv();
+
+      await expectLater(
+        service(imageDefaults: imageDefaults()).update(orbId),
+        throwsA(
+          isA<OrbRefusalError>().having(
+            (e) => e.code,
+            'code',
+            OrbRefusalError.imageUnavailable,
+          ),
+        ),
+      );
+
+      // The refusal settles nothing: the row is untouched, no image
+      // built, no container touched.
+      expect(docker.rows.single.labels.containsKey('ocb.image'), isFalse);
+      expect(docker.spawnArgs, isEmpty);
+      expect(
+        docker.runArgs.where(
+          (a) => a.first == 'stop' || a.first == 'rm' || a.first == 'create',
+        ),
+        isEmpty,
+      );
     });
 
     test('the update recreates on the SAME volume — the workspace is '

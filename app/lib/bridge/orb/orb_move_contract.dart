@@ -122,8 +122,10 @@ class OrbRefusalError implements Exception {
   static const String afkCap = 'afk_cap';
 
   /// The bridge has no preset image pipeline wired (issue #853, spec
-  /// #846): the spawn named an `image` but the task service carries no
-  /// preset store / image builder to resolve the descriptor and ensure the
+  /// #846): the spawn named an `image` (issue #853), or a legacy orb's
+  /// update migrates onto the project's image default with no preset
+  /// store wired (issue #877), and the task service carries no preset
+  /// store / image builder to resolve the descriptor and ensure the
   /// image. The composition root always wires both; a consumer that does
   /// not cannot serve the parameter.
   static const String imageUnavailable = 'image_unavailable';
