@@ -679,6 +679,36 @@ void main() {
       }
     });
 
+    test('a mid-stream stdout error kills the child and re-subscribes '
+        '(issue #841)', () async {
+      final fake = _FakeDocker();
+      final first = _FakeProcess();
+      fake.processes.add(first);
+      fake.processes.add(_FakeProcess());
+      final repository = fake.bind(watch: true);
+      try {
+        await _until(() => fake.spawnArgs.length == 1);
+
+        // The pipe breaks mid-stream: the watch loop's `await for`
+        // throws. The child must be killed on that exit path too, not
+        // dropped — a leaked `docker events` process and its pipe file
+        // descriptors drain the child's fd ceiling one reconnect
+        // iteration at a time (the incident's leak shape).
+        first.stdout.addError(StateError('the pipe broke mid-stream'));
+        await _until(
+          () => fake.spawnArgs.length == 2,
+          timeout: const Duration(seconds: 5),
+        );
+        expect(
+          first.killed,
+          isTrue,
+          reason: 'the errored child is killed, not dropped',
+        );
+      } finally {
+        await repository.close();
+      }
+    });
+
     test('close kills the watch child and stops re-subscribing', () async {
       final fake = _FakeDocker();
       final child = _FakeProcess();

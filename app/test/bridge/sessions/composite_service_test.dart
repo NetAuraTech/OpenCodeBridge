@@ -68,6 +68,14 @@ class FakeService implements OpencodeService {
   var commandsCalls = 0;
   var usageCalls = 0;
 
+  /// How many times [dispose] was called (issue #841): the composite's
+  /// replaced/dropped per-orb upstream services are closed — the counter
+  /// is how a test observes the closure.
+  var disposals = 0;
+
+  @override
+  void dispose() => disposals++;
+
   @override
   Future<List<OpencodeSession>> listSessions() async {
     final error = listError;
@@ -1388,6 +1396,80 @@ void main() {
       ]);
       expect(host.reads.map((e) => e.$2).toSet(), {null});
       expect(orb1.reads, isEmpty);
+    });
+  });
+
+  group('CompositeOpencodeService upstream disposal (issue #841)', () {
+    test(
+      'a replaced upstream (a respawned orb\'s new key) is closed',
+      () async {
+        final host = FakeService(sessions: [hostSession]);
+        final oldUp = FakeService(sessions: [orbSession]);
+        final newUp = FakeService(sessions: [orbSession]);
+        var password = 'pw1';
+        final composite = makeComposite(
+          host: host,
+          orbs: () async => [runningOrb('orb1')],
+          passwords: (_) async => password,
+          upstreams: {
+            'http://127.0.0.1:41234|pw1': oldUp,
+            'http://127.0.0.1:41234|pw2': newUp,
+          },
+        );
+
+        await composite.listSessions();
+        expect(oldUp.disposals, 0, reason: 'the live upstream stays open');
+
+        // A respawn mints a fresh password: the key changes, the upstream is
+        // replaced — the old client must be closed, not leaked (its pooled
+        // connection would otherwise hold file descriptors for the life of
+        // the bridge).
+        password = 'pw2';
+        await composite.listSessions();
+        expect(oldUp.disposals, 1, reason: 'the replaced upstream is closed');
+        expect(newUp.disposals, 0);
+        expect(host.disposals, 0, reason: 'the shared host is never closed');
+      },
+    );
+
+    test('a dropped upstream (the orb stopped) is closed', () async {
+      final host = FakeService(sessions: [hostSession]);
+      final up = FakeService(sessions: [orbSession]);
+      var running = true;
+      final composite = makeComposite(
+        host: host,
+        orbs: () async => running ? [runningOrb('orb1')] : const [],
+        passwords: (_) async => 'pw1',
+        upstreams: {'http://127.0.0.1:41234|pw1': up},
+      );
+
+      await composite.listSessions();
+      expect(up.disposals, 0, reason: 'the live upstream stays open');
+
+      running = false;
+      await composite.listSessions();
+      expect(up.disposals, 1, reason: 'the dropped orb\'s upstream is closed');
+      expect(host.disposals, 0, reason: 'the shared host is never closed');
+    });
+
+    test('dispose closes every live upstream, never the host', () async {
+      final host = FakeService(sessions: [hostSession]);
+      final up = FakeService(sessions: [orbSession]);
+      final composite = makeComposite(
+        host: host,
+        orbs: () async => [runningOrb('orb1')],
+        passwords: (_) async => 'pw1',
+        upstreams: {'http://127.0.0.1:41234|pw1': up},
+      );
+
+      await composite.listSessions();
+      composite.dispose();
+
+      expect(up.disposals, 1);
+      expect(host.disposals, 0, reason: 'the shared host is never closed');
+      // Idempotent: a second dispose is a no-op (the map is cleared).
+      composite.dispose();
+      expect(up.disposals, 1);
     });
   });
 }

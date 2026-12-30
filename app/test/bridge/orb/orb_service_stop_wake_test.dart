@@ -439,6 +439,14 @@ class _FakeOpencode implements OpencodeService {
   String? export;
   Object? exportError;
 
+  /// How many times [dispose] was called (issue #841): the per-call orb
+  /// services the stop/create/move build are closed — the counter is how a
+  /// test observes the closure.
+  var disposals = 0;
+
+  @override
+  void dispose() => disposals++;
+
   @override
   Future<List<OpencodeSession>> listSessions() async => List.of(sessions);
 
@@ -1004,6 +1012,10 @@ void main() {
 
         // The marker is set.
         expect(markerPresent(), isTrue);
+
+        // The stop's per-call orb service is closed (issue #841): one
+        // leaked client per stop, on the spawn path's own fd budget.
+        expect(orb.disposals, 1);
       });
 
       test(
@@ -2403,12 +2415,19 @@ void main() {
         final cli = _Cli((argv, env) async {
           return argv[1] == 'export' ? _exportOk : _importOk;
         });
+        final target = _FakeOpencode();
 
         await service(
           cli: cli.run,
           hostSessions: host,
-          orbServiceFor: (url, password) => _FakeOpencode(),
+          orbServiceFor: (url, password) => target,
         ).moveSessionToOrb(session: 's-1', orbName: 'dev');
+
+        // The target's service is closed after the move (issue #841): the
+        // move builds one per call and never keeps it; the host service
+        // is shared — never closed here.
+        expect(target.disposals, 1);
+        expect(host.disposals, 0);
 
         // The host export carries the host endpoint explicitly (--server +
         // OPENCODE_PASSWORD from the descriptor, issue #792): the host
@@ -2612,6 +2631,10 @@ void main() {
         expect(row.location, '/workspace');
         expect(row.active, isTrue);
         expect(row.orb, orbId);
+        // The create's per-call orb service is closed (issue #841): one
+        // leaked client per spawn's session create, on the spawn path's
+        // own fd budget.
+        expect(orb.disposals, 1);
       });
 
       test(

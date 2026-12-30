@@ -1178,15 +1178,16 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     }
     final url = await _orbUrl(id, record);
     final service = _orbService(url, password);
-    final all = await service.listSessions();
     // Phase 1: export every session (top-level plus child/subagent), one
     // by one, into a temp file. The export is a full snapshot — a partial
     // turn becomes history, and the session is continuable from the host.
     // Staged in the system temp, never in the per-orb state dir (that dir
     // is bind-mounted into the container as /root/.local).
     final files = <String, File>{};
-    final order = <String>[for (final session in all) session.id];
+    final order = <String>[];
     try {
+      final all = await service.listSessions();
+      order.addAll([for (final session in all) session.id]);
       for (final session in all) {
         final file = File(
           joinUnderHome(
@@ -1275,6 +1276,10 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       for (final file in files.values) {
         if (file.existsSync()) await file.delete();
       }
+      // The orb's service is closed here (issue #841): the stop builds one
+      // per call and never keeps it — its pooled client would otherwise
+      // leak a file descriptor per stop (and per failed stop).
+      service.dispose();
     }
   }
 
@@ -1336,6 +1341,10 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       } catch (_) {
         // A degraded orb is skipped for this pass; the next bridge
         // startup re-tries.
+      } finally {
+        // The per-orb service is closed here (issue #841): the reconcile
+        // builds one per orb per startup and never keeps it.
+        service.dispose();
       }
     }
   }
@@ -1545,20 +1554,28 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     // booted, and the CLI's default resolution would try to start a
     // managed background service on the already-used port (issue #792).
     final hostCredentials = await _hostEndpointOrThrow();
-    await moveSession(
-      session: session,
-      source: OpencodeEndpoint(
-        service: host,
-        server: hostCredentials.url,
-        password: hostCredentials.password,
-      ),
-      target: OpencodeEndpoint(
-        service: _orbService(url, password),
-        server: url,
-        password: password,
-      ),
-      directory: '/workspace',
-    );
+    // The target's service is closed after the move (issue #841): the move
+    // builds one per call and never keeps it (the host service is shared —
+    // never disposed here).
+    final target = _orbService(url, password);
+    try {
+      await moveSession(
+        session: session,
+        source: OpencodeEndpoint(
+          service: host,
+          server: hostCredentials.url,
+          password: hostCredentials.password,
+        ),
+        target: OpencodeEndpoint(
+          service: target,
+          server: url,
+          password: password,
+        ),
+        directory: '/workspace',
+      );
+    } finally {
+      target.dispose();
+    }
   }
 
   /// Create a session on the running orb [id] (issue #97, spec §9.5): the
@@ -1589,31 +1606,38 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     }
     final url = await _orbUrl(id, record);
     final service = _orbService(url, password);
-    final model = await _defaultModel(service);
-    final session = await service.createSessionInDirectory(
-      '/workspace',
-      model: model,
-    );
-    // The session id is captured before the post-creation reads (issue
-    // #798): a failure there must never lose the created session — each read
-    // is retried once, then falls back to empty, so the row still returns
-    // with the session's id.
-    await _applyDefaultModel(service, session.id, model);
-    final names = await _readBestEffort<Map<String, String>>(
-      service.projectNames,
-      const {},
-    );
-    final active = await _readBestEffort<Set<String>>(
-      service.activeSessionIds,
-      const {},
-    );
-    // The row's flags are composed through the one home-list row composer
-    // (W7b, issue #289): the orb's create no longer hand-builds its own
-    // `Session`. The `orb` fact is stamped here because the raw orb service's
-    // session carries no orb attribution (the composite stamps it in the
-    // list, but a create bypasses the composite).
-    return SessionRowComposer.composerFor(service)
-        .row(session, names, active, orb: id);
+    try {
+      final model = await _defaultModel(service);
+      final session = await service.createSessionInDirectory(
+        '/workspace',
+        model: model,
+      );
+      // The session id is captured before the post-creation reads (issue
+      // #798): a failure there must never lose the created session — each read
+      // is retried once, then falls back to empty, so the row still returns
+      // with the session's id.
+      await _applyDefaultModel(service, session.id, model);
+      final names = await _readBestEffort<Map<String, String>>(
+        service.projectNames,
+        const {},
+      );
+      final active = await _readBestEffort<Set<String>>(
+        service.activeSessionIds,
+        const {},
+      );
+      // The row's flags are composed through the one home-list row composer
+      // (W7b, issue #289): the orb's create no longer hand-builds its own
+      // `Session`. The `orb` fact is stamped here because the raw orb service's
+      // session carries no orb attribution (the composite stamps it in the
+      // list, but a create bypasses the composite).
+      return SessionRowComposer.composerFor(service)
+          .row(session, names, active, orb: id);
+    } finally {
+      // The orb's service is closed here (issue #841): the create builds one
+      // per call and never keeps it — one leaked client per spawn's session
+      // create, on the spawn path's own fd budget.
+      service.dispose();
+    }
   }
 
   /// Best-effort read with one retry: a transient failure is retried once,
@@ -1889,12 +1913,18 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
         );
       }
       final service = _orbService(await _orbUrl(id, record), password);
-      if (await _hasBusySessions(service)) {
-        throw const OrbRefusalError(
-          OrbRefusalError.updateBusy,
-          'the orb has a busy session (active or awaiting a permission) — '
-          'finish it or stop the orb before the update',
-        );
+      try {
+        if (await _hasBusySessions(service)) {
+          throw const OrbRefusalError(
+            OrbRefusalError.updateBusy,
+            'the orb has a busy session (active or awaiting a permission) — '
+            'finish it or stop the orb before the update',
+          );
+        }
+      } finally {
+        // The busy-check's service is closed here (issue #841): the update
+        // builds one per call and never keeps it.
+        service.dispose();
       }
     }
     final stateDir = Directory(joinUnderHome(stateRoot.path, id));
@@ -2107,9 +2137,15 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
         password: password,
       );
       if (upstream == null) return null;
-      return await _hasBusySessions(
-        _orbService(upstream.url, upstream.password),
-      );
+      final service = _orbService(upstream.url, upstream.password);
+      try {
+        return await _hasBusySessions(service);
+      } finally {
+        // The busy read's service is closed here (issue #841): the
+        // lifecycle pass builds one per orb per pass and never keeps it —
+        // the pass's own fd budget.
+        service.dispose();
+      }
     } catch (_) {
       return null;
     }

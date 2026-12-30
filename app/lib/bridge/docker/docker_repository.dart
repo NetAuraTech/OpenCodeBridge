@@ -415,6 +415,21 @@ class DockerRepository implements DockerRepositoryContract {
         }
       } catch (_) {
         // The spawn failed (no daemon): re-subscribe after the delay.
+      } finally {
+        // The watch child is killed on every exit path (issue #841): a
+        // mid-stream error or the close's break drops the child without a
+        // kill otherwise — the `docker events` process and its pipe file
+        // descriptors leak per reconnect iteration (the reconnect delay
+        // makes the leak a steady drain under the child's fd ceiling).
+        // The kill is best-effort: a child already gone answers it.
+        final child = process;
+        if (child != null) {
+          try {
+            await child.kill();
+          } catch (_) {
+            // Already gone: nothing to kill.
+          }
+        }
       }
       _watchProcess = null;
       if (!_closed) {

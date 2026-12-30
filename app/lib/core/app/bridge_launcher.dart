@@ -171,6 +171,92 @@ List<String> resolveBridgeChildCommand({
   return [candidate.path];
 }
 
+/// The inherited file-descriptor limits of the bridge child's process
+/// (issue #841): the soft/hard pair as the child inherits them, read from
+/// `/proc/self/limits` — the "Max open files" line. Each limit is the
+/// string `/proc` reports (`'unlimited'` or a number); `null` when the line
+/// could not be read.
+class InheritedFileLimits {
+  const InheritedFileLimits({required this.soft, required this.hard});
+
+  /// The soft limit as `/proc/self/limits` reports it, or `null` when the
+  /// line could not be read.
+  final String? soft;
+
+  /// The hard limit as `/proc/self/limits` reports it, or `null` when the
+  /// line could not be read.
+  final String? hard;
+
+  /// Whether the child can raise its soft limit: the hard limit is a
+  /// **number** and strictly above the soft one. `'unlimited'` (or an
+  /// unreadable line) never wraps — the launcher degrades to the unwrapped
+  /// spawn, never fails over the limits (issue #841's rule: the wrapper is
+  /// best-effort hardening, not a launch gate).
+  bool get raisesSoftToHard {
+    final s = soft;
+    final h = hard;
+    if (s == null || h == null) return false;
+    final softValue = int.tryParse(s);
+    final hardValue = int.tryParse(h);
+    return softValue != null && hardValue != null && hardValue > softValue;
+  }
+}
+
+/// Reads the inherited file-descriptor limits (issue #841) from
+/// `/proc/self/limits`: the "Max open files" line, whitespace-split —
+/// fields[3] is the soft limit, fields[4] the hard one (each `'unlimited'`
+/// or a number). `null` when the file cannot be read (a non-POSIX host has
+/// no `/proc`) or the line is absent/malformed — the caller degrades to the
+/// unwrapped spawn.
+InheritedFileLimits? readInheritedFileLimits({
+  String path = '/proc/self/limits',
+}) {
+  try {
+    for (final line in File(path).readAsLinesSync()) {
+      if (!line.startsWith('Max open files')) continue;
+      final fields = line.split(RegExp(r'\s+'));
+      // 'Max open files' is three words; the two limits follow.
+      if (fields.length < 5) return null;
+      return InheritedFileLimits(soft: fields[3], hard: fields[4]);
+    }
+  } on FileSystemException {
+    // Unreadable: no limits, no wrap.
+  }
+  return null;
+}
+
+/// The wrapper's sh script (issue #841): raise the soft file-descriptor
+/// limit to `$1` (the inherited hard limit), then exec the child command —
+/// `$0` is the wrapper's own name, `$1` the limit, `$2…` the command. The
+/// limit is set **soft-only** (`-S`): the bare form lowers or raises the
+/// hard limit too (dash and bash both apply it to both), and raising the
+/// hard limit needs a privilege the child never has — soft-only is the
+/// POSIX-correct raise, always allowed up to the hard limit. The
+/// `2>/dev/null || true` swallows a shell that cannot raise (the limit is
+/// already at the ceiling, or the builtin is missing): the child still
+/// starts, unraised — the hardening is best-effort, never a launch gate.
+const String kBridgeFileLimitWrapperScript =
+    'ulimit -S -n "\$1" 2>/dev/null || true; shift; exec "\$@"';
+
+/// Wraps [command] so the spawned child raises its soft file-descriptor
+/// limit to [limits]'s hard limit before its first instruction (issue
+/// #841 — the orb spawn's EMFILE at the inherited 1024): the argv is
+/// `sh -c '<script>' sh <hard> <command…>`. The wrapper `exec`s into the
+/// child, so the child's pid, its stdio, its exit code, and its ready line
+/// are all unchanged — the launcher sees the child exactly as before.
+/// POSIX-only (sh's `ulimit` builtin); the caller gates on the platform and
+/// on [InheritedFileLimits.raisesSoftToHard]. A command whose hard limit is
+/// not a number is returned unchanged (the gate's own guarantee, kept
+/// local so the builder never throws).
+List<String> wrapBridgeChildCommandForFileLimits(
+  List<String> command,
+  InheritedFileLimits limits,
+) {
+  final hard = limits.hard;
+  if (hard == null || int.tryParse(hard) == null) return command;
+  return ['sh', '-c', kBridgeFileLimitWrapperScript, 'sh', hard, ...command];
+}
+
 /// Spawns the bridge child: the command argv, the spawned process.
 typedef BridgeProcessSpawner = Future<BridgeChild> Function(
   List<String> command,
@@ -379,8 +465,12 @@ class ProcessBridgeLauncher implements BridgeLauncher {
     this._healthyResetWindow = kBridgeHealthyResetWindow,
     HostPlatformAdapter? host,
     String? stderrLogPath,
+    InheritedFileLimits? Function()? fileLimits,
+    bool? isWindows,
   }) : _killer = killer ?? _adapterKiller(host),
-       _stderrLogPath = stderrLogPath ?? defaultBridgeStderrLogPath(host: host);
+       _stderrLogPath = stderrLogPath ?? defaultBridgeStderrLogPath(host: host),
+       _fileLimits = fileLimits ?? readInheritedFileLimits,
+       _isWindows = isWindows ?? Platform.isWindows;
 
   /// The adapter-backed killer (issue #543): the contract's
   /// terminate-then-force semantics — the adapter owns the Windows
@@ -419,6 +509,16 @@ class ProcessBridgeLauncher implements BridgeLauncher {
   /// else the default app-owned path. Resolved once at construction (the
   /// host fact is read from the injected adapter when there is one).
   final String _stderrLogPath;
+
+  /// The inherited file-descriptor limits reader (issue #841): the real
+  /// `/proc/self/limits` read by default; the tests inject a fixed reader.
+  /// Read per spawn — the limits are the child's inherited facts.
+  final InheritedFileLimits? Function() _fileLimits;
+
+  /// The platform flag the fd-limit wrapper gates on (issue #841): the
+  /// wrapper is POSIX-only (sh's `ulimit` builtin); Windows spawns
+  /// unchanged.
+  final bool _isWindows;
 
   /// The bounded auto-respawn budget (issue #834): attempts before the
   /// terminal bridge-down surface takes over.
@@ -471,6 +571,24 @@ class ProcessBridgeLauncher implements BridgeLauncher {
     });
   }
 
+  /// The spawn argv for the child (issue #841): the resolved command,
+  /// wrapped so the child raises its soft file-descriptor limit to the
+  /// inherited hard limit before its first instruction — the orb spawn's
+  /// EMFILE at the inherited 1024 (the pre-release 1.3.0 incident, where
+  /// the host's `prlimit` workaround fixed it only until the next boot).
+  /// The wrapper is POSIX-only and only when the limits say there is
+  /// headroom (hard numeric and above soft); otherwise the command spawns
+  /// unchanged. It `exec`s into the child, so the child's pid, streams,
+  /// exit code, and ready line are unchanged — and [start] and every
+  /// auto-respawn go through [_spawnReady], so both spawn paths are
+  /// covered by one change point.
+  List<String> _spawnCommand(List<String> argv) {
+    if (_isWindows) return argv;
+    final limits = _fileLimits();
+    if (limits == null || !limits.raisesSoftToHard) return argv;
+    return wrapBridgeChildCommandForFileLimits(argv, limits);
+  }
+
   Future<Uri> _spawnReady() async {
     final List<String> argv;
     try {
@@ -485,7 +603,7 @@ class ProcessBridgeLauncher implements BridgeLauncher {
     }
     final BridgeChild child;
     try {
-      child = await _spawner(argv);
+      child = await _spawner(_spawnCommand(argv));
     } catch (e) {
       throw BridgeLaunchFailed(
         'the bridge child could not be spawned: $e',

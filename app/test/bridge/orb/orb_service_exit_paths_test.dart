@@ -483,6 +483,14 @@ class _FakeOpencode implements OpencodeService {
   final Set<String> active = {};
   final Map<String, List<PermissionRequest>> pending = {};
 
+  /// How many times [dispose] was called (issue #841): the update's
+  /// busy-check service is closed — the counter is how a test observes the
+  /// closure.
+  var disposals = 0;
+
+  @override
+  void dispose() => disposals++;
+
   @override
   Future<List<OpencodeSession>> listSessions() async => List.of(sessions);
 
@@ -1379,6 +1387,9 @@ void main() {
             ),
           ),
         );
+        // The busy-check's service is closed even when the update then
+        // refuses (issue #841): one built per call, never kept.
+        expect(orb.disposals, 1);
       });
 
       test('refuses a busy running orb (update_busy)', () async {
@@ -1404,6 +1415,9 @@ void main() {
           isFalse,
         );
         expect(docker.rows.length, 1);
+        // The busy-check's service is closed even on the refusal path
+        // (issue #841): one built per call, never kept.
+        expect(orb.disposals, 1);
       });
 
       test(

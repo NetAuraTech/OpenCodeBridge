@@ -339,6 +339,14 @@ class _FakeOpencode implements OpencodeService {
   final List<OpencodeSession> sessions;
   final List<String> deleted = [];
 
+  /// How many times [dispose] was called (issue #841): the reconcile's
+  /// per-orb services are closed — the counter is how a test observes the
+  /// closure.
+  var disposals = 0;
+
+  @override
+  void dispose() => disposals++;
+
   @override
   Future<List<OpencodeSession>> listSessions() async => List.of(sessions);
 
@@ -553,6 +561,9 @@ void main() {
       expect(host.deleted, isEmpty);
       expect(orb.sessions.map((s) => s.id), ['s-2']);
       expect(host.sessions.map((s) => s.id), ['s-1']);
+      // The reconcile's per-orb service is closed (issue #841): it builds
+      // one per orb per startup and never keeps it.
+      expect(orb.disposals, 1);
     });
 
     test('an auto-woken orb is reconciled in the same pass: the stop the '

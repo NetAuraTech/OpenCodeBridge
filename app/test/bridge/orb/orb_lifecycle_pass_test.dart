@@ -365,6 +365,14 @@ class _FakeOrbService implements OpencodeService {
 
   final List<String> deleted = [];
 
+  /// How many times [dispose] was called (issue #841): the lifecycle
+  /// pass's busy-read services are closed — the counter is how a test
+  /// observes the closure.
+  var disposals = 0;
+
+  @override
+  void dispose() => disposals++;
+
   @override
   Future<List<OpencodeSession>> listSessions() async => List.of(sessions);
 
@@ -389,6 +397,12 @@ class _FakeOrbService implements OpencodeService {
 /// The host service (the stop imports through the CLI; the host list is
 /// unused by the pass).
 class _FakeHost implements OpencodeService {
+  /// The contract's disposal (issue #841): the host service is shared —
+  /// never closed by the pass; the no-op keeps the contract's member
+  /// satisfied.
+  @override
+  void dispose() {}
+
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('${invocation.memberName}');
@@ -651,6 +665,24 @@ void main() {
           now: t.add(const Duration(minutes: 240)),
         );
         expect(row.state, 'running');
+      });
+
+      test('the busy read closes its per-pass service (issue #841)', () async {
+        build();
+        addRow('a5');
+        orbService.sessions.add(_session('ses_1'));
+        // Busy in both passes: the idle clock never reaches the threshold,
+        // so the only service the pass builds is the busy read's.
+        orbService.active.add('ses_1');
+        await service.runLifecyclePass(now: t);
+        expect(
+          orbService.disposals,
+          1,
+          reason: 'the pass builds one service per orb per pass and closes it',
+        );
+        await service.runLifecyclePass(now: t.add(const Duration(minutes: 70)));
+        expect(orbService.disposals, 2);
+        expect(docker.runArgs.where((a) => a.first == 'stop'), isEmpty);
       });
     });
 
