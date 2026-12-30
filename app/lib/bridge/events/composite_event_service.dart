@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import '../../orbs/model/orb_state_machine.dart';
 import 'opencode_event_service.dart';
@@ -24,6 +25,14 @@ import 'orb_upstream_source.dart';
 /// new `(url, password)` key) replaces it. Each upstream is itself
 /// self-healing (it re-subscribes across the orb service's own restarts),
 /// so a transient orb-service drop does not wait for the next reconcile.
+///
+/// Every reconcile pass is **per-entry resilient** (issue #837 — the #833
+/// audit's highest-risk escape, the #833 watcher posture): a failing
+/// upstream's `subscription.cancel()` / `upstream.close()` /
+/// `upstreamFactory(...)` call degrades only its own row — logged, and the
+/// next pass retries it — and no per-entry failure reaches the process
+/// boundary from the `unawaited` loop (the pass is scheduled unawaited from
+/// boot, the periodic timer, and the boot retry).
 class CompositeOpencodeEventService implements OpencodeEventService {
   CompositeOpencodeEventService({
     required this.host,
@@ -125,27 +134,70 @@ class CompositeOpencodeEventService implements OpencodeEventService {
       live.add(descriptor.id);
       final existing = _upstreams[descriptor.id];
       if (existing != null && existing.key == descriptor.key) continue;
-      if (existing != null) {
-        await existing.subscription.cancel();
-        await existing.upstream.close();
+      // Issue #837: per-entry guard — the #833 watcher posture. The pass
+      // runs `unawaited` (boot, the periodic timer, the boot retry), so a
+      // throwing `subscription.cancel()` / `upstream.close()` /
+      // `upstreamFactory(...)` call — or a malformed descriptor URL, which
+      // [Uri.parse] throws on — escaped the pass to the zone unhandled:
+      // the #833 zone guard logged it and exited 1, taking the whole bridge
+      // child (the lifecycle pass, the host boot, the tailscale serve with
+      // it) over one orb's upstream. A failing entry degrades only its own
+      // row — logged, and the next pass retries it whole (the entry stands
+      // in the map with its old key, so the replacement re-runs; cancel
+      // and close are idempotent, so a retried entry cleans up cleanly).
+      // No per-entry failure may reach the process boundary from an
+      // unawaited loop.
+      try {
+        if (existing != null) {
+          await existing.subscription.cancel();
+          await existing.upstream.close();
+        }
+        final upstream = upstreamFactory(
+          Uri.parse(descriptor.url),
+          descriptor.password,
+        );
+        _upstreams[descriptor.id] = _OrbUpstream(
+          key: descriptor.key,
+          upstream: upstream,
+          subscription: upstream.events.listen(_reemit),
+        );
+      } catch (error, stackTrace) {
+        _logDegradedEntry(descriptor.id, error, stackTrace);
       }
-      final upstream = upstreamFactory(
-        Uri.parse(descriptor.url),
-        descriptor.password,
-      );
-      _upstreams[descriptor.id] = _OrbUpstream(
-        key: descriptor.key,
-        upstream: upstream,
-        subscription: upstream.events.listen(_reemit),
-      );
     }
     for (final gone
         in _upstreams.keys.where((id) => !live.contains(id)).toList()) {
-      final entry = _upstreams.remove(gone)!;
-      await entry.subscription.cancel();
-      await entry.upstream.close();
+      // Issue #837: per-entry guard, the same posture — and the removal
+      // rides **after** the close, so a failure leaves the entry standing
+      // and the next pass retries the cancel/close (both idempotent). The
+      // old remove-first shape dropped the entry from the map before the
+      // awaits: a throwing cancel/close lost the upstream with no retry —
+      // a leaked upstream and a silently deaf orb.
+      try {
+        final entry = _upstreams[gone];
+        if (entry == null) continue; // close() cleared the map mid-pass.
+        await entry.subscription.cancel();
+        await entry.upstream.close();
+        _upstreams.remove(gone);
+      } catch (error, stackTrace) {
+        _logDegradedEntry(gone, error, stackTrace);
+      }
     }
     if (await _bootingOrbPresent(live)) _scheduleBootRetry();
+  }
+
+  /// The degraded-entry diagnostic (issue #837): the entry's failure is
+  /// logged to stderr — the bridge child's diagnostic channel (the app's
+  /// stderr drain reads it; the #833 zone guard's shape) — so a degraded
+  /// orb upstream stays observable while the next pass retries. Thin: the
+  /// guard's answer is the log, not a behavior change beyond the degraded
+  /// row.
+  void _logDegradedEntry(String orbId, Object error, StackTrace stackTrace) {
+    stderr.writeln(
+      'the event composite degraded the upstream of orb $orbId '
+      '(the next reconcile pass retries): $error',
+    );
+    stderr.writeln(stackTrace.toString());
   }
 
   /// Whether a **running** orb is present in the readable raw list but
