@@ -189,6 +189,13 @@ class _Harness {
       ? File('${fakeState.path}/psql-sql').readAsStringSync()
       : '';
 
+  /// What the fake mysqld recorded it listens on (issue #860): the port +
+  /// the bind address — the app-facing contract of the service, observed
+  /// through the state the server simulation leaves behind.
+  String mysqlBound() => File('${fakeState.path}/mysql-bound').existsSync()
+      ? File('${fakeState.path}/mysql-bound').readAsStringSync()
+      : '';
+
   void dispose() {
     root.deleteSync(recursive: true);
   }
@@ -324,6 +331,91 @@ exit 0
       'mailhog': r'''
 echo "mailhog $*" >> "$FAKE_LOG"
 touch "$FAKE_STATE/mailhog-up"
+exit 0
+''',
+      // The mysql server (issue #860): the #859 recipe puts it on PATH. The
+      // fake models the behavior verified against the pinned 8.4.13
+      // tarball: --initialize aborts on a datadir that has files in it (the
+      // entrypoint's guard must keep it to the first start, or the wake dies
+      // here), an uninitialized datadir cannot be served, and a served
+      // instance records the port + bind address it listens on — the state
+      // the fake mysqladmin answers against.
+      'mysqld': r'''
+echo "mysqld $*" >> "$FAKE_LOG"
+datadir=""
+init=0
+port=""
+bind=""
+prev=""
+for a in "$@"; do
+    # The entrypoint passes the = form (--datadir=..., the typesense idiom);
+    # the separate form (--datadir ...) is accepted too.
+    case "$a" in
+        --datadir=*) datadir="${a#--datadir=}" ;;
+        --port=*) port="${a#--port=}" ;;
+        --bind-address=*) bind="${a#--bind-address=}" ;;
+    esac
+    if [ "$prev" = "--datadir" ]; then datadir="$a"; fi
+    if [ "$prev" = "--port" ]; then port="$a"; fi
+    if [ "$prev" = "--bind-address" ]; then bind="$a"; fi
+    if [ "$a" = "--initialize-insecure" ]; then init=1; fi
+    prev="$a"
+done
+if [ "$init" = "1" ]; then
+    if [ -z "$datadir" ]; then
+        echo "mysqld: --initialize called without --datadir" >&2
+        exit 1
+    fi
+    # The real mysqld aborts --initialize on a datadir that has files in it.
+    if [ -n "$(ls -A "$datadir" 2>/dev/null)" ]; then
+        echo "mysqld: --initialize specified but the data directory has files in it" >&2
+        exit 1
+    fi
+    mkdir -p "$datadir/mysql"
+    exit 0
+fi
+# Serve: the real server cannot serve an uninitialized datadir.
+if [ -z "$datadir" ] || [ ! -d "$datadir/mysql" ]; then
+    echo "mysqld: the data directory is not initialized" >&2
+    exit 1
+fi
+printf 'port=%s\nbind=%s\n' "$port" "$bind" > "$FAKE_STATE/mysql-bound"
+touch "$FAKE_STATE/mysql-up"
+exit 0
+''',
+      // The mysql admin client (issue #860): the gate command. The fake
+      // answers `ping` only when the fake server is up AND the ping targets
+      // the port the server bound to — the real mysqladmin answers the same
+      // way (verified against 8.4.13: alive on the bound port, failure with
+      // nothing listening). mysql-never scripts the timeout case.
+      'mysqladmin': r'''
+echo "mysqladmin $*" >> "$FAKE_LOG"
+if [ -f "$FAKE_STATE/mysql-never" ]; then
+    exit 1
+fi
+cmd=""
+pport=""
+skipval=""
+for a in "$@"; do
+    if [ -n "$skipval" ]; then
+        [ "$skipval" = "P" ] && pport="$a"
+        skipval=""
+        continue
+    fi
+    case "$a" in
+        -h) skipval="h" ;;
+        -P) skipval="P" ;;
+        -*) ;;
+        *) [ -z "$cmd" ] && cmd="$a" ;;
+    esac
+done
+[ "$cmd" = "ping" ] || exit 1
+[ -f "$FAKE_STATE/mysql-up" ] || exit 1
+bound=""
+if [ -f "$FAKE_STATE/mysql-bound" ]; then
+    bound=$(sed -n 's/^port=//p' "$FAKE_STATE/mysql-bound" | tail -n 1)
+fi
+[ -n "$bound" ] && [ "$bound" = "$pport" ] || exit 1
 exit 0
 ''',
       'curl': r'''
@@ -758,6 +850,159 @@ void main() {
       });
     });
 
+    group('mysql, a container-local service (issue #860, spec §6.4)', () {
+      // The mysql binaries ride the image (the #859 recipe puts the server +
+      // clients on PATH, the /usr/local/mysql symlink and the mysql service
+      // user in place); the entrypoint's job is the §6.4 service behavior:
+      // declared by MYSQL_HOST (the port from MYSQL_PORT, else 3306), bound
+      // to 127.0.0.1 in-container, data on the data volume, initialized once
+      // across wakes, `mysqladmin ping` as the gate before opencode serves.
+
+      test(
+        'a declared local mysql starts on boot and passes the health gate',
+        () async {
+          final r = await h.run(
+            firstStart: true,
+            workspaceFiles: {'.env': 'MYSQL_HOST=127.0.0.1\n'},
+          );
+          expect(r.exitCode, 0);
+          expect(r.stdout, contains('mysql: healthy'));
+          expect(r.stdout, contains('[orb] stage: ready'));
+          expect(r.called('opencode'), isTrue);
+          // The gate ran before serving: a mysqladmin ping precedes the first
+          // opencode call.
+          final gateAt = r.calls.indexWhere((c) => c.startsWith('mysqladmin'));
+          final serveAt = r.calls.indexWhere((c) => c.startsWith('opencode'));
+          expect(gateAt, isNot(-1), reason: 'the gate command ran');
+          expect(
+            gateAt,
+            lessThan(serveAt),
+            reason: 'the gate precedes serving',
+          );
+        },
+      );
+
+      test(
+        'the port comes from MYSQL_PORT, else the conventional 3306',
+        () async {
+          final declared = await h.run(
+            firstStart: true,
+            workspaceFiles: {'.env': 'MYSQL_HOST=localhost\nMYSQL_PORT=3399\n'},
+          );
+          expect(declared.exitCode, 0);
+          // The server listens where the .env says — loopback in-container.
+          expect(h.mysqlBound(), contains('port=3399'));
+          expect(h.mysqlBound(), contains('bind=127.0.0.1'));
+
+          // A wake whose .env names no port falls back to the default.
+          final woken = await h.run(
+            workspaceFiles: {'.env': 'MYSQL_HOST=127.0.0.1\n'},
+          );
+          expect(woken.exitCode, 0);
+          expect(h.mysqlBound(), contains('port=3306'));
+        },
+      );
+
+      test('a non-local host is logged and ignored', () async {
+        final r = await h.run(
+          firstStart: true,
+          workspaceFiles: {'.env': 'MYSQL_HOST=db.internal.example.com\n'},
+        );
+        expect(r.exitCode, 0);
+        expect(r.called('mysqld'), isFalse);
+        expect(
+          r.called('mysqladmin'),
+          isFalse,
+          reason: 'not declared, not gated',
+        );
+        expect(r.stdout, contains('mysql: host'));
+        expect(r.stdout, contains('not local'));
+        expect(r.called('opencode'), isTrue, reason: 'the orb still boots');
+      });
+
+      test('a health-gate timeout fails the boot with the reason', () async {
+        // The gate timeout is a named constant in the boot script (spec
+        // §6.5); the test-local copy shortens it (the embedded file keeps
+        // the ~30 s default).
+        final script = OrbEmbedded.files['orb-entrypoint.sh']!.replaceFirst(
+          'SERVICE_HEALTH_TIMEOUT_SECONDS=30',
+          'SERVICE_HEALTH_TIMEOUT_SECONDS=1',
+        );
+        expect(script, contains('SERVICE_HEALTH_TIMEOUT_SECONDS=1'));
+        final r = await h.run(
+          firstStart: true,
+          script: script,
+          workspaceFiles: {'.env': 'MYSQL_HOST=127.0.0.1\n'},
+          stateFiles: {'mysql-never': ''},
+        );
+        expect(
+          r.exitCode,
+          isNot(0),
+          reason: 'the entrypoint exits non-zero: the boot fails',
+        );
+        expect(r.called('mysqld'), isTrue, reason: 'the start was attempted');
+        expect(
+          r.called('opencode'),
+          isFalse,
+          reason: 'opencode never starts behind an unhealthy service',
+        );
+        expect(r.stdout, contains('FATAL'));
+        expect(r.stdout, contains('mysql'));
+      });
+
+      test(
+        'data lives on the data volume; init is idempotent across wakes',
+        () async {
+          final create = await h.run(
+            firstStart: true,
+            workspaceFiles: {'.env': 'MYSQL_HOST=127.0.0.1\n'},
+          );
+          expect(create.exitCode, 0);
+          // The datadir the initialization left is on the data volume...
+          expect(
+            Directory('${h.data.path}/mysql/mysql').existsSync(),
+            isTrue,
+            reason: 'the initialized datadir lives on the data volume',
+          );
+          // ...never the workspace.
+          expect(
+            Directory('${h.workspace.path}/mysql').existsSync(),
+            isFalse,
+            reason: 'the workspace carries no service data',
+          );
+
+          // The wake: the services are dead again, the data volume persists.
+          // The real mysqld aborts --initialize on a datadir with files in it
+          // (verified against 8.4.13), so a re-run of the initialization would
+          // fail this boot — exit 0 proves the guard skipped it.
+          final wake = await h.run();
+          expect(wake.exitCode, 0);
+          expect(wake.stdout, contains('mysql: healthy'));
+          expect(
+            h.callCount('mysqld --initialize-insecure'),
+            1,
+            reason: 'init runs once: the data volume persists across starts',
+          );
+        },
+      );
+
+      test('an already-healthy mysql is not (re)started '
+          '(health-check before start)', () async {
+        final r = await h.run(
+          firstStart: true,
+          workspaceFiles: {'.env': 'MYSQL_HOST=127.0.0.1\n'},
+          stateFiles: {'mysql-up': '', 'mysql-bound': 'port=3306\n'},
+        );
+        expect(r.exitCode, 0);
+        expect(r.stdout, contains('mysql: already healthy'));
+        expect(
+          r.called('mysqld'),
+          isFalse,
+          reason: 'mysql was already healthy',
+        );
+      });
+    });
+
     group('the health gate (issue #94, spec §6.5)', () {
       test(
         'opencode starts only after every declared service is healthy',
@@ -769,12 +1014,19 @@ void main() {
                   'PG_HOST=127.0.0.1\nPG_PORT=5543\nPG_USER=u\nPG_PASSWORD=p\nPG_DB_NAME=d\n'
                   'REDIS_HOST=localhost\nREDIS_PORT=6380\n'
                   'TYPESENSE_HOST=::1\nTYPESENSE_API_KEY=tskey\n'
-                  'MAILHOG_HOST=127.0.0.1\n',
+                  'MAILHOG_HOST=127.0.0.1\n'
+                  'MYSQL_HOST=127.0.0.1\n',
             },
           );
           expect(r.exitCode, 0);
           // The gate waited for every declared service...
-          for (final service in ['postgres', 'redis', 'typesense', 'mailhog']) {
+          for (final service in [
+            'postgres',
+            'redis',
+            'typesense',
+            'mailhog',
+            'mysql',
+          ]) {
             expect(r.stdout, contains('$service: healthy'));
           }
           // ...and only then opencode started (after every service start).
@@ -786,6 +1038,7 @@ void main() {
             'redis-server',
             'typesense-server',
             'mailhog',
+            'mysqld',
           ]) {
             final at = r.calls.indexOf(
               r.calls.firstWhere((c) => c.startsWith(prefix)),
