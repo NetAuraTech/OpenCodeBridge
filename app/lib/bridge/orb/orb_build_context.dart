@@ -16,8 +16,9 @@ import 'orb_embedded.dart';
 /// scripts, the `docker build` context; `presets/` — the preset descriptor
 /// files (issue #850); `images/<slug>/` — the generated per-preset contexts
 /// (issues #851/#852). The preset tiers stay empty until the preset system
-/// fills them: this is the prefactor — the image still builds from the base
-/// tier's files, exactly what it built from the flat root before.
+/// fills them. The image built from the base tier is the **mechanism base**
+/// (issue #849, spec #846): `orb:base-<hash>` ([baseTagPrefix]), the image
+/// every preset image builds `FROM`.
 ///
 /// The app is a built binary — there is no OpenCodeBridge checkout on the
 /// host — so the base tier's files ride in the binary ([OrbEmbedded]) and are
@@ -73,8 +74,16 @@ class OrbBuildContext {
   /// #851/#852). Empty until the preset system lands.
   Directory get imagesDir => Directory(joinUnderHome(dir.path, 'images'));
 
-  /// The image tag prefix (spec §5.3): tags look like `orb:<hash>`.
+  /// The image tag prefix (spec §5.3): every orb image lives in the `orb`
+  /// docker repo, so tags look like `orb:<tag body>`.
   static const String tagPrefix = 'orb:';
+
+  /// The reserved base tag prefix (issue #849, spec #846): the mechanism
+  /// base image is `orb:base-<hash>`. The `base` prefix is reserved — the
+  /// preset slug validation (#850) rejects any slug starting with `base`, so
+  /// a preset tag (`orb:<slug>-<hash>`, #852) can never collide with the
+  /// base tag.
+  static const String baseTagPrefix = '${tagPrefix}base-';
 
   /// How many leading hex characters of [contentHash] go into the tag.
   static const int tagHashLength = 12;
@@ -127,13 +136,14 @@ class OrbBuildContext {
     }
   }
 
-  /// The expected image tag for what is on disk right now (spec §5.3):
-  /// `orb:<hash>`, `<hash>` the first [tagHashLength] hex characters of
-  /// [contentHash]. The bridge computes the *expected tag* without comparing
-  /// anything — the image is missing or it is not.
+  /// The expected image tag for what is on disk right now (spec §5.3,
+  /// issue #849): `orb:base-<hash>` — the mechanism base image's tag —
+  /// `<hash>` the first [tagHashLength] hex characters of [contentHash].
+  /// The bridge computes the *expected tag* without comparing anything —
+  /// the image is missing or it is not.
   String expectedTag() {
     final hash = contentHash();
-    return '$tagPrefix${hash.substring(0, tagHashLength)}';
+    return '$baseTagPrefix${hash.substring(0, tagHashLength)}';
   }
 
   /// The SHA-256 hex digest over the on-disk build context — the base tier

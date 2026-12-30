@@ -29,7 +29,7 @@ import 'package:opencodebridge/bridge/sessions/order_store.dart';
 ///    `C:\Users\…` home, backslashes verbatim (Docker Desktop translates
 ///    them; the docker CLI invocation itself is unchanged: the same argv
 ///    shape, the same container paths, the same labeled volumes, the same
-///    Linux `orb:<hash>` image — the image, the entrypoint, and the build
+///    Linux `orb:base-<hash>` image — the image, the entrypoint, and the build
 ///    are untouched);
 ///  - **the orb lifecycle semantics are identical to Linux**: the stop
 ///    moves the sessions to the host first (every CLI export/import
@@ -214,8 +214,8 @@ void main() {
             'Windows paths; the invocation itself is unchanged',
       );
       // The Linux orb image, the branch contract, the labels: the image,
-      // the entrypoint, and the build are untouched (the same orb:<hash>
-      // tag the Linux host builds and runs).
+      // the entrypoint, and the build are untouched (the same
+      // orb:base-<hash> tag the Linux host builds and runs).
       expect(create.last, builder.expectedTag);
       expect(create, contains('ORB_BRANCH=orb/$createdId'));
       expect(create, contains('ocb.orb=true'));
