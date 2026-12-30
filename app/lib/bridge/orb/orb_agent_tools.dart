@@ -22,7 +22,12 @@ import '../../core/host/host_platform_adapter_selector.dart';
 ///
 /// Global placement is the point: nothing is committed to any repo, and
 /// every orb's opencode inherits the plugin through the host config copied at
-/// every start (§6.2) — which is what makes nested spawning work. The tools
+/// every start (§6.2). Issue #819: inside an orb the plugin registers the
+/// **host-contact surface only** (`orb_notify`) — an orb's agent does not
+/// manage orbs, it keeps contacting its host; the host keeps the full
+/// surface. The policy is the complementary layer: the bridge refuses the
+/// forbidden tools for an orb-hosted caller at runtime regardless (403
+/// `orb_host_only`), so a stale plugin copy cannot resurrect them. The tools
 /// call only the bridge's HTTP API (§8.1: never docker): from the host that
 /// is `http://127.0.0.1:<bridge-port>`; from inside an orb the tools read the
 /// `bridgeUrl` the bridge writes into the container-local config at every
@@ -124,6 +129,13 @@ abstract class OrbAgentTools {
       // bytes; this entry names the version every install holds before the
       // orb_sessions tool lands.
       '3e58b43294eb0eecd9ed817bb76368a7572e02965e3d1c6f3a6246645d80add1',
+      // 1264730 (#819): the plugin as origin/main ships it — the #726-era
+      // full surface (the nine tools, orb_sessions included). The version
+      // every install holds before this change's in-orb tool policy: inside
+      // an orb the plugin now registers the host-contact surface only
+      // (orb_notify), and the bridge refuses the forbidden tools for an
+      // orb-hosted caller at runtime regardless (issue #819).
+      'ebcdcad9248ddb97a719585a5c0d2fdf4486562984a82de6516540660e11e323',
     },
   };
 
@@ -186,8 +198,14 @@ abstract class OrbAgentTools {
   /// a settled orb with its context, steer a running one), `orb_notify`
   /// flags something to the host mid-task from inside an orb (injected into
   /// the calling session — the `handleQuestionAsked` mechanism). Both
-  /// orbs and host agents see both tools: the plugin rides the host config
-  /// copy (§6.2), so nested spawning works the same way.
+  /// orbs and host agents see both tools. Issue #819's tool policy: the
+  /// plugin rides the host config copy (§6.2) into every orb, but inside an
+  /// orb it registers the **host-contact surface only** (`orb_notify`) — an
+  /// orb's agent does not manage orbs, it keeps contacting its host; the
+  /// host registers the full surface. The policy is the complementary layer:
+  /// the bridge refuses the forbidden tools for an orb-hosted caller at
+  /// runtime regardless (403 `orb_host_only`), so a stale plugin copy cannot
+  /// resurrect them.
   static const String _spawnPlugin = r'''
 import fs from "fs"
 import os from "os"
@@ -244,6 +262,19 @@ function describe(row) {
     lines.push("", `Still running — no need to poll: this session receives a message when the task completes. To check in the same turn, call orb_wait with task_id "${row.id}".`)
   }
   return lines.join("\n")
+}
+
+// Issue #819: the bridge's host-only refusal — the caller lives on an orb
+// and called a management tool. The bridge carries the canonical
+// task-steering reason in `details` (the identity steer — you are the
+// dispatched orb, the task is yours — plus the task steer and the
+// host-contact steer); render it, with a fallback steer of the same shape
+// when the body carries no details.
+function hostOnlyRefusal(row) {
+  const fallback =
+    "You are the dispatched orb — this task is yours: do it here, on your contract branch. " +
+    "Orb lifecycle management is host-only; to reach the host use orb_notify or your question tool."
+  return "Refused (orb_host_only): " + (row && row.details ? row.details : fallback)
 }
 
 // The bridge's structured task row (spec §8.3), rendered for the agent.
@@ -309,8 +340,23 @@ async function post(pathname, body) {
 export default {
   id: "opencodebridge.spawn",
   async setup(ctx) {
+    // Issue #819: an orb's agent must not manage orbs — the management
+    // surface (orb_spawn / orb_wait / orb_stop / orb_delete / orb_export /
+    // orb_sessions / orb_message) is host-only. Inside an orb (the
+    // container's own env marker, ORB_ID — set at container create on every
+    // orb, never carried by the host) the plugin registers the host-contact
+    // surface only (orb_notify); the question flow rides opencode's native
+    // question tool, and the bridge relays it to the host, which answers.
+    // The policy is the complementary layer: the bridge refuses the
+    // forbidden tools for an orb-hosted caller at runtime regardless (403
+    // orb_host_only — the authoritative layer; a stale copy of this plugin
+    // can drift, the refusal holds either way).
+    const orbHosted = Boolean(process.env.ORB_ID)
     ctx.tool.transform((editor) => {
-      editor.add({
+      const add = (tool) => {
+        if (!orbHosted || tool.name === "orb_notify") editor.add(tool)
+      }
+      add({
         name: "orb_spawn",
         description:
           "Dispatch a task to an orb (the Docker sandbox workspace): wakes the targeted or " +
@@ -421,6 +467,11 @@ export default {
           if (!result.ok) {
             const row = result.row
             const code = row && row.error ? row.error : "http_" + result.status
+            if (code === "orb_host_only") {
+              // Issue #819: the caller lives on an orb — refused before any
+              // dispatch; the answer carries the bridge's task-steering reason.
+              return { output: hostOnlyRefusal(row) }
+            }
             if (code === "orb_ambiguous") {
               return {
                 output:
@@ -485,7 +536,7 @@ export default {
           return { output: describe(result.row) }
         },
       })
-      editor.add({
+      add({
         name: "orb_wait",
         description:
           "Ask once whether an orb task dispatched by orb_spawn has completed, holding " +
@@ -516,6 +567,12 @@ export default {
           if (!result.ok) {
             const row = result.row
             const code = row && row.error ? row.error : "http_" + result.status
+            if (code === "orb_host_only") {
+              // Issue #819: the caller lives on an orb — refused; it monitors
+              // no tasks of its own (the completion notification still
+              // arrives at the settle).
+              return { output: hostOnlyRefusal(row) }
+            }
             if (code === "not_found") {
               return { output: 'No orb task "' + args.task_id + '". The bridge persists its tasks — check the id orb_spawn returned.' }
             }
@@ -565,6 +622,11 @@ export default {
         if (!result.ok) {
           const row = result.row
           const code = row && row.error ? row.error : "http_" + result.status
+          if (code === "orb_host_only") {
+            // Issue #819: the caller lives on an orb — refused before the
+            // lifecycle operation; no orb is stopped/deleted/exported.
+            return { output: hostOnlyRefusal(row) }
+          }
           if (code === "permission_denied") {
             return { output: "Refused: orb \"" + args.orb + "\" is outside this session's spawn tree (an agent controls only the orbs it spawned)." }
           }
@@ -587,7 +649,7 @@ export default {
         }
         return { output: "Orb " + args.orb + " " + doneWord + "." }
       }
-      editor.add({
+      add({
         name: "orb_stop",
         description:
           "Stop an orb of this session's spawn tree (the sessions it holds move to the host). " +
@@ -602,7 +664,7 @@ export default {
           return control("stop", "stopped", "/api/orb/stop", args, context)
         },
       })
-      editor.add({
+      add({
         name: "orb_delete",
         description:
           "Delete an orb of this session's spawn tree (container, volumes, state). Refused while " +
@@ -618,7 +680,7 @@ export default {
           return control("delete", "deleted", "/api/orb/delete", args, context)
         },
       })
-      editor.add({
+      add({
         name: "orb_export",
         description:
           "Export an orb of this session's spawn tree: a tar.gz of the whole workspace (uncommitted " +
@@ -643,7 +705,7 @@ export default {
       // form); the answers are one entry per question, in field order (the
       // selected option labels, or the typed text for a free-text question) —
       // the same shape the sessions answer endpoint accepts.
-      editor.add({
+      add({
         name: "orb_answer_question",
         description:
           "Answer a pending question form on an orb session of this session's spawn tree, " +
@@ -722,7 +784,7 @@ export default {
       // session's exploration. Spawn-tree-scoped like orb_answer_question
       // (issue #100, spec §8.4): the bridge refuses an orb outside the
       // caller's tree.
-      editor.add({
+      add({
         name: "orb_message",
         description:
           "Send a prompt to an existing orb session of this session's spawn tree: resumes the " +
@@ -766,6 +828,12 @@ export default {
           if (!result.ok) {
             const row = result.row
             const code = row && row.error ? row.error : "http_" + result.status
+            if (code === "orb_host_only") {
+              // Issue #819: the caller lives on an orb — refused before any
+              // orb session is messaged (orb_message is the continuation
+              // channel of delegation, not host contact).
+              return { output: hostOnlyRefusal(row) }
+            }
             if (code === "permission_denied") {
               return { output: "Refused: that orb session is outside this session's spawn tree (an agent messages only the orbs it spawned)." }
             }
@@ -782,9 +850,10 @@ export default {
       // run ends — the injection lands in the calling session (the one that
       // dispatched this orb's task via orb_spawn), the same mechanism as the
       // completion/question notifications. The orb continues its task; the
-      // host is notified mid-run. Orbs inherit this tool through the host
-      // config copy (§6.2), so nested spawning works the same way.
-      editor.add({
+      // host is notified mid-run. Issue #819 keeps this the orb's
+      // host-contact channel: inside an orb it is the only tool the plugin
+      // registers (the management surface is host-only).
+      add({
         name: "orb_notify",
         description:
           "Notify the host mid-task, before this run ends: the message is injected into the " +
@@ -844,7 +913,7 @@ export default {
       // or missed one). Spawn-tree-scoped like every other tool here (issue
       // #100, spec §8.4): the bridge answers an agent only its own orbs'
       // sessions.
-      editor.add({
+      add({
         name: "orb_sessions",
         description:
           "List the sessions of the orbs of this session's spawn tree — the discovery surface " +
@@ -874,6 +943,11 @@ export default {
           if (!result.ok) {
             const row = result.row
             const code = row && row.error ? row.error : "http_" + result.status
+            if (code === "orb_host_only") {
+              // Issue #819: the caller lives on an orb — refused before the
+              // discovery read (the management surface's listing).
+              return { output: hostOnlyRefusal(row) }
+            }
             return { output: "Orb sessions failed: " + code }
           }
           const sessions = result.row && Array.isArray(result.row.sessions) ? result.row.sessions : []
