@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/orbs/orbs_repository.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
+import 'package:opencodebridge/orbs/model/orb_catalogue.dart';
 import 'package:opencodebridge/orbs/model/orb_preset.dart';
 
 /// The stored row the scripted preset tier answers: the posted body's
@@ -33,6 +34,7 @@ void main() {
   late List<(String, String)> orbActions;
   late List<String> presetMethods;
   late List<Map<String, Object?>> presetBodies;
+  late List<String?> stackProjects;
 
   setUp(() async {
     prQueries = [];
@@ -43,6 +45,7 @@ void main() {
     orbActions = [];
     presetMethods = [];
     presetBodies = [];
+    stackProjects = [];
     server = await HttpServer.bind('127.0.0.1', 0);
     base = Uri.parse('http://127.0.0.1:${server.port}/');
     client = OrbsRepository(base);
@@ -349,6 +352,45 @@ void main() {
             jsonEncode({
               'name': name,
               'usedBy': ['p1'],
+            }),
+          );
+        }
+        await response.close();
+        return;
+      }
+      if (request.method == 'GET' && path == '/api/orb/catalogue') {
+        // The catalogue read (issue #847): the app's Catalogue — the rows
+        // the wizard's COMPOSITION chips render from (issue #869).
+        response.headers.contentType = ContentType.json;
+        response.statusCode = HttpStatus.ok;
+        response.write(
+          jsonEncode({
+            'entries': [
+              {'name': 'node', 'kind': 'toolchain', 'version': '22.14.0'},
+              {'name': 'postgres', 'kind': 'service', 'version': '16'},
+            ],
+          }),
+        );
+        await response.close();
+        return;
+      }
+      if (request.method == 'GET' && path == '/api/orb/stacks') {
+        // The stack detection read (issue #867): the project query names
+        // the sheet's detection subject; an unknown project is the 404.
+        final project = request.uri.queryParameters['project'];
+        stackProjects.add(project);
+        response.headers.contentType = ContentType.json;
+        if (project == 'missing') {
+          response.statusCode = HttpStatus.notFound;
+          response.write(jsonEncode({'error': 'not_found'}));
+        } else {
+          response.statusCode = HttpStatus.ok;
+          response.write(
+            jsonEncode({
+              'project': project,
+              'stacks': [
+                {'name': 'node', 'kind': 'toolchain', 'selected': true},
+              ],
             }),
           );
         }
@@ -828,5 +870,48 @@ void main() {
         ),
       );
     });
+  });
+
+  group('OrbsRepository catalogue and stack reads (issue #869)', () {
+    test(
+      'listCatalogue decodes the catalogue entries — name, kind, pin',
+      () async {
+        expect(await client.listCatalogue(), [
+          const OrbCatalogueRow(
+            name: 'node',
+            kind: OrbCatalogueKind.toolchain,
+            version: '22.14.0',
+          ),
+          const OrbCatalogueRow(
+            name: 'postgres',
+            kind: OrbCatalogueKind.service,
+            version: '16',
+          ),
+        ]);
+      },
+    );
+
+    test('listStacks sends the project query and decodes the stacks', () async {
+      expect(await client.listStacks('p1'), [
+        const OrbStackRow(name: 'node', kind: OrbCatalogueKind.toolchain),
+      ]);
+      expect(stackProjects, ['p1']);
+    });
+
+    test(
+      'a failed stack read is an OrbsRepositoryError with the status',
+      () async {
+        await expectLater(
+          client.listStacks('missing'),
+          throwsA(
+            isA<OrbsRepositoryError>().having(
+              (e) => e.statusCode,
+              'statusCode',
+              HttpStatus.notFound,
+            ),
+          ),
+        );
+      },
+    );
   });
 }

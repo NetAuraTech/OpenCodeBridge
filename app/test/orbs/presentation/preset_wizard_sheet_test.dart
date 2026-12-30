@@ -1,11 +1,15 @@
-// The image-preset wizard's bottom sheet (spec #846, issue #868): the
-// three-section scaffold (SOURCE → COMPOSITION → PREVIEW) and the SOURCE
-// section in full — the stored presets listed with their name and
+// The image-preset wizard's bottom sheet (spec #846, issues #868 and
+// #869): the three-section scaffold (SOURCE → COMPOSITION → PREVIEW), the
+// SOURCE section in full — the stored presets listed with their name and
 // composition summary over the bridge's preset tier (`GET /api/orb/presets`,
 // the same boundary the agent's `orb_presets` tool lists from), plus the
-// "create a new one" option. COMPOSITION and PREVIEW are scaffold slots
-// here (#869–#871 build their content — the tests pin their containers, not
-// their content).
+// "create a new one" option — and the COMPOSITION section (issue #869): the
+// catalogue chips grouped toolchains / services pre-selected from the stack
+// detection (`GET /api/orb/catalogue` + `GET /api/orb/stacks`, the client
+// tier's reads), the editable free apt packages and sources, and the
+// editable name with its slug validation surfaced as named errors. PREVIEW
+// stays a scaffold slot (#870–#871 build its content — the tests pin its
+// container, not its content).
 //
 // The sheet is pumped through the `showModalBottomSheet` route it will be
 // opened in (the orb_detail_sheet_test idiom): the entry points are separate
@@ -19,6 +23,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/core/ui/locale.dart';
+import 'package:opencodebridge/orbs/model/orb_catalogue.dart';
 import 'package:opencodebridge/orbs/model/orb_preset.dart';
 import 'package:opencodebridge/orbs/orbs_providers.dart';
 import 'package:opencodebridge/orbs/orbs_repository.dart';
@@ -41,19 +46,70 @@ const _webStackPreset = OrbPresetRecord(
 /// row idiom does.
 const _barePreset = OrbPresetRecord(name: 'bare');
 
+/// The catalogue rows the composition read answers (issue #869's fake tier
+/// over issue #847's wire shape): toolchains first, then services — the
+/// catalogue's order.
+const _catalogueRows = [
+  OrbCatalogueRow(
+    name: 'node',
+    kind: OrbCatalogueKind.toolchain,
+    version: '22.14.0',
+  ),
+  OrbCatalogueRow(
+    name: 'flutter',
+    kind: OrbCatalogueKind.toolchain,
+    version: '3.50.1',
+  ),
+  OrbCatalogueRow(
+    name: 'rust',
+    kind: OrbCatalogueKind.toolchain,
+    version: '1.100.1',
+  ),
+  OrbCatalogueRow(
+    name: 'postgres',
+    kind: OrbCatalogueKind.service,
+    version: '16',
+  ),
+  OrbCatalogueRow(
+    name: 'redis',
+    kind: OrbCatalogueKind.service,
+    version: '7.4.0',
+  ),
+];
+
+/// The detected stacks the detection read answers (issue #867's detection
+/// set — a root `package.json` manifest and a `.env` `PG_HOST` with a local
+/// host): every detection proposes its catalogue pick pre-selected.
+const _detectedStacks = [
+  OrbStackRow(name: 'node', kind: OrbCatalogueKind.toolchain),
+  OrbStackRow(name: 'postgres', kind: OrbCatalogueKind.service),
+];
+
 /// A scripted [OrbsRepository] for the wizard tests (no real bridge): the
-/// preset tier's rows, the error [listPresets] throws, and the gate that
-/// holds the fetch in flight. The wizard's only repository read is the
-/// preset list — anything else reaching the repository fails the test
-/// loudly (the base class's real HTTP methods stand).
+/// preset tier's rows, the catalogue rows and the detected stacks the
+/// composition reads answer (issue #869), the error each read throws, and
+/// the gate that holds the preset fetch in flight. The wizard's only
+/// repository reads are the preset list, the catalogue and the detection —
+/// anything else reaching the repository fails the test loudly (the base
+/// class's real HTTP methods stand).
 class _FakeOrbsRepository extends OrbsRepository {
-  _FakeOrbsRepository({this.presets = const []})
-    : super(Uri.parse('http://bridge.test/'));
+  _FakeOrbsRepository({
+    this.presets = const [],
+    this.catalogue = const [],
+    this.stacks = const [],
+  }) : super(Uri.parse('http://bridge.test/'));
 
   List<OrbPresetRecord> presets;
   Object? presetsError;
   Completer<void>? presetsGate;
   var listPresetsCalls = 0;
+
+  List<OrbCatalogueRow> catalogue;
+  Object? catalogueError;
+  List<OrbStackRow> stacks;
+  Object? stacksError;
+  var listStacksCalls = 0;
+  final stackProjects = <String>[];
 
   @override
   Future<List<OrbPresetRecord>> listPresets() async {
@@ -64,23 +120,52 @@ class _FakeOrbsRepository extends OrbsRepository {
     if (error is Object) throw error;
     return presets;
   }
+
+  @override
+  Future<List<OrbCatalogueRow>> listCatalogue() async {
+    final error = catalogueError;
+    if (error is Object) throw error;
+    return catalogue;
+  }
+
+  @override
+  Future<List<OrbStackRow>> listStacks(String projectId) async {
+    listStacksCalls++;
+    stackProjects.add(projectId);
+    final error = stacksError;
+    if (error is Object) throw error;
+    return stacks;
+  }
 }
 
 /// Pumps the wizard through the bottom-sheet route over [orbsProvider]
 /// (and the settings locale, when seeded). The sheet slides in over the
 /// default 250 ms bottom-sheet animation — the clock has to advance past it
 /// (the orbs-tab tests' `_openWizard` idiom) — then the sheet's deferred
-/// presets load lands on one more frame (the fake's fetch is a microtask).
+/// loads land on one more frame (the fake's fetches are microtasks).
+/// [projectId] is the sheet's detection subject (issue #869): `null` reads
+/// no detection.
 Future<_FakeOrbsRepository> _pumpWizard(
   WidgetTester tester, {
   List<OrbPresetRecord> presets = const [],
   Object? presetsError,
   Completer<void>? presetsGate,
   SettingsRepository? settings,
+  String? projectId,
+  List<OrbCatalogueRow> catalogue = const [],
+  Object? catalogueError,
+  List<OrbStackRow> stacks = const [],
+  Object? stacksError,
 }) async {
-  final repo = _FakeOrbsRepository(presets: presets);
+  final repo = _FakeOrbsRepository(
+    presets: presets,
+    catalogue: catalogue,
+    stacks: stacks,
+  );
   repo.presetsError = presetsError;
   repo.presetsGate = presetsGate;
+  repo.catalogueError = catalogueError;
+  repo.stacksError = stacksError;
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
@@ -97,7 +182,7 @@ Future<_FakeOrbsRepository> _pumpWizard(
               onPressed: () => showModalBottomSheet<void>(
                 context: context,
                 isScrollControlled: true,
-                builder: (_) => const PresetWizardSheet(),
+                builder: (_) => PresetWizardSheet(projectId: projectId),
               ),
               child: const Text('open'),
             ),
@@ -118,6 +203,13 @@ Future<_FakeOrbsRepository> _pumpWizard(
 String? _groupValue(WidgetTester tester) => tester
     .widget<RadioGroup<String>>(find.byType(RadioGroup<String>))
     .groupValue;
+
+/// Whether a catalogue chip renders selected (issue #869): the
+/// FilterChip's selected state — the detection pre-fill and the human's
+/// pruning both assert through it.
+bool _chipSelected(WidgetTester tester, String name) => tester
+    .widget<FilterChip>(find.byKey(ValueKey('preset-wizard-chip-$name')))
+    .selected;
 
 void main() {
   group('PresetWizardSheet (issue #868)', () {
@@ -308,5 +400,272 @@ void main() {
       expect(find.byType(BottomSheet), findsNothing);
       expect(find.text('Image preset wizard'), findsNothing);
     });
+  });
+
+  group('PresetWizardSheet COMPOSITION (issue #869)', () {
+    testWidgets('the catalogue chips render grouped toolchains / services, '
+        'pre-selected from detection', (tester) async {
+      final repo = await _pumpWizard(
+        tester,
+        projectId: 'p1',
+        catalogue: _catalogueRows,
+        stacks: _detectedStacks,
+      );
+
+      // The detection read is the sheet's project's, fresh at open
+      // (issue #867: the read runs per open, no caching).
+      expect(repo.listStacksCalls, greaterThanOrEqualTo(1));
+      expect(repo.stackProjects, contains('p1'));
+
+      // Picking "create a new one" activates the new composition — the
+      // detection pre-fill case (#868's SOURCE handoff).
+      await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+      await tester.pump();
+
+      // The chips render grouped: the two GLOSSARY kinds, each its own
+      // group carrying exactly the catalogue entries of that kind.
+      expect(find.text('Toolchains'), findsOneWidget);
+      expect(find.text('Services'), findsOneWidget);
+      final toolchainsGroup = find.byKey(
+        const ValueKey('preset-wizard-toolchains-group'),
+      );
+      expect(
+        find.descendant(of: toolchainsGroup, matching: find.byType(FilterChip)),
+        findsNWidgets(3),
+      );
+      for (final name in ['node', 'flutter', 'rust']) {
+        expect(
+          find.descendant(
+            of: toolchainsGroup,
+            matching: find.byKey(ValueKey('preset-wizard-chip-$name')),
+          ),
+          findsOneWidget,
+        );
+      }
+      final servicesGroup = find.byKey(
+        const ValueKey('preset-wizard-services-group'),
+      );
+      expect(
+        find.descendant(of: servicesGroup, matching: find.byType(FilterChip)),
+        findsNWidgets(2),
+      );
+      for (final name in ['postgres', 'redis']) {
+        expect(
+          find.descendant(
+            of: servicesGroup,
+            matching: find.byKey(ValueKey('preset-wizard-chip-$name')),
+          ),
+          findsOneWidget,
+        );
+      }
+
+      // Pre-selected from detection: every detected stack is selected —
+      // the proposal is a review, not a research task — and the
+      // undetected entries are not.
+      expect(_chipSelected(tester, 'node'), isTrue);
+      expect(_chipSelected(tester, 'postgres'), isTrue);
+      expect(_chipSelected(tester, 'flutter'), isFalse);
+      expect(_chipSelected(tester, 'rust'), isFalse);
+      expect(_chipSelected(tester, 'redis'), isFalse);
+    });
+
+    testWidgets('the human prunes a pre-selected chip and re-picks it', (
+      tester,
+    ) async {
+      await _pumpWizard(
+        tester,
+        projectId: 'p1',
+        catalogue: _catalogueRows,
+        stacks: _detectedStacks,
+      );
+      await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+      await tester.pump();
+
+      // The detection proposed postgres pre-selected; the human prunes it
+      // (the chip toggles off) and re-picks it (toggles back on).
+      final chip = find.byKey(const ValueKey('preset-wizard-chip-postgres'));
+      await tester.ensureVisible(chip);
+      await tester.tap(chip);
+      await tester.pump();
+      expect(_chipSelected(tester, 'postgres'), isFalse);
+
+      await tester.tap(chip);
+      await tester.pump();
+      expect(_chipSelected(tester, 'postgres'), isTrue);
+    });
+
+    testWidgets(
+      'the detection pre-fill is the new flow\'s — an existing pick does '
+      'not pre-select',
+      (tester) async {
+        await _pumpWizard(
+          tester,
+          presets: [_webStackPreset],
+          projectId: 'p1',
+          catalogue: _catalogueRows,
+          stacks: _detectedStacks,
+        );
+
+        // Picking the existing preset binds it as-is at the confirm (#871)
+        // — the composition is not the detection pre-fill case.
+        await tester.tap(find.byKey(const ValueKey('preset-source-web-stack')));
+        await tester.pump();
+        expect(_chipSelected(tester, 'node'), isFalse);
+        expect(_chipSelected(tester, 'postgres'), isFalse);
+
+        // Picking "create a new one" activates the pre-fill (the read
+        // already answered — the pick applies what landed).
+        await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+        await tester.pump();
+        expect(_chipSelected(tester, 'node'), isTrue);
+        expect(_chipSelected(tester, 'postgres'), isTrue);
+      },
+    );
+
+    testWidgets('the free apt packages and sources are editable', (
+      tester,
+    ) async {
+      await _pumpWizard(tester, catalogue: _catalogueRows);
+
+      // The free apt lists are the form dialog's editable fields (#866):
+      // what the human types is what the field carries.
+      final packages = find.byKey(
+        const ValueKey('preset-wizard-packages-field'),
+      );
+      final sources = find.byKey(const ValueKey('preset-wizard-sources-field'));
+      await tester.ensureVisible(packages);
+      await tester.enterText(packages, 'curl jq');
+      await tester.ensureVisible(sources);
+      await tester.enterText(
+        sources,
+        'deb https://packages.example.com/debian',
+      );
+      await tester.pump();
+
+      expect(find.text('curl jq'), findsOneWidget);
+      expect(
+        find.text('deb https://packages.example.com/debian'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets(
+      'the name is editable and the slug validation surfaces as named '
+      'errors',
+      (tester) async {
+        await _pumpWizard(tester, catalogue: _catalogueRows);
+
+        final name = find.byKey(const ValueKey('preset-wizard-name-field'));
+        await tester.ensureVisible(name);
+
+        // A name outside the slug alphabet surfaces the alphabet's named
+        // error — the bridge's rule mirrored client-side (#850).
+        await tester.enterText(name, 'Web Stack!');
+        await tester.pump();
+        const slugError =
+            'The preset name must be a lowercase slug: a letter or digit '
+            'first, then letters, digits or hyphens.';
+        expect(find.text(slugError), findsOneWidget);
+
+        // The reserved prefix surfaces its own named error — and the
+        // alphabet's error yields to it.
+        await tester.enterText(name, 'base-image');
+        await tester.pump();
+        expect(
+          find.text('The "base" prefix is reserved for the base tag.'),
+          findsOneWidget,
+        );
+        expect(find.text(slugError), findsNothing);
+
+        // …and so does an over-long name.
+        await tester.enterText(name, 'a' * 65);
+        await tester.pump();
+        expect(find.text('The preset name is too long.'), findsOneWidget);
+
+        // A valid slug surfaces nothing.
+        await tester.enterText(name, 'web-stack');
+        await tester.pump();
+        expect(find.text('The preset name is too long.'), findsNothing);
+        expect(find.text(slugError), findsNothing);
+        expect(
+          find.text('The "base" prefix is reserved for the base tag.'),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets('the COMPOSITION renders in the chosen locale (FR)', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final settings = await SettingsRepository.load();
+      settings.locale = AppLocale.french;
+
+      await _pumpWizard(
+        tester,
+        projectId: 'p1',
+        catalogue: _catalogueRows,
+        stacks: _detectedStacks,
+        settings: settings,
+      );
+      await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+      await tester.pump();
+
+      expect(find.text('Nom du préréglage'), findsOneWidget);
+      expect(find.text('Toolchains'), findsOneWidget);
+      expect(find.text('Services'), findsOneWidget);
+      expect(find.text('Paquets'), findsOneWidget);
+      expect(find.text('Sources'), findsOneWidget);
+
+      // The slug validation surfaces in FR.
+      final name = find.byKey(const ValueKey('preset-wizard-name-field'));
+      await tester.ensureVisible(name);
+      await tester.enterText(name, 'Web Stack!');
+      await tester.pump();
+      expect(
+        find.text(
+          'Le nom du préréglage doit être un slug minuscule : une lettre ou '
+          'un chiffre d’abord, puis des lettres, des chiffres ou des '
+          'tirets.',
+        ),
+        findsOneWidget,
+      );
+      // No English copy leaks into the FR render.
+      expect(find.text('Preset name'), findsNothing);
+      expect(find.text('Packages'), findsNothing);
+    });
+
+    testWidgets('no project reads no detection — the composition starts '
+        'empty', (tester) async {
+      final repo = await _pumpWizard(tester, catalogue: _catalogueRows);
+      await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+      await tester.pump();
+
+      // The detection is the project's read (issue #867): without a
+      // project there is nothing to detect — the chips render, none
+      // pre-selected (stacks can be added manually).
+      expect(repo.listStacksCalls, 0);
+      expect(_chipSelected(tester, 'node'), isFalse);
+      expect(_chipSelected(tester, 'postgres'), isFalse);
+    });
+
+    testWidgets(
+      'a failed detection read leaves the composition un-pre-filled',
+      (tester) async {
+        await _pumpWizard(
+          tester,
+          projectId: 'p1',
+          catalogue: _catalogueRows,
+          stacksError: const OrbsRepositoryError(404, 'not_found'),
+        );
+        await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+        await tester.pump();
+
+        // The proposal degrades to nothing: the chips render (the Catalogue
+        // read stands on its own), none selected.
+        expect(_chipSelected(tester, 'node'), isFalse);
+        expect(_chipSelected(tester, 'postgres'), isFalse);
+      },
+    );
   });
 }

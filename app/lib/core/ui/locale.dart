@@ -246,6 +246,10 @@ enum AppStringKey {
   presetWizardComposition,
   presetWizardPreview,
   presetSourceCreateNew,
+  // Preset wizard COMPOSITION (spec #846, issue #869).
+  presetNameInvalidSlug,
+  presetNameReservedPrefix,
+  presetNameTooLong,
   // New project dialog (#785).
   back,
   newFolder,
@@ -760,6 +764,12 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.presetWizardComposition: 'Composition',
   AppStringKey.presetWizardPreview: 'Preview',
   AppStringKey.presetSourceCreateNew: 'Create a new one',
+  AppStringKey.presetNameInvalidSlug:
+      'The preset name must be a lowercase slug: a letter or digit first, '
+      'then letters, digits or hyphens.',
+  AppStringKey.presetNameReservedPrefix:
+      'The "base" prefix is reserved for the base tag.',
+  AppStringKey.presetNameTooLong: 'The preset name is too long.',
   AppStringKey.couldNotLoadOrbList: 'Could not load the orb list.',
   AppStringKey.couldNotListOrbs:
       'The bridge could not list orbs (status {status}).',
@@ -1455,6 +1465,12 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.presetWizardComposition: 'Composition',
   AppStringKey.presetWizardPreview: 'Aperçu',
   AppStringKey.presetSourceCreateNew: 'En créer un nouveau',
+  AppStringKey.presetNameInvalidSlug:
+      'Le nom du préréglage doit être un slug minuscule : une lettre ou un '
+      'chiffre d’abord, puis des lettres, des chiffres ou des tirets.',
+  AppStringKey.presetNameReservedPrefix:
+      'Le préfixe « base » est réservé au tag de base.',
+  AppStringKey.presetNameTooLong: 'Le nom du préréglage est trop long.',
   AppStringKey.couldNotLoadOrbList: 'Impossible de charger la liste des orbs.',
   AppStringKey.couldNotListOrbs:
       'Le pont n’a pas pu lister les orbs (statut {status}).',
