@@ -340,6 +340,111 @@ void main() {
     );
   });
 
+  group('the python recipe (issue #857)', () {
+    // The python pick: a toolchain pick, nothing else — the recipe's layer
+    // in isolation.
+    const pythonDescriptor = <String, Object?>{
+      'name': 'python-app',
+      'toolchains': ['python'],
+      'services': <String>[],
+      'packages': <String>[],
+      'sources': <String>[],
+    };
+
+    test('the python pick generates the python-build-standalone install_only '
+        'layer — the immutable tarball at the full pin', () {
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: pythonDescriptor,
+      );
+
+      // The catalogue's resolved pin (the embedded Dockerfile's ARG default
+      // — the single source, issue #354): the generated ARG carries exactly
+      // the version the Catalogue resolves for the entry — the full version
+      // + build date (the immutable release's identity, spec §5.1).
+      final python = OrbCatalogue.resolved().firstWhere(
+        (row) => row['name'] == 'python',
+      );
+      expect(dockerfile, contains('FROM orb:base-abc123def456'));
+      expect(dockerfile, contains('ARG PYTHON_VERSION=${python['version']}'));
+      // The python-build-standalone install_only tarball: the release tag
+      // segment is the pin's build-date half (${PYTHON_VERSION#*+} strips
+      // the version up to the `+`), the asset name the full pin — no
+      // rolling latest, the immutable release is the pin.
+      expect(
+        dockerfile,
+        contains(
+          r'releases/download/${PYTHON_VERSION#*+}/cpython-${PYTHON_VERSION}'
+          r'-x86_64-unknown-linux-gnu-install_only.tar.gz',
+        ),
+      );
+      // The install: the tarball's python/ tree lands under /usr/local
+      // stripped (the node idiom — bin/python3 on PATH, the stdlib beside
+      // it), and the interpreter is exercised at build time.
+      expect(
+        dockerfile,
+        contains(
+          'tar -xzf /tmp/python.tar.gz -C /usr/local '
+          '--strip-components=1',
+        ),
+      );
+      expect(dockerfile, contains('python3 --version'));
+    });
+
+    test(
+      'the python pin enforcement fails the build on version drift',
+      () async {
+        // The enforcement mirrors the mysql recipe's idiom (spec §5.1): the
+        // produced version is grepped against the pin — a drift makes the
+        // grep miss and the RUN (set -e) fail the build. The grep strips
+        // the pin's build date (${PYTHON_VERSION%+*}): the binary answers
+        // the version only — the build date is the tarball's identity and
+        // never appears in `python3 --version` (verified against the
+        // pinned tarball: its python3 answers "Python 3.13.18").
+        // Verified without a build: the enforcement runs under /bin/sh
+        // against a fake python3 answering what the real binary answers —
+        // the versions matching the pin pass, a drift fails.
+        if (skipOnNonPosixHost()) return;
+        final dockerfile = OrbPresetDockerfile.generate(
+          baseTag: 'orb:base-abc123def456',
+          descriptor: pythonDescriptor,
+        );
+        // The enforcement RUN: the generated RUN carrying the pin-check
+        // idiom (the grep against the pin ARG) — exactly one.
+        final enforcement = dockerfileRunInstructions(dockerfile)
+            .where((run) => run.contains('grep -q'))
+            .toList();
+        expect(enforcement, hasLength(1));
+        // The ARG defaults the Dockerfile pins — the environment docker
+        // expands into the build (what the RUN sees).
+        final args = dockerfileArgDefaults(dockerfile);
+        final pin = args['PYTHON_VERSION']!;
+        // The version half of the pin — what the real binary answers.
+        final version = pin.split('+').first;
+
+        // The produced version matches the pin: the enforcement passes.
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {'python3': 'Python $version'},
+          ),
+          0,
+        );
+        // A drift: the produced version differs from the pin — the build
+        // fails.
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {'python3': 'Python 99.0.0'},
+          ),
+          isNot(0),
+        );
+      },
+    );
+  });
+
   group('the generated context materializes (issue #851)', () {
     late Directory dir;
     late OrbBuildContext context;

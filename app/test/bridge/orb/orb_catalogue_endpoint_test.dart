@@ -7,11 +7,11 @@ import 'package:opencodebridge/bridge/orb/orb_embedded.dart';
 
 /// The catalogue endpoint (spec #846, issue #847): `GET /api/orb/catalogue`
 /// answers the app's Catalogue — the eight entries whose install recipes
-/// ship in the image plus mysql (issue #859, the first entry whose recipe
-/// lands in a preset image), each with its name, its kind (toolchain or
-/// service) and its resolved pinned version. Tested at the bridge HTTP seam
-/// (the One boundary), prior art: the orb endpoint test family
-/// (`orb_endpoint_test.dart`, `orb_rebuild_endpoint_test.dart`).
+/// ship in the image plus mysql (issue #859) and python (issue #857, the
+/// second entry whose recipe lands in a preset image), each with its name,
+/// its kind (toolchain or service) and its resolved pinned version. Tested
+/// at the bridge HTTP seam (the One boundary), prior art: the orb endpoint
+/// test family (`orb_endpoint_test.dart`, `orb_rebuild_endpoint_test.dart`).
 Future<(int, String)> _get(Uri base, String path) async {
   final client = HttpClient();
   try {
@@ -56,16 +56,20 @@ void main() {
       // list must agree on both sides). The eight entries whose install
       // recipes ship in the image — node+npm, php, flutter, rust (+ Tauri
       // deps), postgres, redis, typesense, mailhog — toolchains first, then
-      // the services — plus mysql (issue #859), the service whose recipe
-      // lands in a preset image: the 8.4 LTS minimal generic tarball,
-      // pinned to the version the tarball and its binaries both carry (the
-      // tarball line's revision component never appears in a version
-      // output — verified against the tarballs).
+      // the services — plus python (issue #857), the toolchain whose recipe
+      // lands in a preset image: the python-build-standalone install_only
+      // tarball, pinned to the full version + build date (the immutable
+      // release's identity), and mysql (issue #859), the service whose
+      // recipe lands in a preset image: the 8.4 LTS minimal generic
+      // tarball, pinned to the version the tarball and its binaries both
+      // carry (the tarball line's revision component never appears in a
+      // version output — verified against the tarballs).
       const expected = [
         {'name': 'node', 'kind': 'toolchain', 'version': '22.14.0'},
         {'name': 'php', 'kind': 'toolchain', 'version': '8.5'},
         {'name': 'flutter', 'kind': 'toolchain', 'version': '3.50.1'},
         {'name': 'rust', 'kind': 'toolchain', 'version': '1.100.1'},
+        {'name': 'python', 'kind': 'toolchain', 'version': '3.13.18+20261215'},
         {'name': 'postgres', 'kind': 'service', 'version': '16'},
         {'name': 'redis', 'kind': 'service', 'version': '7.4.0'},
         {'name': 'typesense', 'kind': 'service', 'version': '28.0'},
@@ -89,7 +93,7 @@ void main() {
         expect(status, 200);
         final decoded = jsonDecode(body) as Map<String, Object?>;
         final entries = decoded['entries']! as List<Object?>;
-        expect(entries, hasLength(9));
+        expect(entries, hasLength(10));
         for (final entry in entries) {
           final row = entry! as Map<String, Object?>;
           final version = row['version']! as String;
@@ -118,6 +122,7 @@ void main() {
           'php': 'PHP_VERSION',
           'flutter': 'FLUTTER_VERSION',
           'rust': 'RUST_VERSION',
+          'python': 'PYTHON_VERSION',
           'postgres': 'POSTGRES_VERSION',
           'redis': 'REDIS_VERSION',
           'typesense': 'TYPESENSE_VERSION',

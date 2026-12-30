@@ -87,6 +87,12 @@ ARG MAILHOG_VERSION=1.0.1
 # the base image itself does not install mysql: its binaries ride a preset's
 # recipe (issue #859, the 8.4 LTS minimal generic tarball).
 ARG MYSQL_VERSION=8.4.13
+# python's pin lives here for the Catalogue's single source (issue #354) —
+# the base image itself does not install python: its binaries ride a preset's
+# recipe (issue #857, the python-build-standalone install_only tarball). The
+# pin is the immutable release's full identity: the version + the build date
+# (`3.13.18+20261215` — the release tag is the build date), no rolling latest.
+ARG PYTHON_VERSION=3.13.18+20261215
 ARG GIT_VERSION=2.43
 ARG OPENCODE_VERSION=2.2.7
 ARG GH_VERSION=2.103.3

@@ -269,6 +269,11 @@ void main() {
       // single source, issue #354; the base image itself does not install
       // mysql: its binaries ride a preset's recipe).
       'MYSQL_VERSION=8.4.13',
+      // python's pin rides the same parse (issue #857 — the catalogue's
+      // single source, issue #354; the base image itself does not install
+      // python: its binaries ride a preset's recipe — the pin is the full
+      // version + build date of the immutable release).
+      'PYTHON_VERSION=3.13.18+20261215',
       'GIT_VERSION=2.43',
       'OPENCODE_VERSION=2.2.7',
       'GH_VERSION=2.103.3',
@@ -324,6 +329,7 @@ void main() {
         'TYPESENSE_VERSION=28.0',
         'MAILHOG_VERSION=1.0.1',
         'MYSQL_VERSION=8.4.13',
+        'PYTHON_VERSION=3.13.18+20261215',
         'GIT_VERSION=2.43',
         'OPENCODE_VERSION=2.2.7',
         'GH_VERSION=2.103.3',

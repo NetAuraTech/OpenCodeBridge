@@ -11,9 +11,10 @@
 /// definition ([OrbEmbedded]'s node layer and its `RUN … grep -q` version
 /// checks); **mysql** landed with issue #859 (the 8.4 LTS minimal generic
 /// tarball — the first recipe that installs into a preset image rather than
-/// the shipped one); python and go land with their own recipe tickets
-/// (#857/#858), and a pick whose entry carries no recipe yet is a named
-/// refusal, never a silently dropped layer.
+/// the shipped one); **python** landed with issue #857 (the
+/// python-build-standalone install_only tarball — the second); go lands
+/// with its own recipe ticket (#858), and a pick whose entry carries no
+/// recipe yet is a named refusal, never a silently dropped layer.
 ///
 /// The pins are **not** carried here: a recipe names the ARGs it pins
 /// ([OrbCatalogueRecipe.args]), and the generated Dockerfile resolves each
@@ -68,7 +69,7 @@ abstract class OrbCatalogueRecipes {
 
   /// The recipes — the entries whose mechanism the app ships. The node
   /// recipe is the first (issue #851's tracer bullet); mysql landed with
-  /// issue #859; python and go land with their recipe tickets (#857/#858).
+  /// issue #859; python landed with issue #857; go lands with #858.
   static const Map<String, OrbCatalogueRecipe> _recipes = {
     'node': OrbCatalogueRecipe(
       comment: 'node + npm (official tarball, exact version)',
@@ -88,6 +89,48 @@ abstract class OrbCatalogueRecipes {
         r'node --version | grep -q "v${NODE_VERSION}"',
         r'npm --version | grep -q "^${NPM_VERSION}$"',
       ],
+    ),
+    // python — the python-build-standalone **install_only** tarball (issue
+    // #857): the immutable-release mechanism research #830 settled (the
+    // deadsnakes PPA pins only a minor series — the patch level rolls — and
+    // a python.org source build is a slow in-image last resort). The pin is
+    // the release's full identity: the version + the build date
+    // (`3.13.18+20261215` — the immutable GitHub release tag IS the build
+    // date), no rolling latest. The URL's release-tag segment is the pin's
+    // date half (`${PYTHON_VERSION#*+}` strips the version up to the `+`),
+    // the asset name the full pin. Provenance, verified against the pinned
+    // release (2026-12-30): the GitHub API lists the asset on tag 20261215,
+    // the download URL answers 200 with the literal `+` preserved (no
+    // percent-encoding needed), the tarball (67 MB) carries a top-level
+    // `python/` tree — so it lands under /usr/local stripped, the node
+    // idiom (`bin/python3` on PATH, the stdlib beside it, the interpreter's
+    // rpath resolving within the tree) — and its python3 answers
+    // "Python 3.13.18": the version only, the build date never appearing in
+    // a version output. So the §5.1 enforcement greps the pin's version half
+    // (`${PYTHON_VERSION%+*}` strips the date), exactly as the mysql
+    // recipe's pin meets the binaries' output. Both derivations are POSIX
+    // shell parameter expansions: buildkit's Dockerfile frontend expands
+    // them natively (its `${}` substitution carries the #/% pattern
+    // modifiers), the classic builder hands the RUN to sh — and the harness
+    // runs the enforcement under /bin/sh, exercising the same expansion.
+    'python': OrbCatalogueRecipe(
+      comment:
+          'python (python-build-standalone install_only tarball, '
+          'exact version + build date)',
+      args: ['PYTHON_VERSION'],
+      install: r'''RUN set -eux; \
+    curl -fsSL -o /tmp/python.tar.gz \
+        "https://github.com/astral-sh/python-build-standalone/releases/download/${PYTHON_VERSION#*+}/cpython-${PYTHON_VERSION}-x86_64-unknown-linux-gnu-install_only.tar.gz"; \
+    tar -xzf /tmp/python.tar.gz -C /usr/local --strip-components=1; \
+    rm /tmp/python.tar.gz; \
+    python3 --version;''',
+      // The pin-check idiom (spec §5.1): the produced version is grepped
+      // against the pin — a drift fails the build. The grep carries the
+      // pin's version half (`${PYTHON_VERSION%+*}` strips the build date):
+      // the binary answers the version only — the build date is the
+      // tarball's identity and never appears in `python3 --version`
+      // (verified against the pinned tarball).
+      enforce: [r'python3 --version | grep -q "Python ${PYTHON_VERSION%+*}"'],
     ),
     // mysql — the 8.4 LTS **minimal** generic tarball (issue #859): the
     // footprint choice the ticket names (~80 MB vs ~834 MB full) — the

@@ -4,13 +4,13 @@
 ///
 /// The catalogue carries the eight entries whose install recipes ship in
 /// the orb image: node+npm, php, flutter, rust (+ Tauri deps), postgres,
-/// redis, typesense, mailhog — plus mysql, which joined with its own recipe
-/// ticket (issue #859 — the 8.4 LTS minimal generic tarball, the first entry
-/// whose recipe lands in a preset image rather than the shipped one).
-/// python and go join the catalogue with their own recipe tickets (their
-/// pinned install mechanisms are researched on
-/// `research/orb-catalog-recipes`, #830); extending the catalogue is an app
-/// release, never a runtime edit.
+/// redis, typesense, mailhog — plus python and mysql, which joined with
+/// their own recipe tickets (issues #857/#859 — the python-build-standalone
+/// install_only tarball and the 8.4 LTS minimal generic tarball, the entries
+/// whose recipes land in a preset image rather than the shipped one).
+/// go joins the catalogue with its own recipe ticket (its pinned install
+/// mechanism is researched on `research/orb-catalog-recipes`, #830);
+/// extending the catalogue is an app release, never a runtime edit.
 ///
 /// The pins resolve from the embedded Dockerfile — the single source of
 /// truth, the same ARG parse [OrbEmbedded.toolchain] rides (issue #354) —
@@ -46,8 +46,8 @@ class OrbCatalogueEntry {
   });
 
   /// The entry's name — the key a preset picks it by (the catalogue's
-  /// vocabulary: `node`, `php`, `flutter`, `rust`, `postgres`, `redis`,
-  /// `typesense`, `mailhog`, `mysql`).
+  /// vocabulary: `node`, `php`, `flutter`, `rust`, `python`, `postgres`,
+  /// `redis`, `typesense`, `mailhog`, `mysql`).
   final String name;
 
   /// The entry's kind: a toolchain or a service (GLOSSARY).
@@ -64,8 +64,9 @@ class OrbCatalogueEntry {
 /// The app's Catalogue (spec #846, issue #847).
 abstract class OrbCatalogue {
   /// The catalogue's entries — the eight whose install recipes ship in the
-  /// image, then mysql (issue #859, the first entry whose recipe lands in a
-  /// preset) — in the catalogue's order: the toolchains first, then the
+  /// image, then python (issue #857, the second entry whose recipe lands in
+  /// a preset — a toolchain, among the toolchains) and mysql (issue #859,
+  /// the first) — in the catalogue's order: the toolchains first, then the
   /// services (the issue #847 enumeration).
   static const List<OrbCatalogueEntry> entries = [
     OrbCatalogueEntry(
@@ -87,6 +88,11 @@ abstract class OrbCatalogue {
       name: 'rust',
       kind: OrbCatalogueKind.toolchain,
       arg: 'RUST_VERSION',
+    ),
+    OrbCatalogueEntry(
+      name: 'python',
+      kind: OrbCatalogueKind.toolchain,
+      arg: 'PYTHON_VERSION',
     ),
     OrbCatalogueEntry(
       name: 'postgres',
