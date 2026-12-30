@@ -400,6 +400,294 @@ void main() {
     });
   });
 
+  group('ProcessBridgeLauncher bounded auto-respawn (issue #834)', () {
+    final health = Uri.parse('http://127.0.0.1:48301/api/health');
+
+    List<BridgeRespawnEvent> listenEvents(ProcessBridgeLauncher launcher) {
+      final events = <BridgeRespawnEvent>[];
+      final sub = launcher.respawnEvents.listen(events.add);
+      addTearDown(sub.cancel);
+      return events;
+    }
+
+    test(
+      'auto-respawns an unexpected death and emits visible attempt events',
+      () async {
+        final first = _FakeChild(4301);
+        final second = _FakeChild(4302);
+        var spawns = 0;
+        final launcher = ProcessBridgeLauncher(
+          command: ['bridge-child'],
+          spawner: (argv) async => ++spawns == 1 ? first : second,
+          respawnDelay: const Duration(milliseconds: 5),
+        );
+        final events = listenEvents(launcher);
+
+        final started = launcher.start();
+        first.emit(bridgeReadyLine(health));
+        expect(await started, health);
+
+        first.die(1);
+        await _waitUntil(() => spawns == 2);
+        expect(events, hasLength(1));
+        expect(events.single.kind, BridgeRespawnEventKind.attempting);
+        expect(events.single.attempt, 1);
+        expect(events.single.maxAttempts, 3);
+
+        second.emit(bridgeReadyLine(health));
+        await _waitUntil(() => events.length >= 2);
+        expect(events[1].kind, BridgeRespawnEventKind.restarted);
+        expect(events[1].attempt, 1);
+        expect(events[1].healthUri, health);
+        expect(
+          await launcher.start(),
+          health,
+          reason: 'the fresh URI is cached',
+        );
+        expect(spawns, 2);
+        await launcher.stop();
+      },
+    );
+
+    test('caps at 3 failed attempts, emits exhausted with the stderr tail, and '
+        'never spawns a fourth child', () async {
+      final first = _FakeChild(4310);
+      final spawned = <_FakeChild>[];
+      var spawns = 0;
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async {
+          spawns++;
+          if (spawns == 1) return first;
+          final child = _FakeChild(4310 + spawns);
+          spawned.add(child);
+          return child;
+        },
+        respawnDelay: const Duration(milliseconds: 5),
+        readyTimeout: const Duration(seconds: 5),
+      );
+      final events = listenEvents(launcher);
+
+      final started = launcher.start();
+      first.emit(bridgeReadyLine(health));
+      expect(await started, health);
+      first.die(1);
+
+      for (var attempt = 0; attempt < 3; attempt++) {
+        await _waitUntil(() => spawned.length >= attempt + 1);
+        spawned[attempt].emitError('fatal attempt ${attempt + 1}');
+        spawned[attempt].die(2);
+      }
+
+      await _waitUntil(
+        () => events.any((e) => e.kind == BridgeRespawnEventKind.exhausted),
+      );
+      expect(spawns, 4, reason: 'the initial child + 3 attempts, no fourth');
+      expect(
+        events
+            .where((e) => e.kind == BridgeRespawnEventKind.attempting)
+            .map((e) => e.attempt)
+            .toList(),
+        [1, 2, 3],
+      );
+      final exhausted = events.last;
+      expect(exhausted.kind, BridgeRespawnEventKind.exhausted);
+      expect(exhausted.attempt, 3);
+      expect(exhausted.error, isA<BridgeLaunchFailed>());
+      expect(exhausted.error!.message, contains('fatal attempt 3'));
+
+      // No fourth attempt after the delay.
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(spawns, 4);
+      expect(
+        events.where((e) => e.kind == BridgeRespawnEventKind.exhausted),
+        hasLength(1),
+      );
+      await launcher.stop();
+    });
+
+    test('resets the counter after the healthy-uptime window', () async {
+      final children = <_FakeChild>[];
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async {
+          final child = _FakeChild(4320 + children.length);
+          children.add(child);
+          return child;
+        },
+        respawnDelay: const Duration(milliseconds: 5),
+        healthyResetWindow: const Duration(milliseconds: 60),
+      );
+      final events = listenEvents(launcher);
+
+      final started = launcher.start();
+      children[0].emit(bridgeReadyLine(health));
+      expect(await started, health);
+
+      children[0].die(1);
+      await _waitUntil(() => children.length >= 2);
+      children[1].emit(bridgeReadyLine(health));
+      await _waitUntil(
+        () => events.any(
+          (e) => e.kind == BridgeRespawnEventKind.restarted && e.attempt == 1,
+        ),
+      );
+
+      // Stay healthy past the reset window: the next death starts at
+      // attempt 1 again.
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      children[1].die(1);
+      await _waitUntil(() => children.length >= 3);
+      children[2].emit(bridgeReadyLine(health));
+      await _waitUntil(
+        () =>
+            events
+                .where((e) => e.kind == BridgeRespawnEventKind.restarted)
+                .length >=
+            2,
+      );
+      final restarts = events
+          .where((e) => e.kind == BridgeRespawnEventKind.restarted)
+          .map((e) => e.attempt)
+          .toList();
+      expect(restarts, [1, 1]);
+      await launcher.stop();
+    });
+
+    test('a manual start after exhaustion resets the counter', () async {
+      final children = <_FakeChild>[];
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async {
+          final child = _FakeChild(4330 + children.length);
+          children.add(child);
+          return child;
+        },
+        respawnDelay: const Duration(milliseconds: 5),
+        maxRespawnAttempts: 1,
+      );
+      final events = listenEvents(launcher);
+
+      final started = launcher.start();
+      children[0].emit(bridgeReadyLine(health));
+      expect(await started, health);
+      children[0].die(1);
+
+      await _waitUntil(() => children.length >= 2);
+      children[1].emitError('attempt 1 failed');
+      children[1].die(1);
+      await _waitUntil(
+        () => events.any((e) => e.kind == BridgeRespawnEventKind.exhausted),
+      );
+      expect(
+        events
+            .where((e) => e.kind == BridgeRespawnEventKind.exhausted)
+            .single
+            .attempt,
+        1,
+      );
+
+      // The manual relaunch resets the counter: the next death gets a full
+      // attempt budget again (attempt 1, not immediate exhaustion).
+      final manual = launcher.start();
+      await _waitUntil(() => children.length >= 3);
+      children[2].emit(bridgeReadyLine(health));
+      expect(await manual, health);
+      children[2].die(1);
+      await _waitUntil(
+        () =>
+            events
+                .where((e) => e.kind == BridgeRespawnEventKind.attempting)
+                .length >=
+            2,
+      );
+      expect(
+        events
+            .where((e) => e.kind == BridgeRespawnEventKind.attempting)
+            .last
+            .attempt,
+        1,
+      );
+      await _waitUntil(() => children.length >= 4);
+      children[3].emit(bridgeReadyLine(health));
+      await _waitUntil(
+        () => events.any((e) => e.kind == BridgeRespawnEventKind.restarted),
+      );
+      await launcher.stop();
+    });
+
+    test('never respawns on stop() and cancels a pending respawn', () async {
+      final first = _FakeChild(4340);
+      var spawns = 0;
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async {
+          spawns++;
+          return first;
+        },
+        respawnDelay: const Duration(milliseconds: 20),
+      );
+      final events = listenEvents(launcher);
+
+      final started = launcher.start();
+      first.emit(bridgeReadyLine(health));
+      expect(await started, health);
+      await launcher.stop();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(spawns, 1);
+      expect(events, isEmpty);
+
+      // A pending auto-respawn is cancelled by stop() too.
+      final pendingChild = _FakeChild(4341);
+      var pendingSpawns = 0;
+      final pendingLauncher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async {
+          pendingSpawns++;
+          return pendingChild;
+        },
+        respawnDelay: const Duration(milliseconds: 120),
+      );
+      final pendingEvents = listenEvents(pendingLauncher);
+      final pendingStarted = pendingLauncher.start();
+      pendingChild.emit(bridgeReadyLine(health));
+      expect(await pendingStarted, health);
+      pendingChild.die(1);
+      await Future<void>.delayed(Duration.zero);
+      await pendingLauncher.stop();
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+      expect(pendingSpawns, 1);
+      expect(
+        pendingEvents.where((e) => e.kind == BridgeRespawnEventKind.restarted),
+        isEmpty,
+      );
+    });
+
+    test('never respawns on a failed first start', () async {
+      final child = _FakeChild(4350);
+      var spawns = 0;
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async {
+          spawns++;
+          return child;
+        },
+        respawnDelay: const Duration(milliseconds: 5),
+      );
+      final events = listenEvents(launcher);
+
+      final started = launcher.start();
+      child.emitError('the bridge port is already held');
+      child.die(1);
+      await expectLater(started, throwsA(isA<BridgeLaunchFailed>()));
+
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(spawns, 1);
+      expect(events, isEmpty);
+      await launcher.stop();
+    });
+  });
+
   group('resolveBridgeChildCommand (issue #512)', () {
     test('the environment override wins, split on whitespace', () {
       final command = resolveBridgeChildCommand(

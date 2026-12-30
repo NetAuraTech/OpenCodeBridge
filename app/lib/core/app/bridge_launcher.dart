@@ -51,6 +51,66 @@ class BridgeLaunchFailed implements Exception {
       : 'BridgeLaunchFailed: $message (cause: $cause)';
 }
 
+/// The bounded auto-respawn budget (issue #834, amending ADR-0013's crash
+/// policy): an unexpected child death in server mode gets up to this many
+/// automatic restart attempts before the terminal bridge-down surface.
+const int kBridgeMaxRespawnAttempts = 3;
+
+/// The delay before each automatic restart attempt (issue #834): keeps a
+/// crash-loop from hot-spinning the child's boot (the host opencode boot,
+/// the lifecycle re-arm, and the port bind; the ready-line wait already
+/// bounds each attempt).
+const Duration kBridgeRespawnDelay = Duration(seconds: 2);
+
+/// How long a child must stay healthy before the respawn counter resets
+/// (issue #834): 5 minutes of uptime forgets the previous failures, so a
+/// later isolated crash gets the full budget again.
+const Duration kBridgeHealthyResetWindow = Duration(minutes: 5);
+
+/// The phase of a bounded auto-respawn attempt (issue #834).
+enum BridgeRespawnEventKind {
+  /// A child died on its own and a restart attempt is scheduled/beginning.
+  attempting,
+
+  /// The attempt spawned a fresh child and it announced its ready line.
+  restarted,
+
+  /// The attempt budget is exhausted: no further auto-respawn, fall back to
+  /// the manual bridge-down surface.
+  exhausted,
+}
+
+/// A bounded auto-respawn lifecycle event (issue #834), emitted by the
+/// launcher only for an unexpected child death (never a stop/quit, a failed
+/// first start, or client mode — which never starts a child). The app root
+/// surfaces these as the visible restart notice and, at
+/// [BridgeRespawnEventKind.exhausted], the terminal bridge-down error with
+/// the manual relaunch action.
+class BridgeRespawnEvent {
+  const BridgeRespawnEvent({
+    required this.kind,
+    required this.attempt,
+    this.maxAttempts = kBridgeMaxRespawnAttempts,
+    this.healthUri,
+    this.error,
+  });
+
+  final BridgeRespawnEventKind kind;
+
+  /// The 1-based attempt number (for [exhausted], the attempts used).
+  final int attempt;
+
+  /// The attempt cap in force.
+  final int maxAttempts;
+
+  /// The fresh child's health URI on [restarted].
+  final Uri? healthUri;
+
+  /// The last failure, with its stderr-tail diagnostics (#575), on
+  /// [exhausted].
+  final BridgeLaunchFailed? error;
+}
+
 /// Starts the bridge child for the app root and stops it on quit.
 abstract interface class BridgeLauncher {
   /// Starts the child and returns its health URI (the one its ready line
@@ -62,6 +122,11 @@ abstract interface class BridgeLauncher {
   /// Stops the child with the ADR-0002 lifecycle: SIGTERM, bounded grace,
   /// SIGKILL when it ignores the signal. A no-op when nothing is running.
   Future<void> stop();
+
+  /// The bounded auto-respawn events (issue #834): emitted only when a
+  /// running child dies on its own. Fakes with no auto-respawn return an
+  /// empty stream.
+  Stream<BridgeRespawnEvent> get respawnEvents;
 }
 
 /// The development escape hatch (repo convention `OPENCODEBRIDGE_*`): the
@@ -309,6 +374,9 @@ class ProcessBridgeLauncher implements BridgeLauncher {
     BridgeProcessKiller? killer,
     this.readyTimeout = kBridgeReadyTimeout,
     this.killGrace = kBridgeKillGrace,
+    this._maxRespawnAttempts = kBridgeMaxRespawnAttempts,
+    this._respawnDelay = kBridgeRespawnDelay,
+    this._healthyResetWindow = kBridgeHealthyResetWindow,
     HostPlatformAdapter? host,
     String? stderrLogPath,
   }) : _killer = killer ?? _adapterKiller(host),
@@ -352,9 +420,36 @@ class ProcessBridgeLauncher implements BridgeLauncher {
   /// host fact is read from the injected adapter when there is one).
   final String _stderrLogPath;
 
+  /// The bounded auto-respawn budget (issue #834): attempts before the
+  /// terminal bridge-down surface takes over.
+  final int _maxRespawnAttempts;
+
+  /// Delay between automatic restart attempts (issue #834).
+  final Duration _respawnDelay;
+
+  /// Healthy-uptime window that resets the auto-respawn counter (issue #834).
+  final Duration _healthyResetWindow;
+
   BridgeChild? _child;
   Uri? _healthUri;
   Future<Uri>? _starting;
+
+  /// How many automatic restart attempts have been used since the last reset
+  /// (a healthy child surviving [_healthyResetWindow], or a manual start).
+  int _respawnAttempts = 0;
+
+  Timer? _respawnTimer;
+  Timer? _healthyTimer;
+
+  /// Set by [stop]: a stop/quit must never trigger an auto-respawn, even if
+  /// the child's exit arrives while the stop is still terminating it.
+  bool _stopping = false;
+
+  final StreamController<BridgeRespawnEvent> _respawnEvents =
+      StreamController<BridgeRespawnEvent>.broadcast();
+
+  @override
+  Stream<BridgeRespawnEvent> get respawnEvents => _respawnEvents.stream;
 
   @override
   Future<Uri> start() {
@@ -362,14 +457,21 @@ class ProcessBridgeLauncher implements BridgeLauncher {
     if (cached != null) return Future.value(cached);
     final inFlight = _starting;
     if (inFlight != null) return inFlight;
-    final starting = _doStart();
+    // An explicit start (the initial launch or a manual relaunch): it owns
+    // the lifecycle again, cancels a pending auto-respawn delay, and resets
+    // the attempt counter (issue #834: a manual relaunch resets it).
+    _stopping = false;
+    _respawnTimer?.cancel();
+    _respawnTimer = null;
+    _respawnAttempts = 0;
+    final starting = _spawnReady();
     _starting = starting;
     return starting.whenComplete(() {
       if (_starting == starting) _starting = null;
     });
   }
 
-  Future<Uri> _doStart() async {
+  Future<Uri> _spawnReady() async {
     final List<String> argv;
     try {
       argv = _command ?? resolveBridgeChildCommand();
@@ -406,32 +508,161 @@ class ProcessBridgeLauncher implements BridgeLauncher {
     }
     _child = child;
     _healthUri = uri;
-    _watchForExit(child, uri);
+    _watchForExit(child, uri, stderr);
+    _startHealthyWindow();
     return uri;
   }
 
-  /// Watches [child] for an early exit after its ready line. When the child
-  /// dies on its own (not via stop()), clears the cached health URI so the
-  /// next [start] spawns a fresh child instead of returning the dead one's
-  /// cached URI (issue #513's relaunch path).
-  void _watchForExit(BridgeChild child, Uri uri) {
+  /// Watches [child] for an early exit after its ready line. Only a child
+  /// that is still the launcher's own (and not a [stop]) died on its own:
+  /// that is the precise signal for the bounded auto-respawn (issue #834)
+  /// and for dropping the cached URI so a manual relaunch spawns fresh
+  /// (issue #513).
+  void _watchForExit(BridgeChild child, Uri uri, _StderrDrain stderr) {
     child.exitCode.then(
-      (code) {
-        // The child exited on its own: if it is still the launcher's child and
-        // its URI is cached, clear the cache so relaunch spawns fresh.
-        if (_child == child && _healthUri == uri) {
-          _child = null;
-          _healthUri = null;
-        }
-      },
-      onError: (Object _) {
-        // The exit future errored: same clearing logic (the child is gone).
-        if (_child == child && _healthUri == uri) {
-          _child = null;
-          _healthUri = null;
-        }
-      },
+      (code) => _handleChildExit(child, uri, stderr, code: code),
+      onError: (Object error) =>
+          _handleChildExit(child, uri, stderr, error: error),
     );
+  }
+
+  /// Handles a post-ready exit: a stop is a no-op; an unexpected death is
+  /// bounded auto-respawn while attempts remain, else the terminal failure
+  /// with the last child's diagnostics (#575, issue #834).
+  Future<void> _handleChildExit(
+    BridgeChild child,
+    Uri uri,
+    _StderrDrain stderr, {
+    int? code,
+    Object? error,
+  }) async {
+    if (_stopping) return;
+    // The child exited on its own: if it is still the launcher's child and
+    // its URI is cached, clear the cache so the next spawn is fresh.
+    if (_child != child || _healthUri != uri) return;
+    _child = null;
+    _healthUri = null;
+    _healthyTimer?.cancel();
+    _healthyTimer = null;
+    if (_respawnAttempts >= _maxRespawnAttempts) {
+      final usedAttempts = _respawnAttempts;
+      // The cap is reached: wait for the child's last stderr lines so the
+      // terminal failure carries its diagnostics (#575).
+      await stderr.settled();
+      // A stop or a manual start landed while waiting for the tail: the
+      // terminal event is no longer the right surface.
+      if (_stopping ||
+          _starting != null ||
+          _child != null ||
+          _healthUri != null) {
+        return;
+      }
+      final reason = code != null
+          ? 'the bridge child exited (code $code) after '
+                '$usedAttempts automatic restart attempts'
+          : 'the bridge child exited with an error after '
+                '$usedAttempts automatic restart attempts';
+      _emitExhausted(
+        attempt: usedAttempts,
+        error: BridgeLaunchFailed('$reason${stderr.failureSuffix()}'),
+      );
+      return;
+    }
+    final attempt = _respawnAttempts + 1;
+    _respawnAttempts = attempt;
+    _emit(
+      BridgeRespawnEvent(
+        kind: BridgeRespawnEventKind.attempting,
+        attempt: attempt,
+        maxAttempts: _maxRespawnAttempts,
+      ),
+    );
+    _scheduleRespawn(attempt);
+  }
+
+  void _scheduleRespawn(int attempt) {
+    _respawnTimer?.cancel();
+    _respawnTimer = Timer(_respawnDelay, () {
+      _respawnTimer = null;
+      if (_stopping) return;
+      unawaited(_runRespawnAttempt(attempt));
+    });
+  }
+
+  Future<void> _runRespawnAttempt(int attempt) async {
+    if (_stopping) return;
+    // An explicit start owns the spawn if one is in flight; do not race it
+    // (the manual relaunch cancels any pending timer/resets the counter).
+    if (_starting != null) return;
+    final starting = _spawnReady();
+    _starting = starting;
+    try {
+      final uri = await starting;
+      if (_stopping) return;
+      _emit(
+        BridgeRespawnEvent(
+          kind: BridgeRespawnEventKind.restarted,
+          attempt: attempt,
+          maxAttempts: _maxRespawnAttempts,
+          healthUri: uri,
+        ),
+      );
+    } catch (error) {
+      if (_stopping) return;
+      final failure = error is BridgeLaunchFailed
+          ? error
+          : BridgeLaunchFailed(
+              'the bridge child could not be restarted: $error',
+              cause: error,
+            );
+      if (_respawnAttempts >= _maxRespawnAttempts) {
+        _emitExhausted(attempt: _respawnAttempts, error: failure);
+      } else {
+        final next = _respawnAttempts + 1;
+        _respawnAttempts = next;
+        _emit(
+          BridgeRespawnEvent(
+            kind: BridgeRespawnEventKind.attempting,
+            attempt: next,
+            maxAttempts: _maxRespawnAttempts,
+          ),
+        );
+        _scheduleRespawn(next);
+      }
+    } finally {
+      if (_starting == starting) _starting = null;
+    }
+  }
+
+  /// Starts the healthy-uptime timer (issue #834): a child that stays up for
+  /// [_healthyResetWindow] resets the respawn counter. No timer is needed
+  /// while the counter is already zero.
+  void _startHealthyWindow() {
+    _healthyTimer?.cancel();
+    _healthyTimer = null;
+    if (_respawnAttempts == 0) return;
+    _healthyTimer = Timer(_healthyResetWindow, () {
+      _healthyTimer = null;
+      _respawnAttempts = 0;
+    });
+  }
+
+  void _emitExhausted({
+    required int attempt,
+    required BridgeLaunchFailed error,
+  }) {
+    _emit(
+      BridgeRespawnEvent(
+        kind: BridgeRespawnEventKind.exhausted,
+        attempt: attempt,
+        maxAttempts: _maxRespawnAttempts,
+        error: error,
+      ),
+    );
+  }
+
+  void _emit(BridgeRespawnEvent event) {
+    if (!_respawnEvents.isClosed) _respawnEvents.add(event);
   }
 
   /// Waits for the ready line on the child's stdout: any other output — logs,
@@ -518,8 +749,16 @@ class ProcessBridgeLauncher implements BridgeLauncher {
 
   @override
   Future<void> stop() async {
-    // Let an in-flight start settle first: stopping mid-spawn must not leave
-    // the spawned child behind.
+    // A stop/quit is never an auto-respawn trigger (issue #834): mark the
+    // launcher stopping, cancel any pending retry/healthy timers, and clear
+    // the state before terminating so the exit is not read as a crash.
+    _stopping = true;
+    _respawnTimer?.cancel();
+    _respawnTimer = null;
+    _healthyTimer?.cancel();
+    _healthyTimer = null;
+    // Let an in-flight start/respawn settle first: stopping mid-spawn must
+    // not leave the spawned child behind.
     final starting = _starting;
     if (starting != null) {
       try {

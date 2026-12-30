@@ -104,6 +104,18 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   /// second tap is ignored (no double respawn).
   bool _relaunching = false;
 
+  /// Whether the launcher is currently bounded-auto-respawning a crashed
+  /// child (issue #834): while true the connection monitor's disconnected
+  /// flip is not the terminal surface — the launcher's event stream owns the
+  /// visible attempt notice until it restarts or exhausts.
+  bool _autoRespawning = false;
+
+  /// The launcher's bounded auto-respawn event subscription (issue #834),
+  /// created when server mode starts the child and cancelled on client
+  /// entry / app relaunch / dispose. Kept lazy so client-only platforms
+  /// never construct the real launcher.
+  StreamSubscription<BridgeRespawnEvent>? _respawnSub;
+
   /// Whether the soft app relaunch is in flight (issue #804): a second
   /// request is ignored while the old runtime tears down and the boot
   /// re-runs.
@@ -349,6 +361,10 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
 
   Future<void> _enter(SettingsRepository settings, mode.AppMode chosen) async {
     if (chosen == mode.AppMode.server) {
+      _autoRespawning = false;
+      _ensureRespawnListener();
+      _container.read(bridgeStatusProvider.notifier).report(null);
+      _container.read(bridgeRespawnProvider.notifier).report(null);
       try {
         // The bridge is an app-owned child process (issue #512, ADR-0013):
         // the launcher starts it and waits for its ready line. The child owns
@@ -396,11 +412,16 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
       _notifications = null;
       _clearDeepLinkTarget();
     } else {
-      // The bridge-down surface belongs to a server entry (issue #513): a
-      // re-entry into client mode detaches the monitor listener and clears
-      // the state — the surface never outlives the entry that raised it.
+      // The bridge-down and auto-respawn surfaces belong to a server entry
+      // (issue #513, #834): a re-entry into client mode detaches the monitor
+      // listener, cancels the launcher event subscription, and clears the
+      // state — the surface never outlives the entry that raised it, and
+      // client mode never respawns a local bridge it does not own.
       _monitor.removeListener(_onMonitorState);
+      _autoRespawning = false;
+      _cancelRespawnListener();
       _container.read(bridgeStatusProvider.notifier).report(null);
+      _container.read(bridgeRespawnProvider.notifier).report(null);
       // Seed the app-level mode entry (issue #469): client — the local
       // bridge URI is carried as-is (a previous server child's URI when a
       // server entry ran before this one), exactly as the old root field
@@ -446,13 +467,121 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     }
   }
 
+  /// Subscribes to the launcher's bounded auto-respawn events (issue #834)
+  /// for a server entry. Idempotent; the subscription is cancelled on client
+  /// entry, app relaunch, and dispose.
+  void _ensureRespawnListener() {
+    _respawnSub ??= _launcher.respawnEvents.listen(_onRespawnEvent);
+  }
+
+  void _cancelRespawnListener() {
+    final sub = _respawnSub;
+    _respawnSub = null;
+    if (sub != null) unawaited(sub.cancel());
+  }
+
+  /// Surfaces the launcher's bounded auto-respawn attempt (issue #834):
+  /// attempts show as a visible notice, a successful restart recovers the
+  /// providers/monitor without user action, and exhaustion falls back to the
+  /// terminal [BridgeDownError] with the manual relaunch action and the last
+  /// failure's diagnostics (#575). Client mode never reacts (there is no
+  /// local bridge to restart).
+  void _onRespawnEvent(BridgeRespawnEvent event) {
+    if (!mounted) return;
+    final entry = _container.read(appModeProvider);
+    if (entry.mode != mode.AppMode.server) return;
+    final l10n = AppLocalizations(_settings?.locale ?? AppLocale.english);
+    final notice = _container.read(bridgeRespawnProvider.notifier);
+    final status = _container.read(bridgeStatusProvider.notifier);
+    switch (event.kind) {
+      case BridgeRespawnEventKind.attempting:
+        _autoRespawning = true;
+        status.report(null);
+        notice.report(
+          BridgeRespawnNotice(
+            message: l10n.fmt(AppStringKey.bridgeRespawning, {
+              'attempt': '${event.attempt}',
+              'max': '${event.maxAttempts}',
+            }),
+            attempt: event.attempt,
+            maxAttempts: event.maxAttempts,
+            isRestarting: true,
+          ),
+        );
+        if (mounted) setState(() {});
+      case BridgeRespawnEventKind.restarted:
+        _autoRespawning = false;
+        status.report(null);
+        final healthUri = event.healthUri;
+        if (healthUri != null) {
+          _recoverServerBridge(healthUri);
+        } else {
+          _monitor.reprobe();
+        }
+        notice.report(
+          BridgeRespawnNotice(
+            message: l10n.fmt(AppStringKey.bridgeRestarted, {
+              'attempt': '${event.attempt}',
+              'max': '${event.maxAttempts}',
+            }),
+            attempt: event.attempt,
+            maxAttempts: event.maxAttempts,
+            isRestarting: false,
+          ),
+        );
+        if (mounted) setState(() {});
+      case BridgeRespawnEventKind.exhausted:
+        _autoRespawning = false;
+        notice.report(null);
+        // Stop the health polling until the manual relaunch reconnects it:
+        // a later monitor flip must not overwrite the terminal failure with
+        // the generic stopped message.
+        _monitor.disconnect();
+        final error = event.error;
+        status.report(
+          BridgeDownError(
+            message: error == null
+                ? l10n.t(AppStringKey.bridgeDownStopped)
+                : l10n.fmt(AppStringKey.bridgeDownRestartExhausted, {
+                    'attempts': '${event.attempt}',
+                    'error': '$error',
+                  }),
+            onRelaunch: relaunchBridge,
+          ),
+        );
+        if (mounted) setState(() {});
+    }
+  }
+
+  /// Re-seeds the server-mode binding at a fresh child's [healthUri]
+  /// (issue #834: extracted from the manual relaunch, reused by the bounded
+  /// auto-respawn on success): the AFK handoff, mode entry, monitor re-point,
+  /// and provider re-seed all follow the fresh child.
+  void _recoverServerBridge(Uri healthUri) {
+    _childHealthUri = healthUri;
+    final settings = _settings;
+    if (settings != null) {
+      unawaited(_syncAfkSettings(healthUri, settings.afk));
+    }
+    _container
+        .read(appModeProvider.notifier)
+        .bind(
+          AppModeEntry(mode: mode.AppMode.server, localBridgeUri: healthUri),
+        );
+    _monitor.connect(() => healthUri);
+    _seedBridgeProviders();
+    if (mounted) setState(() {});
+  }
+
   /// Syncs the bridge-down error surface (issue #513, ADR-0013's crash
-  /// policy) from the connection monitor's state: in server mode, a
-  /// `disconnected` link (the child was up and is now unreachable — crashed,
-  /// killed, or its port stopped answering) reports the [BridgeDownError]
-  /// with the manual relaunch action; anything else (connected, connecting,
-  /// or a re-entry that re-pointed the monitor) clears it. Client mode never
-  /// reports it — there is no local bridge to relaunch.
+  /// policy, amended by #834) from the connection monitor's state: in server
+  /// mode, a `disconnected` link (the child was up and is now unreachable —
+  /// crashed, killed, or its port stopped answering) reports the
+  /// [BridgeDownError] with the manual relaunch action; anything else
+  /// (connected, connecting, or a re-entry that re-pointed the monitor)
+  /// clears it. While a relaunch or a bounded auto-respawn is in flight the
+  /// launcher owns the surface (its notice or terminal exhausted event), and
+  /// client mode never reports it — there is no local bridge to relaunch.
   void _syncBridgeDownState() {
     final entry = _container.read(appModeProvider);
     final status = _container.read(bridgeStatusProvider.notifier);
@@ -460,7 +589,9 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
       status.report(null);
       return;
     }
-    if (_relaunching) return; // The relaunch owns the surface while it runs.
+    // The manual relaunch or bounded auto-respawn owns the surface while it
+    // runs.
+    if (_relaunching || _autoRespawning) return;
     if (_monitor.state == LinkState.disconnected) {
       status.report(
         BridgeDownError(
@@ -491,6 +622,8 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
       oldContainer
           .read(connectionMonitorProvider)
           .removeListener(_onMonitorState);
+      _autoRespawning = false;
+      _cancelRespawnListener();
       _clearDeepLinkTarget();
       final notifications = _notifications;
       _notifications = null;
@@ -511,48 +644,32 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     }
   }
 
-  /// The manual relaunch (issue #513, ADR-0013): spawns a fresh bridge child
-  /// through the same launcher seam the first start used, waits for its
-  /// health, and re-seeds the providers at the fresh child's base — the UI
-  /// recovers without an app restart. **No auto-respawn** (the ADR's
-  /// maintainer decision): this is the only respawn path — a bridge that
-  /// dies again returns to the error state, so a bug cannot hide behind
-  /// endless restarts. A failed relaunch (port held, binary missing) shows
-  /// the failure and returns to the error state — no hang, no infinite
-  /// retry.
+  /// The manual relaunch (issue #513, ADR-0013, amended by #834): spawns a
+  /// fresh bridge child through the same launcher seam the first start used,
+  /// waits for its health, and re-seeds the providers at the fresh child's
+  /// base — the UI recovers without an app restart. Together with the
+  /// launcher's bounded auto-respawn (up to 3 attempts; issue #834) this is
+  /// the manual fallback after the attempt budget is exhausted; a manual
+  /// relaunch also resets the launcher's attempt counter. A failed relaunch
+  /// (port held, binary missing) shows the failure and returns to the error
+  /// state — no hang, no infinite retry.
   Future<void> relaunchBridge() async {
     if (_relaunching) return;
     final entry = _container.read(appModeProvider);
     if (entry.mode != mode.AppMode.server) return;
+    _autoRespawning = false;
     setState(() => _relaunching = true);
     _container.read(bridgeStatusProvider.notifier).report(null);
+    _container.read(bridgeRespawnProvider.notifier).report(null);
     try {
       final healthUri = await _launcher.start();
       if (!mounted) return;
-      _childHealthUri = healthUri;
-      // The startup AFK handoff rides the fresh child too (issue #511): the
-      // child starts with its own persisted values, the fresh settings land
-      // over the settings-sync endpoint.
-      final settings = _settings;
-      if (settings != null) {
-        unawaited(_syncAfkSettings(healthUri, settings.afk));
-      }
-      // The mode entry re-seeds with the fresh child's URI (the settings
-      // tab's "Local bridge" line and the repositories' base follow).
-      _container
-          .read(appModeProvider.notifier)
-          .bind(
-            AppModeEntry(mode: mode.AppMode.server, localBridgeUri: healthUri),
-          );
-      // The connection monitor re-points at the fresh child and re-probes
-      // now (the link recovers without waiting for the next tick).
-      _monitor.connect(() => healthUri);
-      // The providers re-seed at the fresh base (sessions, events, orbs,
-      // docker, fs, tunnel): the UI recovers fully — the sessions list
-      // refetches, the event stream reconnects (its durable seqs make the
-      // catch-up lossless, ADR-0013's preserved invariant).
-      _seedBridgeProviders();
-      if (mounted) setState(() {});
+      // The startup AFK handoff rides the fresh child too (#511), the mode
+      // entry re-seeds with its URI, the monitor re-points and re-probes,
+      // and the providers re-seed at the fresh base (sessions, events, orbs,
+      // docker, fs, tunnel): the durable SSE seqs make catch-up lossless
+      // (ADR-0013's preserved invariant).
+      _recoverServerBridge(healthUri);
     } catch (error) {
       // A failed relaunch (the port is held by another instance, the binary
       // is missing): show the failure and return to the error state — no
@@ -722,10 +839,12 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    // The bridge-down surface's monitor listener goes with the root
-    // (issue #513): the monitor itself is disposed by its provider, but the
-    // listener is the root's.
+    // The bridge-down surface's monitor listener and the bounded auto-respawn
+    // event subscription go with the root (issue #513, #834): the monitor
+    // itself is disposed by its provider, but the listener is the root's.
     _monitor.removeListener(_onMonitorState);
+    _autoRespawning = false;
+    _cancelRespawnListener();
     // The deep-link target is consumed from the container, so it runs before
     // the container is disposed (issue #469); the monitor's polling timer and
     // the session-sound detach run in their providers' [Ref.onDispose], so

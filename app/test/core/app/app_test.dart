@@ -412,8 +412,10 @@ void main() {
           expect(find.textContaining('bridge stopped answering'), findsNothing);
           expect(find.text('Sessions'), findsWidgets);
 
-          // No auto-respawn (AC #3, ADR-0013): the child is not restarted on
-          // its own — a manual relaunch is the only respawn path.
+          // The fake launcher emits no auto-respawn events: this test pins
+          // the manual #513 surface/relaunch path. The bounded auto-respawn
+          // (#834) is the launcher's event-driven path, covered by the
+          // launcher tests and the auto-respawn app tests below.
           final startsBefore = launcher.startCalls;
           await tester.pump(const Duration(seconds: 30));
           expect(launcher.startCalls, startsBefore);
@@ -430,6 +432,188 @@ void main() {
           HttpOverrides.global = previousOverrides;
         }
 
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+
+    testWidgets(
+      'a crashed child auto-respawns visibly and recovers the shell without '
+      'user action (issue #834)',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        SharedPreferences.setMockInitialValues({});
+
+        var alive = true;
+        final monitor = ConnectionMonitor(
+          interval: const Duration(milliseconds: 100),
+          probe: (Uri uri) async => alive,
+        );
+        final initialUri = Uri.parse('http://127.0.0.1:1/');
+        final freshUri = Uri.parse('http://127.0.0.1:2/');
+        final launcher = _FakeLauncher(healthUri: initialUri);
+        addTearDown(launcher.closeRespawnEvents);
+        final eventsSource = _RecordingEventsSource();
+
+        await tester.pumpWidget(
+          OpenCodeBridgeApp(
+            launcher: launcher,
+            overrides: [
+              connectionMonitorProvider.overrideWithValue(monitor),
+              eventsSourceProvider.overrideWith(() => eventsSource),
+            ],
+          ),
+        );
+        await tester.pump(); // settings load
+        await tester.tap(find.text('Start'));
+        await tester.pump();
+        await tester.pump(); // the monitor's first probe (alive)
+        expect(monitor.state, LinkState.connected);
+        expect(launcher.startCalls, 1);
+
+        // The child crashes on its own: the launcher declares attempt 1/3.
+        launcher.emitRespawn(
+          const BridgeRespawnEvent(
+            kind: BridgeRespawnEventKind.attempting,
+            attempt: 1,
+            maxAttempts: 3,
+          ),
+        );
+        await tester.pump();
+        expect(find.textContaining('Restarting (attempt 1/3)'), findsOneWidget);
+        expect(find.textContaining('bridge stopped answering'), findsNothing);
+
+        // While the restart runs the health monitor may flip disconnected:
+        // the terminal error surface stays suppressed during the attempt.
+        alive = false;
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump();
+        expect(monitor.state, LinkState.disconnected);
+        expect(find.textContaining('bridge stopped answering'), findsNothing);
+        expect(find.text('Relaunch bridge'), findsNothing);
+
+        // The attempt succeeds: the launcher announces the fresh URI.
+        alive = true;
+        launcher.emitRespawn(
+          BridgeRespawnEvent(
+            kind: BridgeRespawnEventKind.restarted,
+            attempt: 1,
+            maxAttempts: 3,
+            healthUri: freshUri,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump();
+        expect(
+          find.textContaining('Bridge restarted (attempt 1/3)'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('bridge stopped answering'), findsNothing);
+
+        // The mode entry, providers, and monitor all re-seeded at the fresh
+        // child's URI without calling launcher.start() again.
+        expect(launcher.startCalls, 1);
+        final container = tester
+            .widget<UncontrolledProviderScope>(
+              find.byType(UncontrolledProviderScope),
+            )
+            .container;
+        expect(container.read(appModeProvider).localBridgeUri, freshUri);
+        expect(eventsSource.bound, hasLength(2));
+        expect(eventsSource.bound.last, isNotNull);
+        expect(monitor.state, LinkState.connected);
+
+        monitor.dispose();
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+
+    testWidgets(
+      'auto-respawn exhaustion falls back to the manual bridge-down surface '
+      'with diagnostics (issue #834)',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        SharedPreferences.setMockInitialValues({});
+
+        var alive = true;
+        final monitor = ConnectionMonitor(
+          interval: const Duration(milliseconds: 100),
+          probe: (Uri uri) async => alive,
+        );
+        final launcher = _FakeLauncher(
+          healthUri: Uri.parse('http://127.0.0.1:1/'),
+          onRelaunch: () async => Uri.parse('http://127.0.0.1:1/'),
+        );
+        addTearDown(launcher.closeRespawnEvents);
+        final eventsSource = _RecordingEventsSource();
+
+        await tester.pumpWidget(
+          OpenCodeBridgeApp(
+            launcher: launcher,
+            overrides: [
+              connectionMonitorProvider.overrideWithValue(monitor),
+              eventsSourceProvider.overrideWith(() => eventsSource),
+            ],
+          ),
+        );
+        await tester.pump(); // settings load
+        await tester.tap(find.text('Start'));
+        await tester.pump();
+        await tester.pump(); // the monitor's first probe (alive)
+
+        launcher.emitRespawn(
+          const BridgeRespawnEvent(
+            kind: BridgeRespawnEventKind.attempting,
+            attempt: 3,
+            maxAttempts: 3,
+          ),
+        );
+        await tester.pump();
+        expect(find.textContaining('Restarting (attempt 3/3)'), findsOneWidget);
+
+        alive = false;
+        launcher.emitRespawn(
+          BridgeRespawnEvent(
+            kind: BridgeRespawnEventKind.exhausted,
+            attempt: 3,
+            maxAttempts: 3,
+            error: BridgeLaunchFailed(
+              'the bridge child exited (code 70) after 3 automatic restart '
+              'attempts\n'
+              'The bridge child said:\n'
+              '  Unhandled exception: boom',
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(find.textContaining('Bridge restarted'), findsNothing);
+        expect(
+          find.textContaining('could not be restarted after 3 attempts'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('Unhandled exception: boom'),
+          findsOneWidget,
+        );
+        expect(find.text('Relaunch bridge'), findsOneWidget);
+
+        // The manual relaunch remains the terminal fallback and recovers
+        // the shell; the launcher resets its attempt counter on start().
+        alive = true;
+        final relaunchDone = tester.tap(find.text('Relaunch bridge'));
+        await relaunchDone;
+        await tester.pump();
+        await tester.pump();
+        expect(launcher.startCalls, 2);
+        expect(find.textContaining('could not be restarted'), findsNothing);
+        expect(find.text('Sessions'), findsWidgets);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(monitor.state, LinkState.connected);
+
+        monitor.dispose();
         debugDefaultTargetPlatformOverride = null;
       },
     );
@@ -669,6 +853,19 @@ void main() {
         expect(find.textContaining('bridge stopped answering'), findsNothing);
         expect(find.text('Relaunch bridge'), findsNothing);
         // The launcher was never started: client mode starts no child.
+        expect(launcher.startCalls, 0);
+
+        // Even a stray respawn event is ignored in client mode (issue #834:
+        // no local bridge, never an auto-respawn or its banner).
+        launcher.emitRespawn(
+          const BridgeRespawnEvent(
+            kind: BridgeRespawnEventKind.attempting,
+            attempt: 1,
+            maxAttempts: 3,
+          ),
+        );
+        await tester.pump();
+        expect(find.textContaining('Restarting'), findsNothing);
         expect(launcher.startCalls, 0);
 
         // Cancel the monitor's polling timer (the test owns the override's
@@ -1005,6 +1202,16 @@ class _FakeLauncher implements BridgeLauncher {
 
   /// How many times [stop] was called.
   int stopCalls = 0;
+
+  final _respawnEvents = StreamController<BridgeRespawnEvent>.broadcast();
+
+  @override
+  Stream<BridgeRespawnEvent> get respawnEvents => _respawnEvents.stream;
+
+  /// Emits a bounded auto-respawn event (issue #834) to the app root.
+  void emitRespawn(BridgeRespawnEvent event) => _respawnEvents.add(event);
+
+  Future<void> closeRespawnEvents() => _respawnEvents.close();
 
   @override
   Future<Uri> start() {
