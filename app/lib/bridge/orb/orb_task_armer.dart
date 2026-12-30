@@ -8,6 +8,7 @@ import '../events/orb_upstream_source.dart';
 import '../notify/notify_service_contract.dart';
 import '../sessions/sessions_repository_contract.dart';
 import 'orb_image_builder.dart';
+import 'orb_image_default_store.dart';
 import 'orb_preset_store.dart';
 import 'orb_task_contract.dart';
 import 'orb_task_service.dart';
@@ -53,6 +54,7 @@ class OrbTaskArmer {
     required this.resolveBackend,
     this.presets,
     this.presetImages,
+    this.imageDefaults,
     this.pace = const Duration(seconds: 2),
   });
 
@@ -105,6 +107,13 @@ class OrbTaskArmer {
   /// bridge's orb builder — the same stable instance the start-time
   /// construction reads.
   final OrbImageBuilder? presetImages;
+
+  /// The per-project image-default store (spec #846, issue #856): the
+  /// re-arm's task service falls back to the project's image default when a
+  /// spawn names no image. The root wires the bridge's image-default store
+  /// (issue #855) — the same stable instance the start-time construction
+  /// reads.
+  final OrbImageDefaultStore? imageDefaults;
 
   /// The re-arm pace (the descriptor re-probe interval).
   final Duration pace;
@@ -167,6 +176,7 @@ class OrbTaskArmer {
           host: host,
           presets: presets,
           presetImages: presetImages,
+          imageDefaults: imageDefaults,
         ),
       );
     }());
@@ -198,7 +208,9 @@ class OrbTaskArmer {
   /// guard, #501). [presets]/[presetImages] (issue #853) are the preset
   /// tier's seams — the root wires the bridge's stable instances, so the
   /// re-arm's service serves the spawn's `image` parameter like the
-  /// start-time one.
+  /// start-time one. [imageDefaults] (issue #856) is the image-default
+  /// seam — the re-arm's service falls back to the project's image default
+  /// like the start-time one.
   static OrbTaskService buildTaskService({
     required OrbTaskContract orbs,
     required SessionsRepositoryContract sessions,
@@ -208,6 +220,7 @@ class OrbTaskArmer {
     required HostPlatformAdapter host,
     OrbPresetStore? presets,
     OrbImageBuilder? presetImages,
+    OrbImageDefaultStore? imageDefaults,
   }) => OrbTaskService(
     orbs: orbs,
     sessions: sessions,
@@ -219,5 +232,6 @@ class OrbTaskArmer {
     afkGate: afkGate,
     presets: presets,
     presetImages: presetImages,
+    imageDefaults: imageDefaults,
   );
 }

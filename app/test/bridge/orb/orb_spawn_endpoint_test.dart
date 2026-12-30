@@ -15,6 +15,7 @@ import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_catalogue_recipes.dart';
 import 'package:opencodebridge/bridge/orb/orb_embedded.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
+import 'package:opencodebridge/bridge/orb/orb_image_default_store.dart';
 import 'package:opencodebridge/bridge/orb/orb_preset_store.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_task_service.dart';
@@ -1110,6 +1111,342 @@ void main() {
         final refused = jsonDecode(body) as Map<String, Object?>;
         expect(refused['error'], 'image_unavailable');
         expect(refused['details'], isNotNull);
+        expect(tasks.tasks, isEmpty);
+      } finally {
+        await server.stop();
+      }
+    });
+  });
+
+  group('POST /api/orb/spawn — image default fallback (issue #856)', () {
+    // A spawn that names no image falls back to the project's image default
+    // (spec #846, GLOSSARY: Image default): the preset-name reference the
+    // project carries (OrbImageDefaultStore, issue #855) resolves through the
+    // very same machinery as the explicit `image` parameter — the descriptor
+    // up front (an unknown name the family's named 404 `preset_not_found`),
+    // the lazy ensure inside the create, the `ocb.image` label, the stamp —
+    // and parameterizes a creation only: a wake keeps the orb's own image. A
+    // project without a default keeps the current all-in-one behavior until
+    // the contract ticket (#880) flips it to a refusal.
+    late Directory dir;
+    late OrbBuildContext context;
+    late OrbPresetStore store;
+    late OrbImageDefaultStore defaults;
+    late OrbImageBuilder builder;
+    late _FakeDocker docker;
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('orb-spawn-default');
+      context = OrbBuildContext(dir: dir);
+      await context.materialize();
+      store = OrbPresetStore(dir: context.presetsDir);
+      defaults = OrbImageDefaultStore(
+        file: File('${dir.path}/image-defaults.json'),
+      );
+      docker = _FakeDocker();
+      final (run, spawn) = docker.bind();
+      builder = OrbImageBuilder(context: context, run: run, spawn: spawn);
+    });
+
+    tearDown(() async {
+      await dir.delete(recursive: true);
+    });
+
+    /// The task service with the fallback's seams wired: the image-default
+    /// store always; the preset tier (store + builder) unless a test drops
+    /// it to pin the unwired-pipeline answer.
+    OrbTaskService taskService({bool wirePipeline = true}) => OrbTaskService(
+      orbs: orbs,
+      sessions: backend,
+      file: tasksFile,
+      modelService: modelClient,
+      presets: wirePipeline ? store : null,
+      presetImages: wirePipeline ? builder : null,
+      imageDefaults: defaults,
+    );
+
+    test('a spawn naming no image creates on the project\'s image default — '
+        'built lazily before the create, stamped on the answer '
+        '(issue #856)', () async {
+      await store.create(name: 'dev', toolchains: ['node']);
+      await defaults.set('prj_1', 'dev');
+      // No orb yet: the spawn creates one on the default's image.
+      orbs.listResult = const [];
+      orbs.createResult = _runningOrb();
+      backend.opencode.detailOf = (id) => _detail(id);
+      // Both images are missing: the ensure chain builds the base tier,
+      // then the generated preset context (issues #849/#852).
+      docker.runResult = _imageMissing;
+      docker.processes
+        ..add(_FakeProcess()..exit(0))
+        ..add(_FakeProcess()..exit(0));
+      final server = await serverWith(tasks: taskService());
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+          }),
+        );
+        expect(status, 201);
+        // The lazy build ran the ensure chain — the default's preset, exactly
+        // as an explicit `image` would: each image inspected first, then
+        // built, the base tier before the generated preset context.
+        expect(docker.runArgs, [
+          ['image', 'inspect', context.expectedTag()],
+          ['image', 'inspect', context.expectedPresetTag('dev')],
+        ]);
+        expect(docker.spawnArgs, [
+          [
+            'build',
+            '-t',
+            context.expectedTag(),
+            joinUnderHome(dir.path, 'base'),
+          ],
+          [
+            'build',
+            '-t',
+            context.expectedPresetTag('dev'),
+            joinUnderHome(context.imagesDir.path, 'dev'),
+          ],
+        ]);
+        // The create carries the default preset's resolved tag — the same
+        // `ocb.image` value an explicit parameter hands the create.
+        expect(orbs.createImage, context.expectedPresetTag('dev'));
+        final row = jsonDecode(body);
+        expect(row['status'], 'running');
+        // The answer stamps the default preset's resolved toolchain pins —
+        // the same wire shape as the embedded toolchain (issue #354), derived
+        // here independently of the stamp's own rule.
+        final pins = {
+          for (final line in OrbEmbedded.toolchain)
+            line.substring(0, line.indexOf('=')): line.substring(
+              line.indexOf('=') + 1,
+            ),
+        };
+        expect(row['toolchain'], [
+          for (final arg in OrbCatalogueRecipes.recipeFor('node')!.args)
+            '$arg=${pins[arg]}',
+        ]);
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test(
+      'a project with no default keeps the all-in-one behavior — no image '
+      'on the create, nothing built, the embedded stamp (issue #856)',
+      () async {
+        // The store is wired but holds no default for prj_1: the expand phase
+        // keeps the current behavior until the contract ticket (#880).
+        orbs.listResult = const [];
+        orbs.createResult = _runningOrb();
+        backend.opencode.detailOf = (id) => _detail(id);
+        final server = await serverWith(tasks: taskService());
+        try {
+          final (status, body) = await _postRaw(
+            server.baseUri,
+            '/api/orb/spawn',
+            jsonEncode({
+              'task': 'do the thing',
+              'wait': false,
+              'session': 'ses_caller',
+            }),
+          );
+          expect(status, 201);
+          // The default path: no image on the create (the orb service ensures
+          // the base image itself), no docker call from the spawn, the
+          // embedded toolchain stamped (issue #354).
+          expect(orbs.createImage, isNull);
+          expect(docker.runArgs, isEmpty);
+          expect(docker.spawnArgs, isEmpty);
+          final row = jsonDecode(body);
+          expect(row['toolchain'], OrbEmbedded.toolchain);
+        } finally {
+          await server.stop();
+        }
+      },
+    );
+
+    test('an explicit image parameter wins over the project default '
+        '(issue #856)', () async {
+      await store.create(name: 'dev', toolchains: ['node']);
+      await store.create(name: 'full', toolchains: ['node']);
+      await defaults.set('prj_1', 'dev');
+      orbs.listResult = const [];
+      orbs.createResult = _runningOrb();
+      backend.opencode.detailOf = (id) => _detail(id);
+      docker.runResult = _imageMissing;
+      docker.processes
+        ..add(_FakeProcess()..exit(0))
+        ..add(_FakeProcess()..exit(0));
+      final server = await serverWith(tasks: taskService());
+      try {
+        final (status, _) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+            'image': 'full',
+          }),
+        );
+        expect(status, 201);
+        // Only the named preset's chain ran — the default's preset was never
+        // ensured or created on.
+        expect(docker.runArgs, [
+          ['image', 'inspect', context.expectedTag()],
+          ['image', 'inspect', context.expectedPresetTag('full')],
+        ]);
+        expect(orbs.createImage, context.expectedPresetTag('full'));
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('a default naming an unknown preset is a 404 preset_not_found on '
+        'both the wake and the create path, settling no record '
+        '(issue #856)', () async {
+      // The default points at a preset the tier does not carry (deleted, or
+      // never stored): the reference fails with the family's named 404, like
+      // an explicit unknown name.
+      await defaults.set('prj_1', 'ghost');
+      final tasks = taskService();
+      final server = await serverWith(tasks: tasks);
+      try {
+        // The wake path: the project's single orb runs — the dangling default
+        // 404s before any wake or dispatch.
+        final (wakeStatus, wakeBody) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+          }),
+        );
+        expect(wakeStatus, 404);
+        expect(jsonDecode(wakeBody), {
+          'error': 'preset_not_found',
+          'name': 'ghost',
+        });
+        // The create path: no orb — the same 404, no create.
+        orbs.listResult = const [];
+        final (createStatus, createBody) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+          }),
+        );
+        expect(createStatus, 404);
+        expect(jsonDecode(createBody), {
+          'error': 'preset_not_found',
+          'name': 'ghost',
+        });
+        // Nothing dispatched, nothing recorded: the dangling reference is the
+        // caller's typed answer, never a failed task.
+        expect(orbs.createName, isNull);
+        expect(orbs.wokenId, isNull);
+        expect(tasks.tasks, isEmpty);
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('a wake keeps the orb\'s own image with the default set — no build, '
+        'the embedded stamp (issue #856)', () async {
+      await store.create(name: 'dev', toolchains: ['node']);
+      await defaults.set('prj_1', 'dev');
+      // The default list: one running orb — the spawn wakes-or-uses it.
+      backend.opencode.detailOf = (id) => _detail(id);
+      final server = await serverWith(tasks: taskService());
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+          }),
+        );
+        expect(status, 201);
+        // No create, no docker call: the default parameterizes a creation
+        // only — a wake never builds or relabels.
+        expect(orbs.createName, isNull);
+        expect(docker.runArgs, isEmpty);
+        expect(docker.spawnArgs, isEmpty);
+        // The answer stamps the orb's own image's toolchain — the embedded
+        // pins (issue #354), not the default's.
+        final row = jsonDecode(body);
+        expect(row['toolchain'], OrbEmbedded.toolchain);
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test(
+      'a default set for another project does not apply (issue #856)',
+      () async {
+        await store.create(name: 'dev', toolchains: ['node']);
+        await defaults.set('prj_other', 'dev');
+        // The caller resolves to prj_1 — the default follows the checkout it
+        // was set for (spec §1.4: two checkouts, two projects), so prj_1 keeps
+        // the all-in-one behavior.
+        orbs.listResult = const [];
+        orbs.createResult = _runningOrb();
+        backend.opencode.detailOf = (id) => _detail(id);
+        final server = await serverWith(tasks: taskService());
+        try {
+          final (status, _) = await _postRaw(
+            server.baseUri,
+            '/api/orb/spawn',
+            jsonEncode({
+              'task': 'do the thing',
+              'wait': false,
+              'session': 'ses_caller',
+            }),
+          );
+          expect(status, 201);
+          expect(orbs.createImage, isNull);
+          expect(docker.runArgs, isEmpty);
+          expect(docker.spawnArgs, isEmpty);
+        } finally {
+          await server.stop();
+        }
+      },
+    );
+
+    test('a default on a bridge with no preset pipeline wired is a 400 '
+        'image_unavailable, settling no record (issue #856)', () async {
+      await store.create(name: 'dev', toolchains: ['node']);
+      await defaults.set('prj_1', 'dev');
+      // No presets/presetImages seams: the project carries a default the
+      // bridge cannot serve — the named refusal, like an explicit parameter.
+      final tasks = taskService(wirePipeline: false);
+      final server = await serverWith(tasks: tasks);
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+          }),
+        );
+        expect(status, 400);
+        final refused = jsonDecode(body) as Map<String, Object?>;
+        expect(refused['error'], 'image_unavailable');
+        expect(refused['details'], isNotNull);
+        expect(orbs.createName, isNull);
         expect(tasks.tasks, isEmpty);
       } finally {
         await server.stop();

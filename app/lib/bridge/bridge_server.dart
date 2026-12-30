@@ -853,6 +853,10 @@ class BridgeServer {
         // preset store and orb builder, issue #850).
         presets: presetStore,
         presetImages: orbBuilder,
+        // Issue #856: the image-default seam — the task service falls back
+        // to the project's image default when a spawn names no image (the
+        // bridge's stable image-default store, issue #855).
+        imageDefaults: imageDefaultsStore,
       );
     }
     bridge._tasks = taskService;
@@ -923,6 +927,9 @@ class BridgeServer {
         // `image` parameter like it.
         presets: presetStore,
         presetImages: orbBuilder,
+        // Issue #856: the same stable image-default seam, so the re-armed
+        // service serves the spawn's image-default fallback like it.
+        imageDefaults: imageDefaultsStore,
         // The backend resolution is the root's own default (its
         // `_defaultSessions` shape — the sessions composition is concrete
         // cross-domain construction, ADR-0010's "the root is the only
