@@ -214,6 +214,40 @@ class OrbsRepository {
     }
   }
 
+  /// A project's image default (spec #846, issue #855's store; the
+  /// invitation section's read is #872): `GET
+  /// /api/orb/image-defaults?project=…` answers 200 with `{"project": …,
+  /// "preset": …}` — the stored preset name, or `null` when the project has
+  /// no default: the absence **is the invitation state** (GLOSSARY: Image
+  /// default / Invitation — a project without a default shows the
+  /// invitation), a fact the UI renders, never an error. The UI's read
+  /// carries no session: the human is unrestricted (the #819 host-only
+  /// guard's null/empty rule).
+  Future<String?> imageDefault(String projectId) async {
+    try {
+      final response = await bridgeRequest(
+        sharedClientPool.forBase(_base),
+        'GET',
+        _base.replace(
+          path: 'api/orb/image-defaults',
+          query: 'project=${Uri.encodeComponent(projectId)}',
+        ),
+      );
+      final body = await response.transform(const Utf8Decoder()).join();
+      if (response.statusCode != HttpStatus.ok) {
+        throw OrbsRepositoryError(response.statusCode, body);
+      }
+      final decoded = jsonDecode(body);
+      final map = decoded is Map<String, Object?> ? decoded : const {};
+      final preset = map['preset'];
+      return preset is String ? preset : null;
+    } on OrbsRepositoryError {
+      rethrow;
+    } catch (error) {
+      throw OrbsRepositoryError(0, '$error');
+    }
+  }
+
   /// Create the orb [name] in [project] (spec §2.3). The bridge blocks for
   /// the whole boot (up to its 10-minute wait) before answering 201 — the
   /// create wizard keeps its sheet open over that wait and streams the

@@ -17,6 +17,7 @@ import '../orb_creation.dart';
 import '../orbs_providers.dart';
 import '../orbs_repository.dart';
 import 'image_presets_section.dart';
+import 'invitation_section.dart';
 import 'new_orb_sheet.dart';
 import 'orb_card.dart';
 
@@ -48,6 +49,15 @@ import 'orb_card.dart';
 /// `orb_presets` tool lists from. The tab keeps that provider alive with a
 /// no-op listen and kicks its load off on mount, on the re-entry re-bind, and
 /// on refresh (the section widget only renders it).
+///
+/// The **invitation section** (spec #846, issue #872) sits **atop the tab** —
+/// above the rebuild row — listing the projects without an image default:
+/// the persistent migration invitation (no dismiss, no snooze; its presence
+/// follows the data, so it re-appears whenever a project lacks a default).
+/// It reads the tab-scoped autoDispose [orbInvitationProvider], which the tab
+/// keeps alive with a no-op listen and kicks off on mount, on the re-entry
+/// re-bind, and on refresh (the section widget only renders it, and owns its
+/// padding — hidden means zero footprint).
 ///
 /// The event stream (spec §8) is the sessions domain's shared source (issue
 /// #467): the app-level kept-alive [eventsSourceProvider] — one SSE connection
@@ -114,6 +124,10 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
         // provider alive (the no-op listen in [build]), so the load lands
         // on it before the section's first frame.
         ref.read(orbPresetsProvider.notifier).load();
+        // The invitation section's first fetch (issue #872), deferred out
+        // of the widget lifecycle the same way: the tab keeps the provider
+        // alive (the no-op listen in [build]).
+        ref.read(orbInvitationProvider.notifier).load();
       });
     }
   }
@@ -239,6 +253,9 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
         // The re-entry's fresh base re-points the presets read too (issue
         // #865): the section re-fetches over the re-bound repository.
         unawaited(ref.read(orbPresetsProvider.notifier).load());
+        // The re-entry's fresh base re-points the invitation read too
+        // (issue #872).
+        unawaited(ref.read(orbInvitationProvider.notifier).load());
       }
     });
     ref.listen<EventSource?>(eventsSourceProvider, (previous, next) {
@@ -272,6 +289,10 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
     // tab only keeps it alive across its own mount/re-entry/refresh kicks
     // (the orbCreationProvider pattern above).
     ref.listen<OrbPresetsState>(orbPresetsProvider, (previous, next) {});
+    // The tab keeps the invitation state alive (tab scope, issue #872): a
+    // no-op listen — the section atop the tab is the provider's watcher,
+    // and the tab only keeps it alive across its own kicks.
+    ref.listen<OrbInvitationState>(orbInvitationProvider, (previous, next) {});
     final l10n = AppLocalizations(
       ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
     );
@@ -305,6 +326,10 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
           // The Image presets section re-fetches with the grid (issue
           // #865): the tier is host-global, so a refresh reads it again.
           await ref.read(orbPresetsProvider.notifier).load();
+          // The invitation section re-reads with the grid (issue #872): a
+          // project's image default may have been configured elsewhere,
+          // and the invitation's presence follows the data.
+          await ref.read(orbInvitationProvider.notifier).load();
         },
         child: LayoutBuilder(
           builder: (context, constraints) {
@@ -313,6 +338,11 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
             return CustomScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
+                // The invitation section (spec #846, issue #872): the
+                // projects without an image default — the persistent
+                // migration invitation, atop the tab. It owns its padding
+                // (hidden means zero footprint above the rebuild row).
+                const SliverToBoxAdapter(child: InvitationSection()),
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.all(16),

@@ -28,6 +28,23 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 const _project = Project(id: 'p1', name: 'app', canonical: '/code/app');
 
+/// The project **without** an image default the invitation lists (issue
+/// #872): its default preset name is unset — the invitation state (the
+/// bridge answers `preset: null` for it).
+const _projectNoDefault = Project(
+  id: 'p2',
+  name: 'docs',
+  canonical: '/code/docs',
+);
+
+/// The project **with** an image default (issue #872): not listed by the
+/// invitation — the invitation only names projects lacking one.
+const _projectWithDefault = Project(
+  id: 'p3',
+  name: 'site',
+  canonical: '/code/site',
+);
+
 const _running = OrbRecord(
   id: 'orb_1',
   name: 'api',
@@ -293,6 +310,15 @@ class _FakeOrbsRepository extends OrbsRepository {
   final List<OrbPresetRecord> editedPresets = [];
   final List<String> deletedPresets = [];
 
+  /// The (issue #872) image-default script: the stored defaults the
+  /// invitation section reads — a project the map names has a default; a
+  /// project absent from it has none (the bridge answers `preset: null`,
+  /// the invitation state). Mutable in place: a test that configures a
+  /// default and reloads sees the changed tier.
+  Map<String, String> imageDefaults = {};
+  Object? imageDefaultError;
+  final List<String> imageDefaultIds = [];
+
   var listCalls = 0;
   final List<bool> listIncludePr = [];
   final List<(String, String)> createdRequests = [];
@@ -513,6 +539,14 @@ class _FakeOrbsRepository extends OrbsRepository {
     presets.removeWhere((preset) => preset.name == name);
     return OrbPresetDeleteResult(name: name);
   }
+
+  @override
+  Future<String?> imageDefault(String projectId) async {
+    imageDefaultIds.add(projectId);
+    final error = imageDefaultError;
+    if (error is Object) throw error;
+    return imageDefaults[projectId];
+  }
 }
 
 /// A scripted [SessionsRepository] for the tab tests (no real bridge): the
@@ -621,6 +655,8 @@ _pumpTab(
   List<Session> sessionRows = const [],
   List<Project> projects = const [],
   List<OrbPresetRecord> presets = const [],
+  Map<String, String> imageDefaults = const {},
+  Object? imageDefaultError,
   _FakeEventsSource? events,
   Object? listError,
   Object? projectsError,
@@ -631,6 +667,10 @@ _pumpTab(
   orbsClient.listError = listError;
   orbsClient.presets = List<OrbPresetRecord>.of(presets);
   orbsClient.presetsError = presetsError;
+  // The (issue #872) image-default script: the stored defaults the
+  // invitation section reads (a project absent from the map has none).
+  orbsClient.imageDefaults = Map<String, String>.of(imageDefaults);
+  orbsClient.imageDefaultError = imageDefaultError;
   final sessionsClient = _FakeSessionsRepository(
     rows: List<Session>.of(sessionRows),
     projectsResult: List<Project>.of(projects),
@@ -668,6 +708,14 @@ Future<void> _openWizard(WidgetTester tester) async {
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
   await tester.pump();
+}
+
+/// Pull-to-refresh on the tab (the RefreshIndicator's gesture, issue
+/// #865/#872's refresh contract): the grid, the presets section and the
+/// invitation section all re-read over the (mutable) fakes.
+Future<void> _refresh(WidgetTester tester) async {
+  await tester.fling(find.byType(CustomScrollView), const Offset(0, 300), 600);
+  await tester.pumpAndSettle();
 }
 
 /// Picks the project, types the name, and submits the wizard's form.
@@ -1931,6 +1979,173 @@ void main() {
       });
     });
 
+    group('invitation section (issue #872)', () {
+      testWidgets('the section lists the projects without an image default', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(
+          tester,
+          projects: [_project, _projectNoDefault, _projectWithDefault],
+          imageDefaults: {'p1': 'web-stack', 'p3': 'web-stack'},
+        );
+
+        expect(
+          find.byKey(const ValueKey('invitation-section')),
+          findsOneWidget,
+        );
+        expect(find.text('Projects without an image default'), findsOneWidget);
+        // Only the project lacking a default is listed…
+        expect(
+          find.byKey(const ValueKey('invitation-project-p2')),
+          findsOneWidget,
+        );
+        expect(find.text('docs'), findsOneWidget);
+        expect(find.text('/code/docs'), findsOneWidget);
+        // …a project with a default is not.
+        expect(
+          find.byKey(const ValueKey('invitation-project-p1')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('invitation-project-p3')),
+          findsNothing,
+        );
+        expect(find.text('site'), findsNothing);
+        // The read goes through the bridge's image-defaults endpoint,
+        // one read per project (the client-side read of #855's store).
+        expect(tab.orbs.imageDefaultIds, ['p1', 'p2', 'p3']);
+      });
+
+      testWidgets('the section is collapsible — the fold is not a dismissal', (
+        tester,
+      ) async {
+        await _pumpTab(tester, projects: [_projectNoDefault]);
+
+        // Expanded by default: the row is there.
+        expect(
+          find.byKey(const ValueKey('invitation-project-p2')),
+          findsOneWidget,
+        );
+
+        // Folding keeps the section (the header stays — the invitation
+        // is persistent); the rows go.
+        await tester.tap(find.byKey(const ValueKey('invitation-toggle')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('invitation-section')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('invitation-project-p2')),
+          findsNothing,
+        );
+
+        // Unfolding brings the rows back.
+        await tester.tap(find.byKey(const ValueKey('invitation-toggle')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('invitation-project-p2')),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets(
+        'the invitation is persistent: no dismiss, no snooze — its presence '
+        'follows the data',
+        (tester) async {
+          final tab = await _pumpTab(tester, projects: [_projectNoDefault]);
+
+          // The section's only control is its fold toggle: no dismiss
+          // button, no snooze control — the invitation IS the migration
+          // UX (there is no "seen" state anywhere).
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('invitation-section')),
+              matching: find.byType(TextButton),
+            ),
+            findsNothing,
+            reason: 'the section carries no dismiss or snooze control',
+          );
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('invitation-section')),
+              matching: find.byType(InkWell),
+            ),
+            findsOneWidget,
+            reason: 'the fold toggle is the section\'s only control',
+          );
+
+          // Persistence: giving the project a default hides the section on
+          // the next read (the human dismisses it by configuring a
+          // default, not by dismissing the section)…
+          tab.orbs.imageDefaults['p2'] = 'web-stack';
+          await _refresh(tester);
+          expect(
+            find.byKey(const ValueKey('invitation-section')),
+            findsNothing,
+          );
+
+          // …and taking the default away brings the invitation back — it
+          // re-appears whenever a project lacks one, never snoozed and
+          // never a one-time announcement.
+          tab.orbs.imageDefaults.remove('p2');
+          await _refresh(tester);
+          expect(
+            find.byKey(const ValueKey('invitation-section')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('invitation-project-p2')),
+            findsOneWidget,
+          );
+        },
+      );
+
+      testWidgets('the section is hidden when every project has a default', (
+        tester,
+      ) async {
+        await _pumpTab(
+          tester,
+          projects: [_project, _projectWithDefault],
+          imageDefaults: {'p1': 'web-stack', 'p3': 'web-stack'},
+        );
+        // The invitation exists exactly for the projects lacking a
+        // default: with none lacking one, the section is hidden (the
+        // tab's own content stands — no empty invitation shell).
+        expect(find.byKey(const ValueKey('invitation-section')), findsNothing);
+      });
+
+      testWidgets('a failed image-default read surfaces the error', (
+        tester,
+      ) async {
+        await _pumpTab(
+          tester,
+          projects: [_projectNoDefault],
+          imageDefaultError: const OrbsRepositoryError(500, 'internal_error'),
+        );
+        expect(find.text('Could not load the image defaults.'), findsOneWidget);
+      });
+
+      testWidgets('the invitation section renders in the chosen locale (FR)', (
+        tester,
+      ) async {
+        SharedPreferences.setMockInitialValues({});
+        final settings = await SettingsRepository.load();
+        settings.locale = AppLocale.french;
+        // No orb card here (the FR card labels overflow the card's fixed
+        // height, a pre-existing card issue — the #865/#866 FR tests'
+        // note): the section lists the projects, whatever the orb list
+        // holds.
+        await _pumpTab(
+          tester,
+          projects: [_projectNoDefault],
+          settings: settings,
+        );
+        expect(find.text('Projets sans défaut d’image'), findsOneWidget);
+        expect(find.text('Projects without an image default'), findsNothing);
+      });
+    });
+
     group('states', () {
       testWidgets('without a bridge the tab points at Settings', (
         tester,
@@ -1981,7 +2196,13 @@ void main() {
       testWidgets('the FAB opens the form with the project chips', (
         tester,
       ) async {
-        await _pumpTab(tester, projects: [_project]);
+        // p1 carries an image default (issue #872): the invitation section
+        // stays quiet, so the name assertion below is about the chip alone.
+        await _pumpTab(
+          tester,
+          projects: [_project],
+          imageDefaults: {'p1': 'web-stack'},
+        );
 
         await _openWizard(tester);
 
