@@ -1,7 +1,8 @@
 /// The orb domain's HTTP surface (v1.0.0 domain-based rearchitecture,
 /// ticket #462, ADR-0010): the routes, request handlers, and path definitions
 /// of the orb endpoints — the shared-base-image rebuild (issue #92), the
-/// catalogue read (issue #847), the image presets (issue #850), the orb
+/// catalogue read (issue #847), the image presets (issue #850), the
+/// per-project image defaults (issue #855), the orb
 /// create/list (issue #93), the spawn surface (issues #99, #143), the
 /// agent-facing orb controls (issue #100), the protected deletion (issue
 /// #98), and the orb lifecycle actions (issues #97, #98, #102) — live
@@ -29,6 +30,7 @@ import '../../docker/docker_repository_contract.dart';
 import '../../sessions/sessions_repository_contract.dart';
 import '../orb_catalogue.dart';
 import '../orb_image_builder.dart';
+import '../orb_image_default_store.dart';
 import '../orb_preset_store.dart';
 import '../orb_project_resolver.dart';
 import '../orb_session_resolver.dart';
@@ -65,6 +67,21 @@ const String orbCataloguePath = '/api/orb/catalogue';
 /// carry), `preset_name_taken` (a taken name), `preset_not_found` (the
 /// edit/delete surface's, defined with the family).
 const String orbPresetsPath = '/api/orb/presets';
+
+/// The per-project image defaults (spec #846, issue #855): `POST
+/// /api/orb/image-defaults` sets one project's image default — the body is
+/// `{"project": "<project id>", "preset": "<preset name>"}`, a reference to
+/// a **stored** preset: the store resolves the name against the preset tier
+/// ([OrbPresetStore.require]) before it stores it, an unknown name answering
+/// the family's named 404 `preset_not_found`. The read is `GET` on the same
+/// path with the `project=<id>` query — it answers `{"project": …,
+/// "preset": …}`, the stored preset name, or `preset: null` when the project
+/// has no default (the invitation state — GLOSSARY: Image default /
+/// Invitation: a fact the UI renders, never an error). The default is what
+/// a spawn that names no image falls back to (the fallback itself rides
+/// with the spawn ticket, #856); the wizard and the agent tooling read it
+/// through these two — the same API in every mode, the One boundary.
+const String orbImageDefaultsPath = '/api/orb/image-defaults';
 
 /// The orbs (issue #93): `GET` composes the orb list from the `ocb.*`
 /// labels (spec §2.2); `POST` creates one — the body is
@@ -168,7 +185,8 @@ const String orbSessionsPath = '/api/orb/sessions';
 
 /// The orb domain's route table (v1.0.0, ticket #462): the shared-base-image
 /// rebuild, the catalogue read, the image presets (create/list, issue
-/// #850), the orb create and list, the spawn surface (dispatch, wait,
+/// #850), the per-project image defaults (set/get, issue #855), the orb
+/// create and list, the spawn surface (dispatch, wait,
 /// recent tasks, the fleet-health read, the model-availability probe), the
 /// agent-facing orb controls (stop, delete, export), the protected deletion,
 /// and the orb lifecycle actions, in dispatch order.
@@ -179,7 +197,9 @@ const String orbSessionsPath = '/api/orb/sessions';
 /// opencode service), the [OrbService] (create/list/delete/actions), the
 /// preset descriptor store [OrbPresetStore] (the preset endpoints — pure
 /// filesystem, always wired: the default is the app-owned config dir's
-/// preset tier), and the task service (the spawn surface) read per request
+/// preset tier), the image-default store [OrbImageDefaultStore] (the
+/// image-default endpoints — pure filesystem, always wired: the default is
+/// the app-owned state file), and the task service (the spawn surface) read per request
 /// through [tasks] (the task-service re-arm, issue #211: a running bridge
 /// re-arms the service the moment the backend resolves, so the live value is
 /// read per request — not snapshotted at build time) — so a wiring change is
@@ -190,6 +210,7 @@ RouteTable orbRouteTable(
   OrbService? orbs,
   OrbTaskService? Function() tasks,
   OrbPresetStore presets,
+  OrbImageDefaultStore imageDefaults,
 ) => RouteTable([
   // The orb shared-base-image rebuild (issue #92), before the session
   // matchers (a bare list path would otherwise read as a session id to
@@ -221,6 +242,21 @@ RouteTable orbRouteTable(
     'GET',
     orbPresetsPath,
     (request) => _handleOrbPresetList(request, presets),
+  ),
+  // The per-project image defaults (spec #846, issue #855): `POST` sets one
+  // project's default — a reference the preset tier resolves before it is
+  // stored — `GET ?project=…` reads it back — bare fixed paths, before the
+  // session matchers like the other bare paths. Both stores are pure
+  // filesystem (no docker, no service): the endpoints are always wired.
+  RouteEntry.fixed(
+    'POST',
+    orbImageDefaultsPath,
+    (request) => _handleOrbImageDefaultSet(request, presets, imageDefaults),
+  ),
+  RouteEntry.fixed(
+    'GET',
+    orbImageDefaultsPath,
+    (request) => _handleOrbImageDefaultGet(request, imageDefaults),
   ),
   // The orbs (issue #93): `POST` creates, `GET` composes the list.
   RouteEntry.fixed(
@@ -684,6 +720,79 @@ Future<void> _handleOrbPresetList(
     final rows = await presets.list();
     response.statusCode = HttpStatus.ok;
     response.write(jsonEncode({'presets': rows}));
+    await response.close();
+  });
+}
+
+/// The image-default set (spec #846, issue #855): `POST
+/// /api/orb/image-defaults` with the body
+/// `{"project": "<project id>", "preset": "<preset name>"}` — the project's
+/// image default is the preset-name reference a spawn that names no image
+/// falls back to (the fallback rides with the spawn ticket, #856; this is
+/// the surface that stores and answers it, GLOSSARY: Image default). The
+/// reference must resolve to a **stored** preset
+/// ([OrbPresetStore.require]): a name the preset tier does not carry —
+/// unknown, malformed, the reserved `base` prefix — is the family's named
+/// 404 `preset_not_found`, never a dangling reference stored silently.
+///
+/// Success is a 200 with the stored fact — `{"project": …, "preset": …}`;
+/// a set replaces the project's previous reference (one per project; there
+/// is no clear-default action, spec #846). The named errors: 400
+/// `invalid_body` (a malformed body — a missing, non-string, or empty
+/// `project`/`preset`), 404 `preset_not_found` (the name is not a stored
+/// preset). The project itself is **not** resolved here: the default is
+/// stored for the id as given (a reference of an unknown project is inert —
+/// no spawn resolves it), keeping the endpoints pure filesystem like the
+/// preset ones.
+Future<void> _handleOrbImageDefaultSet(
+  HttpRequest request,
+  OrbPresetStore presets,
+  OrbImageDefaultStore imageDefaults,
+) async {
+  final response = request.response;
+  final body = await _jsonBody(request);
+  final project = _stringField(body, 'project');
+  final preset = _stringField(body, 'preset');
+  if (project == null || project.isEmpty || preset == null || preset.isEmpty) {
+    await _invalidBody(response);
+    return;
+  }
+  await _withOrbErrorMapping(response, () async {
+    // The reference resolves against the preset tier before it is stored —
+    // the named `preset_not_found` refusal, mapped by the family adapter.
+    await presets.require(preset);
+    await imageDefaults.set(project, preset);
+    response.statusCode = HttpStatus.ok;
+    response.write(jsonEncode({'project': project, 'preset': preset}));
+    await response.close();
+  });
+}
+
+/// The image-default get (spec #846, issue #855): `GET` on the path with
+/// the `project=<id>` query answers 200 with `{"project": …,
+/// "preset": …}` — the stored preset name, or `null` when the project has
+/// no default: the absence is the invitation state (GLOSSARY: Image default
+/// / Invitation — a project without a default shows the invitation), a fact
+/// the UI renders, never an error. A missing `project` query is a 400
+/// `invalid_body` (the read names what it reads). The stored reference is
+/// answered as stored — a default whose preset was later deleted keeps
+/// answering its name (the consumer-side fallout — the invitation, the
+/// update refusal — is the referencing tickets').
+Future<void> _handleOrbImageDefaultGet(
+  HttpRequest request,
+  OrbImageDefaultStore imageDefaults,
+) async {
+  final response = request.response;
+  final project = request.uri.queryParameters['project'];
+  if (project == null || project.isEmpty) {
+    await _invalidBody(response);
+    return;
+  }
+  await _withOrbErrorMapping(response, () async {
+    response.statusCode = HttpStatus.ok;
+    response.write(
+      jsonEncode({'project': project, 'preset': imageDefaults.get(project)}),
+    );
     await response.close();
   });
 }

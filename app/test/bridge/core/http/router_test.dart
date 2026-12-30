@@ -280,13 +280,14 @@ void main() {
         'the entry count and forces the table to be re-read', () {
       // The pinned count is the seam: a new route (or a rename that changes a
       // fixed path) changes it, so the table — not a chain — is what a route
-      // change touches. 66 with issue #850's preset create/list (`POST` and
-      // `GET /api/orb/presets`) — the 64 of issue #847's catalogue read
-      // (`GET /api/orb/catalogue`), itself the 63 (issue #772's compose
-      // resources listing, itself the 62 of issue #769's container inspect
-      // snapshot) plus that one.
+      // change touches. 68 with issue #855's image-default set/get (`POST`
+      // and `GET /api/orb/image-defaults`) — the 66 of issue #850's preset
+      // create/list (`POST` and `GET /api/orb/presets`), itself the 64 of
+      // issue #847's catalogue read (`GET /api/orb/catalogue`), itself the
+      // 63 (issue #772's compose resources listing, itself the 62 of issue
+      // #769's container inspect snapshot) plus that one.
       final table = server.routes;
-      expect(table.entries.length, 66);
+      expect(table.entries.length, 68);
       // The order is load-bearing (a fixed path is matched before the
       // parameterised matchers that would read its bare path as an id, and the
       // per-session command catch-all reads the bare session subpath). The
@@ -322,6 +323,8 @@ void main() {
         ('GET', '/api/orb/catalogue'),
         ('POST', '/api/orb/presets'),
         ('GET', '/api/orb/presets'),
+        ('POST', '/api/orb/image-defaults'),
+        ('GET', '/api/orb/image-defaults'),
         ('POST', '/api/orbs'),
         ('GET', '/api/orbs'),
         ('POST', '/api/orb/spawn'),

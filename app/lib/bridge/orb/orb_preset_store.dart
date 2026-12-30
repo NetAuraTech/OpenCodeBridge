@@ -191,6 +191,35 @@ class OrbPresetStore {
     return rows;
   }
 
+  /// The descriptor stored for [name] — the resolve-by-name the family's
+  /// named error anticipated (issue #850: [OrbPresetNotFoundError] "joins
+  /// the family now so the named error exists once, for the endpoints that
+  /// resolve a preset by name"): the image-default set surface (issue #855)
+  /// resolves its reference through it, so a default can never point at a
+  /// preset the tier does not carry.
+  ///
+  /// A name that is not a stored preset raises [OrbPresetNotFoundError] —
+  /// a malformed slug, the reserved `base` prefix, an over-long name, a
+  /// missing file, or a file that is not a descriptor named after itself
+  /// (the [list] semantics: such a file is not a preset) — the HTTP surface
+  /// answers the family's named 404 `preset_not_found`. The malformed-name
+  /// guard keeps the resolution path-safe: a name that could never be a
+  /// descriptor filename never reaches the filesystem.
+  Future<Map<String, Object?>> require(String name) async {
+    if (name.isEmpty ||
+        name.length > maxNameLength ||
+        !_slug.hasMatch(name) ||
+        name.startsWith(reservedPrefix)) {
+      throw OrbPresetNotFoundError(name);
+    }
+    final file = _descriptorFile(name);
+    final row = file.existsSync() ? _readDescriptor(file) : null;
+    if (row == null) {
+      throw OrbPresetNotFoundError(name);
+    }
+    return row;
+  }
+
   /// The descriptor file for [name]: the name is the filename (issue #850 —
   /// the validated slug is path-safe, so nothing escapes the tier).
   File _descriptorFile(String name) => File(joinUnderHome(dir.path, name));
