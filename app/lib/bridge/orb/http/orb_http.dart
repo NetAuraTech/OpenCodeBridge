@@ -97,7 +97,9 @@ const String orbsPath = '/api/orbs';
 /// "directory"?: …, "image"?: …}` — the wake-or-create + task dispatch
 /// behind the global `orb_spawn` tool. `image` (issue #853, spec #846) is
 /// the image preset's name the new orb is created on — the preset's image
-/// is ensured lazily before the create; absent keeps the default orb image.
+/// is ensured lazily before the create; absent falls back to the project's
+/// image default (issue #856), a project without one keeping the default
+/// orb image.
 const String orbSpawnPath = '/api/orb/spawn';
 
 /// The spawn surface's wait (issue #99, spec §8.3): `POST` with the body
@@ -896,7 +898,8 @@ Future<void> _handleOrbCreate(
 /// branch the task's work lands on (issue #353 — the one branch contract;
 /// absent keeps the internal `orb/<id>` default), "image"?: the image
 /// preset's name the new orb is created on (issue #853, spec #846 — the
-/// preset's image is ensured lazily before the create; absent keeps the
+/// preset's image is ensured lazily before the create; absent falls back to
+/// the project's image default, issue #856 — a project without one keeps the
 /// default orb image), "dispatchId"?: the caller's own id for this dispatch —
 /// a retry repeats it and returns the running task, a new id dispatches anew
 /// (issue #147)}. The session/directory pair identifies the caller (the tool's

@@ -19,6 +19,7 @@ import '../sessions/sessions_repository_contract.dart';
 import '../core/opencode/opencode_service.dart';
 import 'orb_embedded.dart';
 import 'orb_image_builder.dart';
+import 'orb_image_default_store.dart';
 import 'orb_injection.dart';
 import 'orb_model_availability.dart';
 import 'orb_preset_dockerfile.dart';
@@ -287,6 +288,7 @@ class OrbTaskService {
     this.afkGate = _noAfkGate,
     this.presets,
     this.presetImages,
+    this.imageDefaults,
     OrbUpstreamSource? upstreams,
     Random? random,
   }) : _random = random ?? Random(),
@@ -429,6 +431,15 @@ class OrbTaskService {
   /// it (the bridge's orb builder); unwired + `image` named → the named
   /// `image_unavailable` refusal.
   final OrbImageBuilder? presetImages;
+
+  /// The per-project image-default store (spec #846, issue #856): the image
+  /// default (GLOSSARY: Image default) a spawn that names no `image` falls
+  /// back to — a preset-name reference per project, read at the spawn's
+  /// expand phase. The composition root wires it (the bridge's
+  /// image-default store, issue #855); unwired — or the project carries no
+  /// default — the spawn keeps the current all-in-one behavior (the refusal
+  /// flip lands in the contract ticket, #880).
+  final OrbImageDefaultStore? imageDefaults;
 
   /// The completion poll pace; also the test seam (tests drive completion
   /// with a scripted session detail rather than wall time).
@@ -673,8 +684,11 @@ class OrbTaskService {
   /// family's named 404 `preset_not_found`), its image is ensured lazily
   /// before the create, and the answer stamps the preset's resolved
   /// toolchain pins. Like [branch], it parameterizes a creation only — a
-  /// wake keeps the targeted orb's own image. `null` keeps the default orb
-  /// image.
+  /// wake keeps the targeted orb's own image. `null` falls back to the
+  /// project's image default (issue #856, spec #846) — the preset name the
+  /// project carries in [imageDefaults] — when it has one, riding the very
+  /// same resolution; a project without one keeps the current all-in-one
+  /// behavior (the refusal flip lands in the contract ticket, #880).
   ///
   /// [task] is delivered to the orb's agent exactly as given (trimmed, issue
   /// #147) — no prompt text is prepended or appended. [callerSession] and
@@ -804,23 +818,38 @@ class OrbTaskService {
       // Issue #853: the `image` parameter resolves up front — the preset's
       // descriptor (an unknown name is the family's named 404
       // `preset_not_found`, settled no record: it is the caller's typed
-      // answer), and the seams the create path needs (unwired + `image`
+      // answer), and the seams the create path needs (unwired + an image
       // named → the named `image_unavailable` refusal). The descriptor
       // feeds the create path only — like [branch], a wake keeps the
       // targeted orb's own image — and the ensure runs inside the create
-      // ([_createOrb]/[_createSeeded]), so a wake never builds.
-      if (image != null && image.isNotEmpty) {
+      // ([_createOrb]/[_createSeeded]), so a wake never builds. Issue #856
+      // (spec #846): a spawn that names none falls back to the project's
+      // image default (the preset-name reference [imageDefaults] holds per
+      // project) — the very same resolution rides it, and so does everything
+      // downstream (the lazy ensure inside the create, the `ocb.image`
+      // label, the stamp). A project with no default — or no store wired —
+      // keeps the current all-in-one behavior until the contract ticket
+      // (#880) flips it to a refusal.
+      var imageName = image;
+      final defaults = imageDefaults;
+      if ((imageName == null || imageName.isEmpty) && defaults != null) {
+        final fallback = defaults.get(projectId);
+        if (fallback != null && fallback.isNotEmpty) {
+          imageName = fallback;
+        }
+      }
+      if (imageName != null && imageName.isNotEmpty) {
         final store = presets;
         final imageBuilder = presetImages;
         if (store == null || imageBuilder == null) {
           throw const OrbRefusalError(
             OrbRefusalError.imageUnavailable,
-            'the bridge has no preset image pipeline wired — an '
-            'image-parameter spawn needs the preset store and the image '
-            'builder',
+            'the bridge has no preset image pipeline wired — an image '
+            "spawn (a named image or the project's image default) needs "
+            'the preset store and the image builder',
           );
         }
-        preset = await store.require(image);
+        preset = await store.require(imageName);
       } else {
         preset = null;
       }

@@ -147,6 +147,12 @@ abstract class OrbAgentTools {
       // version every install holds before the orb_spawn image parameter
       // lands.
       '82d42d03b69f1a8b3d04bb7b23a780b916343852785b2ec1764534992821f698',
+      // 463d87b (#856): the plugin as this change's base ships it — the
+      // #853-era surface (the orb_spawn image parameter included), as the
+      // spec/846-orb-image-presets integration branch merges it. The
+      // version every install holds before the image-default fallback
+      // lands.
+      'c3b6c33d34cc91467a443cd03262c07e49c3cde1132cec384c68b962d8431ca1',
     },
   };
 
@@ -488,7 +494,9 @@ export default {
                  "Name of an image preset (spec #846): the catalogue-composed sandbox image the new orb is " +
                  "created on — built lazily when missing, and its resolved toolchain pins are stamped on the " +
                  "answer. Unknown names are refused (preset_not_found). Parameterizes a creation — a woken " +
-                 "orb keeps its own image. Omitted: the default orb image.",
+                 "orb keeps its own image. Omitted: the project's image default — the preset the project's " +
+                 "spawns fall back to — when the project carries one; a project without one keeps the " +
+                 "default orb image.",
              },
           },
           required: ["task"],
