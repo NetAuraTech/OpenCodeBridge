@@ -88,6 +88,23 @@ class OrbImageDefaultStore {
   /// default shows the invitation in the Orbs tab, GLOSSARY: Image default).
   String? get(String projectId) => load()[projectId];
 
+  /// The projects whose image default names [preset] (spec #846, issue
+  /// #864) — the reference side of the preset tier: which projects fall
+  /// back to this preset when a spawn names none. Sorted project ids;
+  /// empty when no project references it. The list and delete surfaces
+  /// answer it (delete succeeds while referenced — `usedBy` warns). A
+  /// reference is stored as a name only: a preset deleted after being
+  /// referenced still answers here (the store keeps references; the
+  /// consumer-side fallout is the referencing tickets').
+  List<String> usedBy(String preset) {
+    final projects = <String>[];
+    load().forEach((projectId, name) {
+      if (name == preset) projects.add(projectId);
+    });
+    projects.sort();
+    return projects;
+  }
+
   /// Every stored default, project id → preset name, re-read fresh from the
   /// file on every call (a restarted bridge, or a second instance, sees the
   /// latest). A missing file reads empty; a corrupt or non-object file

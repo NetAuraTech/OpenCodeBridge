@@ -153,6 +153,13 @@ abstract class OrbAgentTools {
       // version every install holds before the image-default fallback
       // lands.
       'c3b6c33d34cc91467a443cd03262c07e49c3cde1132cec384c68b962d8431ca1',
+      // beeb3e8 (#864): the plugin as this change's base ships it — the
+      // #856-era surface (the ten tools, orb_presets' list/create and the
+      // orb_spawn image-default fallback included), as the
+      // spec/846-orb-image-presets integration branch merges it. The
+      // version every install holds before the orb_presets edit/delete
+      // actions land.
+      '026c7cca328a875ee66e02c5134535a40d53c7c0f4953ca4acb6cc36a5cecc0f',
     },
   };
 
@@ -216,9 +223,11 @@ abstract class OrbAgentTools {
   /// flags something to the host mid-task from inside an orb (injected into
   /// the calling session — the `handleQuestionAsked` mechanism). Both
   /// orbs and host agents see both tools. `orb_presets` is the
-  /// image-preset management tool (issue #863 — spec #846): the preset
-  /// tier's `list` (presets and the catalogue in one call) and `create`,
-  /// host-only like the rest of the management surface. Issue #819's tool
+  /// image-preset management tool (issues #863/#864 — spec #846): the
+  /// preset tier's `list` (presets with their usedBy, and the catalogue in
+  /// one call), `create`, `edit` (a full replacement with no rename) and
+  /// `delete` (succeeds while referenced — the answer warns), host-only
+  /// like the rest of the management surface. Issue #819's tool
   /// policy: the plugin rides the host config copy (§6.2) into every orb,
   /// but inside an orb it registers the **host-contact surface only**
   /// (`orb_notify`) — an orb's agent does not manage orbs, it keeps
@@ -335,9 +344,13 @@ function fullySpecified(task) {
     "One PR per orb, later tasks push to the same branch.)"
 }
 
-async function post(pathname, body) {
+// The bridge's JSON-body request. Issue #864: the method is a parameter —
+// the presets surface rides POST (create), PUT (edit) and DELETE (delete)
+// on one path, the method being part of the route; every other caller
+// keeps the default POST.
+async function post(pathname, body, method) {
   const response = await fetch(bridgeUrl() + pathname, {
-    method: "POST",
+    method: method || "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   })
@@ -1049,18 +1062,21 @@ export default {
           return { output: lines.join("\n") }
         },
       })
-      // The image-preset management (issue #863, spec #846): the preset
-      // tier's list/create through the bridge HTTP API — the tool the
-      // spawning agent manages compositions with (the UI's Image presets
-      // section is the other thin client of the same boundary). `list`
-      // answers the stored presets and the catalogue in one call (the
-      // picks an image can carry, at their pinned versions); `create`
-      // stores a new descriptor. edit/delete are reserved for a later
-      // release — not implemented yet. Host-only like the rest of the
-      // management surface (issue #819): inside an orb the plugin does not
-      // register it, and the bridge refuses an orb-hosted caller at runtime
-      // (403 orb_host_only — the authoritative layer, so a stale plugin
-      // copy cannot resurrect the tool's work).
+      // The image-preset management (issues #863/#864, spec #846): the
+      // preset tier's list/create/edit/delete through the bridge HTTP API
+      // — the tool the spawning agent manages compositions with (the UI's
+      // Image presets section is the other thin client of the same
+      // boundary). `list` answers the stored presets (each with its
+      // usedBy — the projects whose image default names it) and the
+      // catalogue in one call; `create` stores a new descriptor; `edit`
+      // replaces a stored descriptor in full — the name is the immutable
+      // reference key, no rename; `delete` removes one, succeeding while
+      // referenced (the answer warns the referencing projects).
+      // Host-only like the rest of the management surface (issue #819):
+      // inside an orb the plugin does not register it, and the bridge
+      // refuses an orb-hosted caller at runtime (403 orb_host_only — the
+      // authoritative layer, so a stale plugin copy cannot resurrect the
+      // tool's work).
       add({
         name: "orb_presets",
         description:
@@ -1068,55 +1084,64 @@ export default {
           "orb image installs (toolchain and service picks from the app's Catalogue, plus " +
           "free apt packages and sources). action \"list\" answers the stored presets and " +
           "the Catalogue in one call — the picks an image can carry, at their pinned " +
-          "versions; action \"create\" stores a new preset: name (a path-safe lowercase " +
-          "slug, globally unique, the \"base\" prefix reserved) plus the flat pick fields — " +
-          "toolchains and services (Catalogue names; \"list\" answers the catalogue) and " +
-          "packages and sources (free apt additions). edit and delete are reserved for a " +
-          "later release — not implemented yet. Host-only: an orb-hosted caller is refused " +
-          "(orb_host_only).",
+          "versions, and which projects reference each preset (usedBy); action \"create\" " +
+          "stores a new preset: name (a path-safe lowercase slug, globally unique, the " +
+          "\"base\" prefix reserved) plus the flat pick fields — toolchains and services " +
+          "(Catalogue names; \"list\" answers the catalogue) and packages and sources " +
+          "(free apt additions). action \"edit\" replaces a stored preset's descriptor in " +
+          "full (the name is the immutable reference key — no rename; pick fields the " +
+          "edit does not carry become empty lists). action \"delete\" removes a stored " +
+          "preset — it succeeds while referenced, and the answer warns the projects whose " +
+          "image default names it (their spawns fall back to the deleted name and refuse). " +
+          "Host-only: an orb-hosted caller is refused (orb_host_only).",
         input: {
           type: "object",
           properties: {
             action: {
               type: "string",
-              enum: ["list", "create"],
+              enum: ["list", "create", "edit", "delete"],
               description:
-                "\"list\" answers the stored presets and the Catalogue in one call; " +
-                "\"create\" stores a new preset. edit/delete are reserved for a later " +
-                "release — not implemented yet.",
+                "\"list\" answers the stored presets (each with its usedBy) and the " +
+                "Catalogue in one call; \"create\" stores a new preset; \"edit\" replaces " +
+                "a stored preset in full (no rename); \"delete\" removes one (usedBy warns " +
+                "while it is referenced).",
             },
             name: {
               type: "string",
               description:
-                "create: the preset's name — a path-safe lowercase slug " +
+                "create/edit/delete: the preset's name — a path-safe lowercase slug " +
                 "(^[a-z0-9][a-z0-9-]*$, at most 64 characters), globally unique, the " +
-                "\"base\" prefix reserved for the base tag.",
+                "\"base\" prefix reserved for the base tag. For \"edit\" it is the " +
+                "reference key of the stored preset being replaced (an edit never " +
+                "renames); for \"delete\" the stored preset being removed.",
             },
             toolchains: {
               type: "array",
               items: { type: "string" },
               description:
-                "create: Catalogue toolchain names the image installs — a \"list\" call " +
-                "answers the catalogue with its entries and their pinned versions.",
+                "create/edit: Catalogue toolchain names the image installs — a \"list\" " +
+                "call answers the catalogue with its entries and their pinned versions.",
             },
             services: {
               type: "array",
               items: { type: "string" },
               description:
-                "create: Catalogue service names the image carries — a \"list\" call " +
-                "answers the catalogue with its entries and their pinned versions.",
+                "create/edit: Catalogue service names the image carries — a \"list\" " +
+                "call answers the catalogue with its entries and their pinned versions.",
             },
             packages: {
               type: "array",
               items: { type: "string" },
               description:
-                "create: free apt packages on top of the catalogue picks (bare Debian tokens).",
+                "create/edit: free apt packages on top of the catalogue picks (bare " +
+                "Debian tokens).",
             },
             sources: {
               type: "array",
               items: { type: "string" },
               description:
-                "create: free apt sources on top of the catalogue picks (strict https deb/deb-src shape).",
+                "create/edit: free apt sources on top of the catalogue picks (strict " +
+                "https deb/deb-src shape).",
             },
           },
           required: ["action"],
@@ -1128,13 +1153,8 @@ export default {
         options: { codemode: false },
         async execute(args, context) {
           const action = args.action
-          if (action === "edit" || action === "delete") {
-            // Reserved for a later release (issue #864): the tool says so —
-            // never a silent no-op, and nothing reaches the bridge.
-            return { output: 'orb_presets: the "' + action + '" action is reserved for a later release — not implemented yet. Use "list" or "create".' }
-          }
-          if (action !== "list" && action !== "create") {
-            return { output: 'orb_presets: unknown action "' + String(args.action) + '" — use "list" or "create" (edit and delete are reserved for a later release).' }
+          if (action !== "list" && action !== "create" && action !== "edit" && action !== "delete") {
+            return { output: 'orb_presets: unknown action "' + String(args.action) + '" — use "list", "create", "edit" or "delete".' }
           }
           const session = context?.sessionID
           if (action === "list") {
@@ -1174,6 +1194,10 @@ export default {
                 if (Array.isArray(p.services) && p.services.length > 0) parts.push("services: " + p.services.join(", "))
                 if (Array.isArray(p.packages) && p.packages.length > 0) parts.push("packages: " + p.packages.join(", "))
                 if (Array.isArray(p.sources) && p.sources.length > 0) parts.push("sources: " + p.sources.join(", "))
+                // Issue #864: the reference side — the projects whose image
+                // default names this preset (what a delete would orphan).
+                const usedBy = Array.isArray(p.usedBy) ? p.usedBy : []
+                if (usedBy.length > 0) parts.push("used by: " + usedBy.join(", "))
                 lines.push("- " + p.name + (parts.length > 0 ? " — " + parts.join(" — ") : " (empty — no picks)"))
               }
             }
@@ -1181,7 +1205,79 @@ export default {
             for (const e of entries) {
               lines.push("- " + e.name + " (" + e.kind + ") @ " + e.version)
             }
-            lines.push("", "Create with action \"create\": name, then toolchains/services (Catalogue names) and packages/sources (free apt additions).")
+            lines.push("", "Manage with action \"create\" (a new preset), \"edit\" (full replacement, no rename) or \"delete\" (warns while referenced): name, then toolchains/services (Catalogue names) and packages/sources (free apt additions).")
+            return { output: lines.join("\n") }
+          }
+          // edit/delete carry the name guard like create: the name is the
+          // action's anchor — without it there is nothing to resolve (the
+          // bridge stays the validation authority for the descriptor
+          // itself; this guard saves the round trip).
+          if (action === "edit" || action === "delete") {
+            if (typeof args.name !== "string" || args.name.length === 0) {
+              return { output: 'Orb presets ' + action + ' needs a "name": the stored preset\'s name — a path-safe lowercase slug (^[a-z0-9][a-z0-9-]*$, at most 64 characters), the reference key "edit" replaces and "delete" removes.' }
+            }
+          }
+          if (action === "edit") {
+            // Issue #864: the full replacement over PUT — the same presets
+            // path, the method part of the route. The bridge resolves the
+            // name (an unknown name is preset_not_found — edit never
+            // creates) and replaces the descriptor whole: absent pick
+            // fields become empty lists, no merge.
+            let result
+            try {
+              result = await post("/api/orb/presets", {
+                name: args.name,
+                toolchains: args.toolchains,
+                services: args.services,
+                packages: args.packages,
+                sources: args.sources,
+                session,
+              }, "PUT")
+            } catch (e) {
+              return { output: "Orb presets edit failed: the OpenCodeBridge is unreachable at " + bridgeUrl() + " (" + e + ")." }
+            }
+            if (!result.ok) return { output: presetError(result, "edit") }
+            if (!result.row) return presetNullRow(result, "edit")
+            // Issue #588's null-row convention: the 2xx answer renders the
+            // replaced row (the same JSON the descriptor file holds) — the
+            // name the immutable reference key (no rename), the picks
+            // named, and the lazy build named: an edit never builds, and
+            // running orbs keep their image.
+            const row = result.row
+            const lines = []
+            lines.push('Image preset "' + row.name + '" edited — the descriptor is replaced in full (the name is the immutable reference key: an edit never renames).')
+            if (Array.isArray(row.toolchains) && row.toolchains.length > 0) lines.push("Toolchains: " + row.toolchains.join(", "))
+            if (Array.isArray(row.services) && row.services.length > 0) lines.push("Services: " + row.services.join(", "))
+            if (Array.isArray(row.packages) && row.packages.length > 0) lines.push("Packages: " + row.packages.join(", "))
+            if (Array.isArray(row.sources) && row.sources.length > 0) lines.push("Sources: " + row.sources.join(", "))
+            lines.push("", "The image builds lazily at the next spawn that needs it — an edit never builds, and running orbs keep their image.")
+            return { output: lines.join("\n") }
+          }
+          if (action === "delete") {
+            // Issue #864: the delete over DELETE — it succeeds while the
+            // preset is referenced; the answer carries usedBy (the
+            // projects whose image default named it), and the warning
+            // names the fallout: those defaults now name a deleted
+            // preset, so a spawn that names no image falls back to it
+            // and refuses (preset_not_found).
+            let result
+            try {
+              result = await post("/api/orb/presets", {
+                name: args.name,
+                session,
+              }, "DELETE")
+            } catch (e) {
+              return { output: "Orb presets delete failed: the OpenCodeBridge is unreachable at " + bridgeUrl() + " (" + e + ")." }
+            }
+            if (!result.ok) return { output: presetError(result, "delete") }
+            if (!result.row) return presetNullRow(result, "delete")
+            const row = result.row
+            const lines = []
+            lines.push('Image preset "' + row.name + '" deleted — the descriptor is removed from the tier.')
+            const usedBy = Array.isArray(row.usedBy) ? row.usedBy : []
+            if (usedBy.length > 0) {
+              lines.push("", "Warning: " + usedBy.length + " project" + (usedBy.length === 1 ? "" : "s") + " reference this preset as their image default: " + usedBy.join(", ") + ". Their defaults now name a deleted preset — a spawn that names no image falls back to it and is refused (preset_not_found) until the project carries another default.")
+            }
             return { output: lines.join("\n") }
           }
           // create: the name is the action's anchor — without it there is
