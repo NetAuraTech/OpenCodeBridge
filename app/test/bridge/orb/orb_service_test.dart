@@ -1577,6 +1577,62 @@ void main() {
     });
 
     test(
+      'the list row carries the recorded image tag; a legacy orb carries none',
+      () async {
+        const created = '2026-11-04T00:00:00.000Z';
+        String labels(String id, String name, {String? image}) => jsonEncode({
+          'ocb.orb': 'true',
+          'ocb.id': id,
+          'ocb.name': name,
+          'ocb.project': 'p1',
+          'ocb.branch': 'orb/$id',
+          'ocb.created': created,
+          'ocb.image': ?image,
+        });
+
+        const a = 'aaaaaaaaaaaaaaaa';
+        const b = 'bbbbbbbbbbbbbbbb';
+        docker.psResult = const DockerCliResult(
+          exitCode: 0,
+          stdout: 'orb-$a\norb-$b\n',
+          stderr: '',
+        );
+        docker.containerLabelsResult = DockerCliResult(
+          exitCode: 0,
+          // a was created from the `web-stack` preset (issue #853 stamped
+          // its `ocb.image` label at create); b is a legacy orb kept on
+          // the retired all-in-one image — no label recorded (issue #875:
+          // the row carries the tag the label holds, and none otherwise).
+          stdout:
+              '${labels(a, 'dev', image: 'orb:web-stack-abc123def456')}\n'
+              '${labels(b, 'beta')}\n',
+          stderr: '',
+        );
+        docker.stateResult = const DockerCliResult(
+          exitCode: 0,
+          stdout: 'stopped\nstopped\n',
+          stderr: '',
+        );
+        docker.ports = 'null\nnull\n';
+        docker.volumeLsResult = DockerCliResult(
+          exitCode: 0,
+          stdout:
+              'orb-$a-workspace\norb-$a-data\norb-$b-workspace\norb-$b-data\n',
+          stderr: '',
+        );
+        Directory(joinUnderHome(stateRoot.path, a)).createSync(recursive: true);
+        Directory(joinUnderHome(stateRoot.path, b)).createSync(recursive: true);
+
+        final rows = await service().list();
+
+        expect(rows.map((row) => row.image), [
+          'orb:web-stack-abc123def456',
+          null,
+        ]);
+      },
+    );
+
+    test(
       'list marks a not-yet-booted container as preparing with the stage',
       () async {
         const created = '2026-11-04T00:00:00.000Z';

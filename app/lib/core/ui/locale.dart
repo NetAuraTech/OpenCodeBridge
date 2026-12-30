@@ -223,6 +223,8 @@ enum AppStringKey {
   presetName,
   presetNameRequired,
   presetSaving,
+  // Image provenance on the orb card (spec #846, issue #875).
+  legacyImage,
   // New project dialog (#785).
   back,
   newFolder,
@@ -691,6 +693,7 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.presetName: 'Preset name',
   AppStringKey.presetNameRequired: 'Give the preset a name.',
   AppStringKey.presetSaving: 'Saving…',
+  AppStringKey.legacyImage: 'legacy image',
   AppStringKey.couldNotLoadOrbList: 'Could not load the orb list.',
   AppStringKey.couldNotListOrbs:
       'The bridge could not list orbs (status {status}).',
@@ -1334,6 +1337,7 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.presetName: 'Nom du préréglage',
   AppStringKey.presetNameRequired: 'Donnez un nom au préréglage.',
   AppStringKey.presetSaving: 'Enregistrement…',
+  AppStringKey.legacyImage: 'image héritée',
   AppStringKey.couldNotLoadOrbList: 'Impossible de charger la liste des orbs.',
   AppStringKey.couldNotListOrbs:
       'Le pont n’a pas pu lister les orbs (statut {status}).',

@@ -95,6 +95,7 @@ void main() {
               'state': 'running',
               'created': '2025-01-01T00:00:00Z',
               'url': 'http://127.0.0.1:49100',
+              'image': 'orb:web-stack-abc123def456',
               'pr': {'state': 'open', 'url': 'https://github.com/o/r/pull/7'},
             },
             {
@@ -359,29 +360,35 @@ void main() {
   });
 
   group('OrbsRepository list', () {
-    test('decodes the rows, the PR included when served', () async {
-      final rows = await client.list(includePr: true);
-      expect(rows, [
-        const OrbRecord(
-          id: 'orb_1',
-          name: 'api',
-          project: 'p1',
-          branch: 'orb/orb_1',
-          state: 'running',
-          created: '2025-01-01T00:00:00Z',
-          url: 'http://127.0.0.1:49100',
-          pr: OrbPr(state: 'open', url: 'https://github.com/o/r/pull/7'),
-        ),
-        const OrbRecord(
-          id: 'orb_2',
-          name: 'db',
-          project: 'p1',
-          branch: 'orb/orb_2',
-          state: 'orphan',
-          created: '2025-01-02T00:00:00Z',
-        ),
-      ]);
-    });
+    test(
+      'decodes the rows, the image tag and the PR included when served',
+      () async {
+        final rows = await client.list(includePr: true);
+        expect(rows, [
+          const OrbRecord(
+            id: 'orb_1',
+            name: 'api',
+            project: 'p1',
+            branch: 'orb/orb_1',
+            state: 'running',
+            created: '2025-01-01T00:00:00Z',
+            url: 'http://127.0.0.1:49100',
+            // The recorded image tag (issue #875): the preset orb's row
+            // carries it; the legacy row below carries no key (null).
+            image: 'orb:web-stack-abc123def456',
+            pr: OrbPr(state: 'open', url: 'https://github.com/o/r/pull/7'),
+          ),
+          const OrbRecord(
+            id: 'orb_2',
+            name: 'db',
+            project: 'p1',
+            branch: 'orb/orb_2',
+            state: 'orphan',
+            created: '2025-01-02T00:00:00Z',
+          ),
+        ]);
+      },
+    );
 
     test('sends pr=1 only when the caller asks for the enrichment', () async {
       await client.list();
