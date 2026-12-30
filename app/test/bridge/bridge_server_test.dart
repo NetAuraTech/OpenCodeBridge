@@ -4963,6 +4963,52 @@ void main() {
         expect(response.writes.length, writesBefore);
       },
     );
+
+    test('an errored done (the client going away with a socket error) marks '
+        'the connection gone and never escapes to the zone', () async {
+      // Issue #838: dart:io completes HttpResponse.done WITH the socket
+      // error when the client goes away uncleanly (a reset mid-stream, a
+      // failed flush). The unawaited listener had no error handler, so the
+      // error reached the zone unhandled — the #833 guard shape: logged and
+      // exit 1, the whole bridge child over one SSE client disconnecting —
+      // and `done` never completed, so the hub never dropped the
+      // connection either. The guard answers the error like the value path:
+      // the connection is gone, so the connection marks itself gone.
+      //
+      // The fake is created **inside** the guarded zone on purpose: a
+      // future's error is not delivered across zone boundaries (dart:async
+      // reports it unhandled in the source future's zone instead — "don't
+      // cross zone boundaries with errors"), and the bridge's response
+      // future lives in the zone the server runs in. Creating the fake
+      // outside the zone would test the zone-boundary path, not the
+      // connection's own listener.
+      final zoneErrors = <Object>[];
+      var markedGone = false;
+      await runZonedGuarded(() async {
+        final response = _FakeHttpResponse();
+        final conn = HttpEventConnection(
+          response,
+          keepAliveInterval: const Duration(milliseconds: 50),
+        );
+        response.failDone(const SocketException('connection reset by peer'));
+        try {
+          await conn.done.timeout(const Duration(seconds: 2));
+          markedGone = true;
+        } on TimeoutException {
+          // The error path did not mark the connection gone.
+        }
+      }, (Object error, StackTrace _) => zoneErrors.add(error));
+      expect(
+        zoneErrors,
+        isEmpty,
+        reason: 'the errored done must not escape to the zone (issue #838)',
+      );
+      expect(
+        markedGone,
+        isTrue,
+        reason: 'the errored done must still mark the connection gone',
+      );
+    });
   });
 
   // ------------------------------------------------------------------------
@@ -5296,6 +5342,14 @@ class _FakeHttpResponse implements HttpResponse {
   /// [HttpResponse.done]).
   void clientDisconnect() {
     if (!_done.isCompleted) _done.complete();
+  }
+
+  /// Simulates the socket failing under the response (the client going away
+  /// uncleanly — a reset mid-stream, a failed flush): dart:io completes
+  /// [HttpResponse.done] **with the error** in that shape (issue #838) —
+  /// the error half [clientDisconnect] does not cover.
+  void failDone(Object error) {
+    if (!_done.isCompleted) _done.completeError(error);
   }
 
   @override
