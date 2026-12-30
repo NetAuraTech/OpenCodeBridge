@@ -5,10 +5,12 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../core/net/bridge_base_providers.dart';
 import '../core/ui/locale.dart';
 import '../settings/settings_providers.dart';
+import '../sessions/sessions_providers.dart';
 import '../sessions/sessions_repository.dart';
 import '../sessions/model/session.dart';
 import 'model/orb.dart';
 import 'model/orb_preset.dart';
+import 'model/project.dart';
 import 'orb_creation.dart';
 import 'orbs_repository.dart';
 
@@ -263,6 +265,160 @@ class OrbPresetActionResult {
 
   /// The snackbar text to show, or `null` for a no-op.
   final String? message;
+}
+
+/// The Orbs tab's **invitation section** state (spec #846, issue #872): the
+/// projects **without** an image default — the invitation names exactly
+/// those (a project with a default is not listed; when every project has
+/// one the section hides) — plus the fold state. **Persistent by
+/// construction**: no dismiss button, no snooze, no "seen" flag anywhere —
+/// the section's presence follows the data, so it re-appears whenever a
+/// project lacks a default (the human dismisses it by configuring a
+/// default, not by dismissing the section); the fold hides the rows, never
+/// the section. **Tab-scoped** (auto-disposed) like the tab's other state:
+/// the tab keeps it alive with a no-op listen and kicks the load off on its
+/// mount, its re-entry re-bind, and its refresh; the section widget renders
+/// it through `ref.watch`.
+///
+/// The read: the projects the sessions API lists (the same source the
+/// create wizard's picker reads), then one image-default fetch per project —
+/// the #855 store's client-side read answers the stored preset name or
+/// `null`, and the absence **is** the invitation state. The project lists
+/// are small checkouts, so the per-project reads are the faithful reading
+/// of "a project without a default is one whose default preset name is
+/// null/unset".
+@Riverpod()
+class OrbInvitation extends _$OrbInvitation {
+  /// Set once the provider disposes, so an in-flight load never writes to a
+  /// disposed provider (which would throw) — the [OrbPresets] pattern.
+  bool _disposed = false;
+
+  @override
+  OrbInvitationState build() {
+    ref.onDispose(() => _disposed = true);
+    return const OrbInvitationState(
+      projects: null,
+      invited: [],
+      loading: false,
+      error: null,
+      collapsed: false,
+    );
+  }
+
+  /// The cold fetch of the invitation (issue #872): the projects, then one
+  /// image-default read per project — the invited set is exactly the
+  /// projects whose default is `null`. A re-issue while a load is in flight
+  /// is guarded out (a refresh mid-load is wasted work). No bridge → nothing
+  /// to fetch (the tab shows its "no bridge" state). The fold state survives
+  /// every reload: folding is the human's, the data never unfolds it.
+  Future<void> load() async {
+    final repository = ref.read(orbsProvider);
+    if (_disposed || repository == null || state.loading) return;
+    // The sessions API the tab counts against (the same fallback the tab
+    // builds: the app-level provider, or a real repository at the
+    // repository's base for an injection that binds the orbs side only).
+    final sessions =
+        ref.read(sessionsProvider) ?? SessionsRepository(repository.base);
+    state = state.copyWith(loading: true);
+    try {
+      final projects = await sessions.projects();
+      final rows = await Future.wait([
+        for (final project in projects)
+          repository
+              .imageDefault(project.id)
+              .then((preset) => (project: project, preset: preset)),
+      ]);
+      if (_disposed) return;
+      state = OrbInvitationState(
+        projects: projects,
+        invited: [
+          for (final row in rows)
+            if (row.preset == null) row.project,
+        ],
+        loading: false,
+        error: null,
+        collapsed: state.collapsed,
+      );
+    } on SessionsRepositoryError {
+      // The project list could not be read: the invitation has nothing to
+      // name, so the section stays hidden — the picker owns that read's
+      // failure surface (the wizard's sheet says it; the message must not
+      // be rendered twice).
+      if (_disposed) return;
+      state = state.copyWith(loading: false);
+    } on OrbsRepositoryError catch (e) {
+      _fail(
+        e.statusCode == 0
+            ? _l10n.t(AppStringKey.cannotReachBridge)
+            : _l10n.t(AppStringKey.couldNotLoadImageDefaults),
+      );
+    } catch (_) {
+      _fail(_l10n.t(AppStringKey.couldNotLoadImageDefaults));
+    }
+  }
+
+  /// The fold toggle: folding hides the rows, never the section — the
+  /// invitation is persistent, the fold is not a dismissal (issue #872).
+  void toggleCollapsed() {
+    if (_disposed) return;
+    state = state.copyWith(collapsed: !state.collapsed);
+  }
+
+  /// The load failure: the error is the section's own, the projects stay
+  /// whatever they were (the error only renders before the first
+  /// successful load — the [OrbPresets] pattern).
+  void _fail(String error) {
+    if (_disposed) return;
+    state = state.copyWith(loading: false, error: error);
+  }
+
+  AppLocalizations get _l10n => AppLocalizations(
+    ref.read(appSettingsProvider)?.locale ?? AppLocale.english,
+  );
+}
+
+/// The invitation section's state (see [OrbInvitation]): the fetched
+/// projects, the invited subset (those without an image default), the load
+/// flag, the last error, and the fold state. Immutable — the notifier's
+/// updates are plain `state = …` and the section re-renders from `ref.watch`.
+class OrbInvitationState {
+  const OrbInvitationState({
+    required this.projects,
+    required this.invited,
+    required this.loading,
+    required this.error,
+    required this.collapsed,
+  });
+
+  /// The fetched projects, `null` until the first successful load.
+  final List<Project>? projects;
+
+  /// The projects without an image default — exactly the invitation's rows.
+  final List<Project> invited;
+
+  /// True while a load is in flight.
+  final bool loading;
+
+  /// The last load failure, if any.
+  final String? error;
+
+  /// True while the section is folded (the fold hides the rows, never the
+  /// section — it is not a dismissal, issue #872).
+  final bool collapsed;
+
+  OrbInvitationState copyWith({
+    List<Project>? projects,
+    List<Project>? invited,
+    bool? loading,
+    String? error,
+    bool? collapsed,
+  }) => OrbInvitationState(
+    projects: projects ?? this.projects,
+    invited: invited ?? this.invited,
+    loading: loading ?? this.loading,
+    error: error ?? this.error,
+    collapsed: collapsed ?? this.collapsed,
+  );
 }
 
 /// The outcome of an orb card action (issue #96, #97, #98, #102): the

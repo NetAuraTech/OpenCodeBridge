@@ -223,6 +223,9 @@ enum AppStringKey {
   presetName,
   presetNameRequired,
   presetSaving,
+  // Invitation section (spec #846, issue #872).
+  imageDefaultInvitation,
+  couldNotLoadImageDefaults,
   // Image provenance on the orb card (spec #846, issue #875).
   legacyImage,
   // New project dialog (#785).
@@ -693,6 +696,8 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.presetName: 'Preset name',
   AppStringKey.presetNameRequired: 'Give the preset a name.',
   AppStringKey.presetSaving: 'Saving…',
+  AppStringKey.imageDefaultInvitation: 'Projects without an image default',
+  AppStringKey.couldNotLoadImageDefaults: 'Could not load the image defaults.',
   AppStringKey.legacyImage: 'legacy image',
   AppStringKey.couldNotLoadOrbList: 'Could not load the orb list.',
   AppStringKey.couldNotListOrbs:
@@ -1337,6 +1342,9 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.presetName: 'Nom du préréglage',
   AppStringKey.presetNameRequired: 'Donnez un nom au préréglage.',
   AppStringKey.presetSaving: 'Enregistrement…',
+  AppStringKey.imageDefaultInvitation: 'Projets sans défaut d’image',
+  AppStringKey.couldNotLoadImageDefaults:
+      'Impossible de charger les défauts d’image.',
   AppStringKey.legacyImage: 'image héritée',
   AppStringKey.couldNotLoadOrbList: 'Impossible de charger la liste des orbs.',
   AppStringKey.couldNotListOrbs:
