@@ -365,6 +365,22 @@ x''';
             'the base plugin (replaced by the #864 change) must stay a '
             'recognized stale copy so a startup refreshes it in place',
       );
+      // Issue #880: this change replaces the base's plugin (the #864-era
+      // surface — the ten tools, orb_presets' edit/delete included — as the
+      // spec/846-orb-image-presets integration branch ships it) with the
+      // one whose orb_spawn render names the image_required refusal, so the
+      // SHA-256 of the replaced version's bytes (the base, 02841c4) must be
+      // recorded — same contract, same convention (the digest the check
+      // re-derives from the named git reference).
+      expect(
+        OrbAgentTools.previousDigests['opencodebridge_orbs.ts']?.contains(
+          '85c655c0d68d9024faea4a388eba5d12f21e4ee798f0f09b969c37200c35577c',
+        ),
+        isTrue,
+        reason:
+            'the base plugin (replaced by the #880 change) must stay a '
+            'recognized stale copy so a startup refreshes it in place',
+      );
       // Issue #615: the #588-era entry be9158c0 was computed over the
       // source span (the leading newline included) of the pre-#588 plugin —
       // the runtime value the pre-#588 bridges actually materialized has a
@@ -579,6 +595,24 @@ function bridgeUrl() {''';
     // And the tool doc no longer promises a different text is "always
     // dispatched anew": it says a busy orb refuses, not stacks.
     expect(source, isNot(contains('always dispatched anew, even while')));
+  });
+
+  test('a spawn naming no image is refused with the preset list '
+      '(issue #880)', () async {
+    await OrbAgentTools.materialize(into: temp);
+    final source = File('${temp.path}/opencodebridge_orbs.ts')
+        .readAsStringSync();
+    // The spawn surface answers the bridge's image_required refusal (issue
+    // #880, contract A) by naming the refusal and the available presets —
+    // never by falling through to the generic "failed" text, and never by
+    // dispatching onto an implicit fallback image.
+    expect(source, contains('code === "image_required"'));
+    expect(source, contains('no task was dispatched'));
+    expect(source, contains('Available presets: '));
+    // The description no longer promises the all-in-one default image: a
+    // project without a default is refused with the preset list.
+    expect(source, contains('there is no implicit fallback image'));
+    expect(source, isNot(contains('keeps the default orb image')));
   });
 
   test(
@@ -832,6 +866,48 @@ process.stdout.write(JSON.stringify(Object.keys(tools)))
     );
     expect(stopOutput, contains('Refused (orb_host_only)'));
     expect(stopOutput, contains('You are the dispatched orb'));
+  });
+
+  test('orb_spawn renders the image_required refusal with the preset list '
+      '(issue #880)', () async {
+    final nodeAvailable = await Process.run('node', [
+      '--version',
+    ]).then((r) => r.exitCode == 0, onError: (_) => false);
+    if (!nodeAvailable) {
+      markTestSkipped('node not found on PATH');
+      return;
+    }
+
+    // The bridge's 400 refusal (issue #880, contract A): the tool renders
+    // the reason the body carries and the available presets — and never
+    // dispatches anything.
+    final bridge = _FakeBridge();
+    addTearDown(bridge.dispose);
+    await bridge.server;
+    bridge.status = 400;
+    bridge.body = {
+      'error': 'image_required',
+      'details':
+          'the spawn names no image and the project carries no image '
+          'default — name one via the spawn\'s "image" parameter, or bind '
+          'one as the project\'s image default (the app\'s Orbs tab wizard); '
+          'there is no implicit fallback image.',
+      'presets': ['alpha', 'zebra'],
+    };
+
+    final source = OrbAgentTools.files['opencodebridge_orbs.ts']!;
+    final output = await _runPluginTool(
+      source: source,
+      tool: 'orb_spawn',
+      args: {'task': 'do the thing'},
+      bridge: bridge,
+      scenario: 'image_required refusal',
+    );
+
+    expect(output, contains('refused (image_required)'));
+    expect(output, contains('no task was dispatched'));
+    expect(output, contains('Available presets: alpha, zebra.'));
+    expect(output, contains('no implicit fallback image'));
   });
 
   // Issue #141: the create-if-missing contract froze the fix out of every

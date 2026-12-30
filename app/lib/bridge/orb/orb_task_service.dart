@@ -54,6 +54,25 @@ class OrbAmbiguousError implements Exception {
   String toString() => 'OrbAmbiguousError($project: $names)';
 }
 
+/// The spawn names no image and the project carries no image default (issue
+/// #880, contract A of spec #846): the expand phase's all-in-one fallback is
+/// retired — the refusal is the caller's typed answer (issue #841's window
+/// rule: it settles no record), carrying the preset tier's available names so
+/// the caller answers it: name one via the spawn's `image` parameter, or bind
+/// one as the project's image default (the app's Orbs tab wizard). There is
+/// no implicit fallback image.
+class OrbImageRequiredError implements Exception {
+  const OrbImageRequiredError(this.presets);
+
+  /// The available preset names — the store's list order (sorted by name);
+  /// empty when the tier holds none, and the refusal then names the create
+  /// path instead of the list.
+  final List<String> presets;
+
+  @override
+  String toString() => 'OrbImageRequiredError($presets)';
+}
+
 /// No task with this id (the persisted tasks.json is the single source).
 class OrbTaskNotFoundError implements Exception {
   const OrbTaskNotFoundError(this.id);
@@ -437,8 +456,8 @@ class OrbTaskService {
   /// back to — a preset-name reference per project, read at the spawn's
   /// expand phase. The composition root wires it (the bridge's
   /// image-default store, issue #855); unwired — or the project carries no
-  /// default — the spawn keeps the current all-in-one behavior (the refusal
-  /// flip lands in the contract ticket, #880).
+  /// default — the spawn is refused with the available preset list (issue
+  /// #880, contract A: the all-in-one fallback is retired).
   final OrbImageDefaultStore? imageDefaults;
 
   /// The completion poll pace; also the test seam (tests drive completion
@@ -690,9 +709,9 @@ class OrbTaskService {
   /// creation only — a wake keeps the targeted orb's own image. `null` falls
   /// back to the project's image default (issue #856, spec #846) — the preset
   /// name the project carries in [imageDefaults] — when it has one, riding
-  /// the very same resolution; a project without one keeps the current
-  /// all-in-one behavior (the refusal flip lands in the contract ticket,
-  /// #880).
+  /// the very same resolution; a project without one is refused (issue
+  /// #880, contract A) with the available preset list — there is no implicit
+  /// fallback image.
   ///
   /// [task] is delivered to the orb's agent exactly as given (trimmed, issue
   /// #147) — no prompt text is prepended or appended. [callerSession] and
@@ -831,9 +850,11 @@ class OrbTaskService {
       // image default (the preset-name reference [imageDefaults] holds per
       // project) — the very same resolution rides it, and so does everything
       // downstream (the lazy ensure inside the create, the `ocb.image`
-      // label, the stamp). A project with no default — or no store wired —
-      // keeps the current all-in-one behavior until the contract ticket
-      // (#880) flips it to a refusal.
+      // label, the stamp). Issue #880 (contract A): a spawn that resolves to
+      // no image — no `image` parameter, no project default — is refused
+      // with the preset tier's available names: the all-in-one fallback is
+      // retired, and the refusal settles no record (the caller's typed
+      // answer).
       var imageName = image;
       final defaults = imageDefaults;
       if ((imageName == null || imageName.isEmpty) && defaults != null) {
@@ -855,7 +876,24 @@ class OrbTaskService {
         }
         preset = await store.require(imageName);
       } else {
-        preset = null;
+        // Issue #880 (contract A): name one, or bind one — there is no
+        // implicit fallback image. The refusal carries the tier's available
+        // names, so it needs the preset store; the unwired bridge answers
+        // the pipeline family's named refusal instead (the list would be
+        // unreadable there).
+        final store = presets;
+        final imageBuilder = presetImages;
+        if (store == null || imageBuilder == null) {
+          throw const OrbRefusalError(
+            OrbRefusalError.imageUnavailable,
+            'the bridge has no preset image pipeline wired — a spawn that '
+            'names no image and a project that carries no image default '
+            'needs the preset store and the image builder',
+          );
+        }
+        throw OrbImageRequiredError([
+          for (final row in await store.list()) '${row['name']}',
+        ]);
       }
 
       (record, created) = await _targetOrCreateOrb(
@@ -869,8 +907,9 @@ class OrbTaskService {
     } catch (e) {
       // The typed answers are the caller's, never recorded (issue #841): a
       // refusal, an ambiguity, a project refusal, an unknown preset name
-      // (issue #853's `preset_not_found`), or a failed image build (issue
-      // #854's `docker_build_failed`) is the answer the caller acts on;
+      // (issue #853's `preset_not_found`), a missing image (issue #880's
+      // `image_required`), or a failed image build (issue #854's
+      // `docker_build_failed`) is the answer the caller acts on;
       // only a real failure (the spawn could not proceed — a boot failure,
       // the entrypoint's verdict, spec §6.4/§6.5) settles the pre-window
       // record. The build refusal names its cause and settles nothing: the
@@ -881,6 +920,7 @@ class OrbTaskService {
           e is! OrbAmbiguousError &&
           e is! OrbSpawnProjectError &&
           e is! OrbPresetNotFoundError &&
+          e is! OrbImageRequiredError &&
           e is! OrbImageBuildError) {
         await _settleSpawnPreFailure(
           projectId: projectId,
@@ -894,13 +934,13 @@ class OrbTaskService {
       }
       rethrow;
     }
-    // Issue #853: the answer stamps the image the orb runs on — the
-    // preset's resolved pins when this spawn created an orb on a named
-    // preset (the create path resolved the descriptor and ensured its
-    // image), the embedded toolchain otherwise (a wake keeps the orb's
-    // image; the default path stamps the embedded image's pins, issue
-    // #354).
-    final toolchain = created && preset != null
+    // Issue #853/#880: the answer stamps the image the orb runs on — the
+    // preset's resolved pins when this spawn created an orb (issue #880:
+    // every create resolves a descriptor up front — the named `image` or
+    // the project's default; the all-in-one's null case is retired), the
+    // embedded toolchain on a wake (a wake keeps the targeted orb's own
+    // image, issue #354 — never the default's pins).
+    final toolchain = created
         ? OrbPresetDockerfile.toolchainPins(preset)
         : OrbEmbedded.toolchain;
     if (created) {

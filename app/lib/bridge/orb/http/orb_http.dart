@@ -130,8 +130,9 @@ const String orbsPath = '/api/orbs';
 /// behind the global `orb_spawn` tool. `image` (issue #853, spec #846) is
 /// the image preset's name the new orb is created on — the preset's image
 /// is ensured lazily before the create; absent falls back to the project's
-/// image default (issue #856), a project without one keeping the default
-/// orb image.
+/// image default (issue #856), and a project without one is refused 400
+/// `image_required` carrying the available preset list (issue #880,
+/// contract A — there is no implicit fallback image).
 const String orbSpawnPath = '/api/orb/spawn';
 
 /// The spawn surface's wait (issue #99, spec §8.3): `POST` with the body
@@ -619,6 +620,26 @@ Future<void> _withOrbErrorMapping(
       'error': 'toolchain_unknown',
       'pick': e.pick,
       'details': e.message,
+    });
+  } on OrbImageRequiredError catch (e) {
+    // Issue #880 (contract A): the spawn names no image and the project
+    // carries no image default — the all-in-one fallback is retired. The
+    // refusal carries the preset tier's available names so the caller
+    // answers it; an empty tier names the create path instead of the list.
+    _writeOrbError(response, HttpStatus.badRequest, {
+      'error': 'image_required',
+      'details': e.presets.isEmpty
+          ? 'the spawn names no image and the project carries no image '
+                'default, and the preset tier holds none — create a '
+                "preset first (the app's Orbs tab wizard, or the "
+                'orb_presets tool), then name one via the spawn\'s '
+                '"image" parameter or bind one as the project\'s image '
+                'default; there is no implicit fallback image.'
+          : 'the spawn names no image and the project carries no image '
+                "default — name one via the spawn's \"image\" parameter, "
+                "or bind one as the project's image default (the app's "
+                'Orbs tab wizard); there is no implicit fallback image.',
+      'presets': e.presets,
     });
   } on OrbRefusalError catch (e) {
     _writeOrbError(response, HttpStatus.badRequest, {
@@ -1160,8 +1181,9 @@ Future<void> _handleOrbCreate(
 /// absent keeps the internal `orb/<id>` default), "image"?: the image
 /// preset's name the new orb is created on (issue #853, spec #846 — the
 /// preset's image is ensured lazily before the create; absent falls back to
-/// the project's image default, issue #856 — a project without one keeps the
-/// default orb image), "dispatchId"?: the caller's own id for this dispatch —
+/// the project's image default, issue #856 — a project without one is
+/// refused 400 `image_required` with the available preset list, issue #880,
+/// contract A), "dispatchId"?: the caller's own id for this dispatch —
 /// a retry repeats it and returns the running task, a new id dispatches anew
 /// (issue #147)}. The session/directory pair identifies the caller (the tool's
 /// context): the project is resolved from them — never an argument — and the

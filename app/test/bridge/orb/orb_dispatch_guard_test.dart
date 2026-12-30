@@ -35,7 +35,10 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
+import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/health.dart';
+import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
+import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_default_store.dart';
 import 'package:opencodebridge/bridge/orb/orb_preset_store.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
@@ -115,6 +118,20 @@ Future<(int, String)> _deleteRaw(Uri base, String path, String body) async {
     client.close(force: true);
   }
 }
+
+/// The image pipeline's docker seam (issue #880 wiring): `docker image
+/// inspect` always answers "present", so the builder reuses and never
+/// builds; the spawner throws if a build is ever attempted — the wiring must
+/// not hide a build path.
+Future<DockerCliResult> _imagePresent(
+  List<String> argv, {
+  String? workingDirectory,
+}) async => const DockerCliResult(exitCode: 0, stdout: '[]', stderr: '');
+
+Future<DockerProcess> _neverBuilds(
+  List<String> argv, {
+  String? workingDirectory,
+}) => throw StateError('no image build must run in this test');
 
 const _project = OpencodeProject(
   id: 'prj_1',
@@ -346,14 +363,41 @@ void main() {
   late _FakeOrbs orbs;
   late _FakeBackend backend;
 
+  // The image pipeline the dispatch tests wire (issue #880): the 'dev'
+  // preset created and bound as prj_1's image default, the builder over a
+  // docker seam that answers "present" — so the host-caller spawns below
+  // proceed exactly as they did before the refusal flip (the guard's
+  // orb-hosted refusals run before image resolution either way; the flip's
+  // own tests live in orb_spawn_endpoint_test.dart's #880 group).
+  late Directory pipelineDir;
+  late OrbBuildContext pipelineContext;
+  late OrbPresetStore pipelinePresets;
+  late OrbImageDefaultStore pipelineDefaults;
+  late OrbImageBuilder pipelineBuilder;
+
   setUp(() async {
     temp = await Directory.systemTemp.createTemp('orb-dispatch-guard');
     tasksFile = File('${temp.path}/tasks.json');
     orbs = _FakeOrbs();
     backend = _FakeBackend(_FakeOpencode());
+    pipelineDir = await Directory.systemTemp.createTemp('orb-guard-pipeline');
+    pipelineContext = OrbBuildContext(dir: pipelineDir);
+    await pipelineContext.materialize();
+    pipelinePresets = OrbPresetStore(dir: pipelineContext.presetsDir);
+    await pipelinePresets.create(name: 'dev', toolchains: ['node']);
+    pipelineDefaults = OrbImageDefaultStore(
+      file: File('${pipelineDir.path}/image-defaults.json'),
+    );
+    await pipelineDefaults.set('prj_1', 'dev');
+    pipelineBuilder = OrbImageBuilder(
+      context: pipelineContext,
+      run: _imagePresent,
+      spawn: _neverBuilds,
+    );
   });
 
   tearDown(() async {
+    await pipelineDir.delete(recursive: true);
     await temp.delete(recursive: true);
   });
 
@@ -364,6 +408,12 @@ void main() {
       sessions: backend,
       file: tasksFile,
       modelService: (url, password) => backend.opencode,
+      // Issue #880: the image pipeline — the 'dev' default answers the
+      // spawns that name no image, exactly as they resolved before the
+      // refusal flip.
+      presets: pipelinePresets,
+      presetImages: pipelineBuilder,
+      imageDefaults: pipelineDefaults,
     );
   }
 
