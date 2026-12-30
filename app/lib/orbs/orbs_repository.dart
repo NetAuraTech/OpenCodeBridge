@@ -87,6 +87,133 @@ class OrbsRepository {
     }
   }
 
+  /// The preset create (spec #846, issue #850's endpoint; the UI's create
+  /// flow is #866): `POST /api/orb/presets` with the descriptor body — the
+  /// name and the pick fields (an absent field is an empty list). The
+  /// store validates the whole descriptor and answers 201 with the stored
+  /// row. Failures surface as [OrbPresetError]: the 400 `invalid_body` /
+  /// `invalid_preset` / `toolchain_unknown` refusals (the reason in
+  /// `details`) and the 409 `preset_name_taken` conflict. The UI's write
+  /// carries no session: the human is unrestricted (the #819 host-only
+  /// guard's null/empty rule).
+  Future<OrbPresetRecord> createPreset({
+    required String name,
+    List<String> toolchains = const [],
+    List<String> services = const [],
+    List<String> packages = const [],
+    List<String> sources = const [],
+  }) async {
+    try {
+      final response = await bridgeRequest(
+        sharedClientPool.forBase(_base),
+        'POST',
+        _base.replace(path: 'api/orb/presets'),
+        body: jsonEncode({
+          'name': name,
+          'toolchains': toolchains,
+          'services': services,
+          'packages': packages,
+          'sources': sources,
+        }),
+        contentType: ContentType.json,
+      );
+      final body = await response.transform(const Utf8Decoder()).join();
+      if (response.statusCode == HttpStatus.created) {
+        return OrbPresetRecord.fromJson(jsonDecode(body));
+      }
+      throw _presetError(response.statusCode, body);
+    } on OrbPresetError {
+      rethrow;
+    } on OrbsRepositoryError {
+      rethrow;
+    } catch (error) {
+      throw OrbsRepositoryError(0, '$error');
+    }
+  }
+
+  /// The preset edit (spec #846, issue #864's endpoint; the UI's edit flow
+  /// is #866): `PUT /api/orb/presets` with the same descriptor body — a
+  /// **full replacement with no rename**: the name is the immutable
+  /// reference key, an absent pick field is an empty list (no merge), the
+  /// written row carries the key's name. Success is 200 with the replaced
+  /// row. A 404 `preset_not_found` (edit never creates) or a descriptor
+  /// refusal is an [OrbPresetError].
+  Future<OrbPresetRecord> editPreset({
+    required String name,
+    List<String> toolchains = const [],
+    List<String> services = const [],
+    List<String> packages = const [],
+    List<String> sources = const [],
+  }) async {
+    try {
+      final response = await bridgeRequest(
+        sharedClientPool.forBase(_base),
+        'PUT',
+        _base.replace(path: 'api/orb/presets'),
+        body: jsonEncode({
+          'name': name,
+          'toolchains': toolchains,
+          'services': services,
+          'packages': packages,
+          'sources': sources,
+        }),
+        contentType: ContentType.json,
+      );
+      final body = await response.transform(const Utf8Decoder()).join();
+      if (response.statusCode == HttpStatus.ok) {
+        return OrbPresetRecord.fromJson(jsonDecode(body));
+      }
+      throw _presetError(response.statusCode, body);
+    } on OrbPresetError {
+      rethrow;
+    } on OrbsRepositoryError {
+      rethrow;
+    } catch (error) {
+      throw OrbsRepositoryError(0, '$error');
+    }
+  }
+
+  /// The preset delete (spec #846, issue #864's endpoint; the UI's delete
+  /// flow is #866): `DELETE /api/orb/presets` with the `{"name": …}` body.
+  /// The delete **succeeds while the preset is referenced** — the answer
+  /// carries `usedBy` (the projects whose image default names it; the
+  /// references stay stored, the consumer-side fallout is the referencing
+  /// tickets'). Success is 200 with `{"name": …, "usedBy": […]}`; a 404
+  /// `preset_not_found` is an [OrbPresetError].
+  Future<OrbPresetDeleteResult> deletePreset(String name) async {
+    try {
+      final response = await bridgeRequest(
+        sharedClientPool.forBase(_base),
+        'DELETE',
+        _base.replace(path: 'api/orb/presets'),
+        body: jsonEncode({'name': name}),
+        contentType: ContentType.json,
+      );
+      final body = await response.transform(const Utf8Decoder()).join();
+      if (response.statusCode == HttpStatus.ok) {
+        final decoded = jsonDecode(body);
+        final map = decoded is Map<String, Object?> ? decoded : const {};
+        final usedBy = map['usedBy'];
+        return OrbPresetDeleteResult(
+          name: map['name'] is String ? map['name'] as String : name,
+          usedBy: usedBy is List
+              ? [
+                  for (final item in usedBy)
+                    if (item is String) item,
+                ]
+              : const [],
+        );
+      }
+      throw _presetError(response.statusCode, body);
+    } on OrbPresetError {
+      rethrow;
+    } on OrbsRepositoryError {
+      rethrow;
+    } catch (error) {
+      throw OrbsRepositoryError(0, '$error');
+    }
+  }
+
   /// Create the orb [name] in [project] (spec §2.3). The bridge blocks for
   /// the whole boot (up to its 10-minute wait) before answering 201 — the
   /// create wizard keeps its sheet open over that wait and streams the
@@ -397,6 +524,17 @@ class OrbsRepository {
     return code ?? body;
   }
 
+  /// The wire error of a failed preset write, decoded to [OrbPresetError]:
+  /// the refusal's `details` when there is one, its `error` code when
+  /// there are none — the family's 500 catch-all included.
+  static OrbPresetError _presetError(int statusCode, String body) {
+    final decoded = const JsonDecoder().convert(body);
+    final map = decoded is Map<String, Object?> ? decoded : const {};
+    final code = map['error'] is String ? map['error'] as String : '';
+    final details = map['details'] is String ? map['details'] as String : null;
+    return OrbPresetError(statusCode: statusCode, code: code, details: details);
+  }
+
   /// The wire error of a failed create, decoded to [OrbCreateError]:
   /// `name_taken` (409), the up-front refusals (400, code + details), and
   /// the failed boot (502 `orb_boot_failed`, with its log tail).
@@ -467,4 +605,53 @@ class OrbsRepositoryError implements Exception {
 
   @override
   String toString() => 'OrbsRepositoryError($statusCode: $message)';
+}
+
+/// A refusal of an image preset write (spec #846, issue #866): the wire
+/// `error` code and the clear [details] — the 400 `invalid_preset` /
+/// `toolchain_unknown` descriptor refusals (the catalogue's reason), the
+/// 409 `preset_name_taken` conflict (the name is the globally-unique
+/// reference key), the 404 `preset_not_found` of an edit/delete against an
+/// unknown name.
+class OrbPresetError implements Exception {
+  const OrbPresetError({
+    required this.statusCode,
+    required this.code,
+    this.details,
+  });
+
+  /// The taken-name conflict (409).
+  static const String nameTaken = 'preset_name_taken';
+
+  /// The unknown-name 404 (the edit/delete surface's named refusal).
+  static const String notFound = 'preset_not_found';
+
+  /// The HTTP status (400 refusal, 404 unknown, 409 taken).
+  final int statusCode;
+
+  /// The wire `error` code (`preset_name_taken`, `preset_not_found`,
+  /// `invalid_preset`, `toolchain_unknown`).
+  final String code;
+
+  /// The clear message for the user (the refusal's detail).
+  final String? details;
+
+  @override
+  String toString() => 'OrbPresetError($statusCode: $code)';
+}
+
+/// The answer of a successful preset delete (issue #864's wire): the
+/// deleted name and the projects whose image default still references it —
+/// the delete succeeds while referenced; the references stay stored.
+class OrbPresetDeleteResult {
+  const OrbPresetDeleteResult({required this.name, this.usedBy = const []});
+
+  /// The deleted preset's name.
+  final String name;
+
+  /// The projects whose image default names the deleted preset.
+  final List<String> usedBy;
+
+  @override
+  String toString() => 'OrbPresetDeleteResult(name: $name, usedBy: $usedBy)';
 }
