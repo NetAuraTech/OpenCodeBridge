@@ -85,15 +85,19 @@ A Docker container running its own opencode service on a dedicated clone of one 
 _Avoid_: container (too generic), sandbox, devcontainer
 
 **Orb image**:
-The Docker image an orb's container runs: the orb-mechanism base (git, gh, the opencode CLI, ssh, the boot entrypoint) plus what its image preset installs — toolchains and packages. An image is built from exactly one preset; no implicit all-in-one image exists.
+The Docker image an orb's container runs: the orb-mechanism base (git, gh, the opencode CLI, ssh, the boot entrypoint) plus what its image preset installs — catalogue entries (toolchains and services) and apt packages. An image is built from exactly one preset; no implicit all-in-one image exists.
 _Avoid_: base image, sandbox image (those name the mechanism, not the artefact)
 
 **Image preset**:
-A named, reusable definition of what an orb image installs: toolchain picks from the app's catalogue, extra apt packages, and extra apt sources. A project references one preset as its image default; an agent picks one when spawning an orb.
+A named, reusable definition of what an orb image installs: catalogue picks — toolchains and services — plus extra apt packages and extra apt sources. A project references one preset as its image default; an agent picks one when spawning an orb.
 _Avoid_: image profile, image template, flavour
 
+**Catalogue**:
+The app's list of installable image entries: toolchains and services, each pinned to an explicit version by the app; extending it is an app release. A preset picks catalogue entries — apt packages and sources are the user's additions outside it.
+_Avoid_: repository, registry, store
+
 **Toolchain**:
-A language/runtime stack an orb image can install, pinned to an explicit version by the app's catalogue (flutter, node, php, rust…). A preset picks toolchains; apt packages and sources are the user's free additions outside the catalogue.
+A language/runtime stack an orb image can install, pinned to an explicit version by the app's catalogue (flutter, node, php, rust…). The catalogue's other kind of entry is a service (postgres, redis…); a preset picks both, apt packages and sources are the user's free additions outside the catalogue.
 _Avoid_: dependency, package (a package is an apt addition, not a catalogue toolchain)
 
 **Orb session**:
