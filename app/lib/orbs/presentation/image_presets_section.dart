@@ -107,7 +107,7 @@ class ImagePresetsSection extends ConsumerWidget {
                           style: const TextStyle(fontWeight: FontWeight.w500),
                         ),
                         Text(
-                          _composition(preset, l10n),
+                          presetCompositionSummary(preset, l10n),
                           style: TextStyle(fontSize: 12, color: scheme.outline),
                         ),
                         if (preset.usedBy.isNotEmpty)
@@ -207,29 +207,31 @@ class ImagePresetsSection extends ConsumerWidget {
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message)));
   }
+}
 
-  /// The row's composition summary (issue #865): the Catalogue toolchains
-  /// and services the preset picks, the free apt packages and sources on
-  /// top — the non-empty segments only, in the descriptor's field order. A
-  /// preset without picks says so (the agent tool renders the same fact):
-  /// the row never renders bare.
-  static String _composition(OrbPresetRecord preset, AppLocalizations l10n) {
-    final parts = <String>[
-      if (preset.toolchains.isNotEmpty)
-        '${l10n.t(AppStringKey.presetToolchains)}: '
-            '${preset.toolchains.join(', ')}',
-      if (preset.services.isNotEmpty)
-        '${l10n.t(AppStringKey.presetServices)}: '
-            '${preset.services.join(', ')}',
-      if (preset.packages.isNotEmpty)
-        '${l10n.t(AppStringKey.presetPackages)}: '
-            '${preset.packages.join(', ')}',
-      if (preset.sources.isNotEmpty)
-        '${l10n.t(AppStringKey.presetSources)}: '
-            '${preset.sources.join(', ')}',
-    ];
-    return parts.isEmpty
-        ? l10n.t(AppStringKey.presetNoPicks)
-        : parts.join(' · ');
-  }
+/// The row's composition summary (issue #865): the Catalogue toolchains
+/// and services the preset picks, the free apt packages and sources on
+/// top — the non-empty segments only, in the descriptor's field order. A
+/// preset without picks says so (the agent tool renders the same fact):
+/// the row never renders bare.
+///
+/// Shared with the preset wizard's SOURCE rows (issue #868): the wizard
+/// mirrors the section's row idiom, so both render the same summary from
+/// the same function — one composition format, two surfaces.
+String presetCompositionSummary(OrbPresetRecord preset, AppLocalizations l10n) {
+  final parts = <String>[
+    if (preset.toolchains.isNotEmpty)
+      '${l10n.t(AppStringKey.presetToolchains)}: '
+          '${preset.toolchains.join(', ')}',
+    if (preset.services.isNotEmpty)
+      '${l10n.t(AppStringKey.presetServices)}: '
+          '${preset.services.join(', ')}',
+    if (preset.packages.isNotEmpty)
+      '${l10n.t(AppStringKey.presetPackages)}: '
+          '${preset.packages.join(', ')}',
+    if (preset.sources.isNotEmpty)
+      '${l10n.t(AppStringKey.presetSources)}: '
+          '${preset.sources.join(', ')}',
+  ];
+  return parts.isEmpty ? l10n.t(AppStringKey.presetNoPicks) : parts.join(' · ');
 }
