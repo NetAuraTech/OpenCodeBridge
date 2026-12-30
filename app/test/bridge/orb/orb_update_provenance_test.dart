@@ -11,7 +11,12 @@
 // onto the project's configured image default — the preset's image built
 // lazily through the two-tier ensure chain, and the `ocb.image` label
 // stamped on the recreated container (the orb is no longer legacy) — while
-// the no-default legacy update keeps the base-image behavior. Wake keeps
+// the no-default legacy update keeps the base-image behavior. The delete
+// fallout (issue #878, spec #846 §2.8) is tested here too: an orb whose
+// OWN referenced preset was deleted (#864) keeps its image, and its update
+// refuses with the family's named `OrbPresetNotFoundError` — the
+// descriptor is gone, there is nothing to update onto, and the refusal
+// settles nothing (no build, no container touched). Wake keeps
 // the image: a woken orb is not recreated (the create-only pattern
 // `branch` established, issue #853).
 //
@@ -426,6 +431,12 @@ void main() {
     /// #856): distinct from the base image's expected tag.
     const ownTag = 'orb:dev-0123456789ab';
 
+    /// The preset the labeled orbs' own tags name (issues #853/#856): the
+    /// tag's slug IS the preset's immutable name (#850), so `orb:dev-…`
+    /// names `dev` — the #878 tests create it and then delete it (the
+    /// descriptor gone from the tier).
+    const ownPreset = 'dev';
+
     /// The preset the project's image default names in the migration
     /// tests (issue #877): a catalogue toolchain (`node` — its recipe
     /// ships in the image), so the generated context and the preset tag
@@ -653,6 +664,11 @@ void main() {
       // (issue #856's spawn fallback): the update must never consult
       // it — the orb's own provenance is the only image it follows.
       writeImageDefault('prod');
+      // The tier carries the orb's OWN preset (issue #878's resolve): the
+      // update resolves `dev` — its recorded tag's slug — against the
+      // store and proceeds on the recorded tag; the default (`prod`)
+      // stays unconsulted.
+      await presets().create(name: ownPreset, toolchains: const ['node']);
 
       // The migration seams are wired (issue #877): a LABELED orb's
       // update never consults the default, so the migration never runs —
@@ -969,6 +985,184 @@ void main() {
         ),
         isEmpty,
       );
+    });
+
+    test('a stopped orb whose own preset was deleted refuses the update '
+        'with the named error — it keeps its image, nothing touched '
+        '(issue #878)', () async {
+      // The store keeps references (issue #864): the preset an orb was
+      // built from can be deleted after the fact — the descriptor is
+      // gone, so the update has nothing to update onto: the family's
+      // named `preset_not_found` (the #877 migration edge's error,
+      // generalized to the orb's OWN provenance), and the orb keeps its
+      // image until the human acts (spec #846: built orbs keep their
+      // image; the refusal is a STOP, not a destructive action).
+      final store = presets();
+      await store.create(name: ownPreset, toolchains: const ['node']);
+      await store.delete(ownPreset);
+      final row = addOrb(state: 'exited', image: ownTag);
+      stateDir();
+      setMarker();
+      hostConfig();
+      orbEnv();
+
+      await expectLater(
+        service(presets: store).update(orbId),
+        throwsA(
+          isA<OrbPresetNotFoundError>().having(
+            (e) => e.name,
+            'name',
+            ownPreset,
+          ),
+        ),
+      );
+
+      // The refusal settles nothing: the row is the very one added —
+      // still labeled with its own tag — the stop marker is untouched,
+      // and no container was stopped, removed, or recreated, no image
+      // built, no volume removed.
+      expect(docker.rows.single, same(row));
+      expect(row.labels['ocb.image'], ownTag);
+      expect(markerPresent(), isTrue);
+      expect(
+        docker.runArgs.where(
+          (a) => a.first == 'stop' || a.first == 'rm' || a.first == 'create',
+        ),
+        isEmpty,
+        reason: 'the refusal never touches the container',
+      );
+      expect(
+        docker.spawnArgs,
+        isEmpty,
+        reason: 'nothing is built for a dead reference',
+      );
+      expect(
+        docker.volumeRmNames,
+        isEmpty,
+        reason: 'the refusal never removes a volume',
+      );
+    });
+
+    test('a running orb whose own preset was deleted keeps running — the '
+        'update refuses before anything is touched (issue #878)', () async {
+      final store = presets();
+      await store.create(name: ownPreset, toolchains: const ['node']);
+      await store.delete(ownPreset);
+      final row = addOrb(state: 'running', port: 49321, image: ownTag);
+      stateDir();
+      hostConfig();
+      orbEnv();
+
+      await expectLater(
+        service(
+          orbServiceFor: (url, password) => _IdleOrbService(),
+          presets: store,
+        ).update(orbId),
+        throwsA(
+          isA<OrbPresetNotFoundError>().having(
+            (e) => e.name,
+            'name',
+            ownPreset,
+          ),
+        ),
+      );
+
+      // The built orb keeps running on its image until the human acts:
+      // the row is the very one added — still running, same port, same
+      // label — and nothing was stopped, removed, recreated, or built.
+      expect(docker.rows.single, same(row));
+      expect(row.state, 'running');
+      expect(row.port, 49321);
+      expect(row.labels['ocb.image'], ownTag);
+      expect(
+        docker.runArgs.where(
+          (a) => a.first == 'stop' || a.first == 'rm' || a.first == 'create',
+        ),
+        isEmpty,
+        reason: 'the refusal never touches the running container',
+      );
+      expect(docker.spawnArgs, isEmpty);
+      expect(docker.volumeRmNames, isEmpty);
+    });
+
+    test('the refusal is per-orb — another orb of the same project '
+        'updates on its own image while the dead one refuses '
+        '(issue #878)', () async {
+      const otherId = 'e5f6a7b8';
+      const otherTag = 'orb:prod-0123456789ab';
+      final store = presets();
+      await store.create(name: ownPreset, toolchains: const ['node']);
+      await store.create(name: 'prod', toolchains: const ['node']);
+      await store.delete(ownPreset);
+      final dead = addOrb(state: 'exited', image: ownTag);
+      stateDir();
+      final alive = addOrb(id: otherId, state: 'exited', image: otherTag);
+      stateDir(otherId);
+      setMarker();
+      hostConfig();
+      orbEnv();
+
+      // The orb whose preset was deleted refuses — the named error,
+      // nothing touched: its row is the very one added.
+      await expectLater(
+        service(presets: store).update(orbId),
+        throwsA(
+          isA<OrbPresetNotFoundError>().having(
+            (e) => e.name,
+            'name',
+            ownPreset,
+          ),
+        ),
+      );
+      expect(docker.rows.firstWhere((r) => r.id == orbId), same(dead));
+
+      // The other orb is untouched by the refusal and updates on its
+      // OWN image — its preset resolves, the recreate lands on its tag,
+      // the label rides forward.
+      final record = await service(presets: store).update(otherId);
+      expect(record.state, 'stopped');
+      expect(createArgv().last, otherTag);
+      expect(
+        docker.rows.firstWhere((r) => r.id == otherId).labels['ocb.image'],
+        otherTag,
+      );
+      expect(
+        docker.rows.firstWhere((r) => r.id == otherId),
+        isNot(same(alive)),
+        reason: 'the other orb is recreated on its own image',
+      );
+      // The dead orb's row survived the other's update: still labeled,
+      // never stopped, removed, or recreated — and no volume went.
+      expect(docker.rows.firstWhere((r) => r.id == orbId), same(dead));
+      expect(dead.labels['ocb.image'], ownTag);
+      expect(
+        docker.volumeRmNames,
+        isEmpty,
+        reason: 'neither update removes a volume',
+      );
+    });
+
+    test('a labeled orb whose tag names no preset updates on its recorded '
+        'tag — the check never refuses what it cannot resolve '
+        '(issue #878)', () async {
+      // The reserved base vocabulary (#849): `orb:base-<hash>` names the
+      // mechanism base, not a preset — no descriptor to resolve, so the
+      // update proceeds on the recorded tag. The refusal is for a preset
+      // reference the tier cannot carry, never for a tag outside the
+      // preset scheme.
+      const baseTag = 'orb:base-0123456789ab';
+      addOrb(state: 'exited', image: baseTag);
+      stateDir();
+      setMarker();
+      hostConfig();
+      orbEnv();
+
+      final record = await service(presets: presets()).update(orbId);
+
+      expect(record.state, 'stopped');
+      expect(createArgv().last, baseTag);
+      expect(docker.rows.single.labels['ocb.image'], baseTag);
+      expect(docker.volumeRmNames, isEmpty);
     });
 
     test('the update recreates on the SAME volume — the workspace is '
