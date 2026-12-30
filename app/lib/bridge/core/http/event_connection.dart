@@ -60,7 +60,22 @@ class HttpEventConnection implements EventConnection {
     // byte.
     _response.write(': connected\n\n');
     _timer = Timer.periodic(keepAliveInterval, (_) => _keepAlive());
-    unawaited(_response.done.then((_) => _markGone()));
+    // Issue #838: dart:io completes [HttpResponse.done] **with the socket
+    // error** when the client goes away uncleanly (a reset mid-stream, a
+    // failed flush — the error half of dart:io's HTTP implementation), so
+    // the listener carries its own error handler: the error carries the
+    // same fact as the value path — the connection is gone — and
+    // [_markGone] is the answer either way. Without it the unawaited
+    // listener's error reached the zone unhandled: the #833 guard logged
+    // it and exited 1 — one SSE client disconnecting took the whole bridge
+    // child with it — and `_gone` never completed, so the hub never dropped
+    // the connection either.
+    unawaited(
+      _response.done.then(
+        (_) => _markGone(),
+        onError: (Object _) => _markGone(),
+      ),
+    );
   }
 
   final HttpResponse _response;
