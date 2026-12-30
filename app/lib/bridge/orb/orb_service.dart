@@ -15,6 +15,7 @@ import '../core/opencode/opencode_http_service.dart';
 import '../core/opencode/opencode_service.dart';
 import '../sessions/session_row.dart';
 import '../../sessions/model/command.dart';
+import 'orb_build_context.dart';
 import 'orb_container_start.dart';
 import 'orb_gh_credential_staging.dart';
 import 'orb_image_builder.dart';
@@ -349,12 +350,15 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// The image pipeline (the first step of creation, spec §5.3).
   final OrbImageBuilder imageBuilder;
 
-  /// The image-preset descriptor store (spec #846, issue #877): the
+  /// The image-preset descriptor store (spec #846, issues #877/#878): the
   /// per-orb update's legacy migration resolves the project's image
   /// default through it — a legacy orb (no `ocb.image` label) updates
-  /// onto the default's preset image when the project carries one. The
-  /// composition root wires it (the bridge's preset store, issue #850);
-  /// a default configured with no store wired is the named
+  /// onto the default's preset image when the project carries one — and a
+  /// labeled orb's update resolves its OWN recorded tag's preset through
+  /// it before recreating: a deleted descriptor (#864) is the family's
+  /// named `OrbPresetNotFoundError`, and the orb keeps its image (issue
+  /// #878). The composition root wires it (the bridge's preset store,
+  /// issue #850); a default configured with no store wired is the named
   /// `image_unavailable` refusal (the spawn's pattern, issue #853).
   final OrbPresetStore? presets;
 
@@ -1951,7 +1955,11 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// [OrbRefusalError.updateBusy], and — a legacy orb with a default but
   /// no preset store wired — [OrbRefusalError.imageUnavailable] (issue
   /// #877); a default naming a deleted preset propagates the family's
-  /// named `OrbPresetNotFoundError`.
+  /// named `OrbPresetNotFoundError`. A **labeled** orb whose own
+  /// referenced preset was deleted (#864) refuses with the family's named
+  /// `OrbPresetNotFoundError` before anything is touched (issue #878):
+  /// the descriptor is gone — there is nothing to update onto — and the
+  /// orb keeps its image, running or stopped, until the human acts.
   Future<OrbRecord> update(String id) async {
     final record = await _record(id);
     if (record == null) throw OrbNotFoundError(id);
@@ -2009,10 +2017,14 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     // stamps the `ocb.image` label (the orb is no longer legacy). With no
     // default configured the legacy update keeps the base-image behavior
     // (issue #876), the recreate staying legacy (no label).
+    // Issue #878 (spec #846 §2.8): a LABELED orb's own preset is resolved
+    // against the tier first — deleted (#864), it is the family's named
+    // `OrbPresetNotFoundError`, and the refusal settles nothing: the orb
+    // keeps its image, running or stopped, untouched.
     final ownImage = await _orbImage(container);
     final (newTag, stampedImage) = ownImage == null
         ? await _legacyMigrationImage(record.project)
-        : (ownImage, ownImage);
+        : await _ownProvenanceImage(ownImage);
     // The recreate mints a fresh container — and a fresh log (a fresh
     // password on its next start): the cached password dies with the
     // container it was read from (issue #812). A stopped orb's recreate
@@ -2174,6 +2186,29 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     }
     final descriptor = await store.require(fallback);
     final tag = await imageBuilder.ensurePresetImage(descriptor);
+    return (tag, tag);
+  }
+
+  /// The recreate tag and stamp for a LABELED orb's update (issue #878,
+  /// spec #846 §2.8): the orb's own tag, as-is (issue #876 — its recorded
+  /// provenance is the only image the update follows) — but when the tag
+  /// names a preset ([OrbBuildContext.presetSlugOf]), the descriptor is
+  /// resolved against the tier first ([OrbPresetStore.require]): deleted
+  /// (#864) or otherwise gone, it is the family's named
+  /// [OrbPresetNotFoundError] — there is nothing to update onto, and the
+  /// refusal settles nothing: the orb keeps its image, running or stopped,
+  /// untouched (spec #846: built orbs keep their image until the human
+  /// acts). A tag naming no preset — the reserved base vocabulary (#849)
+  /// or a shape outside the scheme — carries nothing to resolve: the
+  /// recorded tag stands as-is. With no preset store wired the tier cannot
+  /// be consulted either — the composition root always wires it; an
+  /// unwired consumer keeps the recorded tag's behavior (issue #876).
+  Future<(String, String)> _ownProvenanceImage(String tag) async {
+    final store = presets;
+    if (store != null) {
+      final slug = OrbBuildContext.presetSlugOf(tag);
+      if (slug != null) await store.require(slug);
+    }
     return (tag, tag);
   }
 

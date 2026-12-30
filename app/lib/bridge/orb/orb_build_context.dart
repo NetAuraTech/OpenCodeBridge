@@ -88,6 +88,14 @@ class OrbBuildContext {
   /// How many leading hex characters of [contentHash] go into the tag.
   static const int tagHashLength = 12;
 
+  /// The shape of a preset image tag (issue #852): `orb:<slug>-<hash>` —
+  /// `<slug>` the preset's path-safe lowercase slug (#850's validation
+  /// mirrored), `<hash>` the first [tagHashLength] hex characters of the
+  /// generated context's content hash ([expectedPresetTag]).
+  static final RegExp _presetTagShape = RegExp(
+    '^$tagPrefix([a-z0-9][a-z0-9-]*)-[0-9a-f]{$tagHashLength}\$',
+  );
+
   /// Materialize the embedded build context ([OrbEmbedded.files]) into the
   /// base tier ([baseDir]) of the two-tier layout (issue #848), creating
   /// [dir], [baseDir], [presetsDir] and [imagesDir] if they are missing.
@@ -159,6 +167,25 @@ class OrbBuildContext {
   String expectedPresetTag(String slug) {
     final hash = _presetContentHash(slug);
     return '$tagPrefix$slug-${hash.substring(0, tagHashLength)}';
+  }
+
+  /// The preset slug a recorded image tag names — the inverse of
+  /// [expectedPresetTag] (spec #846, issue #878): a preset tag is
+  /// `orb:<slug>-<hash>` (issue #852) and the slug IS the preset's
+  /// immutable name (#850: the descriptor filename, the reference key).
+  /// Returns `null` for a tag that names no preset — the mechanism base's
+  /// tag (`orb:base-<hash>`, the reserved [baseTagPrefix] vocabulary,
+  /// #849) and any shape outside [_presetTagShape]: the per-orb update
+  /// resolves its own provenance through this (issue #878), and a tag
+  /// naming no preset carries nothing to resolve against the preset tier.
+  static String? presetSlugOf(String tag) {
+    final slug = _presetTagShape.firstMatch(tag)?.group(1);
+    // The reserved `base` prefix (#849/#850): the base tag's vocabulary —
+    // a slug starting with it is never a preset name, so such a tag names
+    // no preset (the base tag itself included: `orb:base-<hash>` parses
+    // to the slug `base`).
+    if (slug == null || slug.startsWith('base')) return null;
+    return slug;
   }
 
   /// The generated context directory for [slug] — `images/<slug>/` under
