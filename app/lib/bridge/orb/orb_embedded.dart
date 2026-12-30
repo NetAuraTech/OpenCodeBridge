@@ -61,7 +61,7 @@ abstract class OrbEmbedded {
   /// npm, php, flutter, redis, postgres, typesense, mailhog, opencode, git —
   /// every one pinned to an explicit version (the ARGs below; no rolling
   /// `latest`). Updating the base = bump an ARG default + rebuild, which
-  /// yields a new `orb:<hash>` tag without touching existing images.
+  /// yields a new `orb:base-<hash>` tag without touching existing images.
   static const String _dockerfile = r'''
 ARG BASE_IMAGE=ubuntu:24.04
 FROM ${BASE_IMAGE}

@@ -151,10 +151,10 @@ class BridgeServer {
   /// CLI, in which case the docker endpoints report `docker_unavailable`.
   final DockerRepository? _docker;
 
-  /// The orb shared-base-image pipeline (issue #92): the materialized
-  /// build context plus the docker build of the `orb:<hash>` image; `null`
-  /// when this machine has no docker CLI, in which case the rebuild
-  /// endpoint reports `docker_unavailable`.
+  /// The orb mechanism base image pipeline (issue #92; the two-tier base,
+  /// issue #849): the materialized build context plus the docker build of
+  /// the `orb:base-<hash>` image; `null` when this machine has no docker
+  /// CLI, in which case the rebuild endpoint reports `docker_unavailable`.
   final OrbImageBuilder? _orb;
 
   /// The orb create/list service (issue #93): the bridge-owned creation

@@ -121,6 +121,19 @@ void main() {
       );
     }
 
+    test(
+      'the built tag is orb:base-<12 hex characters> (issue #849)',
+      () async {
+        final builder = await builderFor(null);
+        // The mechanism base image's tag: the reserved `base` prefix + the
+        // 12-hex content hash of the base tier.
+        expect(
+          builder.expectedTag,
+          matches(RegExp(r'^orb:base-[0-9a-f]{12}$')),
+        );
+      },
+    );
+
     test('ensureImage builds when the image is missing', () async {
       final builder = await builderFor(null);
       tag = builder.expectedTag;
@@ -183,6 +196,98 @@ void main() {
       expect(docker.spawnArgs, [
         ['build', '-t', tag, joinUnderHome(dir.path, 'base')],
       ]);
+    });
+
+    test('concurrent ensureImage calls build the tag once — the per-tag build '
+        'lock (issue #849)', () async {
+      final builder = await builderFor(null);
+      tag = builder.expectedTag;
+      docker.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Error response from daemon: No such image',
+      );
+      final first = _FakeProcess();
+      final second = _FakeProcess();
+      docker.processes
+        ..add(first)
+        ..add(second);
+
+      final a = builder.ensureImage();
+      await _until(() => docker.spawnArgs.isNotEmpty);
+      // The second caller arrives while the first build is in flight: its
+      // inspect answers "missing" too, and its build joins the in-flight
+      // one instead of spawning a duplicate.
+      final b = builder.ensureImage();
+      await _until(() => docker.runArgs.length == 2);
+      first.exit(0);
+      second.exit(0);
+
+      expect(await a, tag);
+      expect(await b, tag);
+      // One `docker build` for the tag: the lock serialized the two
+      // callers (a duplicate spawn would answer 2).
+      expect(docker.spawnArgs, hasLength(1));
+    });
+
+    test(
+      'rebuild joins the in-flight build of the same tag (issue #849)',
+      () async {
+        final builder = await builderFor(null);
+        tag = builder.expectedTag;
+        docker.runResult = const DockerCliResult(
+          exitCode: 1,
+          stdout: '',
+          stderr: 'Error response from daemon: No such image',
+        );
+        final first = _FakeProcess();
+        final second = _FakeProcess();
+        docker.processes
+          ..add(first)
+          ..add(second);
+
+        final a = builder.ensureImage();
+        await _until(() => docker.spawnArgs.isNotEmpty);
+        // A rebuild racing the in-flight build joins it: no second spawn,
+        // and no inspect (a rebuild never probes).
+        final b = builder.rebuild();
+        first.exit(0);
+        second.exit(0);
+
+        expect(await a, tag);
+        expect(await b, tag);
+        expect(docker.runArgs, hasLength(1)); // Only the ensure's inspect.
+        expect(docker.spawnArgs, hasLength(1));
+      },
+    );
+
+    test('a failed build releases the lock — the next caller builds again '
+        '(issue #849)', () async {
+      final builder = await builderFor(null);
+      tag = builder.expectedTag;
+      docker.runResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Error response from daemon: No such image',
+      );
+      final first = _FakeProcess();
+      docker.processes.add(first);
+
+      final a = builder.ensureImage();
+      await _until(() => docker.spawnArgs.isNotEmpty);
+      first.exit(1);
+      await expectLater(a, throwsA(isA<OrbImageBuildError>()));
+
+      // The failure is not cached: the lock released when the build
+      // settled, so the next caller builds the tag again.
+      final second = _FakeProcess();
+      docker.processes.add(second);
+      final b = builder.ensureImage();
+      await _until(() => docker.spawnArgs.length == 2);
+      second.exit(0);
+
+      expect(await b, tag);
+      expect(docker.spawnArgs, hasLength(2));
     });
 
     test('the build logs stream as orb.image.build events', () async {

@@ -138,10 +138,13 @@ void main() {
       expect(context.expectedTag(), first);
     });
 
-    test('the tag is orb:<12 hex characters>', () async {
+    test('the tag is orb:base-<12 hex characters> (issue #849)', () async {
       final context = OrbBuildContext(dir: dir);
       await context.materialize();
-      expect(context.expectedTag(), matches(RegExp(r'^orb:[0-9a-f]{12}$')));
+      expect(
+        context.expectedTag(),
+        matches(RegExp(r'^orb:base-[0-9a-f]{12}$')),
+      );
     });
 
     test('an on-disk edit changes the tag (the new tag builds without '
