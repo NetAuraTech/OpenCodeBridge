@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:opencodebridge/core/net/authenticated_http.dart';
 import 'package:opencodebridge/core/net/client_pool.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
+import 'package:opencodebridge/orbs/model/orb_preset.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 
 /// The app-side data layer of the bridge's orb endpoints (issue #93, #96):
@@ -47,6 +48,38 @@ class OrbsRepository {
       final decoded = jsonDecode(body);
       final list = decoded is List ? decoded : const <Object?>[];
       return [for (final item in list) OrbRecord.fromJson(item)];
+    } on OrbsRepositoryError {
+      rethrow;
+    } catch (error) {
+      throw OrbsRepositoryError(0, '$error');
+    }
+  }
+
+  /// The stored image presets (spec #846, issue #865): `GET
+  /// /api/orb/presets` answers `{"presets": […]}` — the preset tier's
+  /// descriptors by name, the same surface the agent's `orb_presets` tool
+  /// lists from (the UI and the tool are clients of one boundary). The
+  /// UI's read carries no session: the human is unrestricted (the #819
+  /// host-only guard's null/empty rule). The Orbs tab's Image presets
+  /// section renders the rows.
+  Future<List<OrbPresetRecord>> listPresets() async {
+    try {
+      final response = await bridgeRequest(
+        sharedClientPool.forBase(_base),
+        'GET',
+        _base.replace(path: 'api/orb/presets'),
+      );
+      final body = await response.transform(const Utf8Decoder()).join();
+      if (response.statusCode != HttpStatus.ok) {
+        throw OrbsRepositoryError(response.statusCode, body);
+      }
+      final decoded = jsonDecode(body);
+      final map = decoded is Map<String, Object?> ? decoded : const {};
+      final list = map['presets'];
+      return [
+        for (final item in list is List ? list : const <Object?>[])
+          OrbPresetRecord.fromJson(item),
+      ];
     } on OrbsRepositoryError {
       rethrow;
     } catch (error) {

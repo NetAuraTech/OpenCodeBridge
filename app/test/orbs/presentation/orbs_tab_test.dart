@@ -5,6 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/core/app/app_providers.dart';
+import 'package:opencodebridge/core/ui/locale.dart';
+import 'package:opencodebridge/settings/settings_providers.dart';
+import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/orbs/orbs_repository.dart';
 import 'package:opencodebridge/orbs/orbs_providers.dart';
@@ -12,6 +15,7 @@ import 'package:opencodebridge/sessions/sessions_providers.dart';
 import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
+import 'package:opencodebridge/orbs/model/orb_preset.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/orbs/model/project.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
@@ -19,6 +23,7 @@ import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 import 'package:opencodebridge/orbs/presentation/orbs_tab.dart';
 import 'package:opencodebridge/sessions/presentation/structured/structured_session_screen.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 const _project = Project(id: 'p1', name: 'app', canonical: '/code/app');
 
@@ -171,6 +176,19 @@ const _sessionB = Session(
   orb: 'orb_1',
 );
 
+/// The stored image presets the section lists (issue #865): a
+/// catalogue-composed row (toolchains, services, packages, sources) and a
+/// bare one (no picks at all).
+const _webStackPreset = OrbPresetRecord(
+  name: 'web-stack',
+  toolchains: ['node', 'flutter'],
+  services: ['postgres'],
+  packages: ['curl'],
+  sources: ['deb https://packages.example.com/debian'],
+);
+
+const _barePreset = OrbPresetRecord(name: 'bare');
+
 /// A scripted [OrbsRepository] for the tab tests (no real bridge).
 class _FakeOrbsRepository extends OrbsRepository {
   _FakeOrbsRepository({this.orbs = const []})
@@ -221,6 +239,12 @@ class _FakeOrbsRepository extends OrbsRepository {
   /// The broken-orb fresh-state script (issue #102).
   Object? freshStateError;
   OrbRecord? freshStateRecord;
+
+  /// The (issue #865) preset-list script: the rows [listPresets] answers,
+  /// the error it throws, and the call count.
+  List<OrbPresetRecord> presets = const [];
+  Object? presetsError;
+  var listPresetsCalls = 0;
 
   var listCalls = 0;
   final List<bool> listIncludePr = [];
@@ -376,6 +400,14 @@ class _FakeOrbsRepository extends OrbsRepository {
     if (error is Object) throw error;
     return sessionRows;
   }
+
+  @override
+  Future<List<OrbPresetRecord>> listPresets() async {
+    listPresetsCalls++;
+    final error = presetsError;
+    if (error is Object) throw error;
+    return presets;
+  }
 }
 
 /// A scripted [SessionsRepository] for the tab tests (no real bridge): the
@@ -483,12 +515,17 @@ _pumpTab(
   List<OrbRecord> orbs = const [],
   List<Session> sessionRows = const [],
   List<Project> projects = const [],
+  List<OrbPresetRecord> presets = const [],
   _FakeEventsSource? events,
   Object? listError,
   Object? projectsError,
+  Object? presetsError,
+  SettingsRepository? settings,
 }) async {
   final orbsClient = _FakeOrbsRepository(orbs: List<OrbRecord>.of(orbs));
   orbsClient.listError = listError;
+  orbsClient.presets = List<OrbPresetRecord>.of(presets);
+  orbsClient.presetsError = presetsError;
   final sessionsClient = _FakeSessionsRepository(
     rows: List<Session>.of(sessionRows),
     projectsResult: List<Project>.of(projects),
@@ -505,6 +542,9 @@ _pumpTab(
         // arg of the panel is gone); seed it with the same fake the tab uses,
         // the way the app root seeds it at the bridge base.
         sessionsProvider.overrideWithValue(sessionsClient),
+        // The locale the section renders in (issue #865): the app root seeds
+        // the persisted settings; a test seeds its own.
+        if (settings != null) appSettingsProvider.overrideWithValue(settings),
       ],
       child: const MaterialApp(home: Scaffold(body: OrbsTab())),
     ),
@@ -1304,6 +1344,85 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Could not rebuild the image.'), findsOneWidget);
+      });
+    });
+
+    group('Image presets section (issue #865)', () {
+      testWidgets(
+        'the section lists the presets with their composition summary',
+        (tester) async {
+          final tab = await _pumpTab(
+            tester,
+            orbs: [_running],
+            presets: [_webStackPreset],
+          );
+
+          expect(
+            find.byKey(const ValueKey('image-presets-section')),
+            findsOneWidget,
+          );
+          expect(find.text('Image presets'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('image-preset-web-stack')),
+            findsOneWidget,
+          );
+          expect(find.text('web-stack'), findsOneWidget);
+          expect(
+            find.text(
+              'Toolchains: node, flutter · Services: postgres · '
+              'Packages: curl · Sources: deb https://packages.example.com/debian',
+            ),
+            findsOneWidget,
+          );
+          // The section lists over the bridge API the agent tool uses —
+          // the UI and the tool are clients of one boundary.
+          expect(tab.orbs.listPresetsCalls, greaterThanOrEqualTo(1));
+        },
+      );
+
+      testWidgets('an empty tier shows the empty state', (tester) async {
+        await _pumpTab(tester, orbs: [_running]);
+        expect(
+          find.byKey(const ValueKey('image-presets-section')),
+          findsOneWidget,
+        );
+        expect(find.text('No image presets yet.'), findsOneWidget);
+      });
+
+      testWidgets('a preset without picks says so', (tester) async {
+        await _pumpTab(tester, presets: [_barePreset]);
+        expect(find.text('bare'), findsOneWidget);
+        expect(find.text('(no picks)'), findsOneWidget);
+      });
+
+      testWidgets('a failed preset list surfaces the error', (tester) async {
+        await _pumpTab(
+          tester,
+          orbs: [_running],
+          presetsError: const OrbsRepositoryError(500, 'internal_error'),
+        );
+        expect(find.text('Could not load the image presets.'), findsOneWidget);
+      });
+
+      testWidgets('the section renders in the chosen locale (FR)', (
+        tester,
+      ) async {
+        SharedPreferences.setMockInitialValues({});
+        final settings = await SettingsRepository.load();
+        settings.locale = AppLocale.french;
+        // No orb card here: the section is host-global and renders
+        // whatever the orb list holds — the FR card layout is not this
+        // ticket's surface (the card's own FR labels overflow its fixed
+        // height, a pre-existing card issue).
+        await _pumpTab(tester, presets: [_webStackPreset], settings: settings);
+        expect(find.text('Préréglages d’images'), findsOneWidget);
+        expect(
+          find.text(
+            'Toolchains: node, flutter · Services: postgres · '
+            'Paquets: curl · Sources: deb https://packages.example.com/debian',
+          ),
+          findsOneWidget,
+        );
       });
     });
 

@@ -1,0 +1,93 @@
+// The image-preset row shared by the bridge (which serves it from the
+// preset tier of the app-owned config dir) and the app (which renders the
+// Orbs tab's Image presets section). The wire row is the stored descriptor
+// (issue #850's `GET /api/orb/presets` answers `{"presets": […]}`) — the
+// same JSON the descriptor file holds, the name the reference key.
+
+/// One stored image preset (spec #846, GLOSSARY: Image preset): a named,
+/// reusable definition of what an orb image installs — the Catalogue
+/// toolchains and services it picks, plus the free apt packages and sources
+/// on top (GLOSSARY: Catalogue, Toolchain). A project references one preset
+/// as its image default; an agent picks one when spawning an orb.
+class OrbPresetRecord {
+  const OrbPresetRecord({
+    required this.name,
+    this.toolchains = const [],
+    this.services = const [],
+    this.packages = const [],
+    this.sources = const [],
+  });
+
+  /// The preset's name — the globally-unique, path-safe lowercase slug that
+  /// is the descriptor's filename and the reference key: the row's identity
+  /// and what an image default or a spawn's `image` names.
+  final String name;
+
+  /// The Catalogue toolchain names the image installs (node, php, …) — the
+  /// descriptor never freezes a version; the build installs the catalogue's
+  /// current pin.
+  final List<String> toolchains;
+
+  /// The Catalogue service names the image carries (postgres, redis, …).
+  final List<String> services;
+
+  /// The free apt packages on top of the catalogue picks (bare Debian
+  /// tokens — the user's additions outside the Catalogue).
+  final List<String> packages;
+
+  /// The free apt sources on top of the catalogue picks (strict https
+  /// `deb`/`deb-src` shape; the build is the trust arbiter).
+  final List<String> sources;
+
+  /// The wire row: the stored descriptor's JSON. A non-list or a non-string
+  /// entry degrades to what is there — the row is data, never a validation
+  /// point (the store validated the descriptor at create).
+  factory OrbPresetRecord.fromJson(Object? json) {
+    final map = json is Map<String, Object?> ? json : const {};
+    return OrbPresetRecord(
+      name: map['name'] as String? ?? '',
+      toolchains: _strings(map['toolchains']),
+      services: _strings(map['services']),
+      packages: _strings(map['packages']),
+      sources: _strings(map['sources']),
+    );
+  }
+
+  static List<String> _strings(Object? value) => value is List
+      ? [
+          for (final item in value)
+            if (item is String) item,
+        ]
+      : const [];
+
+  @override
+  bool operator ==(Object other) =>
+      other is OrbPresetRecord &&
+      other.name == name &&
+      _sameList(other.toolchains, toolchains) &&
+      _sameList(other.services, services) &&
+      _sameList(other.packages, packages) &&
+      _sameList(other.sources, sources);
+
+  static bool _sameList(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    name,
+    Object.hashAll(toolchains),
+    Object.hashAll(services),
+    Object.hashAll(packages),
+    Object.hashAll(sources),
+  );
+
+  @override
+  String toString() =>
+      'OrbPresetRecord(name: $name, toolchains: $toolchains, '
+      'services: $services, packages: $packages, sources: $sources)';
+}

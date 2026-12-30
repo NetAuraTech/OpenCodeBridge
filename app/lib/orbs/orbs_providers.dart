@@ -8,6 +8,7 @@ import '../settings/settings_providers.dart';
 import '../sessions/sessions_repository.dart';
 import '../sessions/model/session.dart';
 import 'model/orb.dart';
+import 'model/orb_preset.dart';
 import 'orb_creation.dart';
 import 'orbs_repository.dart';
 
@@ -42,6 +43,94 @@ class Orbs extends _$Orbs {
     if (base == null) return null;
     return OrbsRepository(base);
   }
+}
+
+/// The Orbs tab's Image presets section state (spec #846, issue #865): the
+/// fetched presets — the section renders each row's name and its composition
+/// summary from them — the load flag, and the last error. **Tab-scoped**
+/// (auto-disposed) like the tab's other state: the tab keeps it alive with a
+/// no-op listen (the [orbCreationProvider] pattern) and kicks the load off on
+/// its mount, its re-entry re-bind, and its refresh; the section widget
+/// renders it through `ref.watch`. The plain [OrbsRepository] is read through
+/// the app-level [orbsProvider] — the same bridge API the agent's
+/// `orb_presets` tool lists from (the UI and the tool are clients of one
+/// boundary). The create/edit/delete flows (#866) and the wizard (#868–#871)
+/// build on this same state; this ticket is the list.
+@Riverpod()
+class OrbPresets extends _$OrbPresets {
+  /// Set once the provider disposes, so an in-flight load never writes to a
+  /// disposed provider (which would throw) — the [OrbsTabController] pattern.
+  bool _disposed = false;
+
+  @override
+  OrbPresetsState build() {
+    ref.onDispose(() => _disposed = true);
+    return const OrbPresetsState(presets: null, loading: false, error: null);
+  }
+
+  /// The cold fetch of the preset tier (issue #865): the stored presets by
+  /// name. A re-issue while a load is in flight is guarded out (a refresh
+  /// mid-load is wasted work). No bridge → nothing to fetch (the tab shows
+  /// its "no bridge" state). The error is the section's own: status 0 is the
+  /// unreachable bridge, anything else the load failure.
+  Future<void> load() async {
+    final repository = ref.read(orbsProvider);
+    if (_disposed || repository == null || state.loading) return;
+    state = state.copyWith(loading: true);
+    try {
+      final presets = await repository.listPresets();
+      if (_disposed) return;
+      state = OrbPresetsState(presets: presets, loading: false, error: null);
+    } on OrbsRepositoryError catch (e) {
+      if (_disposed) return;
+      state = state.copyWith(
+        loading: false,
+        error: e.statusCode == 0
+            ? _l10n.t(AppStringKey.cannotReachBridge)
+            : _l10n.t(AppStringKey.couldNotLoadImagePresets),
+      );
+    } catch (_) {
+      if (_disposed) return;
+      state = state.copyWith(
+        loading: false,
+        error: _l10n.t(AppStringKey.couldNotLoadImagePresets),
+      );
+    }
+  }
+
+  AppLocalizations get _l10n => AppLocalizations(
+    ref.read(appSettingsProvider)?.locale ?? AppLocale.english,
+  );
+}
+
+/// The Image presets section's state (see [OrbPresets]): the fetched
+/// presets, the load flag, and the last error. Immutable — the notifier's
+/// updates are plain `state = …` and the section re-renders from `ref.watch`.
+class OrbPresetsState {
+  const OrbPresetsState({
+    required this.presets,
+    required this.loading,
+    required this.error,
+  });
+
+  /// The fetched presets, `null` until the first successful load.
+  final List<OrbPresetRecord>? presets;
+
+  /// True while a load is in flight.
+  final bool loading;
+
+  /// The last load failure, if any.
+  final String? error;
+
+  OrbPresetsState copyWith({
+    List<OrbPresetRecord>? presets,
+    bool? loading,
+    String? error,
+  }) => OrbPresetsState(
+    presets: presets ?? this.presets,
+    loading: loading ?? this.loading,
+    error: error ?? this.error,
+  );
 }
 
 /// The outcome of an orb card action (issue #96, #97, #98, #102): the

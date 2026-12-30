@@ -145,6 +145,104 @@ abstract class _$Orbs extends $Notifier<OrbsRepository?> {
   }
 }
 
+/// The Orbs tab's Image presets section state (spec #846, issue #865): the
+/// fetched presets — the section renders each row's name and its composition
+/// summary from them — the load flag, and the last error. **Tab-scoped**
+/// (auto-disposed) like the tab's other state: the tab keeps it alive with a
+/// no-op listen (the [orbCreationProvider] pattern) and kicks the load off on
+/// its mount, its re-entry re-bind, and its refresh; the section widget
+/// renders it through `ref.watch`. The plain [OrbsRepository] is read through
+/// the app-level [orbsProvider] — the same bridge API the agent's
+/// `orb_presets` tool lists from (the UI and the tool are clients of one
+/// boundary). The create/edit/delete flows (#866) and the wizard (#868–#871)
+/// build on this same state; this ticket is the list.
+
+@ProviderFor(OrbPresets)
+final orbPresetsProvider = OrbPresetsProvider._();
+
+/// The Orbs tab's Image presets section state (spec #846, issue #865): the
+/// fetched presets — the section renders each row's name and its composition
+/// summary from them — the load flag, and the last error. **Tab-scoped**
+/// (auto-disposed) like the tab's other state: the tab keeps it alive with a
+/// no-op listen (the [orbCreationProvider] pattern) and kicks the load off on
+/// its mount, its re-entry re-bind, and its refresh; the section widget
+/// renders it through `ref.watch`. The plain [OrbsRepository] is read through
+/// the app-level [orbsProvider] — the same bridge API the agent's
+/// `orb_presets` tool lists from (the UI and the tool are clients of one
+/// boundary). The create/edit/delete flows (#866) and the wizard (#868–#871)
+/// build on this same state; this ticket is the list.
+final class OrbPresetsProvider
+    extends $NotifierProvider<OrbPresets, OrbPresetsState> {
+  /// The Orbs tab's Image presets section state (spec #846, issue #865): the
+  /// fetched presets — the section renders each row's name and its composition
+  /// summary from them — the load flag, and the last error. **Tab-scoped**
+  /// (auto-disposed) like the tab's other state: the tab keeps it alive with a
+  /// no-op listen (the [orbCreationProvider] pattern) and kicks the load off on
+  /// its mount, its re-entry re-bind, and its refresh; the section widget
+  /// renders it through `ref.watch`. The plain [OrbsRepository] is read through
+  /// the app-level [orbsProvider] — the same bridge API the agent's
+  /// `orb_presets` tool lists from (the UI and the tool are clients of one
+  /// boundary). The create/edit/delete flows (#866) and the wizard (#868–#871)
+  /// build on this same state; this ticket is the list.
+  OrbPresetsProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'orbPresetsProvider',
+        isAutoDispose: true,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$orbPresetsHash();
+
+  @$internal
+  @override
+  OrbPresets create() => OrbPresets();
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(OrbPresetsState value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<OrbPresetsState>(value),
+    );
+  }
+}
+
+String _$orbPresetsHash() => r'3a062e22f53a4bc5b45e6ef178116eeb8d95012f';
+
+/// The Orbs tab's Image presets section state (spec #846, issue #865): the
+/// fetched presets — the section renders each row's name and its composition
+/// summary from them — the load flag, and the last error. **Tab-scoped**
+/// (auto-disposed) like the tab's other state: the tab keeps it alive with a
+/// no-op listen (the [orbCreationProvider] pattern) and kicks the load off on
+/// its mount, its re-entry re-bind, and its refresh; the section widget
+/// renders it through `ref.watch`. The plain [OrbsRepository] is read through
+/// the app-level [orbsProvider] — the same bridge API the agent's
+/// `orb_presets` tool lists from (the UI and the tool are clients of one
+/// boundary). The create/edit/delete flows (#866) and the wizard (#868–#871)
+/// build on this same state; this ticket is the list.
+
+abstract class _$OrbPresets extends $Notifier<OrbPresetsState> {
+  OrbPresetsState build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref = this.ref as $Ref<OrbPresetsState, OrbPresetsState>;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<OrbPresetsState, OrbPresetsState>,
+              OrbPresetsState,
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, build);
+  }
+}
+
 /// The Orbs tab's per-tab state (ADR-0011, tab scope): the fetched orb cards
 /// and the per-orb session counts — the data the grid renders — plus each
 /// load's / action's in-flight flags and last error. It is **tab-scoped**

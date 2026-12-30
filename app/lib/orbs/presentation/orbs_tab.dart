@@ -16,6 +16,7 @@ import '../../sessions/model/session.dart';
 import '../orb_creation.dart';
 import '../orbs_providers.dart';
 import '../orbs_repository.dart';
+import 'image_presets_section.dart';
 import 'new_orb_sheet.dart';
 import 'orb_card.dart';
 
@@ -39,6 +40,14 @@ import 'orb_card.dart';
 /// through `ref.watch`; the tab keeps it alive with a no-op listen, so closing
 /// the sheet mid-boot keeps the creation alive). The constructor-injection
 /// fakes the tests used map one-to-one onto overrides of those providers.
+///
+/// The **Image presets** section (spec #846, issue #865) sits between the
+/// rebuild row and the card grid: it lists the stored presets — each row the
+/// preset's name and its composition summary — over the tab-scoped
+/// autoDispose [orbPresetsProvider], the same bridge API the agent's
+/// `orb_presets` tool lists from. The tab keeps that provider alive with a
+/// no-op listen and kicks its load off on mount, on the re-entry re-bind, and
+/// on refresh (the section widget only renders it).
 ///
 /// The event stream (spec §8) is the sessions domain's shared source (issue
 /// #467): the app-level kept-alive [eventsSourceProvider] — one SSE connection
@@ -100,6 +109,11 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
         if (!mounted) return;
         if (highlight != null) _controller.setHighlight(highlight);
         _controller.load();
+        // The Image presets section's first fetch (issue #865), deferred
+        // out of the widget lifecycle like the card load: the tab keeps the
+        // provider alive (the no-op listen in [build]), so the load lands
+        // on it before the section's first frame.
+        ref.read(orbPresetsProvider.notifier).load();
       });
     }
   }
@@ -220,7 +234,12 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
     // when the shared source (re)appears, (re)subscribe to it.
     ref.listen<OrbsRepository?>(orbsProvider, (previous, next) {
       _bindSessions(next);
-      if (next != null) unawaited(_controller.load());
+      if (next != null) {
+        unawaited(_controller.load());
+        // The re-entry's fresh base re-points the presets read too (issue
+        // #865): the section re-fetches over the re-bound repository.
+        unawaited(ref.read(orbPresetsProvider.notifier).load());
+      }
     });
     ref.listen<EventSource?>(eventsSourceProvider, (previous, next) {
       _attachEvents(next);
@@ -248,6 +267,11 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
     // the sheet, so closing it mid-boot lets the create run to completion.
     // The sheet is the provider's only watcher.
     ref.listen<OrbCreationState>(orbCreationProvider, (previous, next) {});
+    // The tab keeps the presets state alive (tab scope, issue #865): a
+    // no-op listen — the section below is the provider's watcher, and the
+    // tab only keeps it alive across its own mount/re-entry/refresh kicks
+    // (the orbCreationProvider pattern above).
+    ref.listen<OrbPresetsState>(orbPresetsProvider, (previous, next) {});
     final l10n = AppLocalizations(
       ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
     );
@@ -276,7 +300,12 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
         child: const Icon(Icons.add),
       ),
       body: RefreshIndicator(
-        onRefresh: () => _controller.load(),
+        onRefresh: () async {
+          await _controller.load();
+          // The Image presets section re-fetches with the grid (issue
+          // #865): the tier is host-global, so a refresh reads it again.
+          await ref.read(orbPresetsProvider.notifier).load();
+        },
         child: LayoutBuilder(
           builder: (context, constraints) {
             final crossAxisCount =
@@ -315,6 +344,17 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                         ),
                       ],
                     ),
+                  ),
+                ),
+                // The Image presets section (spec #846, issue #865): the
+                // stored presets with their composition summary, over the
+                // same bridge API the agent tool lists from. It sits above
+                // the grid and renders whatever the orb list holds (the
+                // tier is host-global, not per-project).
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: ImagePresetsSection(),
                   ),
                 ),
                 if (orbs.isEmpty)
