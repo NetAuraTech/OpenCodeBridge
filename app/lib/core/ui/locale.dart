@@ -250,6 +250,8 @@ enum AppStringKey {
   presetNameInvalidSlug,
   presetNameReservedPrefix,
   presetNameTooLong,
+  // Preset wizard PREVIEW (spec #846, issue #870).
+  presetCoherenceAlert,
   // New project dialog (#785).
   back,
   newFolder,
@@ -770,6 +772,10 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.presetNameReservedPrefix:
       'The "base" prefix is reserved for the base tag.',
   AppStringKey.presetNameTooLong: 'The preset name is too long.',
+  AppStringKey.presetCoherenceAlert:
+      'The project’s .env declares {services}, but this composition does '
+      'not carry them — the orb would fail at boot. Pick them in the '
+      'composition, or drop the declarations from the .env.',
   AppStringKey.couldNotLoadOrbList: 'Could not load the orb list.',
   AppStringKey.couldNotListOrbs:
       'The bridge could not list orbs (status {status}).',
@@ -1471,6 +1477,10 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.presetNameReservedPrefix:
       'Le préfixe « base » est réservé au tag de base.',
   AppStringKey.presetNameTooLong: 'Le nom du préréglage est trop long.',
+  AppStringKey.presetCoherenceAlert:
+      'Le .env du projet déclare {services}, mais cette composition ne les '
+      'porte pas — l’orb échouerait au démarrage. Sélectionnez-les dans la '
+      'composition, ou retirez les déclarations du .env.',
   AppStringKey.couldNotLoadOrbList: 'Impossible de charger la liste des orbs.',
   AppStringKey.couldNotListOrbs:
       'Le pont n’a pas pu lister les orbs (statut {status}).',

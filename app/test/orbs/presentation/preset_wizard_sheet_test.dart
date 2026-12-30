@@ -7,9 +7,11 @@
 // catalogue chips grouped toolchains / services pre-selected from the stack
 // detection (`GET /api/orb/catalogue` + `GET /api/orb/stacks`, the client
 // tier's reads), the editable free apt packages and sources, and the
-// editable name with its slug validation surfaced as named errors. PREVIEW
-// stays a scaffold slot (#870–#871 build its content — the tests pin its
-// container, not its content).
+// editable name with its slug validation surfaced as named errors — and the
+// PREVIEW section (issue #870): the semantic composition summary (the
+// Catalogue picks at their resolved pins, the free apt lists) and the
+// `.env` coherence alert when a declared service is absent from the
+// composition.
 //
 // The sheet is pumped through the `showModalBottomSheet` route it will be
 // opened in (the orb_detail_sheet_test idiom): the entry points are separate
@@ -232,9 +234,9 @@ void main() {
       expect(scrollable, findsOneWidget);
 
       // The three-section scaffold: SOURCE, COMPOSITION, PREVIEW — each
-      // a keyed section container inside the scrollable. COMPOSITION and
-      // PREVIEW are scaffold slots (#869–#871): the containers stand,
-      // the content does not.
+      // a keyed section container inside the scrollable. SOURCE (#868),
+      // COMPOSITION (#869) and PREVIEW (#870) are built; the confirm
+      // (#871) stays a slot.
       for (final section in [
         'preset-wizard-source-section',
         'preset-wizard-composition-section',
@@ -288,7 +290,15 @@ void main() {
           findsOneWidget,
         );
         expect(find.text('bare'), findsOneWidget);
-        expect(find.text('(no picks)'), findsOneWidget);
+        // The row's summary says so — scoped to the SOURCE section (the
+        // PREVIEW's empty state renders the same idiom, #870).
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('preset-wizard-source-section')),
+            matching: find.text('(no picks)'),
+          ),
+          findsOneWidget,
+        );
 
         // The list reads through the bridge tier the agent tool lists from
         // (the client half's access to GET /api/orb/presets).
@@ -667,5 +677,236 @@ void main() {
         expect(_chipSelected(tester, 'postgres'), isFalse);
       },
     );
+  });
+
+  group('PresetWizardSheet PREVIEW (issue #870)', () {
+    testWidgets('the semantic summary renders the full composition', (
+      tester,
+    ) async {
+      await _pumpWizard(
+        tester,
+        projectId: 'p1',
+        catalogue: _catalogueRows,
+        stacks: _detectedStacks,
+      );
+      // Picking "create a new one" activates the new composition — the
+      // detection pre-fills node + postgres (#869).
+      await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+      await tester.pump();
+
+      // The free apt lists (the form dialog's comma-separated-token idiom,
+      // #866) and the remaining chips, so the composition carries the full
+      // catalogue: two toolchains, two services, packages, sources.
+      final packages = find.byKey(
+        const ValueKey('preset-wizard-packages-field'),
+      );
+      await tester.ensureVisible(packages);
+      await tester.enterText(packages, 'curl, jq');
+      final sources = find.byKey(const ValueKey('preset-wizard-sources-field'));
+      await tester.ensureVisible(sources);
+      await tester.enterText(
+        sources,
+        'deb https://packages.example.com/debian',
+      );
+      for (final name in ['flutter', 'redis']) {
+        final chip = find.byKey(ValueKey('preset-wizard-chip-$name'));
+        await tester.ensureVisible(chip);
+        await tester.tap(chip);
+        await tester.pump();
+      }
+
+      // The summary: the Catalogue picks at their resolved pins (the
+      // descriptor never freezes a version — spec §5.1), the free apt
+      // lists on top, in the descriptor's field order — one segment per
+      // line, the Image presets section's row idiom (#865).
+      expect(
+        find.text('Toolchains: node 22.14.0, flutter 3.50.1'),
+        findsOneWidget,
+      );
+      expect(find.text('Services: postgres 16, redis 7.4.0'), findsOneWidget);
+      expect(find.text('Packages: curl, jq'), findsOneWidget);
+      expect(
+        find.text('Sources: deb https://packages.example.com/debian'),
+        findsOneWidget,
+      );
+
+      // Every declared service is carried (the detection proposed postgres
+      // pre-selected): no coherence alert.
+      expect(
+        find.byKey(const ValueKey('preset-wizard-coherence-alert')),
+        findsNothing,
+      );
+    });
+
+    testWidgets(
+      'the coherence alert appears when a declared service is absent from '
+      'the composition',
+      (tester) async {
+        await _pumpWizard(
+          tester,
+          projectId: 'p1',
+          catalogue: _catalogueRows,
+          stacks: _detectedStacks,
+        );
+        await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+        await tester.pump();
+
+        // The detection proposed postgres pre-selected; the human prunes
+        // it — the composition no longer carries the declared service, the
+        // incoherence #862 fails the boot on.
+        final chip = find.byKey(const ValueKey('preset-wizard-chip-postgres'));
+        await tester.ensureVisible(chip);
+        await tester.tap(chip);
+        await tester.pump();
+
+        expect(
+          find.byKey(const ValueKey('preset-wizard-coherence-alert')),
+          findsOneWidget,
+        );
+        expect(
+          find.text(
+            'The project’s .env declares postgres, but this composition does '
+            'not carry them — the orb would fail at boot. Pick them in the '
+            'composition, or drop the declarations from the .env.',
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets('the alert clears when the declared service is carried '
+        'again', (tester) async {
+      await _pumpWizard(
+        tester,
+        projectId: 'p1',
+        catalogue: _catalogueRows,
+        stacks: _detectedStacks,
+      );
+      await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+      await tester.pump();
+
+      final chip = find.byKey(const ValueKey('preset-wizard-chip-postgres'));
+      await tester.ensureVisible(chip);
+      await tester.tap(chip);
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('preset-wizard-coherence-alert')),
+        findsOneWidget,
+      );
+
+      // Re-picking the service carries it again: the alert clears.
+      await tester.tap(chip);
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('preset-wizard-coherence-alert')),
+        findsNothing,
+      );
+    });
+
+    testWidgets('the alert names every absent declared service', (
+      tester,
+    ) async {
+      await _pumpWizard(
+        tester,
+        projectId: 'p1',
+        catalogue: _catalogueRows,
+        stacks: [
+          OrbStackRow(name: 'node', kind: OrbCatalogueKind.toolchain),
+          OrbStackRow(name: 'postgres', kind: OrbCatalogueKind.service),
+          OrbStackRow(name: 'redis', kind: OrbCatalogueKind.service),
+        ],
+      );
+      await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+      await tester.pump();
+
+      // Both declared services pruned: the alert names both, in the
+      // detection's order.
+      for (final name in ['postgres', 'redis']) {
+        final chip = find.byKey(ValueKey('preset-wizard-chip-$name'));
+        await tester.ensureVisible(chip);
+        await tester.tap(chip);
+        await tester.pump();
+      }
+
+      expect(
+        find.text(
+          'The project’s .env declares postgres, redis, but this composition '
+          'does not carry them — the orb would fail at boot. Pick them in '
+          'the composition, or drop the declarations from the .env.',
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('an empty composition renders the no-picks line and no '
+        'alert', (tester) async {
+      // No project: no detection, nothing declared — the composition starts
+      // empty (stacks can be added manually).
+      await _pumpWizard(tester, catalogue: _catalogueRows);
+      await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+      await tester.pump();
+
+      expect(find.text('(no picks)'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('preset-wizard-coherence-alert')),
+        findsNothing,
+      );
+    });
+
+    testWidgets('the PREVIEW renders in the chosen locale (FR)', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final settings = await SettingsRepository.load();
+      settings.locale = AppLocale.french;
+
+      await _pumpWizard(
+        tester,
+        projectId: 'p1',
+        catalogue: _catalogueRows,
+        stacks: _detectedStacks,
+        settings: settings,
+      );
+      await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+      await tester.pump();
+
+      // The summary renders in FR: the detection pre-fill (node, postgres)
+      // and the typed packages.
+      expect(find.text('Toolchains: node 22.14.0'), findsOneWidget);
+      expect(find.text('Services: postgres 16'), findsOneWidget);
+      final packages = find.byKey(
+        const ValueKey('preset-wizard-packages-field'),
+      );
+      await tester.ensureVisible(packages);
+      await tester.enterText(packages, 'curl, jq');
+      await tester.pump();
+      expect(find.text('Paquets: curl, jq'), findsOneWidget);
+
+      // The coherence alert renders in FR when the declared service is
+      // pruned.
+      final chip = find.byKey(const ValueKey('preset-wizard-chip-postgres'));
+      await tester.ensureVisible(chip);
+      await tester.tap(chip);
+      await tester.pump();
+      expect(
+        find.text(
+          'Le .env du projet déclare postgres, mais cette composition ne les '
+          'porte pas — l’orb échouerait au démarrage. Sélectionnez-les dans '
+          'la composition, ou retirez les déclarations du .env.',
+        ),
+        findsOneWidget,
+      );
+
+      // No English copy leaks into the FR render.
+      expect(find.text('Packages: curl, jq'), findsNothing);
+      expect(
+        find.text(
+          'The project’s .env declares postgres, but this composition does '
+          'not carry them — the orb would fail at boot. Pick them in the '
+          'composition, or drop the declarations from the .env.',
+        ),
+        findsNothing,
+      );
+    });
   });
 }
