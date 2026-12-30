@@ -101,7 +101,7 @@ The image preset a project uses when a spawn names none: a human sets it in the 
 _Avoid_: default image, preset default
 
 **Legacy image**:
-The all-in-one orb image an existing orb keeps after the preset system ships: no automatic migration, the app never builds it again, and the orb's update recreates on it unchanged. The orb card names it `legacy image`.
+The all-in-one orb image an existing orb keeps after the preset system ships: no automatic migration, the app never builds it again. Its update migrates the orb onto the project's configured default preset image (build if missing, recreate, stamp `ocb.image`); without a default, the update recreates on it unchanged. The orb card names it `legacy image`.
 _Avoid_: old image, retired image
 
 **Invitation**:
