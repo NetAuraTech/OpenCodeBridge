@@ -373,6 +373,10 @@ void main() {
       );
       expect(entrypoint, contains('typesense-server'));
       expect(entrypoint, contains('mailhog'));
+      // mysql (issue #860): the service user, the loopback bind, the gate.
+      expect(entrypoint, contains('runuser -u mysql'));
+      expect(entrypoint, contains('--bind-address=127.0.0.1'));
+      expect(entrypoint, contains('mysqladmin ping'));
       // The health gate (spec §6.5) as a named constant.
       expect(entrypoint, contains('SERVICE_HEALTH_TIMEOUT_SECONDS=30'));
       // The boot stages (spec §9.3/§9.4).

@@ -290,7 +290,7 @@ ENTRYPOINT ["/usr/local/bin/orb-entrypoint"]
   ///      lockfile is present else `npm install`, `composer install`,
   ///      `flutter pub get` — triggered by file presence, non-fatal;
   ///   4. every start: the local services (spec §6.4) — postgres, redis,
-  ///      typesense, mailhog — started only when the project's `.env*`
+  ///      typesense, mailhog, mysql — started only when the project's `.env*`
   ///      files declare a local host (127.0.0.1/localhost/::1), bound to
   ///      127.0.0.1 in-container on the `.env` port else the conventional
   ///      default, data on the data volume (never the workspace),
@@ -356,8 +356,8 @@ ENTRYPOINT ["/usr/local/bin/orb-entrypoint"]
 #   3. first start only: the installers (spec §6.3), triggered by file
 #      presence, non-fatal (log + continue);
 #   4. every start: the local services (spec §6.4) — postgres, redis,
-#      typesense, mailhog — started only when the project's `.env*` files
-#      declare a local host (127.0.0.1, localhost, ::1), bound to
+#      typesense, mailhog, mysql — started only when the project's `.env*`
+#      files declare a local host (127.0.0.1, localhost, ::1), bound to
 #      127.0.0.1 inside the container, data on the data volume,
 #      health-checked before start, provisioned from the `.env`;
 #   5. every start: the health gate (spec §6.5) — wait for every declared
@@ -570,6 +570,10 @@ healthy_mailhog() {
     curl -fsS "http://127.0.0.1:$mh_port/api/v2/messages" >/dev/null 2>&1
 }
 
+healthy_mysql() {
+    mysqladmin ping -h 127.0.0.1 -P "$mysql_port" --silent >/dev/null 2>&1
+}
+
 declared=""
 
 # --- postgres ---------------------------------------------------------------
@@ -706,6 +710,64 @@ if [ -n "$mh_host" ]; then
     fi
 fi
 
+# --- mysql -------------------------------------------------------------------
+# The binaries ride the image (issue #859's recipe: the 8.4 LTS minimal
+# tarball — the server + clients on PATH, the stable /usr/local/mysql
+# symlink, the mysql service user). The §6.4 shape as the postgres family:
+# declared by MYSQL_HOST (the port from MYSQL_PORT, else 3306), bound to
+# 127.0.0.1 in-container, data on the data volume, initialized once,
+# `mysqladmin ping` as the gate (healthy_mysql above).
+mysql_host=$(env_value MYSQL_HOST)
+if [ -n "$mysql_host" ]; then
+    if is_local_host "$mysql_host"; then
+        mysql_port=$(env_value MYSQL_PORT)
+        [ -n "$mysql_port" ] || mysql_port=3306
+        declared="$declared mysql"
+        if healthy_mysql; then
+            log "mysql: already healthy"
+        else
+            log "mysql: starting on 127.0.0.1:$mysql_port"
+            mysql_data="$DATA/mysql"
+            mysql_run="$DATA/mysql-run"
+            mkdir -p "$mysql_data" "$mysql_run"
+            chown -R mysql:mysql "$mysql_data" "$mysql_run"
+            # Initialize only on the first start: the data volume outlives
+            # the container life, and mysqld --initialize aborts on a
+            # datadir that has files in it (verified against 8.4.13) — the
+            # guard checks the mysql schema directory the initialization
+            # itself leaves behind, the same shape as the postgres family's
+            # PG_VERSION check. Insecure bootstrap (the root password is
+            # empty): the listener is container-local only, and the
+            # provisioning from the `.env` lands after the gate (#861).
+            if [ ! -d "$mysql_data/mysql" ]; then
+                runuser -u mysql -- mysqld --initialize-insecure \
+                    --basedir=/usr/local/mysql --datadir="$mysql_data"
+            fi
+            # The volume outlives the processes (the same dead-PID-namespace
+            # reasoning as postgres's postmaster.pid): a pid/socket left by
+            # a previous container life belongs to a server that no longer
+            # runs — we only reach this branch when nothing answered on the
+            # port, so no live server of ours can exist: the files are stale.
+            rm -f "$mysql_run/mysqld.pid" "$mysql_run/mysqld.sock"
+            # --bind-address keeps the classic listener on loopback; the X
+            # Plugin binds to every interface by default (its
+            # mysqlx-bind-address defaults to `*`), so it is re-bound to
+            # 127.0.0.1 too — every listener stays in-container (§6.4).
+            nohup runuser -u mysql -- mysqld \
+                --basedir=/usr/local/mysql \
+                --datadir="$mysql_data" \
+                --bind-address=127.0.0.1 \
+                --port="$mysql_port" \
+                --mysqlx-bind-address=127.0.0.1 \
+                --socket="$mysql_run/mysqld.sock" \
+                --pid-file="$mysql_run/mysqld.pid" \
+                --log-error="$mysql_run/mysqld.log" >/dev/null 2>&1 &
+        fi
+    else
+        log "mysql: host $mysql_host is not local to the orb — ignored (only 127.0.0.1, localhost and ::1 are served in-container)"
+    fi
+fi
+
 # --- 5. Every start: the health gate (spec §6.5) ----------------------------
 # opencode starts only after every declared service is healthy. A service
 # that is not healthy within SERVICE_HEALTH_TIMEOUT_SECONDS fails the boot
@@ -723,6 +785,7 @@ if [ -n "$declared" ]; then
                 redis) healthy_redis ;;
                 typesense) healthy_typesense ;;
                 mailhog) healthy_mailhog ;;
+                mysql) healthy_mysql ;;
             esac || all_healthy=0
         done
         if [ "$all_healthy" -eq 1 ]; then

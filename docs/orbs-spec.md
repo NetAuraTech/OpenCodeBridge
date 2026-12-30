@@ -264,11 +264,11 @@ Installers run **once, at create** (deps live in the persistent workspace volume
 
 ### 6.4 Local services — entrypoint, every start
 
-postgres, redis, typesense, mailhog — started **only when declared** by `.env*` local-host detection (host ∈ {127.0.0.1, localhost, ::1}; other hosts logged + ignored):
+postgres, redis, typesense, mailhog, mysql — started **only when declared** by `.env*` local-host detection (host ∈ {127.0.0.1, localhost, ::1}; other hosts logged + ignored):
 
-- The service binds to the **host:port the app's `.env` expects** — 127.0.0.1 **inside the container**, port from the `.env` when present else the service's conventional default (5432 / 6379 / 8108 / 8025) — so app code and `.env` work unmodified. Bound inside the container ⇒ no host port collision, no dynamic allocation.
+- The service binds to the **host:port the app's `.env` expects** — 127.0.0.1 **inside the container**, port from the `.env` when present else the service's conventional default (5432 / 6379 / 8108 / 8025 / 3306) — so app code and `.env` work unmodified. Bound inside the container ⇒ no host port collision, no dynamic allocation.
 - **Data**: the dedicated named volume `orb-<id>-data`, **not mounted into the workspace** — the agent reaches services by port only and cannot see or tamper with raw service state. Survives container recreation (the per-orb "update").
-- **Idempotent**: health-check before start (`pg_isready`, `redis-cli ping`, service health endpoints).
+- **Idempotent**: health-check before start (`pg_isready`, `redis-cli ping`, `mysqladmin ping`, service health endpoints).
 - **Provisioning from `.env`**: postgres role/DB creation (`PG_USER` / `PG_PASSWORD` / `PG_DB_NAME`); typesense data-dir + API key from `.env`; mailhog no credentials.
 
 ### 6.5 Health gate — entrypoint, every start
