@@ -136,6 +136,11 @@ abstract class OrbAgentTools {
       // (orb_notify), and the bridge refuses the forbidden tools for an
       // orb-hosted caller at runtime regardless (issue #819).
       'ebcdcad9248ddb97a719585a5c0d2fdf4486562984a82de6516540660e11e323',
+      // c165d3d (#863): the plugin as this change's base ships it — the
+      // #819-era surface (the nine tools, the in-orb host-contact-only
+      // policy). The version every install holds before the orb_presets
+      // tool lands.
+      'a96025b85b00bedece7ff992742c99ca4ae72c425b784d726a56ef61114c5698',
     },
   };
 
@@ -198,14 +203,17 @@ abstract class OrbAgentTools {
   /// a settled orb with its context, steer a running one), `orb_notify`
   /// flags something to the host mid-task from inside an orb (injected into
   /// the calling session — the `handleQuestionAsked` mechanism). Both
-  /// orbs and host agents see both tools. Issue #819's tool policy: the
-  /// plugin rides the host config copy (§6.2) into every orb, but inside an
-  /// orb it registers the **host-contact surface only** (`orb_notify`) — an
-  /// orb's agent does not manage orbs, it keeps contacting its host; the
-  /// host registers the full surface. The policy is the complementary layer:
-  /// the bridge refuses the forbidden tools for an orb-hosted caller at
-  /// runtime regardless (403 `orb_host_only`), so a stale plugin copy cannot
-  /// resurrect them.
+  /// orbs and host agents see both tools. `orb_presets` is the
+  /// image-preset management tool (issue #863 — spec #846): the preset
+  /// tier's `list` (presets and the catalogue in one call) and `create`,
+  /// host-only like the rest of the management surface. Issue #819's tool
+  /// policy: the plugin rides the host config copy (§6.2) into every orb,
+  /// but inside an orb it registers the **host-contact surface only**
+  /// (`orb_notify`) — an orb's agent does not manage orbs, it keeps
+  /// contacting its host; the host registers the full surface. The policy
+  /// is the complementary layer: the bridge refuses the forbidden tools for
+  /// an orb-hosted caller at runtime regardless (403 `orb_host_only`), so
+  /// a stale plugin copy cannot resurrect them.
   static const String _spawnPlugin = r'''
 import fs from "fs"
 import os from "os"
@@ -337,16 +345,69 @@ async function post(pathname, body) {
   return { ok: response.ok, status: response.status, row, raw }
 }
 
+// The bridge's read answer (GET): the same null-row convention as post()
+// (issue #588) — a 2xx body that is not JSON parses to null, the raw text
+// stays the diagnostic. The preset tool's reads (issue #863) ride it: the
+// preset tier and the catalogue are GETs.
+async function getJson(pathname) {
+  const response = await fetch(bridgeUrl() + pathname)
+  const raw = await response.text().catch(() => "")
+  let row = null
+  if (raw) {
+    try {
+      row = JSON.parse(raw)
+    } catch {
+      row = null
+    }
+  }
+  return { ok: response.ok, status: response.status, row, raw }
+}
+
+// The preset error ladder (issue #863): the family's named errors render
+// with the bridge's reason and the recovery path — the shape every other
+// tool's error ladder carries (a named refusal, never a bare code). The
+// host-only refusal (issue #819) rides the shared helper: the caller lives
+// on an orb, the management surface is host-only.
+function presetError(result, action) {
+  const row = result.row
+  const code = row && row.error ? row.error : "http_" + result.status
+  if (code === "orb_host_only") {
+    return hostOnlyRefusal(row)
+  }
+  if (code === "preset_name_taken") {
+    return 'Orb presets create refused (preset_name_taken): the name "' + (row.name || "") + '" is taken — the name is the globally unique reference key. Pick another name, or run action "list" to reuse a stored preset.'
+  }
+  if (code === "invalid_preset") {
+    return "Orb presets refused (invalid_preset): " + (row.details || "the descriptor is invalid — the name must be a path-safe lowercase slug and the picks must sit in the right catalogue-kind field") + "."
+  }
+  if (code === "toolchain_unknown") {
+    return 'Orb presets refused (toolchain_unknown): "' + (row.pick || "") + '" is not a catalogue entry — ' + (row.details || "a pick must be a catalogue name") + '. Run action "list" to see every entry an image preset can pick.'
+  }
+  if (code === "preset_not_found") {
+    return 'Orb presets refused (preset_not_found): no image preset "' + (row.name || "") + '" — the tier does not carry it (action "list" lists what it does).'
+  }
+  return "Orb presets " + action + " failed: " + code + (row && row.details ? " — " + row.details : "")
+}
+
+// Issue #588's null-row guard, the preset surface's copy: a 2xx answer
+// whose body carries no record is an error answer, never a render crash —
+// the raw body (when it carried text) is the diagnostic left.
+function presetNullRow(result, action) {
+  const detail = result.raw && result.raw.trim() ? " — body: " + result.raw.trim().slice(0, 200) : ""
+  return { output: "Orb presets " + action + " failed: the bridge answered HTTP " + result.status + " without a record (the body carried no JSON row)." + detail }
+}
+
 export default {
   id: "opencodebridge.spawn",
   async setup(ctx) {
     // Issue #819: an orb's agent must not manage orbs — the management
     // surface (orb_spawn / orb_wait / orb_stop / orb_delete / orb_export /
-    // orb_sessions / orb_message) is host-only. Inside an orb (the
-    // container's own env marker, ORB_ID — set at container create on every
-    // orb, never carried by the host) the plugin registers the host-contact
-    // surface only (orb_notify); the question flow rides opencode's native
-    // question tool, and the bridge relays it to the host, which answers.
+    // orb_sessions / orb_message / orb_presets) is host-only. Inside an orb
+    // (the container's own env marker, ORB_ID — set at container create on
+    // every orb, never carried by the host) the plugin registers the
+    // host-contact surface only (orb_notify); the question flow rides
+    // opencode's native question tool, and the bridge relays it to the
+    // host, which answers.
     // The policy is the complementary layer: the bridge refuses the
     // forbidden tools for an orb-hosted caller at runtime regardless (403
     // orb_host_only — the authoritative layer; a stale copy of this plugin
@@ -962,6 +1023,176 @@ export default {
             lines.push("- " + s.session + " — orb " + orbLabel + " — " + state)
           }
           lines.push("", "Target orb_message / orb_answer_question with one of these session ids.")
+          return { output: lines.join("\n") }
+        },
+      })
+      // The image-preset management (issue #863, spec #846): the preset
+      // tier's list/create through the bridge HTTP API — the tool the
+      // spawning agent manages compositions with (the UI's Image presets
+      // section is the other thin client of the same boundary). `list`
+      // answers the stored presets and the catalogue in one call (the
+      // picks an image can carry, at their pinned versions); `create`
+      // stores a new descriptor. edit/delete are reserved for a later
+      // release — not implemented yet. Host-only like the rest of the
+      // management surface (issue #819): inside an orb the plugin does not
+      // register it, and the bridge refuses an orb-hosted caller at runtime
+      // (403 orb_host_only — the authoritative layer, so a stale plugin
+      // copy cannot resurrect the tool's work).
+      add({
+        name: "orb_presets",
+        description:
+          "Manage the app's image presets — the catalogue-composed definitions of what an " +
+          "orb image installs (toolchain and service picks from the app's Catalogue, plus " +
+          "free apt packages and sources). action \"list\" answers the stored presets and " +
+          "the Catalogue in one call — the picks an image can carry, at their pinned " +
+          "versions; action \"create\" stores a new preset: name (a path-safe lowercase " +
+          "slug, globally unique, the \"base\" prefix reserved) plus the flat pick fields — " +
+          "toolchains and services (Catalogue names; \"list\" answers the catalogue) and " +
+          "packages and sources (free apt additions). edit and delete are reserved for a " +
+          "later release — not implemented yet. Host-only: an orb-hosted caller is refused " +
+          "(orb_host_only).",
+        input: {
+          type: "object",
+          properties: {
+            action: {
+              type: "string",
+              enum: ["list", "create"],
+              description:
+                "\"list\" answers the stored presets and the Catalogue in one call; " +
+                "\"create\" stores a new preset. edit/delete are reserved for a later " +
+                "release — not implemented yet.",
+            },
+            name: {
+              type: "string",
+              description:
+                "create: the preset's name — a path-safe lowercase slug " +
+                "(^[a-z0-9][a-z0-9-]*$, at most 64 characters), globally unique, the " +
+                "\"base\" prefix reserved for the base tag.",
+            },
+            toolchains: {
+              type: "array",
+              items: { type: "string" },
+              description:
+                "create: Catalogue toolchain names the image installs — a \"list\" call " +
+                "answers the catalogue with its entries and their pinned versions.",
+            },
+            services: {
+              type: "array",
+              items: { type: "string" },
+              description:
+                "create: Catalogue service names the image carries — a \"list\" call " +
+                "answers the catalogue with its entries and their pinned versions.",
+            },
+            packages: {
+              type: "array",
+              items: { type: "string" },
+              description:
+                "create: free apt packages on top of the catalogue picks (bare Debian tokens).",
+            },
+            sources: {
+              type: "array",
+              items: { type: "string" },
+              description:
+                "create: free apt sources on top of the catalogue picks (strict https deb/deb-src shape).",
+            },
+          },
+          required: ["action"],
+        },
+        output,
+        // Issue #141: opencode v2's registry defaults every registered tool
+        // into Code Mode; without this opt-out the plain name the model sees
+        // is a decoy whose first direct call always fails ("No tool named").
+        options: { codemode: false },
+        async execute(args, context) {
+          const action = args.action
+          if (action === "edit" || action === "delete") {
+            // Reserved for a later release (issue #864): the tool says so —
+            // never a silent no-op, and nothing reaches the bridge.
+            return { output: 'orb_presets: the "' + action + '" action is reserved for a later release — not implemented yet. Use "list" or "create".' }
+          }
+          if (action !== "list" && action !== "create") {
+            return { output: 'orb_presets: unknown action "' + String(args.action) + '" — use "list" or "create" (edit and delete are reserved for a later release).' }
+          }
+          const session = context?.sessionID
+          if (action === "list") {
+            // One call, two reads, in this order: the preset tier first —
+            // the guarded surface, carrying the caller's session (the
+            // #819 guard's fact: an orb-hosted caller is refused here,
+            // 403 orb_host_only, before the catalogue read runs) — then
+            // the catalogue, the picks an image can carry at their pinned
+            // versions.
+            const sessionQuery = session ? "?session=" + encodeURIComponent(session) : ""
+            let presetsResult
+            try {
+              presetsResult = await getJson("/api/orb/presets" + sessionQuery)
+            } catch (e) {
+              return { output: "Orb presets list failed: the OpenCodeBridge is unreachable at " + bridgeUrl() + " (" + e + ")." }
+            }
+            if (!presetsResult.ok) return { output: presetError(presetsResult, "list") }
+            if (!presetsResult.row) return presetNullRow(presetsResult, "list")
+            let catalogueResult
+            try {
+              catalogueResult = await getJson("/api/orb/catalogue")
+            } catch (e) {
+              return { output: "Orb presets list failed: the OpenCodeBridge is unreachable at " + bridgeUrl() + " (" + e + ")." }
+            }
+            if (!catalogueResult.ok) return { output: presetError(catalogueResult, "list") }
+            if (!catalogueResult.row) return presetNullRow(catalogueResult, "list")
+            const presets = Array.isArray(presetsResult.row.presets) ? presetsResult.row.presets : []
+            const entries = Array.isArray(catalogueResult.row.entries) ? catalogueResult.row.entries : []
+            const lines = []
+            if (presets.length === 0) {
+              lines.push("No image presets yet: the tier is empty.")
+            } else {
+              lines.push("Image presets (" + presets.length + "):")
+              for (const p of presets) {
+                const parts = []
+                if (Array.isArray(p.toolchains) && p.toolchains.length > 0) parts.push("toolchains: " + p.toolchains.join(", "))
+                if (Array.isArray(p.services) && p.services.length > 0) parts.push("services: " + p.services.join(", "))
+                if (Array.isArray(p.packages) && p.packages.length > 0) parts.push("packages: " + p.packages.join(", "))
+                if (Array.isArray(p.sources) && p.sources.length > 0) parts.push("sources: " + p.sources.join(", "))
+                lines.push("- " + p.name + (parts.length > 0 ? " — " + parts.join(" — ") : " (empty — no picks)"))
+              }
+            }
+            lines.push("", "Catalogue (" + entries.length + " entries — what an image preset can pick, at its pinned version):")
+            for (const e of entries) {
+              lines.push("- " + e.name + " (" + e.kind + ") @ " + e.version)
+            }
+            lines.push("", "Create with action \"create\": name, then toolchains/services (Catalogue names) and packages/sources (free apt additions).")
+            return { output: lines.join("\n") }
+          }
+          // create: the name is the action's anchor — without it there is
+          // nothing to store (the bridge stays the validation authority for
+          // the descriptor itself; this guard saves the round trip).
+          if (typeof args.name !== "string" || args.name.length === 0) {
+            return { output: 'Orb presets create needs a "name": the preset\'s name — a path-safe lowercase slug (^[a-z0-9][a-z0-9-]*$, at most 64 characters), globally unique, the "base" prefix reserved for the base tag.' }
+          }
+          let result
+          try {
+            result = await post("/api/orb/presets", {
+              name: args.name,
+              toolchains: args.toolchains,
+              services: args.services,
+              packages: args.packages,
+              sources: args.sources,
+              session,
+            })
+          } catch (e) {
+            return { output: "Orb presets create failed: the OpenCodeBridge is unreachable at " + bridgeUrl() + " (" + e + ")." }
+          }
+          if (!result.ok) return { output: presetError(result, "create") }
+          if (!result.row) return presetNullRow(result, "create")
+          // Issue #588: the 2xx answer renders the stored row (the same
+          // JSON the descriptor file holds) — the picks named, and the lazy
+          // build named: creating a preset never builds an image.
+          const row = result.row
+          const lines = []
+          lines.push('Image preset "' + row.name + '" created — the descriptor is stored under the app-owned config dir, the name the reference key.')
+          if (Array.isArray(row.toolchains) && row.toolchains.length > 0) lines.push("Toolchains: " + row.toolchains.join(", "))
+          if (Array.isArray(row.services) && row.services.length > 0) lines.push("Services: " + row.services.join(", "))
+          if (Array.isArray(row.packages) && row.packages.length > 0) lines.push("Packages: " + row.packages.join(", "))
+          if (Array.isArray(row.sources) && row.sources.length > 0) lines.push("Sources: " + row.sources.join(", "))
+          lines.push("", "The image builds lazily at the next spawn that needs it — creating a preset never builds.")
           return { output: lines.join("\n") }
         },
       })

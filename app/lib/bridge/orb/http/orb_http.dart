@@ -65,7 +65,11 @@ const String orbCataloguePath = '/api/orb/catalogue';
 /// app-owned config dir. The failure family is named: `invalid_preset`
 /// (invalid descriptor), `toolchain_unknown` (a pick the catalogue does not
 /// carry), `preset_name_taken` (a taken name), `preset_not_found` (the
-/// edit/delete surface's, defined with the family).
+/// edit/delete surface's, defined with the family). Issue #863: the
+/// `orb_presets` agent tool carries the caller session on both (the create
+/// body's `session`, the list's `?session=` query) — the #819 guard refuses
+/// an orb-hosted caller with 403 `orb_host_only` (the host-only management
+/// boundary); the UI's calls carry none (the human is unrestricted).
 const String orbPresetsPath = '/api/orb/presets';
 
 /// The per-project image defaults (spec #846, issue #855): `POST
@@ -232,16 +236,19 @@ RouteTable orbRouteTable(
   // The image presets (spec #846, issue #850): `POST` creates a descriptor,
   // `GET` lists the stored ones — bare fixed paths, before the session
   // matchers like the other bare paths. The store is pure filesystem (no
-  // docker, no service): the endpoints are always wired.
+  // docker, no service): the endpoints are always wired. The #863 agent
+  // tool's calls carry the caller session (the create body's `session`,
+  // the list's `?session=` query) — the #819 guard refuses an orb-hosted
+  // caller through it (the host-only management boundary).
   RouteEntry.fixed(
     'POST',
     orbPresetsPath,
-    (request) => _handleOrbPresetCreate(request, presets),
+    (request) => _handleOrbPresetCreate(request, presets, tasks()),
   ),
   RouteEntry.fixed(
     'GET',
     orbPresetsPath,
-    (request) => _handleOrbPresetList(request, presets),
+    (request) => _handleOrbPresetList(request, presets, tasks()),
   ),
   // The per-project image defaults (spec #846, issue #855): `POST` sets one
   // project's default — a reference the preset tier resolves before it is
@@ -657,12 +664,13 @@ Future<void> _handleOrbCatalogue(HttpRequest request) async {
 
 /// The preset create (spec #846, issue #850): `POST /api/orb/presets` with
 /// the body `{"name": "my-preset", "toolchains"?: […], "services"?: […],
-/// "packages"?: […], "sources"?: […]}` — the pick fields optional (an
-/// absent field is an empty list). The store validates the whole descriptor:
-/// the name (globally-unique, path-safe lowercase slug, ≤64 chars, the
-/// `base` prefix reserved for the base tag) and the picks against the
-/// Catalogue ([OrbCatalogue]), then writes the descriptor atomically under
-/// the app-owned config dir's preset tier ([OrbPresetStore]).
+/// "packages"?: […], "sources"?: […], "session"?: "…"}` — the pick fields
+/// optional (an absent field is an empty list). The store validates the
+/// whole descriptor: the name (globally-unique, path-safe lowercase slug,
+/// ≤64 chars, the `base` prefix reserved for the base tag) and the picks
+/// against the Catalogue ([OrbCatalogue]), then writes the descriptor
+/// atomically under the app-owned config dir's preset tier
+/// ([OrbPresetStore]).
 ///
 /// Success is a 201 with the stored row — the same JSON the descriptor file
 /// holds. The named errors: 400 `invalid_body` (a malformed body — no
@@ -671,9 +679,20 @@ Future<void> _handleOrbCatalogue(HttpRequest request) async {
 /// a catalogue entry in the wrong field), 400 `toolchain_unknown` (a pick
 /// the catalogue does not carry), 409 `preset_name_taken` (the name is
 /// taken — the name is the globally-unique reference key).
+///
+/// Issue #863's host-only management boundary: the `orb_presets` agent tool
+/// carries the caller's session in `session` — an orb-hosted caller is
+/// refused 403 `orb_host_only` before the tier is written (the #819 guard,
+/// the authoritative layer behind the plugin's in-orb registration policy).
+/// The UI's create carries no session: the human is unrestricted (the
+/// guard's null/empty rule). The guard rides the task service — the
+/// caller-session resolver it needs; without one wired (the bridge's start
+/// window, issue #211) the endpoint stays the always-built pure-filesystem
+/// surface.
 Future<void> _handleOrbPresetCreate(
   HttpRequest request,
   OrbPresetStore presets,
+  OrbTaskService? tasks,
 ) async {
   final response = request.response;
   final body = await _jsonBody(request);
@@ -691,6 +710,14 @@ Future<void> _handleOrbPresetCreate(
     return;
   }
   await _withOrbErrorMapping(response, () async {
+    // Issue #863: host-only — an orb-hosted caller is refused before the
+    // tier is written (no descriptor lands).
+    if (tasks != null) {
+      await tasks.refuseOrbHostedCaller(
+        _stringField(body, 'session'),
+        tool: 'orb_presets',
+      );
+    }
     final row = await presets.create(
       name: name,
       toolchains: toolchains,
@@ -711,12 +738,26 @@ Future<void> _handleOrbPresetCreate(
 /// section and the agent's `orb_presets` tool list from. The error shape is
 /// the orb family's: an unreadable tier is a 500 `internal_error` through
 /// the adapter, never a silently empty list.
+///
+/// Issue #863's host-only management boundary: the GET has no body, so the
+/// `orb_presets` tool's list read carries the caller's session as a
+/// `?session=` query — an orb-hosted caller is refused 403 `orb_host_only`
+/// (the #819 guard; the UI's read carries none: the human is unrestricted).
+/// The guard rides the task service — without one wired the endpoint stays
+/// the always-built pure-filesystem surface.
 Future<void> _handleOrbPresetList(
   HttpRequest request,
   OrbPresetStore presets,
+  OrbTaskService? tasks,
 ) async {
   final response = request.response;
+  final callerSession = request.uri.queryParameters['session'];
   await _withOrbErrorMapping(response, () async {
+    // Issue #863: host-only — an orb-hosted caller is refused before the
+    // tier is read.
+    if (tasks != null) {
+      await tasks.refuseOrbHostedCaller(callerSession, tool: 'orb_presets');
+    }
     final rows = await presets.list();
     response.statusCode = HttpStatus.ok;
     response.write(jsonEncode({'presets': rows}));
