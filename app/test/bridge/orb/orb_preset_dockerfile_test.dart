@@ -445,6 +445,157 @@ void main() {
     );
   });
 
+  group('the go recipe (issue #858)', () {
+    // The go pick: a toolchain pick, nothing else — the recipe's layer in
+    // isolation.
+    const goDescriptor = <String, Object?>{
+      'name': 'go-app',
+      'toolchains': ['go'],
+      'services': <String>[],
+      'packages': <String>[],
+      'sources': <String>[],
+    };
+
+    test('the go pick generates the official tarball layer at the pinned '
+        'version, sha256-verified before install', () {
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: goDescriptor,
+      );
+
+      // The catalogue's resolved pin (the embedded Dockerfile's ARG default
+      // — the single source, issue #354): the generated ARGs carry exactly
+      // the pin and the published sha256 the Catalogue resolves for the
+      // entry, never frozen copies beside them.
+      final go = OrbCatalogue.resolved().firstWhere(
+        (row) => row['name'] == 'go',
+      );
+      expect(dockerfile, contains('FROM orb:base-abc123def456'));
+      expect(dockerfile, contains('ARG GO_VERSION=${go['version']}'));
+      expect(dockerfile, contains('ARG GO_SHA256='));
+      // The official dl.google.com/go tarball at the exact pin — the file
+      // name carries the bare version, no `v` prefix (unlike node's
+      // v-prefixed dist path and gh's v-prefixed tag), no rolling latest
+      // (spec §5.1).
+      expect(
+        dockerfile,
+        contains(
+          r'https://dl.google.com/go/go${GO_VERSION}.linux-amd64.tar.gz',
+        ),
+      );
+      // The published sha256 verified with `sha256sum -c` BEFORE install:
+      // the checksum line reads the pinned ARG, and the verification runs
+      // ahead of the tar extraction — a mismatch fails the build before a
+      // byte of the tree lands.
+      expect(
+        dockerfile,
+        contains(r'echo "${GO_SHA256}  /tmp/go.tar.gz" | sha256sum -c'),
+      );
+      expect(
+        dockerfile.indexOf('sha256sum -c'),
+        lessThan(dockerfile.indexOf('tar -C /usr/local')),
+      );
+      // The install: the tarball's go/ tree lands under /usr/local (the
+      // go.dev procedure — never into an existing /usr/local/go), the bin
+      // tree symlinks into /usr/local/bin (the catalogue recipes' install
+      // idiom — go on PATH), and the toolchain is exercised at build time.
+      expect(dockerfile, contains('tar -C /usr/local -xzf /tmp/go.tar.gz'));
+      expect(dockerfile, contains('ln -s /usr/local/go/bin/* /usr/local/bin/'));
+      expect(dockerfile, contains('go version'));
+    });
+
+    test(
+      'the pinned sha256 verification fails the build on a mismatch',
+      () async {
+        // The verification the generated Dockerfile runs before install —
+        // `echo "<pinned sha256>  <tarball>" | sha256sum -c` — carries the
+        // build's verdict as its exit code (the harness's contract): the pin
+        // matching the download passes, a mismatch fails the build (the
+        // typesense pinned-checksum idiom, spec §5.1). Verified under /bin/sh
+        // against a fixture file — the match case's checksum is an independent
+        // literal (computed once against the fixture's content, never
+        // recomputed by the test).
+        if (skipOnNonPosixHost()) return;
+        const fixture = 'go-catalogue-recipe-fixture';
+        const publishedSha =
+            'b6b32d44a509e81f8291b660b6c38e36ca62be095ed2e38248c44791a1552a2d';
+        final root = await Directory.systemTemp.createTemp('oc-orb-go-sha-');
+        try {
+          final tarball = File('${root.path}/go.tar.gz')
+            ..writeAsStringSync(fixture);
+          // The pin matches the download: the verification passes.
+          expect(
+            await runInstructionUnderShWithFakes(
+              script: 'echo "$publishedSha  ${tarball.path}" | sha256sum -c',
+              env: {},
+              fakes: {},
+            ),
+            0,
+          );
+          // A mismatch — the pinned checksum differs from the download: the
+          // verification fails, and under `set -e` the build fails with it.
+          expect(
+            await runInstructionUnderShWithFakes(
+              script:
+                  'echo "0000000000000000000000000000000000000000000000000000000000000000'
+                  '  ${tarball.path}" | sha256sum -c',
+              env: {},
+              fakes: {},
+            ),
+            isNot(0),
+          );
+        } finally {
+          await root.delete(recursive: true);
+        }
+      },
+    );
+
+    test('the go pin enforcement fails the build on version drift', () async {
+      // The enforcement mirrors the mysql/python recipes' idiom (spec
+      // §5.1): `go version` is grepped against the pin — a drift makes the
+      // grep miss and the RUN (set -e) fail the build. The real binary
+      // answers "go version go1.27.5 linux/amd64" (verified against the
+      // pinned tarball — the bare version, no `v` prefix). Verified without
+      // a build: under /bin/sh against a fake go answering what the real
+      // binary answers.
+      if (skipOnNonPosixHost()) return;
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: goDescriptor,
+      );
+      // The enforcement RUN: the generated RUN carrying the pin-check
+      // idiom (the grep against the pin ARG) — exactly one.
+      final enforcement = dockerfileRunInstructions(dockerfile)
+          .where((run) => run.contains('grep -q'))
+          .toList();
+      expect(enforcement, hasLength(1));
+      // The ARG defaults the Dockerfile pins — the environment docker
+      // expands into the build (what the RUN sees).
+      final args = dockerfileArgDefaults(dockerfile);
+      final pin = args['GO_VERSION']!;
+
+      // The produced version matches the pin: the enforcement passes.
+      expect(
+        await runInstructionUnderShWithFakes(
+          script: enforcement.single,
+          env: args,
+          fakes: {'go': 'go version go$pin linux/amd64'},
+        ),
+        0,
+      );
+      // A drift: the produced version differs from the pin — the build
+      // fails.
+      expect(
+        await runInstructionUnderShWithFakes(
+          script: enforcement.single,
+          env: args,
+          fakes: {'go': 'go version go99.0.0 linux/amd64'},
+        ),
+        isNot(0),
+      );
+    });
+  });
+
   group('the generated context materializes (issue #851)', () {
     late Directory dir;
     late OrbBuildContext context;

@@ -12,9 +12,10 @@
 /// checks); **mysql** landed with issue #859 (the 8.4 LTS minimal generic
 /// tarball — the first recipe that installs into a preset image rather than
 /// the shipped one); **python** landed with issue #857 (the
-/// python-build-standalone install_only tarball — the second); go lands
-/// with its own recipe ticket (#858), and a pick whose entry carries no
-/// recipe yet is a named refusal, never a silently dropped layer.
+/// python-build-standalone install_only tarball — the second); **go**
+/// landed with issue #858 (the official dl.google.com/go tarball with its
+/// pinned sha256 — the third), and a pick whose entry carries no recipe yet
+/// is a named refusal, never a silently dropped layer.
 ///
 /// The pins are **not** carried here: a recipe names the ARGs it pins
 /// ([OrbCatalogueRecipe.args]), and the generated Dockerfile resolves each
@@ -69,7 +70,7 @@ abstract class OrbCatalogueRecipes {
 
   /// The recipes — the entries whose mechanism the app ships. The node
   /// recipe is the first (issue #851's tracer bullet); mysql landed with
-  /// issue #859; python landed with issue #857; go lands with #858.
+  /// issue #859; python landed with issue #857; go landed with #858.
   static const Map<String, OrbCatalogueRecipe> _recipes = {
     'node': OrbCatalogueRecipe(
       comment: 'node + npm (official tarball, exact version)',
@@ -174,6 +175,45 @@ abstract class OrbCatalogueRecipes {
       enforce: [
         r'mysqld --version | grep -q "Ver ${MYSQL_VERSION}"',
         r'mysql --version | grep -q "Ver ${MYSQL_VERSION}"',
+      ],
+    ),
+    // go — the official dl.google.com/go tarball (issue #858): the exact
+    // node-analogue the mechanism research #830 settled (noble apt pins
+    // major.minor only — the patch level rolls — and a source build is a
+    // slow in-image last resort). The pin is the bare version the tarball's
+    // file name carries — no `v` prefix (go1.27.5.linux-amd64.tar.gz,
+    // unlike node's v-prefixed dist path and gh's v-prefixed tag) — and its
+    // published sha256 rides beside it as a pinned ARG (the typesense
+    // checksum idiom): `sha256sum -c` verifies the download before install,
+    // a mismatch fails the build. The tarball's go/ tree lands under
+    // /usr/local (the go.dev procedure — never untar into an existing
+    // /usr/local/go), the bin tree symlinks into /usr/local/bin (the
+    // catalogue recipes' install idiom — go and gofmt on PATH, the tool's
+    // GOROOT resolving through the symlink's target). Provenance, verified
+    // against the pinned release (2026-12-30): go.dev/dl's JSON API lists
+    // the linux-amd64 file's sha256, the dl.google.com URL answers 200 at
+    // the published size, the downloaded tarball's sha256sum matches it,
+    // and its `go version` answers "go version go1.27.5 linux/amd64" — the
+    // bare version, no `v` prefix, exactly what the enforcement meets.
+    'go': OrbCatalogueRecipe(
+      comment: 'go (official tarball, exact version, sha256-verified)',
+      args: ['GO_VERSION', 'GO_SHA256'],
+      install: r'''RUN set -eux; \
+    curl -fsSL -o /tmp/go.tar.gz \
+        "https://dl.google.com/go/go${GO_VERSION}.linux-amd64.tar.gz"; \
+    echo "${GO_SHA256}  /tmp/go.tar.gz" | sha256sum -c; \
+    rm -rf /usr/local/go; \
+    tar -C /usr/local -xzf /tmp/go.tar.gz; \
+    ln -s /usr/local/go/bin/* /usr/local/bin/; \
+    rm /tmp/go.tar.gz; \
+    go version;''',
+      // The pin-check idiom (spec §5.1): the produced version is grepped
+      // against the pin — a drift fails the build. `go version` answers
+      // "go version <bare version> <os/arch>" — no `v` prefix (verified
+      // against the pinned tarball) — and the grep carries the full
+      // answer.
+      enforce: [
+        r'go version | grep -q "go version go${GO_VERSION} linux/amd64"',
       ],
     ),
   };
