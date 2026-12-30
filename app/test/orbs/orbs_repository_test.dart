@@ -4,6 +4,22 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/orbs/orbs_repository.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
+import 'package:opencodebridge/orbs/model/orb_preset.dart';
+
+/// The stored row the scripted preset tier answers: the posted body's
+/// fields echoed back, plus the derived usedBy (the list composes it — the
+/// create/edit answers never carry it).
+Map<String, Object?> _presetRow(Object? body) {
+  final map = body is Map<String, Object?> ? body : const {};
+  return {
+    'name': map['name'],
+    'toolchains': map['toolchains'] ?? const <String>[],
+    'services': map['services'] ?? const <String>[],
+    'packages': map['packages'] ?? const <String>[],
+    'sources': map['sources'] ?? const <String>[],
+    'usedBy': const <String>[],
+  };
+}
 
 void main() {
   late HttpServer server;
@@ -15,6 +31,8 @@ void main() {
   late List<String> deleteBodies;
   late int rebuildCalls;
   late List<(String, String)> orbActions;
+  late List<String> presetMethods;
+  late List<Map<String, Object?>> presetBodies;
 
   setUp(() async {
     prQueries = [];
@@ -23,6 +41,8 @@ void main() {
     deleteBodies = [];
     rebuildCalls = 0;
     orbActions = [];
+    presetMethods = [];
+    presetBodies = [];
     server = await HttpServer.bind('127.0.0.1', 0);
     base = Uri.parse('http://127.0.0.1:${server.port}/');
     client = OrbsRepository(base);
@@ -244,6 +264,87 @@ void main() {
             'details': 'no checkout for the project',
           }),
         );
+        await response.close();
+        return;
+      }
+      if (request.method == 'POST' && path == '/api/orb/presets') {
+        final raw = await utf8.decodeStream(request);
+        presetMethods.add('POST');
+        final decoded = jsonDecode(raw);
+        presetBodies.add(decoded is Map<String, Object?> ? decoded : const {});
+        response.headers.contentType = ContentType.json;
+        final name = decoded is Map<String, Object?> ? decoded['name'] : null;
+        if (name == 'taken') {
+          response.statusCode = HttpStatus.conflict;
+          response.write(
+            jsonEncode({'error': 'preset_name_taken', 'name': name}),
+          );
+        } else if (name == 'bad') {
+          response.statusCode = HttpStatus.badRequest;
+          response.write(
+            jsonEncode({
+              'error': 'invalid_preset',
+              'details': 'the name is not a valid slug',
+            }),
+          );
+        } else if (name == 'unknown-pick') {
+          response.statusCode = HttpStatus.badRequest;
+          response.write(
+            jsonEncode({
+              'error': 'toolchain_unknown',
+              'pick': 'rust',
+              'details': 'the catalogue does not carry rust',
+            }),
+          );
+        } else {
+          response.statusCode = HttpStatus.created;
+          response.write(jsonEncode(_presetRow(decoded)));
+        }
+        await response.close();
+        return;
+      }
+      if (request.method == 'PUT' && path == '/api/orb/presets') {
+        final raw = await utf8.decodeStream(request);
+        presetMethods.add('PUT');
+        final decoded = jsonDecode(raw);
+        presetBodies.add(decoded is Map<String, Object?> ? decoded : const {});
+        response.headers.contentType = ContentType.json;
+        final name = decoded is Map<String, Object?> ? decoded['name'] : null;
+        if (name == 'missing') {
+          response.statusCode = HttpStatus.notFound;
+          response.write(
+            jsonEncode({'error': 'preset_not_found', 'name': name}),
+          );
+        } else {
+          response.statusCode = HttpStatus.ok;
+          response.write(jsonEncode(_presetRow(decoded)));
+        }
+        await response.close();
+        return;
+      }
+      if (request.method == 'DELETE' && path == '/api/orb/presets') {
+        final raw = await utf8.decodeStream(request);
+        presetMethods.add('DELETE');
+        final decoded = jsonDecode(raw);
+        presetBodies.add(decoded is Map<String, Object?> ? decoded : const {});
+        response.headers.contentType = ContentType.json;
+        final name = decoded is Map<String, Object?> ? decoded['name'] : null;
+        if (name == 'missing') {
+          response.statusCode = HttpStatus.notFound;
+          response.write(
+            jsonEncode({'error': 'preset_not_found', 'name': name}),
+          );
+        } else {
+          // The delete succeeds while referenced: the answer carries the
+          // projects whose image default names the preset.
+          response.statusCode = HttpStatus.ok;
+          response.write(
+            jsonEncode({
+              'name': name,
+              'usedBy': ['p1'],
+            }),
+          );
+        }
         await response.close();
         return;
       }
@@ -592,5 +693,127 @@ void main() {
         );
       },
     );
+  });
+
+  group('OrbsRepository presets (issue #866)', () {
+    test('create posts the descriptor and decodes the 201 row', () async {
+      final record = await client.createPreset(
+        name: 'mobile',
+        toolchains: ['flutter'],
+        services: ['postgres'],
+      );
+      expect(presetMethods, ['POST']);
+      expect(presetBodies, [
+        {
+          'name': 'mobile',
+          'toolchains': ['flutter'],
+          'services': ['postgres'],
+          'packages': <String>[],
+          'sources': <String>[],
+        },
+      ]);
+      expect(
+        record,
+        const OrbPresetRecord(
+          name: 'mobile',
+          toolchains: ['flutter'],
+          services: ['postgres'],
+        ),
+      );
+    });
+
+    test('decodes the preset_name_taken conflict', () async {
+      await expectLater(
+        client.createPreset(name: 'taken'),
+        throwsA(
+          isA<OrbPresetError>()
+              .having((e) => e.statusCode, 'statusCode', HttpStatus.conflict)
+              .having((e) => e.code, 'code', OrbPresetError.nameTaken),
+        ),
+      );
+    });
+
+    test('decodes the invalid_preset refusal with its details', () async {
+      await expectLater(
+        client.createPreset(name: 'bad'),
+        throwsA(
+          isA<OrbPresetError>()
+              .having((e) => e.statusCode, 'statusCode', HttpStatus.badRequest)
+              .having((e) => e.code, 'code', 'invalid_preset')
+              .having(
+                (e) => e.details,
+                'details',
+                'the name is not a valid slug',
+              ),
+        ),
+      );
+    });
+
+    test('decodes the toolchain_unknown refusal with its details', () async {
+      await expectLater(
+        client.createPreset(name: 'unknown-pick'),
+        throwsA(
+          isA<OrbPresetError>()
+              .having((e) => e.statusCode, 'statusCode', HttpStatus.badRequest)
+              .having((e) => e.code, 'code', 'toolchain_unknown')
+              .having(
+                (e) => e.details,
+                'details',
+                'the catalogue does not carry rust',
+              ),
+        ),
+      );
+    });
+
+    test('edit puts the replacement and decodes the 200 row', () async {
+      final record = await client.editPreset(
+        name: 'web-stack',
+        toolchains: ['python'],
+      );
+      expect(presetMethods, ['PUT']);
+      expect(presetBodies, [
+        {
+          'name': 'web-stack',
+          'toolchains': ['python'],
+          'services': <String>[],
+          'packages': <String>[],
+          'sources': <String>[],
+        },
+      ]);
+      expect(record.name, 'web-stack');
+      expect(record.toolchains, ['python']);
+    });
+
+    test('a 404 preset_not_found on edit is an OrbPresetError', () async {
+      await expectLater(
+        client.editPreset(name: 'missing'),
+        throwsA(
+          isA<OrbPresetError>()
+              .having((e) => e.statusCode, 'statusCode', HttpStatus.notFound)
+              .having((e) => e.code, 'code', OrbPresetError.notFound),
+        ),
+      );
+    });
+
+    test('delete posts the name body and decodes the usedBy answer', () async {
+      final result = await client.deletePreset('web-stack');
+      expect(presetMethods, ['DELETE']);
+      expect(presetBodies, [
+        {'name': 'web-stack'},
+      ]);
+      expect(result.name, 'web-stack');
+      expect(result.usedBy, ['p1']);
+    });
+
+    test('a 404 preset_not_found on delete is an OrbPresetError', () async {
+      await expectLater(
+        client.deletePreset('missing'),
+        throwsA(
+          isA<OrbPresetError>()
+              .having((e) => e.statusCode, 'statusCode', HttpStatus.notFound)
+              .having((e) => e.code, 'code', OrbPresetError.notFound),
+        ),
+      );
+    });
   });
 }

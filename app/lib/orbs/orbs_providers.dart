@@ -45,22 +45,30 @@ class Orbs extends _$Orbs {
   }
 }
 
-/// The Orbs tab's Image presets section state (spec #846, issue #865): the
-/// fetched presets — the section renders each row's name and its composition
-/// summary from them — the load flag, and the last error. **Tab-scoped**
-/// (auto-disposed) like the tab's other state: the tab keeps it alive with a
-/// no-op listen (the [orbCreationProvider] pattern) and kicks the load off on
-/// its mount, its re-entry re-bind, and its refresh; the section widget
-/// renders it through `ref.watch`. The plain [OrbsRepository] is read through
-/// the app-level [orbsProvider] — the same bridge API the agent's
-/// `orb_presets` tool lists from (the UI and the tool are clients of one
-/// boundary). The create/edit/delete flows (#866) and the wizard (#868–#871)
-/// build on this same state; this ticket is the list.
+/// The Orbs tab's Image presets section state (spec #846, issues #865 and
+/// #866): the fetched presets — the section renders each row's name, its
+/// composition summary and its references from them — the load flag, and
+/// the last error. **Tab-scoped** (auto-disposed) like the tab's other
+/// state: the tab keeps it alive with a no-op listen (the
+/// [orbCreationProvider] pattern) and kicks the load off on its mount, its
+/// re-entry re-bind, and its refresh; the section widget renders it through
+/// `ref.watch`. The plain [OrbsRepository] is read through the app-level
+/// [orbsProvider] — the same bridge API the agent's `orb_presets` tool
+/// writes from (the UI and the tool are clients of one boundary). **The
+/// CRUD (#866)**: the section's create/edit/delete flows run through this
+/// notifier's mutations — the tier reloads on success, and the named
+/// refusals (`preset_name_taken`, `invalid_preset`, `toolchain_unknown`,
+/// `preset_not_found`) surface as their snackbar message; the wizard
+/// (#868–#871) builds on the same state.
 @Riverpod()
 class OrbPresets extends _$OrbPresets {
   /// Set once the provider disposes, so an in-flight load never writes to a
   /// disposed provider (which would throw) — the [OrbsTabController] pattern.
   bool _disposed = false;
+
+  /// True while a preset mutation (create/edit/delete, issue #866) is in
+  /// flight — a re-issue is a safe no-op.
+  bool _mutating = false;
 
   @override
   OrbPresetsState build() {
@@ -98,6 +106,119 @@ class OrbPresets extends _$OrbPresets {
     }
   }
 
+  /// The preset create (spec #846, issue #866): the bridge stores the
+  /// descriptor and answers 201 with its row; the tier reloads and the
+  /// snackbar names the preset. A taken name or an invalid descriptor is
+  /// the snackbar with its named cause.
+  Future<OrbPresetActionResult> createPreset({
+    required String name,
+    List<String> toolchains = const [],
+    List<String> services = const [],
+    List<String> packages = const [],
+    List<String> sources = const [],
+  }) {
+    return _mutate(
+      (repository) async {
+        final record = await repository.createPreset(
+          name: name,
+          toolchains: toolchains,
+          services: services,
+          packages: packages,
+          sources: sources,
+        );
+        return record.name;
+      },
+      AppStringKey.presetCreated,
+      AppStringKey.couldNotCreatePreset,
+    );
+  }
+
+  /// The preset edit (spec #846, issue #866): the full replacement under
+  /// the immutable name — the tier reloads and the snackbar names it. A
+  /// vanished preset (the 404 `preset_not_found`) or a descriptor refusal
+  /// is the snackbar with its named cause.
+  Future<OrbPresetActionResult> editPreset({
+    required String name,
+    List<String> toolchains = const [],
+    List<String> services = const [],
+    List<String> packages = const [],
+    List<String> sources = const [],
+  }) {
+    return _mutate(
+      (repository) async {
+        final record = await repository.editPreset(
+          name: name,
+          toolchains: toolchains,
+          services: services,
+          packages: packages,
+          sources: sources,
+        );
+        return record.name;
+      },
+      AppStringKey.presetEdited,
+      AppStringKey.couldNotEditPreset,
+    );
+  }
+
+  /// The preset delete (spec #846, issue #866): the delete succeeds while
+  /// the preset is referenced (the answer carries `usedBy` — the projects
+  /// whose image default names it; the references stay stored). The tier
+  /// reloads and the snackbar names the deleted preset.
+  Future<OrbPresetActionResult> deletePreset(String name) {
+    return _mutate(
+      (repository) async {
+        await repository.deletePreset(name);
+        return name;
+      },
+      AppStringKey.presetDeleted,
+      AppStringKey.couldNotDeletePreset,
+    );
+  }
+
+  /// The shared mutation path (issue #866): [run] against the repository,
+  /// the tier reloads on success, and the snackbar is [success] with the
+  /// affected preset's name. The failures map to [couldNot] with their
+  /// named cause — a preset refusal's `details ?? code`, the wire message
+  /// otherwise (status 0 is the unreachable bridge). A re-issue while a
+  /// mutation is in flight is a safe no-op (`null` message).
+  Future<OrbPresetActionResult> _mutate(
+    Future<String> Function(OrbsRepository) run,
+    AppStringKey success,
+    AppStringKey couldNot,
+  ) async {
+    final repository = ref.read(orbsProvider);
+    if (_disposed || repository == null || _mutating) {
+      return const OrbPresetActionResult();
+    }
+    _mutating = true;
+    try {
+      final name = await run(repository);
+      _mutating = false;
+      if (_disposed) return const OrbPresetActionResult();
+      unawaited(load());
+      return OrbPresetActionResult(message: _l10n.fmt(success, {'name': name}));
+    } on OrbPresetError catch (e) {
+      _mutating = false;
+      return OrbPresetActionResult(
+        message: _l10n.fmt(couldNot, {'detail': e.details ?? e.code}),
+      );
+    } on OrbsRepositoryError catch (e) {
+      _mutating = false;
+      return OrbPresetActionResult(
+        message: _l10n.fmt(couldNot, {
+          'detail': e.statusCode == 0
+              ? _l10n.t(AppStringKey.cannotReachBridge)
+              : e.message,
+        }),
+      );
+    } catch (e) {
+      _mutating = false;
+      return OrbPresetActionResult(
+        message: _l10n.fmt(couldNot, {'detail': '$e'}),
+      );
+    }
+  }
+
   AppLocalizations get _l10n => AppLocalizations(
     ref.read(appSettingsProvider)?.locale ?? AppLocale.english,
   );
@@ -131,6 +252,17 @@ class OrbPresetsState {
     loading: loading ?? this.loading,
     error: error ?? this.error,
   );
+}
+
+/// The outcome of an image preset CRUD action (spec #846, issue #866): the
+/// user-facing snackbar message — the success names the preset, a refusal
+/// its named cause. `null` means the action was a no-op (a re-issue
+/// guarded out) and nothing is shown.
+class OrbPresetActionResult {
+  const OrbPresetActionResult({this.message});
+
+  /// The snackbar text to show, or `null` for a no-op.
+  final String? message;
 }
 
 /// The outcome of an orb card action (issue #96, #97, #98, #102): the

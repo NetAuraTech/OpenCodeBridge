@@ -189,6 +189,15 @@ const _webStackPreset = OrbPresetRecord(
 
 const _barePreset = OrbPresetRecord(name: 'bare');
 
+/// A preset an image default references (issue #864/#866): the row carries
+/// its usedBy — the delete surface's warning and the section's reference
+/// line read it.
+const _referencedPreset = OrbPresetRecord(
+  name: 'web-stack',
+  toolchains: ['node'],
+  usedBy: ['p1', 'p2'],
+);
+
 /// A scripted [OrbsRepository] for the tab tests (no real bridge).
 class _FakeOrbsRepository extends OrbsRepository {
   _FakeOrbsRepository({this.orbs = const []})
@@ -241,10 +250,21 @@ class _FakeOrbsRepository extends OrbsRepository {
   OrbRecord? freshStateRecord;
 
   /// The (issue #865) preset-list script: the rows [listPresets] answers,
-  /// the error it throws, and the call count.
-  List<OrbPresetRecord> presets = const [];
+  /// the error it throws, and the call count. Growable: the (issue #866)
+  /// CRUD scripts mutate it so the reload answers the changed tier.
+  List<OrbPresetRecord> presets = <OrbPresetRecord>[];
   Object? presetsError;
   var listPresetsCalls = 0;
+
+  /// The (issue #866) preset CRUD scripts: the errors the write methods
+  /// throw and the calls they record. The fakes mutate [presets] so the
+  /// reload after a mutation answers the changed tier.
+  Object? createPresetError;
+  Object? editPresetError;
+  Object? deletePresetError;
+  final List<OrbPresetRecord> createdPresets = [];
+  final List<OrbPresetRecord> editedPresets = [];
+  final List<String> deletedPresets = [];
 
   var listCalls = 0;
   final List<bool> listIncludePr = [];
@@ -407,6 +427,64 @@ class _FakeOrbsRepository extends OrbsRepository {
     final error = presetsError;
     if (error is Object) throw error;
     return presets;
+  }
+
+  @override
+  Future<OrbPresetRecord> createPreset({
+    required String name,
+    List<String> toolchains = const [],
+    List<String> services = const [],
+    List<String> packages = const [],
+    List<String> sources = const [],
+  }) async {
+    final error = createPresetError;
+    if (error is Object) throw error;
+    final record = OrbPresetRecord(
+      name: name,
+      toolchains: toolchains,
+      services: services,
+      packages: packages,
+      sources: sources,
+    );
+    createdPresets.add(record);
+    presets.add(record);
+    return record;
+  }
+
+  @override
+  Future<OrbPresetRecord> editPreset({
+    required String name,
+    List<String> toolchains = const [],
+    List<String> services = const [],
+    List<String> packages = const [],
+    List<String> sources = const [],
+  }) async {
+    final error = editPresetError;
+    if (error is Object) throw error;
+    final record = OrbPresetRecord(
+      name: name,
+      toolchains: toolchains,
+      services: services,
+      packages: packages,
+      sources: sources,
+    );
+    editedPresets.add(record);
+    final index = presets.indexWhere((preset) => preset.name == name);
+    if (index >= 0) {
+      presets[index] = record;
+    } else {
+      presets.add(record);
+    }
+    return record;
+  }
+
+  @override
+  Future<OrbPresetDeleteResult> deletePreset(String name) async {
+    final error = deletePresetError;
+    if (error is Object) throw error;
+    deletedPresets.add(name);
+    presets.removeWhere((preset) => preset.name == name);
+    return OrbPresetDeleteResult(name: name);
   }
 }
 
@@ -1423,6 +1501,347 @@ void main() {
           ),
           findsOneWidget,
         );
+      });
+    });
+
+    group('image preset CRUD (issue #866)', () {
+      testWidgets(
+        'New preset opens the creation flow and creates over the API',
+        (tester) async {
+          final tab = await _pumpTab(tester, orbs: [_running]);
+
+          await tester.tap(find.byKey(const ValueKey('new-preset')));
+          await tester.pumpAndSettle();
+          // The creation flow opens: the form's fields are there.
+          expect(
+            find.byKey(const ValueKey('preset-name-field')),
+            findsOneWidget,
+          );
+
+          await tester.enterText(
+            find.byKey(const ValueKey('preset-name-field')),
+            'mobile',
+          );
+          await tester.enterText(
+            find.byKey(const ValueKey('preset-toolchains-field')),
+            'flutter',
+          );
+          await tester.tap(find.byKey(const ValueKey('preset-form-submit')));
+          await tester.pumpAndSettle();
+
+          expect(tab.orbs.createdPresets, [
+            const OrbPresetRecord(name: 'mobile', toolchains: ['flutter']),
+          ]);
+          expect(tab.orbs.listPresetsCalls, greaterThanOrEqualTo(2));
+          expect(find.text('Image preset "mobile" created.'), findsOneWidget);
+          // The reload shows the new row.
+          expect(find.text('mobile'), findsOneWidget);
+        },
+      );
+
+      testWidgets('Edit pre-fills the composition and replaces it whole', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(
+          tester,
+          orbs: [_running],
+          presets: [_webStackPreset],
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('preset-action-web-stack-Edit')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Edit image preset'), findsOneWidget);
+
+        // The name is the immutable reference key: read-only in edit, and
+        // the composition pre-fills from the row (the #865 summary shape).
+        // The form field hands readOnly to its EditableText — that is the
+        // surface that carries the gate.
+        expect(
+          tester
+              .widget<EditableText>(
+                find.descendant(
+                  of: find.byKey(const ValueKey('preset-name-field')),
+                  matching: find.byType(EditableText),
+                ),
+              )
+              .readOnly,
+          isTrue,
+        );
+        expect(
+          tester
+              .widget<TextFormField>(
+                find.byKey(const ValueKey('preset-name-field')),
+              )
+              .controller
+              ?.text,
+          'web-stack',
+        );
+        expect(
+          tester
+              .widget<TextFormField>(
+                find.byKey(const ValueKey('preset-toolchains-field')),
+              )
+              .controller
+              ?.text,
+          'node, flutter',
+        );
+        expect(
+          tester
+              .widget<TextFormField>(
+                find.byKey(const ValueKey('preset-services-field')),
+              )
+              .controller
+              ?.text,
+          'postgres',
+        );
+
+        // A full replacement: the toolchains change, the services go.
+        await tester.enterText(
+          find.byKey(const ValueKey('preset-toolchains-field')),
+          'python',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('preset-services-field')),
+          '',
+        );
+        await tester.tap(find.byKey(const ValueKey('preset-form-submit')));
+        await tester.pumpAndSettle();
+
+        expect(tab.orbs.editedPresets, [
+          const OrbPresetRecord(
+            name: 'web-stack',
+            toolchains: ['python'],
+            packages: ['curl'],
+            sources: ['deb https://packages.example.com/debian'],
+          ),
+        ]);
+        expect(find.text('Image preset "web-stack" edited.'), findsOneWidget);
+        // The reload shows the replaced composition.
+        expect(
+          find.text(
+            'Toolchains: python · Packages: curl · '
+            'Sources: deb https://packages.example.com/debian',
+          ),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('Delete confirms, then deletes, reloads and reports', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(
+          tester,
+          orbs: [_running],
+          presets: [_webStackPreset],
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('preset-action-web-stack-Delete')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Delete this preset?'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('preset-delete-confirm')));
+        await tester.pumpAndSettle();
+
+        expect(tab.orbs.deletedPresets, ['web-stack']);
+        expect(tab.orbs.listPresetsCalls, greaterThanOrEqualTo(2));
+        expect(find.text('Image preset "web-stack" deleted.'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('image-preset-web-stack')),
+          findsNothing,
+        );
+      });
+
+      testWidgets('deleting a referenced preset warns it stays referenced', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(
+          tester,
+          orbs: [_running],
+          presets: [_referencedPreset],
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('preset-action-web-stack-Delete')),
+        );
+        await tester.pumpAndSettle();
+        // The delete succeeds while referenced, but the confirm names the
+        // projects whose image default still references it.
+        expect(
+          find.textContaining(
+            'still referenced as the image default by: p1, p2',
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('preset-delete-confirm')));
+        await tester.pumpAndSettle();
+
+        expect(tab.orbs.deletedPresets, ['web-stack']);
+        expect(find.text('Image preset "web-stack" deleted.'), findsOneWidget);
+      });
+
+      testWidgets('a taken name on create surfaces the named refusal', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(
+          tester,
+          orbs: [_running],
+          presets: [_webStackPreset],
+        );
+        tab.orbs.createPresetError = const OrbPresetError(
+          statusCode: 409,
+          code: OrbPresetError.nameTaken,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('new-preset')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('preset-name-field')),
+          'web-stack',
+        );
+        await tester.tap(find.byKey(const ValueKey('preset-form-submit')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Could not create the image preset: preset_name_taken'),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('preset-name-field')), findsNothing);
+      });
+
+      testWidgets('a vanished preset on edit surfaces the named refusal', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(
+          tester,
+          orbs: [_running],
+          presets: [_webStackPreset],
+        );
+        tab.orbs.editPresetError = const OrbPresetError(
+          statusCode: 404,
+          code: OrbPresetError.notFound,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('preset-action-web-stack-Edit')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('preset-form-submit')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Could not edit the image preset: preset_not_found'),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('a vanished preset on delete surfaces the named refusal', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(
+          tester,
+          orbs: [_running],
+          presets: [_webStackPreset],
+        );
+        tab.orbs.deletePresetError = const OrbPresetError(
+          statusCode: 404,
+          code: OrbPresetError.notFound,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('preset-action-web-stack-Delete')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('preset-delete-confirm')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Could not delete the image preset: preset_not_found'),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('cancelling the create flow creates nothing', (tester) async {
+        final tab = await _pumpTab(tester, orbs: [_running]);
+
+        await tester.tap(find.byKey(const ValueKey('new-preset')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('preset-form-close')));
+        await tester.pumpAndSettle();
+
+        expect(tab.orbs.createdPresets, isEmpty);
+        expect(find.byKey(const ValueKey('preset-name-field')), findsNothing);
+      });
+
+      testWidgets('cancelling the delete confirm deletes nothing', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(
+          tester,
+          orbs: [_running],
+          presets: [_webStackPreset],
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('preset-action-web-stack-Delete')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        expect(tab.orbs.deletedPresets, isEmpty);
+        expect(
+          find.byKey(const ValueKey('image-preset-web-stack')),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('an empty name is refused by the form', (tester) async {
+        final tab = await _pumpTab(tester, orbs: [_running]);
+
+        await tester.tap(find.byKey(const ValueKey('new-preset')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('preset-form-submit')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Give the preset a name.'), findsOneWidget);
+        expect(tab.orbs.createdPresets, isEmpty);
+      });
+
+      testWidgets('a referenced preset shows its references', (tester) async {
+        await _pumpTab(tester, orbs: [_running], presets: [_referencedPreset]);
+        expect(find.text('Used by: p1, p2'), findsOneWidget);
+      });
+
+      testWidgets('the CRUD surface renders in the chosen locale (FR)', (
+        tester,
+      ) async {
+        SharedPreferences.setMockInitialValues({});
+        final settings = await SettingsRepository.load();
+        settings.locale = AppLocale.french;
+        // No orb card here (the FR card labels overflow the card's fixed
+        // height, a pre-existing card issue — the #865 FR test's note):
+        // the section is host-global and renders whatever the list holds.
+        await _pumpTab(
+          tester,
+          presets: [_referencedPreset],
+          settings: settings,
+        );
+
+        expect(find.text('Nouveau préréglage'), findsOneWidget);
+        expect(find.text('Modifier'), findsOneWidget);
+        expect(find.text('Supprimer'), findsOneWidget);
+        expect(find.text('Utilisé par: p1, p2'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey('preset-action-web-stack-Delete')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Supprimer ce préréglage ?'), findsOneWidget);
       });
     });
 

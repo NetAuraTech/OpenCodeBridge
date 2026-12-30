@@ -16,6 +16,7 @@ class OrbPresetRecord {
     this.services = const [],
     this.packages = const [],
     this.sources = const [],
+    this.usedBy = const [],
   });
 
   /// The preset's name — the globally-unique, path-safe lowercase slug that
@@ -39,6 +40,13 @@ class OrbPresetRecord {
   /// `deb`/`deb-src` shape; the build is the trust arbiter).
   final List<String> sources;
 
+  /// The projects whose image default references this preset (issue #864):
+  /// derived state the list composes from the image-default store (the
+  /// descriptor files stay pure — usedBy is never stored), read by the
+  /// delete surface's warning and the section's reference line. Empty when
+  /// nothing references the preset.
+  final List<String> usedBy;
+
   /// The wire row: the stored descriptor's JSON. A non-list or a non-string
   /// entry degrades to what is there — the row is data, never a validation
   /// point (the store validated the descriptor at create).
@@ -50,6 +58,7 @@ class OrbPresetRecord {
       services: _strings(map['services']),
       packages: _strings(map['packages']),
       sources: _strings(map['sources']),
+      usedBy: _strings(map['usedBy']),
     );
   }
 
@@ -67,7 +76,8 @@ class OrbPresetRecord {
       _sameList(other.toolchains, toolchains) &&
       _sameList(other.services, services) &&
       _sameList(other.packages, packages) &&
-      _sameList(other.sources, sources);
+      _sameList(other.sources, sources) &&
+      _sameList(other.usedBy, usedBy);
 
   static bool _sameList(List<String> a, List<String> b) {
     if (a.length != b.length) return false;
@@ -84,10 +94,12 @@ class OrbPresetRecord {
     Object.hashAll(services),
     Object.hashAll(packages),
     Object.hashAll(sources),
+    Object.hashAll(usedBy),
   );
 
   @override
   String toString() =>
       'OrbPresetRecord(name: $name, toolchains: $toolchains, '
-      'services: $services, packages: $packages, sources: $sources)';
+      'services: $services, packages: $packages, sources: $sources, '
+      'usedBy: $usedBy)';
 }

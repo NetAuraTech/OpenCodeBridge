@@ -205,6 +205,24 @@ enum AppStringKey {
   presetPackages,
   presetSources,
   presetNoPicks,
+  // Image preset CRUD (spec #846, issue #866).
+  newImagePreset,
+  editPreset,
+  deletePreset,
+  editPresetTitle,
+  presetDeleteTitle,
+  presetDeleteBody,
+  presetDeleteReferencedBody,
+  presetCreated,
+  presetEdited,
+  presetDeleted,
+  couldNotCreatePreset,
+  couldNotEditPreset,
+  couldNotDeletePreset,
+  presetUsedBy,
+  presetName,
+  presetNameRequired,
+  presetSaving,
   // New project dialog (#785).
   back,
   newFolder,
@@ -651,6 +669,28 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.presetPackages: 'Packages',
   AppStringKey.presetSources: 'Sources',
   AppStringKey.presetNoPicks: '(no picks)',
+  AppStringKey.newImagePreset: 'New image preset',
+  AppStringKey.editPreset: 'Edit',
+  AppStringKey.deletePreset: 'Delete',
+  AppStringKey.editPresetTitle: 'Edit image preset',
+  AppStringKey.presetDeleteTitle: 'Delete this preset?',
+  AppStringKey.presetDeleteBody:
+      'This removes the image preset "{name}". This cannot be undone.',
+  AppStringKey.presetDeleteReferencedBody:
+      'This removes the image preset "{name}", still referenced as the '
+      'image default by: {refs}. This cannot be undone.',
+  AppStringKey.presetCreated: 'Image preset "{name}" created.',
+  AppStringKey.presetEdited: 'Image preset "{name}" edited.',
+  AppStringKey.presetDeleted: 'Image preset "{name}" deleted.',
+  AppStringKey.couldNotCreatePreset:
+      'Could not create the image preset: {detail}',
+  AppStringKey.couldNotEditPreset: 'Could not edit the image preset: {detail}',
+  AppStringKey.couldNotDeletePreset:
+      'Could not delete the image preset: {detail}',
+  AppStringKey.presetUsedBy: 'Used by',
+  AppStringKey.presetName: 'Preset name',
+  AppStringKey.presetNameRequired: 'Give the preset a name.',
+  AppStringKey.presetSaving: 'Saving…',
   AppStringKey.couldNotLoadOrbList: 'Could not load the orb list.',
   AppStringKey.couldNotListOrbs:
       'The bridge could not list orbs (status {status}).',
@@ -1271,6 +1311,29 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.presetPackages: 'Paquets',
   AppStringKey.presetSources: 'Sources',
   AppStringKey.presetNoPicks: '(aucun choix)',
+  AppStringKey.newImagePreset: 'Nouveau préréglage',
+  AppStringKey.editPreset: 'Modifier',
+  AppStringKey.deletePreset: 'Supprimer',
+  AppStringKey.editPresetTitle: 'Modifier le préréglage',
+  AppStringKey.presetDeleteTitle: 'Supprimer ce préréglage ?',
+  AppStringKey.presetDeleteBody:
+      'Cela retire le préréglage d’image « {name} ». Irréversible.',
+  AppStringKey.presetDeleteReferencedBody:
+      'Cela retire le préréglage d’image « {name} », encore référencé '
+      'comme défaut d’image par : {refs}. Irréversible.',
+  AppStringKey.presetCreated: 'Préréglage d’image « {name} » créé.',
+  AppStringKey.presetEdited: 'Préréglage d’image « {name} » modifié.',
+  AppStringKey.presetDeleted: 'Préréglage d’image « {name} » supprimé.',
+  AppStringKey.couldNotCreatePreset:
+      'Impossible de créer le préréglage d’image : {detail}',
+  AppStringKey.couldNotEditPreset:
+      'Impossible de modifier le préréglage d’image : {detail}',
+  AppStringKey.couldNotDeletePreset:
+      'Impossible de supprimer le préréglage d’image : {detail}',
+  AppStringKey.presetUsedBy: 'Utilisé par',
+  AppStringKey.presetName: 'Nom du préréglage',
+  AppStringKey.presetNameRequired: 'Donnez un nom au préréglage.',
+  AppStringKey.presetSaving: 'Enregistrement…',
   AppStringKey.couldNotLoadOrbList: 'Impossible de charger la liste des orbs.',
   AppStringKey.couldNotListOrbs:
       'Le pont n’a pas pu lister les orbs (statut {status}).',
