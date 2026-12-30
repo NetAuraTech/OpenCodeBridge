@@ -341,7 +341,7 @@ ENTRYPOINT ["/usr/local/bin/orb-entrypoint"]
   /// The bridge injects the `.env*` files into the created (not yet started)
   /// container's workspace before `docker start`; the entrypoint reads them
   /// — merged in filename order, later files win, `*.example` skipped — for
-  /// the service declarations and the postgres/typesense provisioning. The
+  /// the service declarations and the postgres/mysql/typesense provisioning. The
   /// first-start clone tolerates the non-empty workspace (git does, once it
   /// owns the `.git` directory).
   ///
@@ -731,13 +731,15 @@ if [ -n "$mysql_host" ]; then
     if is_local_host "$mysql_host"; then
         mysql_port=$(env_value MYSQL_PORT)
         [ -n "$mysql_port" ] || mysql_port=3306
+        # The paths the provisioning (#861, after the health gate) reads too:
+        # set for both branches, the already-healthy one included.
+        mysql_data="$DATA/mysql"
+        mysql_run="$DATA/mysql-run"
         declared="$declared mysql"
         if healthy_mysql; then
             log "mysql: already healthy"
         else
             log "mysql: starting on 127.0.0.1:$mysql_port"
-            mysql_data="$DATA/mysql"
-            mysql_run="$DATA/mysql-run"
             mkdir -p "$mysql_data" "$mysql_run"
             chown -R mysql:mysql "$mysql_data" "$mysql_run"
             # Initialize only on the first start: the data volume outlives
@@ -810,6 +812,35 @@ if [ -n "$declared" ]; then
         fi
         sleep 1
     done
+fi
+
+# --- mysql provisioning (issue #861, spec §6.4) -----------------------------
+# The role + database the `.env` names, provisioned after the health gate —
+# the postgres heredoc's shape, with the gate in the wait's place: the
+# postgres family provisions behind `pg_ctl -w start` (synchronous), mysqld's
+# nohup launch has no wait flag, so the gate (mysqladmin ping) is the proof
+# the listener answers before the provisioning client connects. Idempotent
+# across wakes: CREATE ... IF NOT EXISTS creates only when missing, the
+# password is re-asserted with ALTER USER — re-setting the same password is a
+# no-op, not an error — and the grant re-applies. The client runs as the
+# mysql user over the server's socket on the data volume (#860), as root —
+# the insecure bootstrap's root has the empty password the block above set
+# up, container-local like the listener.
+if [ -n "$mysql_host" ] && is_local_host "$mysql_host"; then
+    mysql_user=$(env_value MYSQL_USER)
+    mysql_db=$(env_value MYSQL_DB_NAME)
+    mysql_pass=$(env_value MYSQL_PASSWORD)
+    if [ -n "$mysql_user" ] && [ -n "$mysql_db" ]; then
+        log "mysql: provisioning role $mysql_user / database $mysql_db"
+        runuser -u mysql -- mysql \
+            --socket="$mysql_run/mysqld.sock" \
+            -u root <<ORB_MYSQL_PROVISION
+CREATE USER IF NOT EXISTS '$mysql_user'@'localhost' IDENTIFIED BY '$mysql_pass';
+CREATE DATABASE IF NOT EXISTS \`$mysql_db\`;
+GRANT ALL PRIVILEGES ON \`$mysql_db\`.* TO '$mysql_user'@'localhost';
+ALTER USER '$mysql_user'@'localhost' IDENTIFIED BY '$mysql_pass';
+ORB_MYSQL_PROVISION
+    fi
 fi
 
 # --- 6. Every start: the shell probe (issue #149, spec §6.8) ----------------
