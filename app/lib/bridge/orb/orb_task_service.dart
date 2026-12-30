@@ -683,12 +683,16 @@ class OrbTaskService {
   /// is created on: the descriptor resolves up front (an unknown name is the
   /// family's named 404 `preset_not_found`), its image is ensured lazily
   /// before the create, and the answer stamps the preset's resolved
-  /// toolchain pins. Like [branch], it parameterizes a creation only — a
-  /// wake keeps the targeted orb's own image. `null` falls back to the
-  /// project's image default (issue #856, spec #846) — the preset name the
-  /// project carries in [imageDefaults] — when it has one, riding the very
-  /// same resolution; a project without one keeps the current all-in-one
-  /// behavior (the refusal flip lands in the contract ticket, #880).
+  /// toolchain pins. A failing build refuses the spawn with the cause named
+  /// (issue #854): the refusal settles no record, and the build retries at
+  /// the next spawn — a boot/health-gate failure stays distinct (it strikes
+  /// at boot, the entrypoint's verdict). Like [branch], it parameterizes a
+  /// creation only — a wake keeps the targeted orb's own image. `null` falls
+  /// back to the project's image default (issue #856, spec #846) — the preset
+  /// name the project carries in [imageDefaults] — when it has one, riding
+  /// the very same resolution; a project without one keeps the current
+  /// all-in-one behavior (the refusal flip lands in the contract ticket,
+  /// #880).
   ///
   /// [task] is delivered to the orb's agent exactly as given (trimmed, issue
   /// #147) — no prompt text is prepended or appended. [callerSession] and
@@ -864,14 +868,20 @@ class OrbTaskService {
       );
     } catch (e) {
       // The typed answers are the caller's, never recorded (issue #841): a
-      // refusal, an ambiguity, a project refusal, or an unknown preset name
-      // (issue #853's `preset_not_found`) is the answer the caller acts on;
-      // only a real failure (the spawn could not proceed) settles the
-      // pre-window record. The caller-orb lookup inside is best-effort.
+      // refusal, an ambiguity, a project refusal, an unknown preset name
+      // (issue #853's `preset_not_found`), or a failed image build (issue
+      // #854's `docker_build_failed`) is the answer the caller acts on;
+      // only a real failure (the spawn could not proceed — a boot failure,
+      // the entrypoint's verdict, spec §6.4/§6.5) settles the pre-window
+      // record. The build refusal names its cause and settles nothing: the
+      // build retries at the next spawn — the failure is never cached (the
+      // per-tag build lock releases when the failed build settles). The
+      // caller-orb lookup inside is best-effort.
       if (e is! OrbRefusalError &&
           e is! OrbAmbiguousError &&
           e is! OrbSpawnProjectError &&
-          e is! OrbPresetNotFoundError) {
+          e is! OrbPresetNotFoundError &&
+          e is! OrbImageBuildError) {
         await _settleSpawnPreFailure(
           projectId: projectId,
           task: task,
@@ -1550,8 +1560,11 @@ class OrbTaskService {
   /// [preset] (issue #853, spec #846) is the resolved descriptor of the
   /// named image preset: its image is ensured lazily here — the two-tier
   /// ensure chain ([OrbImageBuilder.ensurePresetImage], issues #849/#852) —
-  /// and the resolved tag is handed to the create. `null` is the default
-  /// path (the orb service ensures the base image itself).
+  /// and the resolved tag is handed to the create. A failing ensure
+  /// propagates as [OrbImageBuildError]: the spawn's typed refusal naming
+  /// the cause, settling no record, the build retried at the next spawn
+  /// (issue #854). `null` is the default path (the orb service ensures the
+  /// base image itself — the same build-failure refusal rides it).
   Future<OrbRecord> _createOrb(
     String projectId,
     String name, {

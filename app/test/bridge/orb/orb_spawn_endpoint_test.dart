@@ -215,6 +215,11 @@ class _FakeOrbs implements OrbService {
 
   String? get createImage => contract.createImage;
 
+  /// The scripted `create` error (issue #854's boot-vs-build distinction:
+  /// the boot failure scripts it).
+  Object? get createError => contract.createError;
+  set createError(Object? value) => contract.createError = value;
+
   String? get seedBranchResult => contract.seedBranchResult;
   set seedBranchResult(String? value) => contract.seedBranchResult = value;
 
@@ -1049,42 +1054,6 @@ void main() {
       }
     });
 
-    test('a failing preset build is a 502 docker_build_failed with a failed '
-        'record carrying the cause (issue #853)', () async {
-      await store.create(name: 'dev', toolchains: ['node']);
-      orbs.listResult = const [];
-      backend.opencode.detailOf = (id) => _detail(id);
-      // The base is present, the preset image is missing: the preset build
-      // fails (exit 1).
-      docker.runResults.addAll([_presentImage, _imageMissing]);
-      docker.processes.add(_FakeProcess()..exit(1));
-      final tasks = taskService();
-      final server = await serverWith(tasks: tasks);
-      try {
-        final (status, body) = await _postRaw(
-          server.baseUri,
-          '/api/orb/spawn',
-          jsonEncode({
-            'task': 'do the thing',
-            'wait': false,
-            'session': 'ses_caller',
-            'image': 'dev',
-          }),
-        );
-        expect(status, 502);
-        expect(jsonDecode(body), {'error': 'docker_build_failed'});
-        // The attempt settles a failed record — the durable fact of the
-        // spawn that could not proceed (issue #841's window rule).
-        expect(tasks.tasks, hasLength(1));
-        final record = tasks.tasks.single;
-        expect(record.status, 'failed');
-        expect(record.summary, contains('OrbImageBuildError'));
-        expect(orbs.createName, isNull);
-      } finally {
-        await server.stop();
-      }
-    });
-
     test('an image on a bridge with no preset pipeline wired is a 400 '
         'image_unavailable, settling no record (issue #853)', () async {
       // No presets/presetImages seams: the library consumer that wires
@@ -1112,6 +1081,203 @@ void main() {
         expect(refused['error'], 'image_unavailable');
         expect(refused['details'], isNotNull);
         expect(tasks.tasks, isEmpty);
+      } finally {
+        await server.stop();
+      }
+    });
+  });
+
+  group('POST /api/orb/spawn — build failure refusal (issue #854)', () {
+    // A failing preset build refuses the spawn with the cause named
+    // (spec #846's build lifecycle): the refusal is the caller's typed
+    // answer — no record settles — and the build retries at the next
+    // spawn, the failure never cached as failed. Boot and health-gate
+    // failures stay distinct: they strike at boot (the entrypoint, spec
+    // §6.4/§6.5), a build failure strikes at spawn (the image build).
+    late Directory dir;
+    late OrbBuildContext context;
+    late OrbPresetStore store;
+    late OrbImageBuilder builder;
+    late _FakeDocker docker;
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('orb-spawn-build-fail');
+      context = OrbBuildContext(dir: dir);
+      await context.materialize();
+      store = OrbPresetStore(dir: context.presetsDir);
+      docker = _FakeDocker();
+      final (run, spawn) = docker.bind();
+      builder = OrbImageBuilder(context: context, run: run, spawn: spawn);
+    });
+
+    tearDown(() async {
+      await dir.delete(recursive: true);
+    });
+
+    OrbTaskService taskService() => OrbTaskService(
+      orbs: orbs,
+      sessions: backend,
+      file: tasksFile,
+      modelService: modelClient,
+      presets: store,
+      presetImages: builder,
+    );
+
+    test('a failing preset build refuses the spawn with the cause named, '
+        'settling no record (issue #854)', () async {
+      await store.create(name: 'dev', toolchains: ['node']);
+      orbs.listResult = const [];
+      backend.opencode.detailOf = (id) => _detail(id);
+      // The base is present, the preset image is missing: the preset build
+      // fails (exit 1).
+      docker.runResults.addAll([_presentImage, _imageMissing]);
+      docker.processes.add(_FakeProcess()..exit(1));
+      final tasks = taskService();
+      final server = await serverWith(tasks: tasks);
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+            'image': 'dev',
+          }),
+        );
+        expect(status, 502);
+        final refused = jsonDecode(body) as Map<String, Object?>;
+        expect(refused['error'], 'docker_build_failed');
+        // The cause is named: the failed build's tag and exit code, the
+        // streamed build log as the full reason, and the retry path.
+        final details = refused['details'] as String?;
+        expect(details, isNotNull);
+        expect(details, contains(context.expectedPresetTag('dev')));
+        expect(details, contains('exited 1'));
+        expect(details, contains('next spawn retries'));
+        // The refusal is the caller's typed answer — no record settles, no
+        // create runs, nothing dispatches (issue #854, over #853's failed
+        // record: the spawn never reached the create).
+        expect(tasks.tasks, isEmpty);
+        expect(orbs.createName, isNull);
+        expect(backend.opencode.prompts, isEmpty);
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('the failed build retries at the next spawn — the tag is never '
+        'poisoned (issue #854)', () async {
+      await store.create(name: 'dev', toolchains: ['node']);
+      orbs.listResult = const [];
+      orbs.createResult = _runningOrb();
+      backend.opencode.detailOf = (id) => _detail(id);
+      // Both spawns find the base present and the preset missing: the first
+      // build fails (exit 1), the retry succeeds (exit 0).
+      docker.runResults.addAll([
+        _presentImage,
+        _imageMissing,
+        _presentImage,
+        _imageMissing,
+      ]);
+      docker.processes
+        ..add(_FakeProcess()..exit(1))
+        ..add(_FakeProcess()..exit(0));
+      final tasks = taskService();
+      final server = await serverWith(tasks: tasks);
+      try {
+        // The first spawn is refused by the failed build — no record, no
+        // create (the refusal settled nothing).
+        final (firstStatus, _) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+            'image': 'dev',
+          }),
+        );
+        expect(firstStatus, 502);
+        expect(tasks.tasks, isEmpty);
+        expect(orbs.createName, isNull);
+
+        // The respawn retries the build: the failure is not cached — the
+        // per-tag lock released when the failed build settled, and the
+        // ensure chain runs again from the inspect.
+        final (secondStatus, secondBody) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+            'image': 'dev',
+          }),
+        );
+        expect(secondStatus, 201);
+        // The retry ran the ensure chain again: each spawn inspected both
+        // images (four inspects), and the preset built twice — the base
+        // never builds (it is present).
+        expect(docker.runArgs, hasLength(4));
+        expect(docker.spawnArgs, hasLength(2));
+        for (final args in docker.spawnArgs) {
+          expect(args, [
+            'build',
+            '-t',
+            context.expectedPresetTag('dev'),
+            joinUnderHome(context.imagesDir.path, 'dev'),
+          ]);
+        }
+        // The retried build lands the create on the resolved tag, and the
+        // dispatch settles a running record.
+        expect(orbs.createImage, context.expectedPresetTag('dev'));
+        expect(jsonDecode(secondBody)['status'], 'running');
+        expect(tasks.tasks, hasLength(1));
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('a boot failure stays distinct from a build failure at the spawn '
+        '(issue #854)', () async {
+      await store.create(name: 'dev', toolchains: ['node']);
+      orbs.listResult = const [];
+      backend.opencode.detailOf = (id) => _detail(id);
+      // The images are present — nothing builds; the create's boot fails
+      // instead (the entrypoint's verdict, spec §6.4/§6.5).
+      docker.runResults.addAll([_presentImage, _presentImage]);
+      orbs.createError = OrbBootError(
+        'a1b2c3',
+        'boot failed at the services stage: postgres never became healthy',
+        const ['[orb] FATAL: service postgres unhealthy'],
+      );
+      final tasks = taskService();
+      final server = await serverWith(tasks: tasks);
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+            'image': 'dev',
+          }),
+        );
+        // The boot's own failure — never the build family's code, and the
+        // boot's reason + log tail ride the answer.
+        expect(status, 502);
+        final failed = jsonDecode(body) as Map<String, Object?>;
+        expect(failed['error'], 'orb_boot_failed');
+        expect(failed['error'], isNot('docker_build_failed'));
+        expect(failed['details'], contains('postgres'));
+        expect(failed['logTail'], ['[orb] FATAL: service postgres unhealthy']);
+        // A boot failure is a real failure (issue #841's window rule): the
+        // record settles — distinct from the build refusal, which settles
+        // none (nothing was created when the build failed).
+        expect(tasks.tasks, hasLength(1));
+        expect(tasks.tasks.single.status, 'failed');
       } finally {
         await server.stop();
       }

@@ -330,14 +330,18 @@ void main() {
         });
       });
 
-      test('OrbImageBuildError maps to 502 docker_build_failed', () async {
+      test('OrbImageBuildError maps to 502 docker_build_failed naming the '
+          'cause (issue #854)', () async {
         orbs.createError = OrbImageBuildError('tag', 1);
         final (status, body) = await send('POST', '/api/orbs', {
           'project': 'p1',
           'name': 'b2',
         });
         expect(status, 502);
-        expect(body, {'error': 'docker_build_failed'});
+        expect(body['error'], 'docker_build_failed');
+        // The cause is named: the failed build's tag and exit code.
+        expect(body['details'], contains('tag'));
+        expect(body['details'], contains('exited 1'));
       });
 
       test(
