@@ -14,7 +14,11 @@
 /// staging file renamed over the target (the AFK store's staging contract,
 /// issue #418), so a reader mid-write sees either no descriptor or the
 /// complete one, never a torn file. [OrbPresetStore.list] answers the stored
-/// presets by name; a file in the tier that is not a parseable descriptor
+/// presets by name; [OrbPresetStore.edit] (issue #864) replaces a stored
+/// descriptor in full — the name the immutable reference key, no rename —
+/// and [OrbPresetStore.delete] (issue #864) removes one, succeeding while
+/// referenced (the image-default references stay stored; the answer warns);
+/// a file in the tier that is not a parseable descriptor
 /// named after its preset is not a preset (the tier is API-mutated; a file
 /// that got there any other way is not the store's).
 ///
@@ -36,8 +40,9 @@ import 'orb_catalogue.dart';
 
 /// The preset name is already taken (issue #850): the name is the globally
 /// unique reference key — the descriptor filename — and a create against an
-/// existing descriptor is refused, never an overwrite (edit is full
-/// replacement with no rename, a later ticket).
+/// existing descriptor is refused, never an overwrite (edit — issue #864 —
+/// is a full replacement with no rename: it replaces the descriptor under
+/// its own name, never creating one under another).
 class OrbPresetNameTakenError implements Exception {
   const OrbPresetNameTakenError(this.name);
 
@@ -218,6 +223,61 @@ class OrbPresetStore {
       throw OrbPresetNotFoundError(name);
     }
     return row;
+  }
+
+  /// Replace the descriptor stored for [name] in full (spec #846, issue
+  /// #864): the name is the immutable reference key — an edit never
+  /// renames. The resolve-by-name gate runs first ([require]): an unknown,
+  /// malformed or reserved name is the family's named 404, and edit never
+  /// creates. The whole row is then replaced — no merge: a pick field the
+  /// edit does not carry becomes an empty list (the descriptor is what the
+  /// edit says it is), and the written row carries the key's name (the
+  /// descriptor file stays named after it). The picks validate against the
+  /// Catalogue exactly as [create]'s do; the write is atomic (the same
+  /// staging contract), so a reader mid-edit sees the previous descriptor
+  /// or the new one, never a torn file. Returns the replaced row — the
+  /// same JSON the descriptor file holds.
+  ///
+  /// An edit changes the descriptor only: the image builds lazily at the
+  /// next spawn that needs it, and running orbs keep their image (spec
+  /// #846 — an edit never surprise-builds).
+  Future<Map<String, Object?>> edit({
+    required String name,
+    List<String> toolchains = const [],
+    List<String> services = const [],
+    List<String> packages = const [],
+    List<String> sources = const [],
+  }) async {
+    // The gate every edit rides: the preset must exist under its name.
+    await require(name);
+    _validatePicks(toolchains, services);
+    final row = <String, Object?>{
+      'name': name,
+      'toolchains': toolchains,
+      'services': services,
+      'packages': packages,
+      'sources': sources,
+    };
+    await _writeAtomic(_descriptorFile(name), '${_encoder.convert(row)}\n');
+    return row;
+  }
+
+  /// Delete the descriptor stored for [name] (spec #846, issue #864): the
+  /// resolve-by-name gate runs first ([require] — an unknown, malformed or
+  /// reserved name is the family's named 404), then the descriptor file is
+  /// removed. The delete succeeds while the preset is **referenced**: the
+  /// image-default references stay stored (the store keeps references —
+  /// [OrbImageDefaultStore.usedBy] answers them), and the consumer-side
+  /// fallout is the referencing tickets': a spawn that falls back to a
+  /// deleted default refuses with the family's named `preset_not_found`,
+  /// built orbs keep their image, and their update refuses with a named
+  /// reason.
+  Future<void> delete(String name) async {
+    await require(name);
+    final file = _descriptorFile(name);
+    if (file.existsSync()) {
+      await file.delete();
+    }
   }
 
   /// The descriptor file for [name]: the name is the filename (issue #850 —

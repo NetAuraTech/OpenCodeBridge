@@ -29,6 +29,7 @@ class _FakeBridge {
         final body = await utf8.decodeStream(request);
         requests.add(body);
         requestUris.add(request.uri);
+        requestMethods.add(request.method);
         // Issue #863: a path with a scripted route answers with its own
         // (status, body) — the preset tool's list reads the preset tier
         // and the catalogue in one call, two different answers. A path
@@ -65,6 +66,11 @@ class _FakeBridge {
   /// The request URIs the plugin sent, in order (issue #863: the list
   /// action's two reads, with the caller session the tool carries).
   final List<Uri> requestUris = [];
+
+  /// The request methods the plugin sent, in order (issue #864: the edit
+  /// action rides PUT and the delete action DELETE on the same presets
+  /// path — the method is part of what the tool sends).
+  final List<String> requestMethods = [];
 
   Future<void> dispose() async {
     final s = await server;
@@ -340,6 +346,23 @@ x''';
         isTrue,
         reason:
             'the base plugin (replaced by the #853 change) must stay a '
+            'recognized stale copy so a startup refreshes it in place',
+      );
+      // Issue #864: this change replaces the base's plugin (the #856-era
+      // surface — the ten tools, orb_presets' list/create and the
+      // orb_spawn image-default fallback included — as the
+      // spec/846-orb-image-presets integration branch ships it) with the
+      // one whose orb_presets tool carries edit, delete and usedBy, so the
+      // SHA-256 of the replaced version's bytes (the base, beeb3e8) must be
+      // recorded — same contract, same convention (the digest the check
+      // re-derives from the named git reference).
+      expect(
+        OrbAgentTools.previousDigests['opencodebridge_orbs.ts']?.contains(
+          '026c7cca328a875ee66e02c5134535a40d53c7c0f4953ca4acb6cc36a5cecc0f',
+        ),
+        isTrue,
+        reason:
+            'the base plugin (replaced by the #864 change) must stay a '
             'recognized stale copy so a startup refreshes it in place',
       );
       // Issue #615: the #588-era entry be9158c0 was computed over the
@@ -1415,6 +1438,66 @@ process.stdout.write(JSON.stringify(Object.keys(tools)))
     expect(output, contains('Catalogue (1 entries'));
   });
 
+  test('orb_presets list renders usedBy per preset (issue #864)', () async {
+    final nodeAvailable = await Process.run('node', [
+      '--version',
+    ]).then((r) => r.exitCode == 0, onError: (_) => false);
+    if (!nodeAvailable) {
+      markTestSkipped('node not found on PATH');
+      return;
+    }
+
+    final bridge = _FakeBridge();
+    addTearDown(bridge.dispose);
+    await bridge.server;
+    bridge.routes = {
+      '/api/orb/presets': (
+        200,
+        {
+          'presets': [
+            {
+              'name': 'dev',
+              'toolchains': ['node'],
+              'services': <String>[],
+              'packages': <String>[],
+              'sources': <String>[],
+              'usedBy': ['prj_1', 'prj_2'],
+            },
+            {
+              'name': 'bare',
+              'toolchains': <String>[],
+              'services': <String>[],
+              'packages': <String>[],
+              'sources': <String>[],
+              'usedBy': <String>[],
+            },
+          ],
+        },
+      ),
+      '/api/orb/catalogue': (200, {'entries': <Object?>[]}),
+    };
+
+    final source = OrbAgentTools.files['opencodebridge_orbs.ts']!;
+    final output = await _runPluginTool(
+      source: source,
+      tool: 'orb_presets',
+      args: {'action': 'list'},
+      bridge: bridge,
+      scenario: 'orb_presets list usedBy',
+    );
+
+    // Issue #864: each preset line carries the projects whose image
+    // default references it — the agent sees the reference side of the
+    // tier in the same call (what a delete would orphan).
+    expect(
+      output,
+      contains('- dev — toolchains: node — used by: prj_1, prj_2'),
+    );
+    // A preset no project references carries no used-by line.
+    expect(output, contains('- bare (empty — no picks)'));
+    expect(output, isNot(contains('used by: bare')));
+  });
+
   test('orb_presets create posts the flat fields and renders the stored '
       'row (issue #863)', () async {
     final nodeAvailable = await Process.run('node', [
@@ -1490,6 +1573,231 @@ process.stdout.write(JSON.stringify(Object.keys(tools)))
       args: {'action': 'create'},
       bridge: bridge,
       scenario: 'orb_presets create without a name',
+    );
+
+    expect(output, contains('needs a "name"'));
+    // The tool answers locally: no request reached the bridge.
+    expect(bridge.requests, isEmpty);
+  });
+
+  test('orb_presets edit posts PUT and renders the replaced row '
+      '(issue #864)', () async {
+    final nodeAvailable = await Process.run('node', [
+      '--version',
+    ]).then((r) => r.exitCode == 0, onError: (_) => false);
+    if (!nodeAvailable) {
+      markTestSkipped('node not found on PATH');
+      return;
+    }
+
+    final bridge = _FakeBridge();
+    addTearDown(bridge.dispose);
+    await bridge.server;
+    bridge.status = 200;
+    bridge.body = {
+      'name': 'dev',
+      'toolchains': ['flutter'],
+      'services': <String>[],
+      'packages': <String>[],
+      'sources': <String>[],
+    };
+
+    final source = OrbAgentTools.files['opencodebridge_orbs.ts']!;
+    final output = await _runPluginTool(
+      source: source,
+      tool: 'orb_presets',
+      args: {
+        'action': 'edit',
+        'name': 'dev',
+        'toolchains': ['flutter'],
+      },
+      bridge: bridge,
+      scenario: 'orb_presets edit',
+    );
+
+    // The request: the same presets path over PUT (the method is part of
+    // the route), the full replacement fields as given, and the caller's
+    // own session (the #819 guard's fact).
+    expect(bridge.requests, hasLength(1));
+    expect(bridge.requestMethods, ['PUT']);
+    final sent = jsonDecode(bridge.requests.single) as Map<String, Object?>;
+    expect(sent['name'], 'dev');
+    expect(sent['toolchains'], ['flutter']);
+    expect(sent['session'], 'ses_test');
+    // The answer renders the replaced row: the descriptor is replaced in
+    // full (the name the immutable reference key — no rename), the picks
+    // named, and the lazy build named: an edit never builds, and running
+    // orbs keep their image.
+    expect(output, contains('Image preset "dev" edited'));
+    expect(output, contains('Toolchains: flutter'));
+    expect(output, contains('never renames'));
+    expect(output, contains('never builds'));
+  });
+
+  test('orb_presets edit needs a name (issue #864)', () async {
+    final nodeAvailable = await Process.run('node', [
+      '--version',
+    ]).then((r) => r.exitCode == 0, onError: (_) => false);
+    if (!nodeAvailable) {
+      markTestSkipped('node not found on PATH');
+      return;
+    }
+
+    final bridge = _FakeBridge();
+    addTearDown(bridge.dispose);
+    await bridge.server;
+
+    final source = OrbAgentTools.files['opencodebridge_orbs.ts']!;
+    final output = await _runPluginTool(
+      source: source,
+      tool: 'orb_presets',
+      args: {'action': 'edit'},
+      bridge: bridge,
+      scenario: 'orb_presets edit without a name',
+    );
+
+    expect(output, contains('needs a "name"'));
+    // The tool answers locally: no request reached the bridge.
+    expect(bridge.requests, isEmpty);
+  });
+
+  test('orb_presets edit of an unknown name is refused and never creates '
+      '(issue #864)', () async {
+    final nodeAvailable = await Process.run('node', [
+      '--version',
+    ]).then((r) => r.exitCode == 0, onError: (_) => false);
+    if (!nodeAvailable) {
+      markTestSkipped('node not found on PATH');
+      return;
+    }
+
+    final bridge = _FakeBridge();
+    addTearDown(bridge.dispose);
+    await bridge.server;
+    // The bridge's named 404: the tier does not carry the name — edit
+    // resolves by name, it never creates.
+    bridge.status = 404;
+    bridge.body = {'error': 'preset_not_found', 'name': 'gone'};
+
+    final source = OrbAgentTools.files['opencodebridge_orbs.ts']!;
+    final output = await _runPluginTool(
+      source: source,
+      tool: 'orb_presets',
+      args: {
+        'action': 'edit',
+        'name': 'gone',
+        'toolchains': ['node'],
+      },
+      bridge: bridge,
+      scenario: 'orb_presets edit unknown name',
+    );
+
+    expect(output, contains('preset_not_found'));
+    expect(output, contains('"gone"'));
+    // One request, the PUT over the presets path: the refusal is the
+    // bridge's — the tool never falls back to a create, so the tier stays
+    // exactly as it was.
+    expect(bridge.requests, hasLength(1));
+    expect(bridge.requestMethods, ['PUT']);
+  });
+
+  test('orb_presets delete posts DELETE and renders (issue #864)', () async {
+    final nodeAvailable = await Process.run('node', [
+      '--version',
+    ]).then((r) => r.exitCode == 0, onError: (_) => false);
+    if (!nodeAvailable) {
+      markTestSkipped('node not found on PATH');
+      return;
+    }
+
+    final bridge = _FakeBridge();
+    addTearDown(bridge.dispose);
+    await bridge.server;
+    bridge.status = 200;
+    bridge.body = {'name': 'dev', 'usedBy': <String>[]};
+
+    final source = OrbAgentTools.files['opencodebridge_orbs.ts']!;
+    final output = await _runPluginTool(
+      source: source,
+      tool: 'orb_presets',
+      args: {'action': 'delete', 'name': 'dev'},
+      bridge: bridge,
+      scenario: 'orb_presets delete',
+    );
+
+    // The request: the same presets path over DELETE, the name and the
+    // caller's own session (the #819 guard's fact).
+    expect(bridge.requests, hasLength(1));
+    expect(bridge.requestMethods, ['DELETE']);
+    final sent = jsonDecode(bridge.requests.single) as Map<String, Object?>;
+    expect(sent['name'], 'dev');
+    expect(sent['session'], 'ses_test');
+    // The answer renders the deletion; unreferenced, it carries no warning.
+    expect(output, contains('Image preset "dev" deleted'));
+    expect(output, isNot(contains('Warning')));
+  });
+
+  test(
+    'orb_presets delete while referenced warns usedBy (issue #864)',
+    () async {
+      final nodeAvailable = await Process.run('node', [
+        '--version',
+      ]).then((r) => r.exitCode == 0, onError: (_) => false);
+      if (!nodeAvailable) {
+        markTestSkipped('node not found on PATH');
+        return;
+      }
+
+      final bridge = _FakeBridge();
+      addTearDown(bridge.dispose);
+      await bridge.server;
+      // The delete succeeded while referenced: the answer carries the
+      // projects whose image default named the preset.
+      bridge.status = 200;
+      bridge.body = {
+        'name': 'dev',
+        'usedBy': ['prj_1', 'prj_2'],
+      };
+
+      final source = OrbAgentTools.files['opencodebridge_orbs.ts']!;
+      final output = await _runPluginTool(
+        source: source,
+        tool: 'orb_presets',
+        args: {'action': 'delete', 'name': 'dev'},
+        bridge: bridge,
+        scenario: 'orb_presets delete referenced',
+      );
+
+      expect(output, contains('Image preset "dev" deleted'));
+      // The warning: the referencing projects are named, and the fallout
+      // named with them — their defaults now name a deleted preset, so a
+      // spawn that names no image falls back to it and refuses.
+      expect(output, contains('Warning'));
+      expect(output, contains('prj_1, prj_2'));
+      expect(output, contains('preset_not_found'));
+    },
+  );
+
+  test('orb_presets delete needs a name (issue #864)', () async {
+    final nodeAvailable = await Process.run('node', [
+      '--version',
+    ]).then((r) => r.exitCode == 0, onError: (_) => false);
+    if (!nodeAvailable) {
+      markTestSkipped('node not found on PATH');
+      return;
+    }
+
+    final bridge = _FakeBridge();
+    addTearDown(bridge.dispose);
+    await bridge.server;
+
+    final source = OrbAgentTools.files['opencodebridge_orbs.ts']!;
+    final output = await _runPluginTool(
+      source: source,
+      tool: 'orb_presets',
+      args: {'action': 'delete'},
+      bridge: bridge,
+      scenario: 'orb_presets delete without a name',
     );
 
     expect(output, contains('needs a "name"'));
@@ -1641,18 +1949,44 @@ process.stdout.write(JSON.stringify(Object.keys(tools)))
       );
       expect(listOutput, contains('Refused (orb_host_only)'));
       expect(listOutput, contains('You are the dispatched orb'));
-      // Two reads ran — one per call, the tier read each time: the refused
-      // list never reached the catalogue endpoint.
-      expect(bridge.requestUris, hasLength(2));
+
+      // Issue #864: the edit and delete actions ride the same boundary —
+      // an orb-hosted caller is refused before the tier is touched.
+      final editOutput = await _runPluginTool(
+        source: source,
+        tool: 'orb_presets',
+        args: {'action': 'edit', 'name': 'dev'},
+        bridge: bridge,
+        scenario: 'orb_presets host-only edit',
+      );
+      expect(editOutput, contains('Refused (orb_host_only)'));
+      expect(editOutput, contains('You are the dispatched orb'));
+
+      final deleteOutput = await _runPluginTool(
+        source: source,
+        tool: 'orb_presets',
+        args: {'action': 'delete', 'name': 'dev'},
+        bridge: bridge,
+        scenario: 'orb_presets host-only delete',
+      );
+      expect(deleteOutput, contains('Refused (orb_host_only)'));
+      expect(deleteOutput, contains('You are the dispatched orb'));
+
+      // Four requests ran — one per call (the refused list's fail-fast
+      // tier read, the edit, the delete): every one refused at the
+      // boundary, none reached the tier's work, and the refused list
+      // never reached the catalogue endpoint.
+      expect(bridge.requestUris, hasLength(4));
       expect(
         bridge.requestUris.every((uri) => uri.path == '/api/orb/presets'),
         isTrue,
       );
+      expect(bridge.requestMethods, ['POST', 'GET', 'PUT', 'DELETE']);
     },
   );
 
-  test('orb_presets refuses the reserved actions and an unknown action '
-      '(issue #863)', () async {
+  test('orb_presets refuses an unknown action and names all four '
+      '(issue #864)', () async {
     final nodeAvailable = await Process.run('node', [
       '--version',
     ]).then((r) => r.exitCode == 0, onError: (_) => false);
@@ -1666,21 +2000,8 @@ process.stdout.write(JSON.stringify(Object.keys(tools)))
     await bridge.server;
 
     final source = OrbAgentTools.files['opencodebridge_orbs.ts']!;
-    // edit/delete are reserved for a later release — the tool says so, and
-    // nothing reaches the bridge.
-    for (final action in const ['edit', 'delete']) {
-      final output = await _runPluginTool(
-        source: source,
-        tool: 'orb_presets',
-        args: {'action': action},
-        bridge: bridge,
-        scenario: 'orb_presets reserved $action',
-      );
-      expect(output, contains('"$action"'));
-      expect(output, contains('reserved'));
-      expect(output, contains('not implemented yet'));
-    }
-    // An unknown action is refused by name, with the two that exist.
+    // Issue #864: edit and delete are implemented — an unknown action is
+    // refused by name, listing the four the tool carries.
     final bogus = await _runPluginTool(
       source: source,
       tool: 'orb_presets',
@@ -1691,6 +2012,8 @@ process.stdout.write(JSON.stringify(Object.keys(tools)))
     expect(bogus, contains('unknown action'));
     expect(bogus, contains('list'));
     expect(bogus, contains('create'));
+    expect(bogus, contains('edit'));
+    expect(bogus, contains('delete'));
     // No request reached the bridge: the tool answers locally.
     expect(bridge.requests, isEmpty);
   });
@@ -1737,8 +2060,8 @@ process.stdout.write(JSON.stringify(tool.input))
       expect(result.exitCode, 0, reason: 'node stderr: ${result.stderr}');
       final input = jsonDecode(result.stdout as String) as Map<String, Object?>;
 
-      // The required action (list/create; edit/delete reserved) and the
-      // flat per-action fields.
+      // The required action (all four — list/create/edit/delete, issue
+      // #864) and the flat per-action fields.
       expect(input['required'], ['action']);
       final props = input['properties']! as Map<String, Object?>;
       expect(
@@ -1754,7 +2077,7 @@ process.stdout.write(JSON.stringify(tool.input))
       );
       final action = props['action']! as Map<String, Object?>;
       expect(action['type'], 'string');
-      expect(action['enum'], ['list', 'create']);
+      expect(action['enum'], ['list', 'create', 'edit', 'delete']);
       expect((props['name']! as Map<String, Object?>)['type'], 'string');
       for (final field in const [
         'toolchains',

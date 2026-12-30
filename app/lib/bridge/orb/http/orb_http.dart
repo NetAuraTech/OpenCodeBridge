@@ -53,20 +53,28 @@ const String orbImageRebuildPath = '/api/orb/image/rebuild';
 /// #858), never with a rolling `latest`.
 const String orbCataloguePath = '/api/orb/catalogue';
 
-/// The image presets (spec #846, issue #850): `POST /api/orb/presets`
+/// The image presets (spec #846, issues #850/#864): `POST /api/orb/presets`
 /// creates one — the body is `{"name": "my-preset", "toolchains"?: […],
 /// "services"?: […], "packages"?: […], "sources"?: […]}` (the pick fields
-/// optional — an absent field is an empty list) — and `GET
+/// optional — an absent field is an empty list) — `PUT /api/orb/presets`
+/// replaces a stored descriptor in full (issue #864: the same body shape;
+/// the name is the immutable reference key, an edit never renames, and an
+/// absent pick field becomes an empty list — no merge), `DELETE
+/// /api/orb/presets` removes one (issue #864: the body is `{"name": …}` —
+/// it succeeds while referenced, answering `{"name": …, "usedBy": […]}`,
+/// the projects whose image default names it), and `GET
 /// /api/orb/presets` answers `{"presets": […]}`, the stored descriptors by
-/// name. The store behind them ([OrbPresetStore]) validates the name
+/// name, each row carrying its `usedBy` (issue #864 — composed here from
+/// the image-default store; the descriptor files stay pure). The store
+/// behind them ([OrbPresetStore]) validates the name
 /// (globally-unique, path-safe lowercase slug, ≤64 chars, the `base` prefix
 /// reserved for the base tag) and the picks against the Catalogue
 /// ([OrbCatalogue]), and writes the descriptor atomically under the
 /// app-owned config dir. The failure family is named: `invalid_preset`
 /// (invalid descriptor), `toolchain_unknown` (a pick the catalogue does not
 /// carry), `preset_name_taken` (a taken name), `preset_not_found` (the
-/// edit/delete surface's, defined with the family). Issue #863: the
-/// `orb_presets` agent tool carries the caller session on both (the create
+/// edit/delete surface's). Issue #863: the
+/// `orb_presets` agent tool carries the caller session on every action (the
 /// body's `session`, the list's `?session=` query) — the #819 guard refuses
 /// an orb-hosted caller with 403 `orb_host_only` (the host-only management
 /// boundary); the UI's calls carry none (the human is unrestricted).
@@ -192,8 +200,8 @@ const String orbNotifyPath = '/api/orb/notify';
 const String orbSessionsPath = '/api/orb/sessions';
 
 /// The orb domain's route table (v1.0.0, ticket #462): the shared-base-image
-/// rebuild, the catalogue read, the image presets (create/list, issue
-/// #850), the per-project image defaults (set/get, issue #855), the orb
+/// rebuild, the catalogue read, the image presets (create/list/edit/delete,
+/// issues #850/#864), the per-project image defaults (set/get, issue #855), the orb
 /// create and list, the spawn surface (dispatch, wait,
 /// recent tasks, the fleet-health read, the model-availability probe), the
 /// agent-facing orb controls (stop, delete, export), the protected deletion,
@@ -237,13 +245,14 @@ RouteTable orbRouteTable(
     orbCataloguePath,
     (request) => _handleOrbCatalogue(request),
   ),
-  // The image presets (spec #846, issue #850): `POST` creates a descriptor,
-  // `GET` lists the stored ones — bare fixed paths, before the session
-  // matchers like the other bare paths. The store is pure filesystem (no
-  // docker, no service): the endpoints are always wired. The #863 agent
-  // tool's calls carry the caller session (the create body's `session`,
-  // the list's `?session=` query) — the #819 guard refuses an orb-hosted
-  // caller through it (the host-only management boundary).
+  // The image presets (spec #846, issues #850/#864): `POST` creates a
+  // descriptor, `GET` lists the stored ones (each carrying its usedBy),
+  // `PUT` replaces one in full (no rename), `DELETE` removes one — bare
+  // fixed paths, before the session matchers like the other bare paths.
+  // The store is pure filesystem (no docker, no service): the endpoints are
+  // always wired. The #863 agent tool's calls carry the caller session (the
+  // body's `session`, the list's `?session=` query) — the #819 guard refuses
+  // an orb-hosted caller through it (the host-only management boundary).
   RouteEntry.fixed(
     'POST',
     orbPresetsPath,
@@ -252,7 +261,18 @@ RouteTable orbRouteTable(
   RouteEntry.fixed(
     'GET',
     orbPresetsPath,
-    (request) => _handleOrbPresetList(request, presets, tasks()),
+    (request) => _handleOrbPresetList(request, presets, imageDefaults, tasks()),
+  ),
+  RouteEntry.fixed(
+    'PUT',
+    orbPresetsPath,
+    (request) => _handleOrbPresetEdit(request, presets, tasks()),
+  ),
+  RouteEntry.fixed(
+    'DELETE',
+    orbPresetsPath,
+    (request) =>
+        _handleOrbPresetDelete(request, presets, imageDefaults, tasks()),
   ),
   // The per-project image defaults (spec #846, issue #855): `POST` sets one
   // project's default — a reference the preset tier resolves before it is
@@ -735,9 +755,13 @@ Future<void> _handleOrbPresetCreate(
   });
 }
 
-/// The preset list (spec #846, issue #850): `GET /api/orb/presets` answers
-/// 200 with `{"presets": […]}` — the stored preset descriptors ([OrbPresetStore]
-/// 's rows), by name. A pure read of the app-owned config dir's preset tier:
+/// The preset list (spec #846, issues #850/#864): `GET /api/orb/presets`
+/// answers 200 with `{"presets": […]}` — the stored preset descriptors
+/// ([OrbPresetStore]'s rows), by name, each row carrying its `usedBy`
+/// (issue #864: the projects whose image default names the preset —
+/// composed here from the image-default store, the descriptor files staying
+/// pure: usedBy is derived state, never stored). A pure read of the
+/// app-owned config dir's preset tier:
 /// no docker, no build, no mutation — the surface the UI's Image presets
 /// section and the agent's `orb_presets` tool list from. The error shape is
 /// the orb family's: an unreadable tier is a 500 `internal_error` through
@@ -752,6 +776,7 @@ Future<void> _handleOrbPresetCreate(
 Future<void> _handleOrbPresetList(
   HttpRequest request,
   OrbPresetStore presets,
+  OrbImageDefaultStore imageDefaults,
   OrbTaskService? tasks,
 ) async {
   final response = request.response;
@@ -763,8 +788,130 @@ Future<void> _handleOrbPresetList(
       await tasks.refuseOrbHostedCaller(callerSession, tool: 'orb_presets');
     }
     final rows = await presets.list();
+    // Issue #864: each row carries its references — the projects whose
+    // image default names this preset (the delete surface's warning and
+    // the list's usedBy render read it here).
+    final answered = [
+      for (final row in rows)
+        {...row, 'usedBy': imageDefaults.usedBy('${row['name']}')},
+    ];
     response.statusCode = HttpStatus.ok;
-    response.write(jsonEncode({'presets': rows}));
+    response.write(jsonEncode({'presets': answered}));
+    await response.close();
+  });
+}
+
+/// The preset edit (spec #846, issue #864): `PUT /api/orb/presets` with the
+/// body `{"name": "my-preset", "toolchains"?: […], "services"?: […],
+/// "packages"?: […], "sources"?: […], "session"?: "…"}` — a **full
+/// replacement with no rename**: the name is the immutable reference key,
+/// the descriptor is resolved by it ([OrbPresetStore.require]) and replaced
+/// whole — an absent pick field becomes an empty list (no merge), and the
+/// written row carries the key's name. The picks validate against the
+/// Catalogue exactly as the create's do, bridge-side authoritative.
+///
+/// Success is a 200 with the replaced row — the same JSON the descriptor
+/// file holds. The named errors: 400 `invalid_body` (a malformed body — no
+/// `name`, a non-string pick field, a non-string list entry), 404
+/// `preset_not_found` (the name is not a stored preset — edit never
+/// creates, and a "rename" resolves under a name the tier does not carry),
+/// 400 `invalid_preset` / 400 `toolchain_unknown` (the same descriptor
+/// refusals the create answers; the stored descriptor stays untouched by a
+/// refused edit).
+///
+/// Issue #863's host-only management boundary: the `orb_presets` tool
+/// carries the caller's session in `session` — an orb-hosted caller is
+/// refused 403 `orb_host_only` before the tier is written (the #819 guard).
+/// The UI's edit carries no session: the human is unrestricted.
+Future<void> _handleOrbPresetEdit(
+  HttpRequest request,
+  OrbPresetStore presets,
+  OrbTaskService? tasks,
+) async {
+  final response = request.response;
+  final body = await _jsonBody(request);
+  final name = _stringField(body, 'name');
+  final toolchains = _stringListField(body, 'toolchains');
+  final services = _stringListField(body, 'services');
+  final packages = _stringListField(body, 'packages');
+  final sources = _stringListField(body, 'sources');
+  if (name == null ||
+      toolchains == null ||
+      services == null ||
+      packages == null ||
+      sources == null) {
+    await _invalidBody(response);
+    return;
+  }
+  await _withOrbErrorMapping(response, () async {
+    // Issue #863: host-only — an orb-hosted caller is refused before the
+    // tier is written (no descriptor is replaced).
+    if (tasks != null) {
+      await tasks.refuseOrbHostedCaller(
+        _stringField(body, 'session'),
+        tool: 'orb_presets',
+      );
+    }
+    final row = await presets.edit(
+      name: name,
+      toolchains: toolchains,
+      services: services,
+      packages: packages,
+      sources: sources,
+    );
+    response.statusCode = HttpStatus.ok;
+    response.write(jsonEncode(row));
+    await response.close();
+  });
+}
+
+/// The preset delete (spec #846, issue #864): `DELETE /api/orb/presets`
+/// with the body `{"name": "my-preset", "session"?: "…"}` — the descriptor
+/// is resolved by name ([OrbPresetStore.require]) and removed. The delete
+/// **succeeds while the preset is referenced**: the answer carries `usedBy`
+/// — the projects whose image default names it (the warning the tool
+/// renders; the project-side fallout is the invitation, and a spawn that
+/// falls back to the deleted name refuses with `preset_not_found`). The
+/// references stay stored (the image-default store keeps them; the
+/// consumer-side fallout is the referencing tickets').
+///
+/// Success is a 200 with `{"name": …, "usedBy": […]}`. The named errors:
+/// 400 `invalid_body` (a malformed body — no `name`), 404
+/// `preset_not_found` (the name is not a stored preset).
+///
+/// Issue #863's host-only management boundary: the `orb_presets` tool
+/// carries the caller's session in `session` — an orb-hosted caller is
+/// refused 403 `orb_host_only` before the tier is touched (the #819
+/// guard). The UI's delete carries no session: the human is unrestricted.
+Future<void> _handleOrbPresetDelete(
+  HttpRequest request,
+  OrbPresetStore presets,
+  OrbImageDefaultStore imageDefaults,
+  OrbTaskService? tasks,
+) async {
+  final response = request.response;
+  final body = await _jsonBody(request);
+  final name = _stringField(body, 'name');
+  if (name == null) {
+    await _invalidBody(response);
+    return;
+  }
+  await _withOrbErrorMapping(response, () async {
+    // Issue #863: host-only — an orb-hosted caller is refused before the
+    // tier is touched (no descriptor is deleted).
+    if (tasks != null) {
+      await tasks.refuseOrbHostedCaller(
+        _stringField(body, 'session'),
+        tool: 'orb_presets',
+      );
+    }
+    // The references are read before the delete (the same fact after it —
+    // the references stay stored — but the warning is the delete's answer,
+    // read as it stands).
+    final usedBy = imageDefaults.usedBy(name);
+    await presets.delete(name);
+    response.statusCode = HttpStatus.ok;
+    response.write(jsonEncode({'name': name, 'usedBy': usedBy}));
     await response.close();
   });
 }
