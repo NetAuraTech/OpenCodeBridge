@@ -1904,14 +1904,37 @@ class OrbTaskService {
           // unreachable when it settled — retry the in-app injection on this
           // pass through the delivery plan (the once-sent fallback is never
           // re-sent; the policy owns that, not the retry step).
-          if (_owesWork(task)) await _retryDelivery(task);
+          //
+          // Issue #833: both settled-branch calls are guarded like the
+          // running branch's `_check` below — a per-task failure is
+          // transient, the next pass retries. The watcher runs `unawaited`
+          // ([_startWatching]), so an escape here reached the zone's
+          // unhandled-error handler and killed the whole bridge child (the
+          // #833 crash: the resume watch's detail read died on the
+          // composite's ConcurrentModificationError — not an
+          // OpencodeServiceError, so [_rearmIfResumed]'s own catch did not
+          // cover it — and the settled branch guarded neither call). No
+          // per-task failure may ever reach the process boundary from an
+          // unawaited loop.
+          if (_owesWork(task)) {
+            try {
+              await _retryDelivery(task);
+            } catch (_) {
+              // A transient failure: the next pass retries.
+            }
+          }
           // Issue #673's second gap: a settled task whose orb session goes
           // active again (a new turn — resumed via orb_message, a steer,
           // anything) is re-armed back to running and re-settled through the
           // same push gate. The resume watch runs on the settled task's own
           // pace (its own window, its own read), independent of the delivery
-          // retry above.
-          await _rearmIfResumed(task);
+          // retry above — so its guard is its own: a delivery failure must
+          // not suppress the resume read on this pass, nor vice versa.
+          try {
+            await _rearmIfResumed(task);
+          } catch (_) {
+            // A transient failure: the next pass retries.
+          }
         } else {
           try {
             await _check(task);

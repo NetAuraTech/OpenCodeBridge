@@ -110,4 +110,64 @@ void main() {
       await sigint.close();
     });
   });
+
+  // The unhandled-error guard (issue #833): the crash shape that killed
+  // the bridge child — an error from an `unawaited` loop (the task
+  // watcher's escape, a ConcurrentModificationError past every per-call
+  // guard) reaches the zone unhandled — must become a clean, observable
+  // exit: the error logged with its trace, the child exiting non-zero,
+  // instead of an unhandled isolate death. Thin hardening: no behavior
+  // change beyond that. The guard's seam is its injected [logError] (the
+  // house style — as the #589 group's injected watch): production logs to
+  // stderr, the test records; the exit code rides the entry's returned
+  // code (the real `main` exits with it).
+  group('the bridge child unhandled-error guard (issue #833)', () {
+    test('an unhandled error in the child\'s zone is logged and exits '
+        'non-zero', () async {
+      final logged = <Object>[];
+      // The #833 crash shape: an error from an `unawaited` future —
+      // nobody awaits it, so it reaches the zone unhandled.
+      final code = await runBridgeChildGuarded(() {
+        unawaited(
+          Future<void>.error(
+            ConcurrentModificationError(
+              'Concurrent modification during iteration: _Map len:0.',
+            ),
+          ),
+        );
+        // The body keeps serving (the real child awaits its stop signal
+        // forever); the crash fires first, so the guard answers without
+        // waiting for the body.
+        return Completer<int>().future;
+      }, logError: (error, _) => logged.add(error));
+
+      expect(
+        code,
+        1,
+        reason:
+            'the crash exits non-zero — a clean, observable exit instead '
+            'of an unhandled isolate death (issue #833)',
+      );
+      expect(
+        logged,
+        [isA<ConcurrentModificationError>()],
+        reason:
+            'the unhandled error is logged (its trace rides where the app\'s '
+            'stderr drain reads)',
+      );
+    });
+
+    test('the guard passes the body\'s exit code through untouched (no '
+        'behavior change)', () async {
+      final logged = <Object>[];
+
+      final code = await runBridgeChildGuarded(
+        () async => 0,
+        logError: (error, _) => logged.add(error),
+      );
+
+      expect(code, 0);
+      expect(logged, isEmpty);
+    });
+  });
 }
