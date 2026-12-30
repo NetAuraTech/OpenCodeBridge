@@ -710,6 +710,16 @@ Future<void> _openWizard(WidgetTester tester) async {
   await tester.pump();
 }
 
+/// The invitation's tutorial trigger (issue #873) opens the sheet: the
+/// sheet slides in over the default 250 ms bottom-sheet animation, so the
+/// clock has to advance past it — the same pattern as [_openWizard].
+Future<void> _openTutorial(WidgetTester tester) async {
+  await tester.tap(find.byKey(const ValueKey('invitation-tutorial-trigger')));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
+  await tester.pump();
+}
+
 /// Pull-to-refresh on the tab (the RefreshIndicator's gesture, issue
 /// #865/#872's refresh contract): the grid, the presets section and the
 /// invitation section all re-read over the (mutable) fakes.
@@ -2055,24 +2065,27 @@ void main() {
         (tester) async {
           final tab = await _pumpTab(tester, projects: [_projectNoDefault]);
 
-          // The section's only control is its fold toggle: no dismiss
-          // button, no snooze control — the invitation IS the migration
-          // UX (there is no "seen" state anywhere).
+          // The section's controls are its fold toggle and the tutorial
+          // trigger (issue #873): no dismiss button, no snooze control —
+          // the invitation IS the migration UX (there is no "seen" state
+          // anywhere).
           expect(
             find.descendant(
               of: find.byKey(const ValueKey('invitation-section')),
               matching: find.byType(TextButton),
             ),
             findsNothing,
-            reason: 'the section carries no dismiss or snooze control',
+            reason: 'the section carries no dismiss or snooze button',
           );
           expect(
             find.descendant(
               of: find.byKey(const ValueKey('invitation-section')),
               matching: find.byType(InkWell),
             ),
-            findsOneWidget,
-            reason: 'the fold toggle is the section\'s only control',
+            findsNWidgets(2),
+            reason:
+                'the fold toggle and the tutorial trigger are the '
+                'section\'s controls',
           );
 
           // Persistence: giving the project a default hides the section on
@@ -2143,6 +2156,148 @@ void main() {
         );
         expect(find.text('Projets sans défaut d’image'), findsOneWidget);
         expect(find.text('Projects without an image default'), findsNothing);
+      });
+    });
+
+    group('image preset tutorial (issue #873)', () {
+      testWidgets(
+        'the invitation carries the inline paragraph and the tutorial '
+        'trigger',
+        (tester) async {
+          await _pumpTab(tester, projects: [_projectNoDefault]);
+
+          // The inline paragraph explains the model in the section
+          // itself…
+          expect(
+            find.byKey(const ValueKey('invitation-paragraph')),
+            findsOneWidget,
+          );
+          expect(
+            find.text(
+              'These projects have no image default — the image preset a '
+              'project uses when a spawn names none. The invitation stays '
+              'until a default is set; configuring one completes the '
+              'migration. The tutorial explains the model before you '
+              'configure one.',
+            ),
+            findsOneWidget,
+          );
+          // …and the trigger opens the sheet: nothing is open before it.
+          expect(
+            find.byKey(const ValueKey('invitation-tutorial-trigger')),
+            findsOneWidget,
+          );
+          expect(find.text('What is an image preset?'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('preset-tutorial-sheet')),
+            findsNothing,
+          );
+        },
+      );
+
+      testWidgets(
+        'the trigger opens the "What is an image preset?" sheet with the '
+        'five points',
+        (tester) async {
+          await _pumpTab(tester, projects: [_projectNoDefault]);
+
+          await _openTutorial(tester);
+
+          expect(
+            find.byKey(const ValueKey('preset-tutorial-sheet')),
+            findsOneWidget,
+          );
+          // The sheet's title is the trigger's question…
+          expect(find.text('What is an image preset?'), findsWidgets);
+          // …and it carries the five points, in teaching order.
+          for (var i = 1; i <= 5; i++) {
+            expect(
+              find.byKey(ValueKey('preset-tutorial-point-$i')),
+              findsOneWidget,
+            );
+          }
+          expect(find.text('Catalogue picks'), findsOneWidget);
+          expect(find.text('The mechanism base'), findsOneWidget);
+          expect(find.text('The preset image'), findsOneWidget);
+          expect(find.text('The image default'), findsOneWidget);
+          expect(find.text('Legacy or preset'), findsOneWidget);
+          // The mechanism base point carries the base image's tag.
+          expect(
+            find.text(
+              'Every orb image builds on one shared mechanism base — '
+              'orb:base-<hash> — the mandatory set every orb carries: git, '
+              'gh, the opencode CLI, ssh, the boot entrypoint. It builds '
+              'once, and every preset image builds on it.',
+            ),
+            findsOneWidget,
+          );
+
+          // The close control pops the sheet.
+          await tester.tap(find.byKey(const ValueKey('preset-tutorial-close')));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('preset-tutorial-sheet')),
+            findsNothing,
+          );
+        },
+      );
+
+      testWidgets('the tutorial renders in the chosen locale (FR)', (
+        tester,
+      ) async {
+        SharedPreferences.setMockInitialValues({});
+        final settings = await SettingsRepository.load();
+        settings.locale = AppLocale.french;
+        await _pumpTab(
+          tester,
+          projects: [_projectNoDefault],
+          settings: settings,
+        );
+
+        // The paragraph and the trigger render in French…
+        expect(
+          find.text(
+            'Ces projets n’ont pas de défaut d’image — le préréglage '
+            'd’image qu’un projet utilise lorsqu’un spawn n’en nomme '
+            'aucun. L’invitation reste jusqu’à ce qu’un défaut soit '
+            'défini ; le configurer achève la migration. Le tutoriel '
+            'explique le modèle avant que vous en configuriez un.',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Qu’est-ce qu’un préréglage d’image ?'),
+          findsOneWidget,
+        );
+
+        await _openTutorial(tester);
+
+        expect(
+          find.byKey(const ValueKey('preset-tutorial-sheet')),
+          findsOneWidget,
+        );
+        expect(find.text('Qu’est-ce qu’un préréglage d’image ?'), findsWidgets);
+        for (var i = 1; i <= 5; i++) {
+          expect(
+            find.byKey(ValueKey('preset-tutorial-point-$i')),
+            findsOneWidget,
+          );
+        }
+        expect(find.text('Choix du Catalogue'), findsOneWidget);
+        expect(find.text('La base du mécanisme'), findsOneWidget);
+        expect(find.text('L’image de préréglage'), findsOneWidget);
+        expect(find.text('Le défaut d’image'), findsOneWidget);
+        expect(find.text('Image héritée ou préréglage'), findsOneWidget);
+        expect(
+          find.text(
+            'Toute image d’orb repose sur une base commune du mécanisme — '
+            'orb:base-<hash> — l’ensemble obligatoire que tout orb porte : '
+            'git, gh, la CLI opencode, ssh, l’entrypoint de boot. Elle se '
+            'construit une fois, et toute image de préréglage se construit '
+            'dessus.',
+          ),
+          findsOneWidget,
+        );
       });
     });
 
