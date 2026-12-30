@@ -11,8 +11,13 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
+import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/health.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
+import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
+import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
+import 'package:opencodebridge/bridge/orb/orb_image_default_store.dart';
+import 'package:opencodebridge/bridge/orb/orb_preset_store.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_task_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
@@ -38,6 +43,20 @@ Future<(int, String)> _postRaw(Uri base, String path, String body) async {
     client.close(force: true);
   }
 }
+
+/// The image pipeline's docker seam (issue #880 wiring): `docker image
+/// inspect` always answers "present", so the builder reuses and never
+/// builds; the spawner throws if a build is ever attempted — the wiring must
+/// not hide a build path.
+Future<DockerCliResult> _imagePresent(
+  List<String> argv, {
+  String? workingDirectory,
+}) async => const DockerCliResult(exitCode: 0, stdout: '[]', stderr: '');
+
+Future<DockerProcess> _neverBuilds(
+  List<String> argv, {
+  String? workingDirectory,
+}) => throw StateError('no image build must run in this test');
 
 const _project = OpencodeProject(
   id: 'prj_1',
@@ -458,6 +477,18 @@ void main() {
   late _FakeOpencode orb;
   late _HomeOverrideBackend backend;
 
+  // The image pipeline the spawn-tree tests wire (issue #880): the 'dev'
+  // preset created and bound as prj_1's image default, the builder over a
+  // docker seam that answers "present" — so the spawns below proceed exactly
+  // as they did before the refusal flip (the flip's own tests live in
+  // orb_spawn_endpoint_test.dart's #880 group, which wires its own unbound
+  // seams).
+  late Directory pipelineDir;
+  late OrbBuildContext pipelineContext;
+  late OrbPresetStore pipelineStore;
+  late OrbImageDefaultStore pipelineDefaults;
+  late OrbImageBuilder pipelineBuilder;
+
   // The orb-side session every test wires (the task the question is on).
   const taskSession = OpencodeSession(
     id: 'ses_task',
@@ -474,9 +505,24 @@ void main() {
     host = _FakeOpencode();
     orb = _FakeOpencode();
     backend = _HomeOverrideBackend(_FakeComposite(host, orb));
+    pipelineDir = await Directory.systemTemp.createTemp('orb-answer-pipeline');
+    pipelineContext = OrbBuildContext(dir: pipelineDir);
+    await pipelineContext.materialize();
+    pipelineStore = OrbPresetStore(dir: pipelineContext.presetsDir);
+    await pipelineStore.create(name: 'dev', toolchains: ['node']);
+    pipelineDefaults = OrbImageDefaultStore(
+      file: File('${pipelineDir.path}/image-defaults.json'),
+    );
+    await pipelineDefaults.set('prj_1', 'dev');
+    pipelineBuilder = OrbImageBuilder(
+      context: pipelineContext,
+      run: _imagePresent,
+      spawn: _neverBuilds,
+    );
   });
 
   tearDown(() async {
+    await pipelineDir.delete(recursive: true);
     await temp.delete(recursive: true);
   });
 
@@ -519,6 +565,11 @@ void main() {
     modelService: (url, password) => orb,
     // Long poll: the spawn's completion watcher stays quiet during the test.
     pollInterval: const Duration(seconds: 60),
+    // Issue #880: the image pipeline — the 'dev' default answers the spawns
+    // that name no image, exactly as they resolved before the refusal flip.
+    presets: pipelineStore,
+    presetImages: pipelineBuilder,
+    imageDefaults: pipelineDefaults,
   );
 
   Future<(int, String)> answer(OrbTaskService? tasks, String body) async {

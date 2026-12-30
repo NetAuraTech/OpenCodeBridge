@@ -160,6 +160,12 @@ abstract class OrbAgentTools {
       // version every install holds before the orb_presets edit/delete
       // actions land.
       '026c7cca328a875ee66e02c5134535a40d53c7c0f4953ca4acb6cc36a5cecc0f',
+      // 02841c4 (#880): the plugin as this change's base ships it — the
+      // #864-era surface (the ten tools, orb_presets' edit/delete included),
+      // as the spec/846-orb-image-presets integration branch merges it. The
+      // version every install holds before the image_required refusal
+      // renders.
+      '85c655c0d68d9024faea4a388eba5d12f21e4ee798f0f09b969c37200c35577c',
     },
   };
 
@@ -508,8 +514,8 @@ export default {
                  "created on — built lazily when missing, and its resolved toolchain pins are stamped on the " +
                  "answer. Unknown names are refused (preset_not_found). Parameterizes a creation — a woken " +
                  "orb keeps its own image. Omitted: the project's image default — the preset the project's " +
-                 "spawns fall back to — when the project carries one; a project without one keeps the " +
-                 "default orb image.",
+                 "spawns fall back to — when the project carries one; a project without one is refused " +
+                 "(image_required) with the available preset list — there is no implicit fallback image.",
              },
           },
           required: ["task"],
@@ -609,6 +615,18 @@ export default {
                   "running a task. " +
                   (row.details || "Wait for the task to complete, or spawn with a distinct \"orb\" name for parallel work.") +
                   " This is not a queue: a second task on the same orb would be serialized, not parallel.",
+              }
+            }
+            if (code === "image_required") {
+              // Issue #880 (contract A): the spawn named no image and the
+              // project carries no default — refused up front with the
+              // tier's available names; nothing was dispatched onto an
+              // implicit fallback image.
+              return {
+                output:
+                  "Orb spawn refused (image_required): no task was dispatched — " +
+                  (row.details || "Name one via the \"image\" argument, or bind the project's image default from the app's Orbs tab wizard.") +
+                  ((row.presets || []).length > 0 ? " Available presets: " + row.presets.join(", ") + "." : ""),
               }
             }
             return { output: "Orb spawn failed: " + code + (result.row && result.row.details ? " — " + result.row.details : "") }

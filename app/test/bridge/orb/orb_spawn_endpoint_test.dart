@@ -467,11 +467,65 @@ SessionDetail _detail(String id, {String? outcome}) => SessionDetail(
   outcome: outcome,
 );
 
+/// The image pipeline the spawn surface's rewired tests wire (issue #880):
+/// the preset tier ('dev' created), the per-project default ('dev' bound
+/// for prj_1 — the caller resolves to it), and the builder over a docker
+/// seam whose inspects answer "present" (nothing builds). A spawn naming no
+/// image resolves through the default exactly as it did before the refusal
+/// flip; the flip's own tests are the #880 group, which wires its own
+/// (unbound) seams instead.
+class _ImagePipeline {
+  _ImagePipeline._({
+    required this.dir,
+    required this.store,
+    required this.defaults,
+    required this.builder,
+    required this.docker,
+  });
+
+  final Directory dir;
+  final OrbPresetStore store;
+  final OrbImageDefaultStore defaults;
+  final OrbImageBuilder builder;
+  final _FakeDocker docker;
+
+  static Future<_ImagePipeline> create() async {
+    final dir = await Directory.systemTemp.createTemp('orb-spawn-pipeline');
+    final context = OrbBuildContext(dir: dir);
+    await context.materialize();
+    final store = OrbPresetStore(dir: context.presetsDir);
+    await store.create(name: 'dev', toolchains: ['node']);
+    final defaults = OrbImageDefaultStore(
+      file: File('${dir.path}/image-defaults.json'),
+    );
+    await defaults.set('prj_1', 'dev');
+    final docker = _FakeDocker()..runResult = _presentImage;
+    final (run, spawn) = docker.bind();
+    final builder = OrbImageBuilder(context: context, run: run, spawn: spawn);
+    return _ImagePipeline._(
+      dir: dir,
+      store: store,
+      defaults: defaults,
+      builder: builder,
+      docker: docker,
+    );
+  }
+
+  Future<void> dispose() async {
+    await dir.delete(recursive: true);
+  }
+}
+
 void main() {
   late Directory temp;
   late File tasksFile;
   late _FakeOrbs orbs;
   late _FakeBackend backend;
+
+  /// The image pipeline the rewired groups wire (issue #880): assigned in
+  /// each affected group's setUp, disposed in its tearDown — never a group
+  /// shadow of the same name.
+  late _ImagePipeline pipeline;
 
   /// The per-orb model client the task service's model probe builds
   /// (ticket #495): the orb's own service, pointed at its url with its
@@ -505,6 +559,18 @@ void main() {
       );
 
   group('POST /api/orb/spawn', () {
+    // Issue #880 (contract A): the image pipeline is wired here — the 'dev'
+    // preset created and bound as prj_1's image default — so the spawns
+    // below proceed exactly as they did before the refusal flip (the flip's
+    // own tests are the #880 group below).
+    setUp(() async {
+      pipeline = await _ImagePipeline.create();
+    });
+
+    tearDown(() async {
+      await pipeline.dispose();
+    });
+
     test('without a task service answers 503 opencode_unavailable', () async {
       final server = await serverWith(tasks: null);
       try {
@@ -526,6 +592,9 @@ void main() {
         sessions: backend,
         file: tasksFile,
         modelService: modelClient,
+        presets: pipeline.store,
+        presetImages: pipeline.builder,
+        imageDefaults: pipeline.defaults,
       );
       backend.opencode.detailOf = (id) => _detail(id);
       final server = await serverWith(tasks: tasks);
@@ -561,6 +630,9 @@ void main() {
           sessions: backend,
           file: tasksFile,
           modelService: modelClient,
+          presets: pipeline.store,
+          presetImages: pipeline.builder,
+          imageDefaults: pipeline.defaults,
         );
         // No orb yet: the spawn creates one, threading the named branch.
         orbs.listResult = const [];
@@ -606,6 +678,9 @@ void main() {
         file: tasksFile,
         modelService: modelClient,
         pollInterval: const Duration(milliseconds: 5),
+        presets: pipeline.store,
+        presetImages: pipeline.builder,
+        imageDefaults: pipeline.defaults,
       );
       orbs.listResult = [
         _runningOrb(
@@ -692,6 +767,9 @@ void main() {
         sessions: backend,
         file: tasksFile,
         modelService: modelClient,
+        presets: pipeline.store,
+        presetImages: pipeline.builder,
+        imageDefaults: pipeline.defaults,
       );
       orbs.listResult = [
         OrbRecord(
@@ -735,6 +813,9 @@ void main() {
         sessions: backend,
         file: tasksFile,
         modelService: modelClient,
+        presets: pipeline.store,
+        presetImages: pipeline.builder,
+        imageDefaults: pipeline.defaults,
       );
       // The turn never ends: the first task stays running.
       backend.opencode.detailOf = (id) => _detail(id);
@@ -778,6 +859,9 @@ void main() {
         sessions: backend,
         file: tasksFile,
         modelService: modelClient,
+        presets: pipeline.store,
+        presetImages: pipeline.builder,
+        imageDefaults: pipeline.defaults,
       );
       orbs.listResult = [_runningOrb(id: 'a1b2c3', name: 'worker')];
       orbs.createResult = _runningOrb(id: 'b2c3d4', name: 'variant');
@@ -814,6 +898,9 @@ void main() {
         sessions: backend,
         file: tasksFile,
         modelService: modelClient,
+        presets: pipeline.store,
+        presetImages: pipeline.builder,
+        imageDefaults: pipeline.defaults,
       );
       orbs.listResult = [
         _runningOrb(id: 'x1', name: 'alpha'),
@@ -1292,8 +1379,8 @@ void main() {
     // up front (an unknown name the family's named 404 `preset_not_found`),
     // the lazy ensure inside the create, the `ocb.image` label, the stamp —
     // and parameterizes a creation only: a wake keeps the orb's own image. A
-    // project without a default keeps the current all-in-one behavior until
-    // the contract ticket (#880) flips it to a refusal.
+    // project without a default is refused with the available preset list
+    // (issue #880, contract A — the all-in-one fallback is retired).
     late Directory dir;
     late OrbBuildContext context;
     late OrbPresetStore store;
@@ -1403,15 +1490,16 @@ void main() {
     });
 
     test(
-      'a project with no default keeps the all-in-one behavior — no image '
-      'on the create, nothing built, the embedded stamp (issue #856)',
+      'a project with no default is refused with the available preset list — '
+      'the all-in-one behavior is retired (issue #856, flipped by #880)',
       () async {
-        // The store is wired but holds no default for prj_1: the expand phase
-        // keeps the current behavior until the contract ticket (#880).
+        // The store is wired and holds the preset, but prj_1 carries no
+        // default: the spawn names no image and falls back to nothing — the
+        // contract ticket's (#880) refusal, carrying the tier's list.
+        await store.create(name: 'dev', toolchains: ['node']);
         orbs.listResult = const [];
-        orbs.createResult = _runningOrb();
-        backend.opencode.detailOf = (id) => _detail(id);
-        final server = await serverWith(tasks: taskService());
+        final tasks = taskService();
+        final server = await serverWith(tasks: tasks);
         try {
           final (status, body) = await _postRaw(
             server.baseUri,
@@ -1422,15 +1510,18 @@ void main() {
               'session': 'ses_caller',
             }),
           );
-          expect(status, 201);
-          // The default path: no image on the create (the orb service ensures
-          // the base image itself), no docker call from the spawn, the
-          // embedded toolchain stamped (issue #354).
+          expect(status, 400);
+          final refused = jsonDecode(body) as Map<String, Object?>;
+          expect(refused['error'], 'image_required');
+          expect(refused['presets'], ['dev']);
+          expect(refused['details'], contains('no implicit fallback image'));
+          // Nothing created, nothing built, nothing recorded: the refusal is
+          // the caller's typed answer (issue #841's window rule).
+          expect(orbs.createName, isNull);
           expect(orbs.createImage, isNull);
           expect(docker.runArgs, isEmpty);
           expect(docker.spawnArgs, isEmpty);
-          final row = jsonDecode(body);
-          expect(row['toolchain'], OrbEmbedded.toolchain);
+          expect(tasks.tasks, isEmpty);
         } finally {
           await server.stop();
         }
@@ -1558,37 +1649,39 @@ void main() {
       }
     });
 
-    test(
-      'a default set for another project does not apply (issue #856)',
-      () async {
-        await store.create(name: 'dev', toolchains: ['node']);
-        await defaults.set('prj_other', 'dev');
-        // The caller resolves to prj_1 — the default follows the checkout it
-        // was set for (spec §1.4: two checkouts, two projects), so prj_1 keeps
-        // the all-in-one behavior.
-        orbs.listResult = const [];
-        orbs.createResult = _runningOrb();
-        backend.opencode.detailOf = (id) => _detail(id);
-        final server = await serverWith(tasks: taskService());
-        try {
-          final (status, _) = await _postRaw(
-            server.baseUri,
-            '/api/orb/spawn',
-            jsonEncode({
-              'task': 'do the thing',
-              'wait': false,
-              'session': 'ses_caller',
-            }),
-          );
-          expect(status, 201);
-          expect(orbs.createImage, isNull);
-          expect(docker.runArgs, isEmpty);
-          expect(docker.spawnArgs, isEmpty);
-        } finally {
-          await server.stop();
-        }
-      },
-    );
+    test('a default set for another project does not apply — prj_1 is refused '
+        'with the preset list (issue #856, flipped by #880)', () async {
+      await store.create(name: 'dev', toolchains: ['node']);
+      await defaults.set('prj_other', 'dev');
+      // The caller resolves to prj_1 — the default follows the checkout it
+      // was set for (spec §1.4: two checkouts, two projects), so prj_1
+      // carries no default and the spawn is refused with the tier's list
+      // (issue #880): prj_other's default did not apply.
+      orbs.listResult = const [];
+      final tasks = taskService();
+      final server = await serverWith(tasks: tasks);
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+          }),
+        );
+        expect(status, 400);
+        final refused = jsonDecode(body) as Map<String, Object?>;
+        expect(refused['error'], 'image_required');
+        expect(refused['presets'], ['dev']);
+        expect(orbs.createName, isNull);
+        expect(docker.runArgs, isEmpty);
+        expect(docker.spawnArgs, isEmpty);
+        expect(tasks.tasks, isEmpty);
+      } finally {
+        await server.stop();
+      }
+    });
 
     test('a default on a bridge with no preset pipeline wired is a 400 '
         'image_unavailable, settling no record (issue #856)', () async {
@@ -1620,7 +1713,226 @@ void main() {
     });
   });
 
+  group('POST /api/orb/spawn — image_required refusal (issue #880)', () {
+    // Contract A (spec #846): a spawn that names no image and whose project
+    // carries no image default is refused with the available preset list —
+    // the expand phase's all-in-one fallback is retired. The refusal is the
+    // caller's typed answer (issue #841's window rule): it settles no record
+    // and runs before any wake, create or dispatch. A spawn WITH an image,
+    // or for a project WITH a default, proceeds exactly as before.
+    late Directory dir;
+    late OrbBuildContext context;
+    late OrbPresetStore store;
+    late OrbImageDefaultStore defaults;
+    late OrbImageBuilder builder;
+    late _FakeDocker docker;
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('orb-spawn-refusal');
+      context = OrbBuildContext(dir: dir);
+      await context.materialize();
+      store = OrbPresetStore(dir: context.presetsDir);
+      // The defaults store is wired but holds nothing: prj_1 carries no
+      // default — the refusal's shape.
+      defaults = OrbImageDefaultStore(
+        file: File('${dir.path}/image-defaults.json'),
+      );
+      docker = _FakeDocker();
+      final (run, spawn) = docker.bind();
+      builder = OrbImageBuilder(context: context, run: run, spawn: spawn);
+    });
+
+    tearDown(() async {
+      await dir.delete(recursive: true);
+    });
+
+    OrbTaskService taskService() => OrbTaskService(
+      orbs: orbs,
+      sessions: backend,
+      file: tasksFile,
+      modelService: modelClient,
+      presets: store,
+      presetImages: builder,
+      imageDefaults: defaults,
+    );
+
+    test('a spawn naming no image on a project without a default is refused '
+        'with the available preset list, on both the wake and the create '
+        'path (issue #880)', () async {
+      // The tier carries two presets, created out of name order: the refusal
+      // carries them sorted by name (the store's list order).
+      await store.create(name: 'zebra', toolchains: ['node']);
+      await store.create(name: 'alpha', toolchains: ['node']);
+      final tasks = taskService();
+      final server = await serverWith(tasks: tasks);
+      try {
+        // The wake path: the project's single orb runs — the refusal lands
+        // before any wake or dispatch.
+        final (wakeStatus, wakeBody) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+          }),
+        );
+        expect(wakeStatus, 400);
+        final refused = jsonDecode(wakeBody) as Map<String, Object?>;
+        expect(refused['error'], 'image_required');
+        expect(refused['presets'], ['alpha', 'zebra']);
+        expect(refused['details'], contains('no implicit fallback image'));
+        // The create path: no orb — the same refusal, no create.
+        orbs.listResult = const [];
+        final (createStatus, createBody) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+          }),
+        );
+        expect(createStatus, 400);
+        final created = jsonDecode(createBody) as Map<String, Object?>;
+        expect(created['error'], 'image_required');
+        expect(created['presets'], ['alpha', 'zebra']);
+        // Nothing dispatched, nothing recorded, nothing built: the refusal
+        // is the caller's typed answer, never a failed task.
+        expect(orbs.createName, isNull);
+        expect(orbs.wokenId, isNull);
+        expect(docker.runArgs, isEmpty);
+        expect(docker.spawnArgs, isEmpty);
+        expect(backend.opencode.prompts, isEmpty);
+        expect(tasks.tasks, isEmpty);
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('the refusal on an empty preset tier names the create path '
+        '(issue #880)', () async {
+      // No preset stored: the refusal carries the empty list and points at
+      // creating one first.
+      final tasks = taskService();
+      final server = await serverWith(tasks: tasks);
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+          }),
+        );
+        expect(status, 400);
+        final refused = jsonDecode(body) as Map<String, Object?>;
+        expect(refused['error'], 'image_required');
+        expect(refused['presets'], isEmpty);
+        expect(refused['details'], contains('create a preset first'));
+        expect(refused['details'], contains('no implicit fallback image'));
+        expect(tasks.tasks, isEmpty);
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test(
+      'a spawn naming no image on a bridge with no preset pipeline wired '
+      'is a 400 image_unavailable, not image_required (issue #880)',
+      () async {
+        // No presets/presetImages seams: the refusal needs the preset tier to
+        // name the list, so the unwired bridge answers the pipeline family's
+        // named refusal instead.
+        final tasks = OrbTaskService(
+          orbs: orbs,
+          sessions: backend,
+          file: tasksFile,
+          modelService: modelClient,
+        );
+        final server = await serverWith(tasks: tasks);
+        try {
+          final (status, body) = await _postRaw(
+            server.baseUri,
+            '/api/orb/spawn',
+            jsonEncode({
+              'task': 'do the thing',
+              'wait': false,
+              'session': 'ses_caller',
+            }),
+          );
+          expect(status, 400);
+          final refused = jsonDecode(body) as Map<String, Object?>;
+          expect(refused['error'], 'image_unavailable');
+          expect(refused['error'], isNot('image_required'));
+          expect(refused['details'], isNotNull);
+          expect(tasks.tasks, isEmpty);
+        } finally {
+          await server.stop();
+        }
+      },
+    );
+
+    test(
+      'a retry of a dispatched task answers before the refusal — the '
+      'dispatch identity wins over the image resolution (issue #880)',
+      () async {
+        await store.create(name: 'dev', toolchains: ['node']);
+        final tasks = taskService();
+        backend.opencode.detailOf = (id) => _detail(id); // Never settles.
+        final server = await serverWith(tasks: tasks);
+        try {
+          // The first dispatch names the image and lands running on the
+          // project's orb (the wake path builds nothing).
+          final (firstStatus, firstBody) = await _postRaw(
+            server.baseUri,
+            '/api/orb/spawn',
+            jsonEncode({
+              'task': 'do the thing',
+              'wait': false,
+              'session': 'ses_caller',
+              'image': 'dev',
+            }),
+          );
+          expect(firstStatus, 201);
+          final first = jsonDecode(firstBody) as Map<String, Object?>;
+
+          // The same task re-sent WITHOUT the image: the dispatch-identity
+          // dedup (orb id + text hash + caller — image is not part of the
+          // identity) answers the running task before the image resolution
+          // would refuse it.
+          final (status, body) = await _postRaw(
+            server.baseUri,
+            '/api/orb/spawn',
+            jsonEncode({
+              'task': 'do the thing',
+              'wait': false,
+              'session': 'ses_caller',
+            }),
+          );
+          expect(status, 201);
+          expect(jsonDecode(body)['id'], first['id']);
+          expect(tasks.tasks, hasLength(1));
+        } finally {
+          await server.stop();
+        }
+      },
+    );
+  });
+
   group('POST /api/orb/wait', () {
+    // Issue #880 (contract A): the image pipeline is wired here so the
+    // spawns below proceed exactly as they did before the refusal flip (the
+    // flip's own tests are the #880 group above).
+    setUp(() async {
+      pipeline = await _ImagePipeline.create();
+    });
+
+    tearDown(() async {
+      await pipeline.dispose();
+    });
+
     test('without a task service answers 503', () async {
       final server = await serverWith(tasks: null);
       try {
@@ -1680,6 +1992,9 @@ void main() {
         modelService: modelClient,
         pollInterval: const Duration(milliseconds: 5),
         waitGrace: const Duration(milliseconds: 50),
+        presets: pipeline.store,
+        presetImages: pipeline.builder,
+        imageDefaults: pipeline.defaults,
       );
       backend.opencode.detailOf = (id) => _detail(id); // Never settles.
       final server = await serverWith(tasks: tasks);
@@ -1717,6 +2032,9 @@ void main() {
           file: tasksFile,
           modelService: modelClient,
           pollInterval: const Duration(milliseconds: 5),
+          presets: pipeline.store,
+          presetImages: pipeline.builder,
+          imageDefaults: pipeline.defaults,
         );
         backend.opencode.detailOf = (id) => _detail(id);
         final server = await serverWith(tasks: tasks);
@@ -1758,6 +2076,9 @@ void main() {
         sessions: backend,
         file: tasksFile,
         modelService: modelClient,
+        presets: pipeline.store,
+        presetImages: pipeline.builder,
+        imageDefaults: pipeline.defaults,
       );
       backend.opencode.detailOf = (id) => _detail(id);
       final server = await serverWith(tasks: tasks);
@@ -1791,6 +2112,9 @@ void main() {
           file: tasksFile,
           modelService: modelClient,
           pollInterval: const Duration(milliseconds: 5),
+          presets: pipeline.store,
+          presetImages: pipeline.builder,
+          imageDefaults: pipeline.defaults,
         );
         orbs.listResult = const [];
         orbs.createResult = _runningOrb();
@@ -1818,6 +2142,17 @@ void main() {
   });
 
   group('POST /api/orb/tasks (issue #143)', () {
+    // Issue #880 (contract A): the image pipeline is wired here so the
+    // spawns below proceed exactly as they did before the refusal flip (the
+    // flip's own tests are the #880 group).
+    setUp(() async {
+      pipeline = await _ImagePipeline.create();
+    });
+
+    tearDown(() async {
+      await pipeline.dispose();
+    });
+
     test('without a task service answers 503', () async {
       final server = await serverWith(tasks: null);
       try {
@@ -1839,6 +2174,9 @@ void main() {
         sessions: backend,
         file: tasksFile,
         modelService: modelClient,
+        presets: pipeline.store,
+        presetImages: pipeline.builder,
+        imageDefaults: pipeline.defaults,
       );
       backend.opencode.detailOf = (id) => _detail(id);
       final server = await serverWith(tasks: tasks);
@@ -1873,6 +2211,9 @@ void main() {
           sessions: backend,
           file: tasksFile,
           modelService: modelClient,
+          presets: pipeline.store,
+          presetImages: pipeline.builder,
+          imageDefaults: pipeline.defaults,
         );
         // Issue #351: one orb runs one task, so the distinct live dispatches
         // land on distinct orbs (the attribution under test is unchanged).
@@ -2000,6 +2341,17 @@ void main() {
   });
 
   group('POST /api/orb/fleet (issue #496)', () {
+    // Issue #880 (contract A): the image pipeline is wired here so the
+    // spawns below proceed exactly as they did before the refusal flip (the
+    // flip's own tests are the #880 group).
+    setUp(() async {
+      pipeline = await _ImagePipeline.create();
+    });
+
+    tearDown(() async {
+      await pipeline.dispose();
+    });
+
     test('without a task service answers 503', () async {
       final server = await serverWith(tasks: null);
       try {
@@ -2021,6 +2373,9 @@ void main() {
         sessions: backend,
         file: tasksFile,
         modelService: modelClient,
+        presets: pipeline.store,
+        presetImages: pipeline.builder,
+        imageDefaults: pipeline.defaults,
       );
       backend.opencode.detailOf = (id) => _detail(id);
       final server = await serverWith(tasks: tasks);
@@ -2057,6 +2412,9 @@ void main() {
         sessions: backend,
         file: tasksFile,
         modelService: modelClient,
+        presets: pipeline.store,
+        presetImages: pipeline.builder,
+        imageDefaults: pipeline.defaults,
       );
       backend.opencode.detailOf = (id) => _detail(id);
       final server = await serverWith(tasks: tasks);
@@ -2114,11 +2472,25 @@ void main() {
   });
 
   group('POST /api/orb/stop|delete|export (issue #100)', () {
+    // Issue #880 (contract A): the image pipeline is wired here so the
+    // spawns below proceed exactly as they did before the refusal flip (the
+    // flip's own tests are the #880 group).
+    setUp(() async {
+      pipeline = await _ImagePipeline.create();
+    });
+
+    tearDown(() async {
+      await pipeline.dispose();
+    });
+
     OrbTaskService tasksService() => OrbTaskService(
       orbs: orbs,
       sessions: backend,
       file: tasksFile,
       modelService: modelClient,
+      presets: pipeline.store,
+      presetImages: pipeline.builder,
+      imageDefaults: pipeline.defaults,
     );
 
     test('an unknown orb reference is a 404', () async {
@@ -2471,6 +2843,17 @@ void main() {
   // the running task whose session is the notifying orb's, and injects the
   // message into it — the handleQuestionAsked mechanism.
   group('POST /api/orb/notify (issue #672)', () {
+    // Issue #880 (contract A): the image pipeline is wired here so the
+    // spawns below proceed exactly as they did before the refusal flip (the
+    // flip's own tests are the #880 group).
+    setUp(() async {
+      pipeline = await _ImagePipeline.create();
+    });
+
+    tearDown(() async {
+      await pipeline.dispose();
+    });
+
     Future<(int, String)> notify(OrbTaskService? tasks, String body) async {
       final server = await serverWith(tasks: tasks);
       try {
@@ -2487,6 +2870,9 @@ void main() {
         sessions: backend,
         file: tasksFile,
         modelService: modelClient,
+        presets: pipeline.store,
+        presetImages: pipeline.builder,
+        imageDefaults: pipeline.defaults,
       );
       backend.opencode.detailOf = (id) => _detail(id);
       final server = await serverWith(tasks: tasks);
@@ -2583,6 +2969,9 @@ void main() {
         sessions: backend,
         file: tasksFile,
         modelService: modelClient,
+        presets: pipeline.store,
+        presetImages: pipeline.builder,
+        imageDefaults: pipeline.defaults,
       );
       backend.opencode.detailOf = (id) => _detail(id);
       // The caller is dead: every prompt to it fails.
