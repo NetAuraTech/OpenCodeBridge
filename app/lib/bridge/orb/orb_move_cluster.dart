@@ -15,7 +15,7 @@
 //   - [OrbMoveCluster.parentsFirst] — the parent-first import order;
 //   - [OrbMoveCluster.exportWorkspace] — the docker cp export (issue #98,
 //     spec §3.4): the running orb's in-place tar + cp, the throwaway
-//     container, the orphan on the current shared image;
+//     container, the orphan on the resolve-only substrate (issue #881);
 //   - [OrbMoveCluster.exportFileName] — the deterministic export name.
 //
 // The docker facts the export reads stay single-implementation: the raw
@@ -75,7 +75,9 @@ class OrbMoveCluster {
   /// The docker CLI runner (the workspace export's short commands).
   final DockerRunner run;
 
-  /// The image pipeline (the orphan export's ensure, spec §5.3).
+  /// The image pipeline (the orphan export's resolve-only substrate,
+  /// spec §5.3; issue #881: the mechanism base tag rides when present,
+  /// never a build).
   final OrbImageBuilder imageBuilder;
 
   /// The raw container status read — the service's one implementation
@@ -353,8 +355,13 @@ class OrbMoveCluster {
         'the orb workspace volume is missing — there is nothing to export',
       );
     }
+    // Issue #881 (contract B of spec #846): the throwaway substrate is
+    // resolve-only — a non-running orb's own image reference when
+    // readable, the orphan's the mechanism base's tag when the image is
+    // present ([_resolveOrphanSubstrate]); the retired all-in-one path
+    // builds nothing, and a null falls into the named refusal below.
     final image = OrbState.parse(record.state).isOrphan
-        ? await imageBuilder.ensureImage()
+        ? await _resolveOrphanSubstrate()
         : await containerImage(run, record.id);
     if (image == null) {
       throw const OrbRefusalError(
@@ -422,6 +429,19 @@ class OrbMoveCluster {
     if (result.exitCode != 0) return null;
     final image = result.stdout.trim();
     return image.isEmpty ? null : image;
+  }
+
+  /// The orphan export's throwaway substrate (issue #881, contract B of
+  /// spec #846): resolve-only — an orphan has no container, so its image
+  /// is unreadable, and the mechanism base's tag
+  /// ([OrbImageBuilder.expectedTag]) rides when the image is present on
+  /// the host ([OrbImageBuilder.imageExists]); `null` otherwise (the
+  /// caller's named refusal — the retired all-in-one path builds
+  /// nothing).
+  Future<String?> _resolveOrphanSubstrate() async {
+    final tag = imageBuilder.expectedTag;
+    if (await imageBuilder.imageExists(tag)) return tag;
+    return null;
   }
 
   /// The export file name (issue #98, spec §3.4):
