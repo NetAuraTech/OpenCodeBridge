@@ -17,15 +17,44 @@ void main() {
       await dir.delete(recursive: true);
     });
 
-    test('writes the embedded files when the dir is missing', () async {
+    test('writes the embedded files into the base tier when the dir is '
+        'missing', () async {
       final context = OrbBuildContext(dir: dir);
       await context.materialize();
       for (final entry in OrbEmbedded.files.entries) {
-        final file = File('${dir.path}/${entry.key}');
+        final file = File('${dir.path}/base/${entry.key}');
         expect(
           file.readAsStringSync(),
           entry.value,
           reason: 'the ${entry.key} comes from the embedded copy',
+        );
+      }
+    });
+
+    test('materializes the two-tier layout: base/, presets/, images/ '
+        '(issue #848)', () async {
+      final context = OrbBuildContext(dir: dir);
+      await context.materialize();
+      expect(
+        context.baseDir.existsSync(),
+        isTrue,
+        reason: 'the mechanism base tier holds the embedded files',
+      );
+      expect(
+        context.presetsDir.existsSync(),
+        isTrue,
+        reason: 'the preset descriptor tier (issue #850) exists, empty',
+      );
+      expect(
+        context.imagesDir.existsSync(),
+        isTrue,
+        reason: 'the generated per-preset context tier (issue #851) exists',
+      );
+      for (final entry in OrbEmbedded.files.entries) {
+        expect(
+          File('${dir.path}/base/${entry.key}').existsSync(),
+          isTrue,
+          reason: '${entry.key} materializes under base/',
         );
       }
     });
@@ -41,7 +70,7 @@ void main() {
         const key = 'orb-entrypoint.sh';
         final context = OrbBuildContext(dir: dir);
         await context.materialize();
-        final written = File('${dir.path}/$key').readAsBytesSync();
+        final written = File('${dir.path}/base/$key').readAsBytesSync();
         expect(written.sublist(0, 10), ascii.encode('#!/bin/sh\n'));
         expect(written, utf8.encode(OrbEmbedded.files[key]!));
       },
@@ -51,7 +80,7 @@ void main() {
         'of truth)', () async {
       final context = OrbBuildContext(dir: dir);
       await context.materialize();
-      final file = File('${dir.path}/Dockerfile');
+      final file = File('${dir.path}/base/Dockerfile');
       await file.writeAsString('ARG OPENCODE_VERSION=9.9.9\n');
       await context.materialize();
       expect(file.readAsStringSync(), 'ARG OPENCODE_VERSION=9.9.9\n');
@@ -70,34 +99,35 @@ void main() {
           '#!/bin/sh\n'
           '# Orb container entrypoint (issue #93),\n'
           'exec opencode serve --hostname 0.0.0.0 --port 4096\n';
-      File('${dir.path}/orb-entrypoint.sh').writeAsStringSync(stale);
+      Directory('${dir.path}/base').createSync(recursive: true);
+      File('${dir.path}/base/orb-entrypoint.sh').writeAsStringSync(stale);
       final pin = 'ARG OPENCODE_VERSION=9.9.9\n';
-      File('${dir.path}/Dockerfile').writeAsStringSync(pin);
+      File('${dir.path}/base/Dockerfile').writeAsStringSync(pin);
 
       final context = OrbBuildContext(dir: dir);
       await context.materialize();
 
       // The app's code follows the app...
       expect(
-        File('${dir.path}/orb-entrypoint.sh').readAsStringSync(),
+        File('${dir.path}/base/orb-entrypoint.sh').readAsStringSync(),
         OrbEmbedded.files['orb-entrypoint.sh'],
         reason: 'a stale entrypoint must be upgraded, not frozen',
       );
       // ... and it is NOT the stale bytes (the anti-tautology half).
       expect(
-        File('${dir.path}/orb-entrypoint.sh').readAsStringSync(),
+        File('${dir.path}/base/orb-entrypoint.sh').readAsStringSync(),
         isNot(stale),
       );
       expect(
-        File('${dir.path}/orb-entrypoint.sh').readAsStringSync(),
+        File('${dir.path}/base/orb-entrypoint.sh').readAsStringSync(),
         contains('GH_CONFIG_DIR'),
       );
       expect(
-        File('${dir.path}/orb-entrypoint.sh').readAsStringSync(),
+        File('${dir.path}/base/orb-entrypoint.sh').readAsStringSync(),
         contains('stage: shell'),
       );
       // ... the user's pins stay theirs.
-      expect(File('${dir.path}/Dockerfile').readAsStringSync(), pin);
+      expect(File('${dir.path}/base/Dockerfile').readAsStringSync(), pin);
     });
 
     test('is stable across startups: the tag does not change', () async {
@@ -119,8 +149,24 @@ void main() {
       final context = OrbBuildContext(dir: dir);
       await context.materialize();
       final before = context.expectedTag();
-      await File('${dir.path}/Dockerfile')
+      await File('${dir.path}/base/Dockerfile')
           .writeAsString('ARG OPENCODE_VERSION=2.1.5\n');
+      expect(context.expectedTag(), isNot(before));
+    });
+
+    test('the tag tracks the base tier — the preset tiers (empty until the '
+        'preset system lands) never move it (issue #848)', () async {
+      final context = OrbBuildContext(dir: dir);
+      await context.materialize();
+      final before = context.expectedTag();
+      // A preset descriptor (issue #850) is not part of the built image —
+      // its arrival must not churn the tag of the image built from base/.
+      await File('${dir.path}/presets/node').writeAsString('{}');
+      expect(context.expectedTag(), before);
+      // A base-tier edit does move it: the tag is the content hash of the
+      // build context, which is the base tier.
+      await File('${dir.path}/base/orb-entrypoint.sh')
+          .writeAsString('#!/bin/sh\n');
       expect(context.expectedTag(), isNot(before));
     });
 
@@ -133,7 +179,7 @@ void main() {
       await context.materialize();
       expect(context.expectedTag(), first);
       expect(
-        File('${dir.path}/Dockerfile').readAsStringSync(),
+        File('${dir.path}/base/Dockerfile').readAsStringSync(),
         OrbEmbedded.files['Dockerfile'],
       );
     });

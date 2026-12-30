@@ -7,6 +7,7 @@ import 'package:opencodebridge/bridge/bridge_server.dart';
 import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
+import 'package:opencodebridge/core/host/host_path_join.dart';
 
 /// A scripted docker CLI child.
 class _FakeProcess {
@@ -166,8 +167,9 @@ void main() {
 
       expect(status, 200);
       expect(jsonDecode(body), {'tag': context.expectedTag()});
+      // The build context is the base tier (issue #848), not the root.
       expect(docker.spawnArgs, [
-        ['build', '-t', context.expectedTag(), dir.path],
+        ['build', '-t', context.expectedTag(), joinUnderHome(dir.path, 'base')],
       ]);
     });
 

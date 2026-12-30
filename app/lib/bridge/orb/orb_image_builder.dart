@@ -23,8 +23,9 @@ class OrbImageBuilder {
     this.emit,
   });
 
-  /// The build context the image is built from (the on-disk build context
-  /// is the single source of truth for image content).
+  /// The orb build context (issue #848): the image is built from its base
+  /// tier ([OrbBuildContext.baseDir]) — the on-disk base context is the
+  /// single source of truth for image content.
   final OrbBuildContext context;
 
   /// The docker CLI runner (`docker image inspect`).
@@ -73,11 +74,12 @@ class OrbImageBuilder {
     throw DockerUnavailableError(result.stderr.trim());
   }
 
-  /// Run `docker build -t <tag> <context dir>`, streaming the build's stdout
-  /// and stderr lines onto the event stream as [BridgeEventType.orbImageBuild]
-  /// events.
+  /// Run `docker build -t <tag> <base tier>` (issue #848: the `docker build`
+  /// context is the context's base tier, not its root), streaming the build's
+  /// stdout and stderr lines onto the event stream as
+  /// [BridgeEventType.orbImageBuild] events.
   Future<String> _build(String tag) async {
-    final process = await spawn(['build', '-t', tag, context.dir.path]);
+    final process = await spawn(['build', '-t', tag, context.baseDir.path]);
     void line(String l) {
       final emitter = emit;
       if (emitter == null) return;

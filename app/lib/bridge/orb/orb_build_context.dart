@@ -10,18 +10,26 @@ import '../../core/host/host_platform_adapter_selector.dart';
 import 'orb_embedded.dart';
 
 /// The app-embedded orb build context (spec §5.2, issue #92), materialized
-/// on the host. The app is a built binary — there is no OpenCodeBridge
-/// checkout on the host — so the Dockerfile and the boot scripts are embedded
-/// in the binary ([OrbEmbedded]) and materialized into the app-owned
-/// build-context dir at every startup, under two contracts (issue #145, see
+/// on the host in the two-tier layout the preset system needs (issue #848,
+/// spec #846), under the app-owned context root `~/.config/opencodebridge/
+/// orb/`: `base/` — the mechanism base, the embedded Dockerfile + boot
+/// scripts, the `docker build` context; `presets/` — the preset descriptor
+/// files (issue #850); `images/<slug>/` — the generated per-preset contexts
+/// (issues #851/#852). The preset tiers stay empty until the preset system
+/// fills them: this is the prefactor — the image still builds from the base
+/// tier's files, exactly what it built from the flat root before.
+///
+/// The app is a built binary — there is no OpenCodeBridge checkout on the
+/// host — so the base tier's files ride in the binary ([OrbEmbedded]) and are
+/// materialized at every startup, under two contracts (issue #145, see
 /// [materialize]): the app's code (the boot scripts) follows the app and is
 /// re-written from the embedded copy, the user's pins ([OrbEmbedded.pinnedFiles])
-/// are create-if-missing and never overwritten. The on-disk context is the
+/// are create-if-missing and never overwritten. The on-disk base tier is the
 /// single source of truth for image content *at build time*:
 ///
 /// - an app upgrade never overwrites the user's pin edits, so the pinned
 ///   versions are under the user's control, never under the running app's;
-/// - the tag derives from a content hash of the on-disk context, so the
+/// - the tag derives from a content hash of the on-disk base tier, so the
 ///   image is in sync with the files by construction (no stale state);
 /// - reset = the user deletes the files, and the next startup re-materializes
 ///   them from the embedded copy.
@@ -29,13 +37,14 @@ class OrbBuildContext {
   OrbBuildContext({Directory? dir, HostPlatformAdapter? host})
     : dir = dir ?? OrbBuildContext.hostDir(host);
 
-  /// The app-owned build-context dir on the host, `~/.config/opencodebridge/
-  /// orb/`: the `docker build` context, same "app-owned files" pattern as the
-  /// tunnel's `cloudflared.yml` (ADR-0002). [host] is the host-platform
-  /// adapter (issue #537) the home resolves through; when absent, the
-  /// ambient adapter (issue #605, the #596 pattern) — never the raw `$HOME`
-  /// env read. The join keeps the home's own separator (issue #545): a
-  /// Windows profile joins with `\`, a POSIX home with `/`.
+  /// The app-owned context root on the host, `~/.config/opencodebridge/orb/`
+  /// — the two-tier layout's root, the parent of [baseDir], [presetsDir] and
+  /// [imagesDir] (issue #848); same "app-owned files" pattern as the tunnel's
+  /// `cloudflared.yml` (ADR-0002). [host] is the host-platform adapter
+  /// (issue #537) the home resolves through; when absent, the ambient adapter
+  /// (issue #605, the #596 pattern) — never the raw `$HOME` env read. The
+  /// join keeps the home's own separator (issue #545): a Windows profile
+  /// joins with `\`, a POSIX home with `/`.
   static Directory hostDir([HostPlatformAdapter? host]) => Directory(
     joinUnderHome(
       (host ?? hostPlatformAdapter()).homeDirectory,
@@ -43,8 +52,26 @@ class OrbBuildContext {
     ),
   );
 
-  /// The build-context dir on disk (the `docker build` context).
+  /// The context root on disk — the two-tier layout's root (issue #848).
+  /// The `docker build` context is the base tier ([baseDir]), not the root.
   final Directory dir;
+
+  /// The mechanism base tier — `base/` under [dir]: the embedded Dockerfile +
+  /// boot scripts materialized by [materialize], and the `docker build`
+  /// context the image is built from ([OrbImageBuilder] builds from here).
+  /// [contentHash] hashes exactly these files — the tag tracks the built
+  /// content, nothing else.
+  Directory get baseDir => Directory(joinUnderHome(dir.path, 'base'));
+
+  /// The preset tier — `presets/` under [dir]: the preset descriptor files
+  /// (issue #850), the API-mutated user-owned artefacts. Empty until the
+  /// preset system lands.
+  Directory get presetsDir => Directory(joinUnderHome(dir.path, 'presets'));
+
+  /// The generated-context tier — `images/` under [dir]: one generated
+  /// per-preset context per preset slug (`images/<slug>/`, issues
+  /// #851/#852). Empty until the preset system lands.
+  Directory get imagesDir => Directory(joinUnderHome(dir.path, 'images'));
 
   /// The image tag prefix (spec §5.3): tags look like `orb:<hash>`.
   static const String tagPrefix = 'orb:';
@@ -52,8 +79,10 @@ class OrbBuildContext {
   /// How many leading hex characters of [contentHash] go into the tag.
   static const int tagHashLength = 12;
 
-  /// Materialize the embedded build context ([OrbEmbedded.files]) into [dir],
-  /// creating [dir] if it is missing. Safe to call at every startup.
+  /// Materialize the embedded build context ([OrbEmbedded.files]) into the
+  /// base tier ([baseDir]) of the two-tier layout (issue #848), creating
+  /// [dir], [baseDir], [presetsDir] and [imagesDir] if they are missing.
+  /// Safe to call at every startup.
   ///
   /// **Two classes of files, two contracts** (issue #145):
   ///
@@ -75,10 +104,16 @@ class OrbBuildContext {
   /// An app rewritten file whose on-disk bytes are the embedded ones writes
   /// nothing, so the tag (and the image) is stable across startups.
   Future<void> materialize() async {
-    final root = dir.path;
     await dir.create(recursive: true);
+    // The two-tier layout (issue #848): the preset tiers are created empty —
+    // the descriptors (#850) and the generated per-preset contexts (#851)
+    // fill them when the preset system lands; nothing builds differently
+    // until then.
+    await baseDir.create(recursive: true);
+    await presetsDir.create(recursive: true);
+    await imagesDir.create(recursive: true);
     for (final entry in OrbEmbedded.files.entries) {
-      final file = File(joinUnderHome(root, entry.key));
+      final file = File(joinUnderHome(baseDir.path, entry.key));
       if (OrbEmbedded.pinnedFiles.contains(entry.key)) {
         // The user's pins: the on-disk copy wins.
         if (file.existsSync()) continue;
@@ -101,15 +136,17 @@ class OrbBuildContext {
     return '$tagPrefix${hash.substring(0, tagHashLength)}';
   }
 
-  /// The SHA-256 hex digest over the whole on-disk build context (spec
-  /// §5.3): every file under [dir], recursively, in relative-path order, each
-  /// contributing its relative path, a NUL, and its raw bytes. The digest
-  /// tracks *content*, so an edit to any file (e.g. the user bumping a pin)
-  /// changes the tag — and a build for the new tag leaves the existing
-  /// image untouched.
+  /// The SHA-256 hex digest over the on-disk build context — the base tier
+  /// ([baseDir], what `docker build` sees; spec §5.3): every file under
+  /// [baseDir], recursively, in relative-path order, each contributing its
+  /// relative path, a NUL, and its raw bytes. The digest tracks *content*, so
+  /// an edit to any file (e.g. the user bumping a pin) changes the tag — and
+  /// a build for the new tag leaves the existing image untouched. Files
+  /// outside the base tier (the preset tiers, issue #848) are not part of the
+  /// built image, so they never move the tag.
   String contentHash() {
-    final files = _files();
-    final root = dir.path;
+    final files = _files(baseDir);
+    final root = baseDir.path;
     final bytes = BytesBuilder(copy: false);
     for (final file in files) {
       final relative = file.path.substring(root.length + 1);
@@ -121,12 +158,12 @@ class OrbBuildContext {
     return sha256.convert(bytes.takeBytes()).toString();
   }
 
-  /// Every file under [dir], recursively, in relative-path order (a dir
+  /// Every file under [scope], recursively, in relative-path order (a dir
   /// that is not there yet is simply empty).
-  List<File> _files() {
-    if (!dir.existsSync()) return const [];
+  List<File> _files(Directory scope) {
+    if (!scope.existsSync()) return const [];
     final files = [
-      for (final entity in dir.listSync(recursive: true, followLinks: false))
+      for (final entity in scope.listSync(recursive: true, followLinks: false))
         if (entity is File) entity,
     ];
     files.sort((a, b) => a.path.compareTo(b.path));

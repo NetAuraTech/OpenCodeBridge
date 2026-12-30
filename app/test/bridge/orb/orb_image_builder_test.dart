@@ -7,6 +7,7 @@ import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
 import 'package:opencodebridge/bridge/events/event_publisher.dart';
+import 'package:opencodebridge/core/host/host_path_join.dart';
 
 /// A scripted docker CLI child.
 class _FakeProcess {
@@ -140,8 +141,9 @@ void main() {
       expect(docker.runArgs, [
         ['image', 'inspect', tag],
       ]);
+      // The build context is the base tier (issue #848), not the root.
       expect(docker.spawnArgs, [
-        ['build', '-t', tag, dir.path],
+        ['build', '-t', tag, joinUnderHome(dir.path, 'base')],
       ]);
     });
 
@@ -179,7 +181,7 @@ void main() {
       expect(await pending, tag);
       expect(docker.runArgs, isEmpty); // No inspect: a rebuild never probes.
       expect(docker.spawnArgs, [
-        ['build', '-t', tag, dir.path],
+        ['build', '-t', tag, joinUnderHome(dir.path, 'base')],
       ]);
     });
 
@@ -273,7 +275,7 @@ void main() {
         throwsA(isA<DockerUnavailableError>()),
       );
       expect(docker.spawnArgs, [
-        ['build', '-t', tag, dir.path],
+        ['build', '-t', tag, joinUnderHome(dir.path, 'base')],
       ]);
     });
 

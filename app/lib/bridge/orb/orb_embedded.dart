@@ -3,17 +3,19 @@
 /// The app is a built binary — there is no OpenCodeBridge checkout on the
 /// host — so the Dockerfile and the boot scripts ride in the binary as these
 /// string constants. [OrbBuildContext.materialize] writes them out into the
-/// app-owned build-context dir `~/.config/opencodebridge/orb/` at bridge
-/// startup: the app's code (the boot scripts, [OrbEmbedded.files] minus
-/// [OrbEmbedded.pinnedFiles]) re-written on every startup so an app upgrade
-/// always ships the current boot path, the user's pins ([pinnedFiles]) written
-/// create-if-missing and never overwritten.
+/// base tier (`orb/base/`) of the app-owned two-tier build context
+/// `~/.config/opencodebridge/orb/` (issue #848) at bridge startup: the app's
+/// code (the boot scripts, [OrbEmbedded.files] minus [OrbEmbedded.pinnedFiles])
+/// re-written on every startup so an app upgrade always ships the current
+/// boot path, the user's pins ([pinnedFiles]) written create-if-missing and
+/// never overwritten.
 ///
 /// The repo copies of these files stay the reviewed source at app-build time.
 abstract class OrbEmbedded {
-  /// The build-context files, keyed by their path relative to the build-
-  /// context root. The [OrbImageBuilder] builds from exactly this dir, so
-  /// every one of these files is part of the image and of the tag hash.
+  /// The base tier's build-context files, keyed by their path relative to
+  /// the base tier ([OrbBuildContext.baseDir]) — the mechanism base context
+  /// [OrbImageBuilder] builds from. Every one of these files is part of the
+  /// image and of the tag hash.
   static const Map<String, String> files = {
     'Dockerfile': _dockerfile,
     'orb-entrypoint.sh': _entrypoint,
