@@ -51,12 +51,64 @@ const String kBridgeChildVersion = String.fromEnvironment(
 /// entry should exit with — `0` on a clean stop, `1` on a start failure (the
 /// diagnostic went to stderr; no ready line was printed).
 ///
+/// The body runs under the unhandled-error guard ([runBridgeChildGuarded],
+/// issue #833): an error that reaches the zone unhandled — the task
+/// watcher's escape shape — is logged and the child exits 1 instead of
+/// dying as an unhandled isolate death.
+///
 /// [argv] is the child's argument list (the launcher's command after the
 /// executable): `--port <n>` overrides the port, any other argument is
 /// ignored. The function never returns while the server runs — it completes
 /// only on a start failure or after the stop has been driven (the real
 /// `main` exits with the returned code).
-Future<int> runBridgeChild(List<String> argv) async {
+Future<int> runBridgeChild(List<String> argv) =>
+    runBridgeChildGuarded(() => _runBridgeChild(argv));
+
+/// The bridge child's unhandled-error guard (issue #833): the body (the
+/// child's wiring — what [runBridgeChild] runs) executes in a guarded zone,
+/// so an error that reaches the zone **unhandled** — the task watcher's
+/// escape shape (#833: a per-task failure from an `unawaited` loop that no
+/// per-call guard caught, the composite's ConcurrentModificationError
+/// killing the isolate and with it the lifecycle pass and the host boot) —
+/// is logged with its trace and the child exits 1: a clean, observable exit
+/// (the trace lands where the app's stderr drain reads it) instead of an
+/// unhandled isolate death (the #576 crash shape's last resort).
+///
+/// Thin by design: no behavior change beyond the logged trace and the exit
+/// code. The exit rides the entry's existing contract — the guard answers
+/// `1` through [runBridgeChild]'s returned code (the real `main` exits with
+/// it), first against the body's own completion (the body completing is the
+/// clean stop / start failure; the crash answering first is the crash).
+///
+/// [logError] is the test seam (the house style — see [armStopSignals]'s
+/// injected watch): production logs to stderr ([_logUnhandledCrash]), the
+/// test records.
+Future<int> runBridgeChildGuarded(
+  Future<int> Function() body, {
+  void Function(Object error, StackTrace stackTrace)? logError,
+}) {
+  final log = logError ?? _logUnhandledCrash;
+  final crashed = Completer<int>();
+  // `runZonedGuarded` answers `R?`: a synchronous throw in the body whose
+  // handler swallows it returns `null` — the fallback then is the crash
+  // itself (the handler completed it with 1), so a sync-throwing body is
+  // guarded the same way as an async escape.
+  final guarded = runZonedGuarded<Future<int>>(
+    () => Future.any<int>([body(), crashed.future]),
+    (Object error, StackTrace stackTrace) {
+      log(error, stackTrace);
+      if (!crashed.isCompleted) crashed.complete(1);
+    },
+  );
+  return guarded ?? crashed.future;
+}
+
+void _logUnhandledCrash(Object error, StackTrace stackTrace) {
+  stderr.writeln('the bridge child hit an unhandled error: $error');
+  stderr.writeln(stackTrace.toString());
+}
+
+Future<int> _runBridgeChild(List<String> argv) async {
   final port = _parsePort(argv) ?? kDefaultBridgeChildPort;
   // The host-platform adapter (issue #537): the per-OS implementation the
   // composition root injects — the domains read host facts through the

@@ -132,6 +132,16 @@ class _FakeOpencode extends OpencodeService {
   /// Script `getDetail` to throw (issue #169's missing/transient paths).
   Object? detailError;
 
+  /// A **one-shot** `getDetail` error (issue #833): thrown once, then
+  /// cleared — the transient failure the watcher must survive and retry
+  /// past (the reset is what makes "the loop kept polling" observable).
+  Object? detailErrorOnce;
+
+  /// Every `getDetail` read the fake served (issue #833: the watcher's
+  /// resume poll reads it through the backend's detailWithActive — the
+  /// count is how a test observes the loop still running past a failure).
+  int detailCalls = 0;
+
   /// Every `prompt` the fake received: (session id, text).
   final List<(String, String)> prompts = [];
 
@@ -177,6 +187,12 @@ class _FakeOpencode extends OpencodeService {
 
   @override
   Future<SessionDetail> getDetail(String id) async {
+    detailCalls++;
+    final once = detailErrorOnce;
+    if (once != null) {
+      detailErrorOnce = null; // The transient lands once, then clears.
+      throw once;
+    }
     final error = detailError;
     if (error != null) throw error;
     return detailOf(id);
@@ -3111,6 +3127,58 @@ void main() {
       expect(task.isDone, isTrue);
       expect(task.status, 'ended_prematurely');
       expect(task.resumed, isFalse);
+    });
+
+    test('a non-service error from the resume watch does not kill the '
+        'watcher (issue #833): the settled branch survives the pass, the '
+        'task stays watched, and the next pass retries', () async {
+      orbs.listResult = [_runningOrb()];
+      scriptDispatch();
+      settleIdleWindow = const Duration(milliseconds: 30);
+      settleResumeIdleWindow = const Duration(milliseconds: 30);
+      backend.opencode.messagesResult = const [];
+
+      final tasks = newService();
+      final task = await tasks.spawn(
+        task: 'crash-proof watch',
+        wait: false,
+        callerSession: 'ses_caller',
+      );
+      await until(() => task.isDone);
+      expect(task.status, 'ended_prematurely');
+
+      // The #833 crash shape, armed once: the resume watch's detail read
+      // dies on a **non-service** error — the composite's
+      // ConcurrentModificationError from a reconcile racing the read (the
+      // exact error that killed the bridge child: the trace's
+      // `_Map len:0`). _rearmIfResumed catches only OpencodeServiceError,
+      // so this is not its kind — and _watch's settled branch guarded
+      // neither it nor the delivery retry, while the watcher runs
+      // `unawaited`: the error reached the zone's unhandled-error handler
+      // and the isolate died (the lifecycle pass and the host boot with it).
+      backend.opencode.detailErrorOnce = ConcurrentModificationError(
+        'Concurrent modification during iteration: _Map len:0.',
+      );
+      // Count the reads from the arming on: every read past the first is a
+      // pass the loop ran **after** the failure.
+      backend.opencode.detailCalls = 0;
+
+      // The operator resumes the orb: the session goes active again. The
+      // first read after the arming dies on the crash; the watcher must
+      // survive the pass and the next one retries — the task re-arms.
+      backend.opencode.activeIds = {'ses_task'};
+
+      // Red before the fix: the watcher died on the first erroring pass —
+      // the re-arm never fired (the deadline below is the timeout), and the
+      // crash leaked as an unhandled error in the test's zone.
+      await until(() => task.resumed);
+
+      // The watcher survived: the task re-armed on a pass after the
+      // erroring one, and the loop kept polling past the crash (the reads
+      // continued — the settled branch is guarded like the running one's).
+      expect(task.isDone, isFalse);
+      expect(task.status, 'running');
+      expect(backend.opencode.detailCalls, greaterThanOrEqualTo(2));
     });
   });
 

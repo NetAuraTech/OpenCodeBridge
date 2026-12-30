@@ -347,6 +347,47 @@ class _GatedListFake extends FakeService {
   }
 }
 
+/// A [FakeService] whose [activeSessionIds] blocks exactly once — on its
+/// [blockCall]-th call (1-based) — holding that call open on [gate] after
+/// signalling through [entered]. The #833 crash-path regression uses it to
+/// hold an [activeSessionIds] read's merge-loop call open **mid-iteration**
+/// of the composite's live upstream map, while a concurrent reconcile (the
+/// lifecycle pass's idle auto-stop — a stopped orb's upstream dropped)
+/// mutates the map: the iterator the live code runs over the map would
+/// throw [ConcurrentModificationError] when it resumes (the trace's
+/// `_Map len:0`: the last orb's upstream dropped mid-read).
+class _GatedActiveFake extends FakeService {
+  _GatedActiveFake({
+    required List<OpencodeSession> sessions,
+    required Set<String> active,
+    required this.blockCall,
+  }) : super(sessions: sessions, active: active);
+
+  /// The one [activeSessionIds] call number that blocks (1-based).
+  final int blockCall;
+
+  /// The [activeSessionIds] calls served so far (the block is one-shot:
+  /// later calls pass straight through).
+  int activeCalls = 0;
+
+  /// Completed when the blocking call starts — the test's rendezvous: the
+  /// read has reached the iteration the reconcile is about to mutate.
+  final Completer<void> entered = Completer();
+
+  /// The block itself: completed by the test to release the call.
+  final Completer<void> gate = Completer();
+
+  @override
+  Future<Set<String>> activeSessionIds() async {
+    activeCalls++;
+    if (activeCalls == blockCall) {
+      entered.complete();
+      await gate.future;
+    }
+    return super.activeSessionIds();
+  }
+}
+
 const hostSession = OpencodeSession(
   id: 'ses_host',
   title: 'host',
@@ -618,6 +659,65 @@ void main() {
         containsAll(['ses_host', 'ses_orb', 'ses_orb2']),
       );
       expect(next.firstWhere((s) => s.id == 'ses_orb2').orb, 'orb2');
+    });
+  });
+
+  // Issue #833's crash path: the task watcher's resume poll (the backend's
+  // detailWithActive → activeSessionIds) died on a ConcurrentModificationError
+  // when the lifecycle pass's idle auto-stop dropped the stopped orb's
+  // upstream underneath the read (the trace's `_Map len:0`: the last orb's
+  // upstream dropped mid-read). The readers snapshot the map before iterating
+  // (the #811 fix — the ticket's trace predates that merge); #811's regression
+  // above pins listSessions over the spawn shape. This pins the crash's own
+  // reader — activeSessionIds — over the drop shape.
+  group('CompositeOpencodeService concurrent reconcile — the #833 crash '
+      'path', () {
+    test('an orb dropped mid-read (idle auto-stop) does not throw '
+        'ConcurrentModificationError in activeSessionIds', () async {
+      final host = FakeService(active: {'ses_host_active'});
+      final orbs = [runningOrb('orb1')];
+      // orb1's activeSessionIds call numbers: the prime read's merge loop
+      // (1) and the racing read's merge loop (2) — the second is the one
+      // held open, mid-iteration of the live upstream map.
+      final orb1 = _GatedActiveFake(
+        sessions: [orbSession],
+        active: {'ses_orb_active'},
+        blockCall: 2,
+      );
+      final composite = makeComposite(
+        host: host,
+        orbs: () async => orbs,
+        passwords: (_) async => 'pw1',
+        upstreams: {'http://127.0.0.1:41234|pw1': orb1},
+      );
+      await composite.activeSessionIds(); // prime: upstreams + table wired.
+
+      // The racing read (the watcher's resume poll's shape): its refresh
+      // completes, then its merge loop opens the iteration over the live
+      // map and blocks on orb1's held call.
+      final read = composite.activeSessionIds();
+      await orb1.entered.future;
+
+      // The idle auto-stop lands mid-read: the orb stops, and a concurrent
+      // per-session op (the prompt's route) runs the reconcile that drops
+      // the stopped orb's upstream while the read still iterates the map.
+      orbs.clear();
+      await composite.prompt('ses_orb', 'stop');
+
+      // Release the read: it resumes the iteration over the map the
+      // reconcile just emptied (len:0 — the trace's shape) — the snapshot
+      // (#811/#833) carries it.
+      orb1.gate.complete();
+      final active = await read;
+
+      // The read answers from its snapshot: the dropped orb's ids ride
+      // through this pass, and the read never threw
+      // ConcurrentModificationError.
+      expect(active, {'ses_host_active', 'ses_orb_active'});
+
+      // The drop took effect for the next pass: host-only.
+      final next = await composite.activeSessionIds();
+      expect(next, {'ses_host_active'});
     });
   });
 
