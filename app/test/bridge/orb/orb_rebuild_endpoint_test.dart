@@ -173,7 +173,8 @@ void main() {
       ]);
     });
 
-    test('a failed build is 502 docker_build_failed', () async {
+    test('a failed build is 502 docker_build_failed naming the cause '
+        '(issue #854)', () async {
       final child = _FakeProcess();
       docker.processes.add(child);
       await start(orb: builder());
@@ -184,7 +185,11 @@ void main() {
       final (status, body) = await pending;
 
       expect(status, 502);
-      expect(jsonDecode(body), {'error': 'docker_build_failed'});
+      final failed = jsonDecode(body) as Map<String, Object?>;
+      expect(failed['error'], 'docker_build_failed');
+      // The cause is named: the failed build's tag and exit code.
+      expect(failed['details'], contains(context.expectedTag()));
+      expect(failed['details'], contains('exited 1'));
     });
 
     test('a daemon failure is 502 docker_unreachable', () async {

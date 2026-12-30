@@ -587,9 +587,18 @@ Future<void> _withOrbErrorMapping(
     _writeOrbError(response, HttpStatus.badGateway, {
       'error': 'docker_unreachable',
     });
-  } on OrbImageBuildError {
+  } on OrbImageBuildError catch (e) {
+    // Issue #854: the refusal names the cause — the failed build's tag and
+    // exit code, the streamed build log as the full reason, and the retry
+    // (the failure is never cached: the next spawn rebuilds). Distinct from
+    // the boot family's `orb_boot_failed`: a build failure strikes at spawn
+    // (the image build), a boot failure at boot (the entrypoint).
     _writeOrbError(response, HttpStatus.badGateway, {
       'error': 'docker_build_failed',
+      'details':
+          'the image build for ${e.tag} failed (docker build exited '
+          '${e.exitCode}) — the streamed build log carries the reason; the '
+          'next spawn retries the build',
     });
   } on OpencodeServiceError catch (e) {
     // The service's status code decides the mapping: a 404 from the service
@@ -906,7 +915,11 @@ Future<void> _handleOrbCreate(
 /// context): the project is resolved from them — never an argument — and the
 /// session is the completion-injection target. `wait: true` blocks until the
 /// task completes and answers the structured result; `wait: false` answers the
-/// dispatched task immediately.
+/// dispatched task immediately. A failing image build refuses the spawn with
+/// the cause named (issue #854 — `docker_build_failed` carrying the failed
+/// build's tag and exit code; the build retries at the next spawn), distinct
+/// from a boot failure's `orb_boot_failed` (the entrypoint's verdict, spec
+/// §6.4/§6.5).
 Future<void> _handleOrbSpawn(HttpRequest request, OrbTaskService? tasks) async {
   final response = request.response;
   if (tasks == null) {
