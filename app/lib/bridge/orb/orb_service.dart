@@ -509,6 +509,14 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// pushes (the entrypoint reads it as `ORB_BRANCH`) and the single branch
   /// the completion report carries. `null` (the default) keeps the internal
   /// `orb/<id>` fallback — the value that never appears as a named artifact.
+  ///
+  /// [image] (issue #853, spec #846) is the resolved image tag the orb is
+  /// created on: the task service hands the preset image's tag when the
+  /// spawn named an `image` (its ensure chain built/reused the preset image
+  /// before the create), `null` keeps the default path — the base image
+  /// ensured here ([OrbImageBuilder.ensureImage]). The orb's `ocb.image`
+  /// label records the tag when given (the `ocb.base` pattern — written
+  /// only when the parameter is).
   @override
   Future<OrbRecord> create({
     required String project,
@@ -516,13 +524,17 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     required String checkout,
     String? base,
     String? branch,
+    String? image,
   }) async {
     // The up-front refusals (spec §2.3), in order.
     await _refuseIfNameTaken(project, name);
     final remote = await _remoteUrl(checkout);
     final gitIdentity = await _checkoutGitIdentity(checkout);
 
-    final tag = await imageBuilder.ensureImage();
+    // Issue #853: the resolved tag — the named image's tag when the caller
+    // handed one (its ensure chain already ran), the base image's tag
+    // otherwise (ensured here, issue #849).
+    final tag = image ?? await imageBuilder.ensureImage();
 
     final id = _mintId();
     final container = 'orb-$id';
@@ -579,6 +591,10 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
         repoUrl: remote,
         gitIdentity: gitIdentity,
         base: base,
+        // Issue #853: the label records the image tag when given — the
+        // parameter, not the resolved tag, so the default path (no image
+        // named) writes no label (the `ocb.base` pattern).
+        image: image,
       );
 
       // The re-injection order (host-authoritative, §6.1/§6.2/§4): the

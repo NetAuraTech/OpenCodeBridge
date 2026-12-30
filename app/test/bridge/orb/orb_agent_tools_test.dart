@@ -169,6 +169,9 @@ void main() {
     // spawn-tree-scoped controls (spec §8.2/§3.3/§8.4).
     expect(source, contains('orb: args.orb'));
     expect(source, contains('seed: args.seed'));
+    // Issue #853: the spawn's image parameter (spec #846) — the preset name
+    // threaded to the bridge's spawn body.
+    expect(source, contains('image: args.image'));
     expect(source, contains('name: "orb_stop"'));
     expect(source, contains('name: "orb_delete"'));
     expect(source, contains('name: "orb_export"'));
@@ -322,6 +325,21 @@ x''';
         isTrue,
         reason:
             'the base plugin (replaced by the #863 change) must stay a '
+            'recognized stale copy so a startup refreshes it in place',
+      );
+      // Issue #853: this change replaces the base's plugin (the #863-era
+      // surface, as the spec branch ships it) with the one that adds the
+      // orb_spawn image parameter, so the SHA-256 of the replaced version's
+      // bytes (the base, 15f2fe3) must be recorded — same contract, same
+      // convention (the digest the check re-derives from the named git
+      // reference).
+      expect(
+        OrbAgentTools.previousDigests['opencodebridge_orbs.ts']?.contains(
+          '82d42d03b69f1a8b3d04bb7b23a780b916343852785b2ec1764534992821f698',
+        ),
+        isTrue,
+        reason:
+            'the base plugin (replaced by the #853 change) must stay a '
             'recognized stale copy so a startup refreshes it in place',
       );
       // Issue #615: the #588-era entry be9158c0 was computed over the

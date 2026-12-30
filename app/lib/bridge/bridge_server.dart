@@ -848,6 +848,11 @@ class BridgeServer {
         afkGate: () => afkComponent.spawnGate(),
         upstreams: orbUpstreams,
         host: hostAdapter,
+        // Issue #853: the preset tier's seams — the task service resolves
+        // the spawn's `image` parameter through them (the bridge's stable
+        // preset store and orb builder, issue #850).
+        presets: presetStore,
+        presetImages: orbBuilder,
       );
     }
     bridge._tasks = taskService;
@@ -913,6 +918,11 @@ class BridgeServer {
         notify: () => bridge._notify,
         afkGate: () => bridge._afk?.spawnGate(),
         host: hostAdapter,
+        // Issue #853: the same stable preset-tier seams the start-time
+        // construction wires, so the re-armed service serves the spawn's
+        // `image` parameter like it.
+        presets: presetStore,
+        presetImages: orbBuilder,
         // The backend resolution is the root's own default (its
         // `_defaultSessions` shape — the sessions composition is concrete
         // cross-domain construction, ADR-0010's "the root is the only

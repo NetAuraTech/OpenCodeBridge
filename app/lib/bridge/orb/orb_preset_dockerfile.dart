@@ -176,6 +176,38 @@ abstract class OrbPresetDockerfile {
     return buffer.toString();
   }
 
+  /// The toolchain pins the preset's image installs (issue #853, spec
+  /// #846): the same `ARG=version` wire shape [OrbEmbedded.toolchain]
+  /// answers — one line per pinned ARG of every Catalogue pick the
+  /// descriptor carries, in the Catalogue's order — so the spawn answer
+  /// stamps the preset's resolved pins instead of the embedded image's
+  /// when an image is used. The pins resolve from the embedded Dockerfile's
+  /// ARG defaults (issue #354's single source), the same parse [generate]
+  /// rides: a pin that moves in the image definition moves the stamp with
+  /// it (never a prose copy).
+  static List<String> toolchainPins(Map<String, Object?> descriptor) {
+    final picks = <String>{
+      ..._pickList(descriptor, 'toolchains'),
+      ..._pickList(descriptor, 'services'),
+    };
+    final pins = _pins();
+    final lines = <String>[];
+    // The Catalogue's order — the same order [generate] emits the layers.
+    for (final entry in OrbCatalogue.entries) {
+      if (!picks.contains(entry.name)) continue;
+      final recipe = OrbCatalogueRecipes.recipeFor(entry.name);
+      // A pick the app carries no recipe for cannot reach here: the
+      // descriptor's image is ensured (generated) before the create, and
+      // [generate] refuses a recipe-less pick — the skip is the defensive
+      // twin of that refusal, never a silently version-less line.
+      if (recipe == null) continue;
+      for (final arg in recipe.args) {
+        lines.add('$arg=${_pin(pins, arg)}');
+      }
+    }
+    return lines;
+  }
+
   /// Materialize the generated context for [descriptor] under the build
   /// context's images tier ([OrbBuildContext.presetContextDir]): the
   /// generated Dockerfile lands at `images/<slug>/Dockerfile` — the

@@ -73,6 +73,10 @@ class OrbTaskContractFake implements OrbTaskContract {
   String? createCheckout;
   String? createBase;
   String? createBranch;
+
+  /// The image tag the last `create` call carried (issue #853): the preset
+  /// image's tag when the spawn named an `image`, `null` on the default path.
+  String? createImage;
   Object? createError;
 
   /// The scripted `create` result under the endpoint fake's spelling.
@@ -206,12 +210,14 @@ class OrbTaskContractFake implements OrbTaskContract {
     required String checkout,
     String? base,
     String? branch,
+    String? image,
   }) async {
     createProject = project;
     createName = name;
     createCheckout = checkout;
     createBase = base;
     createBranch = branch;
+    createImage = image;
     final error = createError;
     if (error != null) throw error;
     final scripted = createResult ?? createRecord;
