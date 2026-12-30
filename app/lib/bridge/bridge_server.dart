@@ -490,6 +490,22 @@ class BridgeServer {
     // once [backend] is assigned (the resolver runs only on the HTTP
     // surface, after [start] returns).
     SessionsRepository? orbBackend;
+    // The preset descriptor store (spec #846, issue #850): the caller's, or
+    // the bridge's own default over the app-owned config dir's preset tier
+    // (the two-tier layout's `presets/`, issue #848). Pure path resolution —
+    // no I/O at construction, no docker, no service: the preset endpoints
+    // are always available. Built before the orb service (issue #877): the
+    // orb service's legacy-migration seam rides this one instance.
+    final presetStore = presets ?? OrbPresetStore.host(hostAdapter);
+    // The per-project image-default store (spec #846, issue #855): the
+    // caller's, or the bridge's own default over the app-owned state file
+    // (the afk.json / tasks.json / session-order.json area — the bridge's
+    // persisted-state convention). Pure path resolution — no I/O at
+    // construction, no docker, no service: the image-default endpoints are
+    // always available. Built before the orb service (issue #877): the
+    // orb service's legacy-migration seam rides this one instance.
+    final imageDefaultsStore =
+        imageDefaults ?? OrbImageDefaultStore(host: hostAdapter);
     final orbService =
         orbs ??
         await BridgeServer._defaultOrbs(
@@ -499,6 +515,8 @@ class BridgeServer {
           }),
           () => orbBackend ?? sessions,
           hostAdapter,
+          presets: presetStore,
+          imageDefaults: imageDefaultsStore,
         );
     // The live-orb-upstreams module (issue #274, wired once here — the
     // bridge's orb↔composite seam, issue #278): every consumer takes this
@@ -508,20 +526,6 @@ class BridgeServer {
     // password — the host-only answer, exactly what the per-consumer
     // closures did.
     final orbUpstreams = LiveOrbUpstreams(orbService: orbService);
-    // The preset descriptor store (spec #846, issue #850): the caller's, or
-    // the bridge's own default over the app-owned config dir's preset tier
-    // (the two-tier layout's `presets/`, issue #848). Pure path resolution —
-    // no I/O at construction, no docker, no service: the preset endpoints
-    // are always available.
-    final presetStore = presets ?? OrbPresetStore.host(hostAdapter);
-    // The per-project image-default store (spec #846, issue #855): the
-    // caller's, or the bridge's own default over the app-owned state file
-    // (the afk.json / tasks.json / session-order.json area — the bridge's
-    // persisted-state convention). Pure path resolution — no I/O at
-    // construction, no docker, no service: the image-default endpoints are
-    // always available.
-    final imageDefaultsStore =
-        imageDefaults ?? OrbImageDefaultStore(host: hostAdapter);
     // The session order store (issue #237): the app-owned
     // `sessionID -> position` map. Built first, before the backend, because
     // the backend the bridge builds itself is constructed with it (issue
@@ -1186,13 +1190,25 @@ class BridgeServer {
   /// source), and the state root `<home>/.config/opencodebridge/orbs`.
   /// Returns `null` when this machine has no docker CLI, no git CLI, or
   /// no image builder — the orbs endpoints then report
-  /// `docker_unavailable`.
+  /// `docker_unavailable`. [presets]/[imageDefaults] are the migration
+  /// seams the orb service's legacy update reads (issue #877): the
+  /// composition root wires the bridge's stores here, a caller that does
+  /// not inject them keeps the no-default legacy behavior.
   static Future<OrbService?> defaultOrbs(
     OrbImageBuilder? builder,
     EventPublisher? emit,
     SessionsRepository? Function()? projectBackend,
-    HostPlatformAdapter host,
-  ) => _defaultOrbs(builder, emit, projectBackend, host);
+    HostPlatformAdapter host, {
+    OrbPresetStore? presets,
+    OrbImageDefaultStore? imageDefaults,
+  }) => _defaultOrbs(
+    builder,
+    emit,
+    projectBackend,
+    host,
+    presets: presets,
+    imageDefaults: imageDefaults,
+  );
 
   static Future<OrbImageBuilder?> _defaultOrb(
     EventPublisher? emit, [
@@ -1224,13 +1240,17 @@ class BridgeServer {
   /// backend does not exist yet when this runs, so it is a getter that
   /// answers `null` until [start] has built it. Returns `null` when this
   /// machine has no docker CLI, no git CLI, or no image builder, in which
-  /// case the orbs endpoints report `docker_unavailable`.
+  /// case the orbs endpoints report `docker_unavailable`. [presets]/
+  /// [imageDefaults] are the migration seams the orb service's legacy
+  /// update reads (issue #877).
   static Future<OrbService?> _defaultOrbs(
     OrbImageBuilder? builder,
     EventPublisher? emit,
     SessionsRepository? Function()? projectBackend,
-    HostPlatformAdapter host,
-  ) async {
+    HostPlatformAdapter host, {
+    OrbPresetStore? presets,
+    OrbImageDefaultStore? imageDefaults,
+  }) async {
     final cli = await DockerRepository.hostCli(adapter: host);
     final gitBinary = await findHostGit(adapter: host);
     if (cli == null || gitBinary == null || builder == null) return null;
@@ -1288,6 +1308,11 @@ class BridgeServer {
           ? null
           : checkoutResolver(() => projectBackend()),
       gh: ghBinary == null ? null : hostGhRunner(ghBinary),
+      // The migration seams (issue #877): the orb service's legacy
+      // update migrates onto the project's image default through these
+      // two stores (the composition root wires the bridge's instances).
+      presets: presets,
+      imageDefaults: imageDefaults,
       repoFor: ghBinary == null || projectBackend == null
           ? null
           : repoResolver(() => projectBackend(), git),

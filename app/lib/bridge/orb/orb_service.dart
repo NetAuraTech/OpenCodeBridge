@@ -18,9 +18,11 @@ import '../../sessions/model/command.dart';
 import 'orb_container_start.dart';
 import 'orb_gh_credential_staging.dart';
 import 'orb_image_builder.dart';
+import 'orb_image_default_store.dart';
 import 'orb_lifecycle_pass_cluster.dart';
 import 'orb_marker_store.dart';
 import 'orb_move_cluster.dart';
+import 'orb_preset_store.dart';
 import 'orb_record_composition.dart';
 import 'orb_task_contract.dart';
 import '../../orbs/model/orb_state_machine.dart';
@@ -242,6 +244,8 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     this.hostIp,
     this.gh,
     this.repoFor,
+    this.presets,
+    this.imageDefaults,
     this.opencodeCli,
     this.checkoutFor,
     this.hostSessions,
@@ -344,6 +348,23 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
 
   /// The image pipeline (the first step of creation, spec §5.3).
   final OrbImageBuilder imageBuilder;
+
+  /// The image-preset descriptor store (spec #846, issue #877): the
+  /// per-orb update's legacy migration resolves the project's image
+  /// default through it — a legacy orb (no `ocb.image` label) updates
+  /// onto the default's preset image when the project carries one. The
+  /// composition root wires it (the bridge's preset store, issue #850);
+  /// a default configured with no store wired is the named
+  /// `image_unavailable` refusal (the spawn's pattern, issue #853).
+  final OrbPresetStore? presets;
+
+  /// The per-project image-default store (spec #846, issue #877): the
+  /// image default (GLOSSARY: Image default) the per-orb update's legacy
+  /// migration reads — a legacy orb migrates onto the project's default
+  /// when one is configured; with none, the update keeps the base-image
+  /// behavior (issue #876's legacy branch). The composition root wires
+  /// it (the bridge's image-default store, issue #855).
+  final OrbImageDefaultStore? imageDefaults;
 
   /// The docker CLI runner (the short commands).
   final DockerRunner run;
@@ -1902,26 +1923,35 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     throw DockerUnavailableError(result.stderr.trim());
   }
 
-  /// The per-orb image update (issue #98, spec §2.8; issue #876, spec #846
-  /// §2.8 amendment): the container is recreated on the orb's **own** image
-  /// provenance — the `ocb.image` label the create recorded (issues
-  /// #853/#856), read while the container still exists — over the same
-  /// workspace and data volumes (the code lives in the volume and is
-  /// preserved, the container is disposable); the label rides forward onto
-  /// the recreated container, so the provenance survives the update. The
-  /// project's image default is **never** consulted (it is a creation-only
-  /// fact, issue #856), and a legacy orb (no `ocb.image` label — kept on
-  /// the retired all-in-one image) updates on the base image ensured here,
-  /// as before (the migration onto a configured default is #877). The
-  /// in-container rw layer (config, auth) is re-injected wake-style, and the
-  /// `ocb.stopped` marker is untouched: a stopped orb is recreated (not
-  /// started) and stays stopped. A running orb is only updatable while it is
-  /// not busy — no active session and no pending permission (the update is
-  /// never forced, and never automatic on wake) — and comes back running,
-  /// with a fresh boot and a fresh ephemeral port. [OrbNotFoundError] for an
-  /// unknown id; the named refusals are [OrbRefusalError.notUpdatable] (a
-  /// state that is neither running nor stopped — `preparing`, `broken:*` —
-  /// or a missing state dir) and [OrbRefusalError.updateBusy].
+  /// The per-orb image update (issue #98, spec §2.8; issues #876/#877,
+  /// spec #846 §2.8 amendment + reconciliation): the container is
+  /// recreated on the orb's **own** image provenance — the `ocb.image`
+  /// label the create recorded (issues #853/#856), read while the
+  /// container still exists — over the same workspace and data volumes
+  /// (the code lives in the volume and is preserved, the container is
+  /// disposable); the label rides forward onto the recreated container, so
+  /// the provenance survives the update. A **labeled** orb never consults
+  /// the project's image default (it is a creation-only fact, issue
+  /// #856). A **legacy** orb (no `ocb.image` label — kept on the retired
+  /// all-in-one image) migrates onto the project's configured image
+  /// default when one is set (issue #877, decision 6): the default's
+  /// preset image is ensured through the two-tier chain (build-if-missing)
+  /// and the recreate stamps the `ocb.image` label — the orb is no longer
+  /// legacy; with no default configured it updates on the base image
+  /// ensured here, as before (the recreate stays legacy). The
+  /// in-container rw layer (config, auth) is re-injected wake-style, and
+  /// the `ocb.stopped` marker is untouched: a stopped orb is recreated
+  /// (not started) and stays stopped. A running orb is only updatable
+  /// while it is not busy — no active session and no pending permission
+  /// (the update is never forced, and never automatic on wake) — and
+  /// comes back running, with a fresh boot and a fresh ephemeral port.
+  /// [OrbNotFoundError] for an unknown id; the named refusals are
+  /// [OrbRefusalError.notUpdatable] (a state that is neither running nor
+  /// stopped — `preparing`, `broken:*` — or a missing state dir),
+  /// [OrbRefusalError.updateBusy], and — a legacy orb with a default but
+  /// no preset store wired — [OrbRefusalError.imageUnavailable] (issue
+  /// #877); a default naming a deleted preset propagates the family's
+  /// named `OrbPresetNotFoundError`.
   Future<OrbRecord> update(String id) async {
     final record = await _record(id);
     if (record == null) throw OrbNotFoundError(id);
@@ -1967,16 +1997,22 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     // recreate re-applies it — the repo and the commit identity it
     // committed under are kept, spec §3.1).
     final env = await _orbEnv(container);
-    // Issue #876 (spec #846, §2.8 amendment): the recreate follows the
-    // orb's OWN image provenance — the `ocb.image` label the create
-    // recorded (issues #853/#856), read here while the container still
-    // exists — never the project's image default (the spawn fallback of
-    // #856 is a creation-only fact). A legacy orb (no label — kept on
-    // the retired all-in-one image) updates on the base image ensured
-    // here, as before; the migration onto a configured default is the
-    // referencing ticket's (#877).
+    // Issue #877 (spec #846 §2.8 reconciliation, decision 6): the
+    // recreate follows the orb's OWN image provenance — the `ocb.image`
+    // label the create recorded (issues #853/#856), read here while the
+    // container still exists — for a LABELED orb, never the project's
+    // image default (the spawn fallback of #856 is a creation-only fact).
+    // A LEGACY orb (no label — kept on the retired all-in-one image)
+    // migrates onto the project's configured image default when one is
+    // set: the default's preset image is ensured through the two-tier
+    // chain (base, then preset — build-if-missing), and the recreate
+    // stamps the `ocb.image` label (the orb is no longer legacy). With no
+    // default configured the legacy update keeps the base-image behavior
+    // (issue #876), the recreate staying legacy (no label).
     final ownImage = await _orbImage(container);
-    final newTag = ownImage ?? await imageBuilder.ensureImage();
+    final (newTag, stampedImage) = ownImage == null
+        ? await _legacyMigrationImage(record.project)
+        : (ownImage, ownImage);
     // The recreate mints a fresh container — and a fresh log (a fresh
     // password on its next start): the cached password dies with the
     // container it was read from (issue #812). A stopped orb's recreate
@@ -1991,9 +2027,11 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     // the update variant carrying the old container's `ORB_*` env forward
     // (the repo and the commit identity it committed under are kept, spec
     // §3.1) — `ocb.base` rides as the label only (the env came forward with
-    // the container env). Issue #876: the orb's own `ocb.image` label rides
-    // forward too — the recreated container keeps the provenance the create
-    // recorded (a legacy orb writes no label, the create's pattern).
+    // the container env). Issues #876/#877: the recreate stamps the image
+    // tag it lands on — the orb's own `ocb.image` label rides forward
+    // (a labeled orb), or the migration's preset tag (a legacy orb with a
+    // default: the orb is no longer legacy); a legacy orb with no default
+    // writes no label (the create's pattern — only a named image labels).
     await startPath.createContainer(
       id: id,
       container: container,
@@ -2004,7 +2042,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       created: record.created,
       stateDirPath: stateDir.path,
       base: record.base,
-      image: ownImage,
+      image: stampedImage,
       env: env,
     );
     // The wake-style re-injection (host-authoritative, §6): the checkout's
@@ -2098,6 +2136,45 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     if (decoded is! Map<String, Object?>) return null;
     final image = decoded['ocb.image'];
     return image is String && image.isNotEmpty ? image : null;
+  }
+
+  /// The recreate tag for a LEGACY orb's update (issue #877, spec #846
+  /// §2.8 reconciliation, decision 6): the project's image default
+  /// (GLOSSARY: Image default, [imageDefaults]) resolves to the preset's
+  /// image when the project carries one — the descriptor resolved
+  /// ([OrbPresetStore.require]; a default naming a deleted preset is the
+  /// family's named `preset_not_found`, never a silent fallback), the
+  /// image ensured through the two-tier chain
+  /// ([OrbImageBuilder.ensurePresetImage]: the base first, then the
+  /// preset — build-if-missing), and the tag stamped onto the recreate
+  /// (the `ocb.image` label — the orb is no longer legacy). With no
+  /// default configured, the legacy update keeps the base-image behavior
+  /// (issue #876): the base image ensured, no stamp (the recreate stays
+  /// legacy).
+  ///
+  /// Returns the recreate tag and the image to stamp (`null` — no
+  /// stamp). A default configured with no preset store wired is the
+  /// named `image_unavailable` refusal (the spawn's pattern, issue
+  /// #853).
+  Future<(String, String?)> _legacyMigrationImage(String projectId) async {
+    final fallback = imageDefaults?.get(projectId);
+    if (fallback == null || fallback.isEmpty) {
+      // No default configured: the legacy update keeps the base-image
+      // behavior (issue #876) — the recreate stays legacy.
+      return (await imageBuilder.ensureImage(), null);
+    }
+    final store = presets;
+    if (store == null) {
+      throw const OrbRefusalError(
+        OrbRefusalError.imageUnavailable,
+        'the bridge has no preset image pipeline wired — a legacy orb '
+        "migrating onto the project's image default needs the preset "
+        'store',
+      );
+    }
+    final descriptor = await store.require(fallback);
+    final tag = await imageBuilder.ensurePresetImage(descriptor);
+    return (tag, tag);
   }
 
   // ------------------------------------------------------------------------
