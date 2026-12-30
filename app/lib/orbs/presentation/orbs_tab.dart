@@ -208,7 +208,9 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
     );
   }
 
-  /// The global image rebuild (spec §5.3): the tag lands in a snackbar.
+  /// The global image rebuild (spec §5.3, issues #92/#879 — the sweep
+  /// rebuilds every preset's expected image): the rebuilt images' tags
+  /// land in a snackbar.
   Future<void> _rebuildImage() async {
     final message = await _controller.rebuildImage();
     if (message != null) _snackBar(message);
@@ -343,36 +345,27 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                 // migration invitation, atop the tab. It owns its padding
                 // (hidden means zero footprint above the rebuild row).
                 const SliverToBoxAdapter(child: InvitationSection()),
+                // The global rebuild control (issues #92, #879): it
+                // rebuilds every preset's expected image. The "shared base
+                // image" label beside it is retired (issue #879) — it named
+                // the retired all-in-one image, and no replacement copy
+                // takes its place.
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.all(16),
-                    child: Row(
-                      children: [
-                        TextButton.icon(
-                          key: const ValueKey('orbs-rebuild'),
-                          onPressed: state.rebuildBusy ? null : _rebuildImage,
-                          icon: state.rebuildBusy
-                              ? const SizedBox(
-                                  width: 14,
-                                  height: 14,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.system_update_alt, size: 18),
-                          label: state.rebuildBusy
-                              ? Text(l10n.t(AppStringKey.rebuilding))
-                              : Text(l10n.t(AppStringKey.rebuildImage)),
-                        ),
-                        const Spacer(),
-                        Text(
-                          l10n.t(AppStringKey.sharedBaseImage),
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: Theme.of(context).colorScheme.outline,
-                          ),
-                        ),
-                      ],
+                    child: TextButton.icon(
+                      key: const ValueKey('orbs-rebuild'),
+                      onPressed: state.rebuildBusy ? null : _rebuildImage,
+                      icon: state.rebuildBusy
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.system_update_alt, size: 18),
+                      label: state.rebuildBusy
+                          ? Text(l10n.t(AppStringKey.rebuilding))
+                          : Text(l10n.t(AppStringKey.rebuildImage)),
                     ),
                   ),
                 ),

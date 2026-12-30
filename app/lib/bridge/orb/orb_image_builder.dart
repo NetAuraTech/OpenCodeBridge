@@ -113,6 +113,35 @@ class OrbImageBuilder {
     return _build(tag, dir.path);
   }
 
+  /// Always rebuild the preset image for [descriptor] — the explicit path
+  /// retargeted to the preset tier (spec #846, issue #879): the generated
+  /// context is re-materialized and the image `orb:<slug>-<hash>` is
+  /// rebuilt under its expected tag, never reused — the ensure chain's
+  /// [ensurePresetImage] reuses a present image, while a rebuild answers
+  /// the human's on-demand sweep (a catalogue bump reaches all projects),
+  /// one call per preset. The ensure chain's head runs first ([ensureImage]):
+  /// the mechanism base builds once, only when missing — never per preset
+  /// (issue #849). A failing build propagates as [OrbImageBuildError] with
+  /// its tag and exit code. Returns the tag.
+  Future<String> rebuildPresetImage(Map<String, Object?> descriptor) async {
+    // The ensure chain's head: the base exists before any image on top of
+    // it (issue #849) — built once, only when missing, never per preset.
+    await ensureImage();
+    // The generated context (issue #851): re-materialized at every rebuild,
+    // so the sweep builds what the descriptor + the catalogue carry today.
+    final dir = await OrbPresetDockerfile.materialize(
+      context: context,
+      descriptor: descriptor,
+    );
+    // The tag's slug is the built context's slug — the same derivation
+    // [ensurePresetImage] rides, so the rebuild and the ensure agree on
+    // the tag by construction.
+    final tag = context.expectedPresetTag(hostPathBasename(dir.path));
+    // A rebuild never probes ([imageExists]) — it always builds, the
+    // explicit contract (issue #92's, retargeted by #879).
+    return _build(tag, dir.path);
+  }
+
   /// Whether the image [tag] exists on the host (`docker image inspect`). A
   /// daemon failure surfaces as [DockerUnavailableError], not as "missing".
   Future<bool> imageExists(String tag) async {

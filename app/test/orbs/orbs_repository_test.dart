@@ -165,7 +165,13 @@ void main() {
         rebuildCalls++;
         response.headers.contentType = ContentType.json;
         response.statusCode = HttpStatus.ok;
-        response.write(jsonEncode({'tag': 'orb:abc123'}));
+        // The retargeted sweep (issue #879) answers every rebuilt
+        // preset's expected image.
+        response.write(
+          jsonEncode({
+            'tags': ['orb:abc123', 'orb:def456'],
+          }),
+        );
         await response.close();
         return;
       }
@@ -497,8 +503,8 @@ void main() {
   });
 
   group('OrbsRepository rebuild', () {
-    test('returns the built tag', () async {
-      expect(await client.rebuildImage(), 'orb:abc123');
+    test('returns every rebuilt preset\'s tag (issue #879)', () async {
+      expect(await client.rebuildImage(), ['orb:abc123', 'orb:def456']);
       expect(rebuildCalls, 1);
     });
   });

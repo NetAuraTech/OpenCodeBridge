@@ -7,8 +7,22 @@ import 'package:opencodebridge/bridge/bridge_server.dart';
 import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
+import 'package:opencodebridge/bridge/orb/orb_preset_store.dart';
 import 'package:opencodebridge/core/host/host_path_join.dart';
 
+/// The bridge's global image rebuild (`POST /api/orb/image/rebuild`, spec
+/// §5.3/§9.5, issue #92), retargeted to the preset tier (spec #846, issue
+/// #879): the action rebuilds **every preset's expected image** —
+/// `orb:<slug>-<hash>`, the tag scheme [OrbBuildContext.expectedPresetTag]
+/// owns — so a catalogue bump reaches all projects on demand. The mechanism
+/// base builds once (the ensure chain's head, issue #849), never per preset:
+/// the sweep rebuilds the thin per-preset layer from each generated context
+/// (issue #851). A preset whose build fails surfaces the named error (the
+/// family's `docker_build_failed`, issue #854). Tested at the bridge HTTP
+/// seam (the One boundary), prior art: the preset endpoint tests
+/// (`orb_preset_endpoint_test.dart`) and the image builder tests
+/// (`orb_image_builder_test.dart`).
+///
 /// A scripted docker CLI child.
 class _FakeProcess {
   final StreamController<String> stdout = StreamController<String>();
@@ -35,8 +49,14 @@ class _FakeProcess {
 
 /// The DockerRunner/DockerSpawner seam, scripted.
 class _FakeDocker {
+  final List<List<String>> runArgs = [];
   final List<List<String>> spawnArgs = [];
   final List<_FakeProcess> spawned = [];
+
+  /// The `docker image inspect` answers the runner hands back, in order;
+  /// [runResult] answers once the queue empties.
+  final List<DockerCliResult> runResults = [];
+  DockerCliResult runResult = _presentImage;
 
   /// The next children the spawner returns, in order.
   final List<_FakeProcess> processes = [];
@@ -44,12 +64,15 @@ class _FakeDocker {
   /// The error the next spawn throws (`null` for none).
   Object? spawnError;
 
-  (DockerRunner, DockerSpawner) bind() => (
-    (argv, {workingDirectory}) async {
-      throw StateError('no run expected');
-    },
-    _spawn,
-  );
+  (DockerRunner, DockerSpawner) bind() => (_run, _spawn);
+
+  Future<DockerCliResult> _run(
+    List<String> argv, {
+    String? workingDirectory,
+  }) async {
+    runArgs.add(List.of(argv));
+    return runResults.isNotEmpty ? runResults.removeAt(0) : runResult;
+  }
 
   Future<DockerProcess> _spawn(
     List<String> argv, {
@@ -68,6 +91,20 @@ class _FakeDocker {
     return process.toProcess();
   }
 }
+
+/// The `docker image inspect` answers of the seam's fakes: the image is
+/// missing (the daemon's "No such image" — the builder's missing verdict),
+/// or present (the reuse verdict).
+const DockerCliResult _missingImage = DockerCliResult(
+  exitCode: 1,
+  stdout: '',
+  stderr: 'Error response from daemon: No such image',
+);
+const DockerCliResult _presentImage = DockerCliResult(
+  exitCode: 0,
+  stdout: '[]',
+  stderr: '',
+);
 
 Future<void> _until(
   bool Function() condition, {
@@ -125,9 +162,10 @@ Future<bool> _hostHasDockerCli() async {
 }
 
 void main() {
-  group('POST /api/orb/image/rebuild (issue #92)', () {
+  group('POST /api/orb/image/rebuild (issues #92, #879)', () {
     late Directory dir;
     late OrbBuildContext context;
+    late OrbPresetStore store;
     late _FakeDocker docker;
     late BridgeServer server;
 
@@ -135,6 +173,12 @@ void main() {
       dir = await Directory.systemTemp.createTemp('oc-orb-endpoint');
       context = OrbBuildContext(dir: dir);
       await context.materialize();
+      // The preset tier under the same context root the injected builder
+      // hashes (the two-tier layout, issue #848) — hermetic: the sweep
+      // never reads the host's real preset tier.
+      store = OrbPresetStore(
+        dir: Directory(joinUnderHome(dir.path, 'presets')),
+      );
       docker = _FakeDocker();
     });
 
@@ -145,8 +189,8 @@ void main() {
 
     Future<BridgeServer> start({OrbImageBuilder? orb}) async {
       server = orb == null
-          ? await BridgeServer.start(port: 0)
-          : await BridgeServer.start(port: 0, orb: orb);
+          ? await BridgeServer.start(port: 0, presets: store)
+          : await BridgeServer.start(port: 0, orb: orb, presets: store);
       return server;
     }
 
@@ -155,44 +199,138 @@ void main() {
       return OrbImageBuilder(context: context, run: run, spawn: spawn);
     }
 
-    test('200 with the tag when the build succeeds', () async {
-      final child = _FakeProcess();
-      docker.processes.add(child);
+    test('200 with every preset\'s expected tag — each preset image rebuilds '
+        'from its generated context', () async {
+      // Two stored presets, created out of order: the sweep is
+      // deterministic, by name (the store's list order).
+      await store.create(name: 'zeta');
+      await store.create(name: 'alpha', toolchains: ['node']);
+      // The mechanism base is present for both presets: the ensure chain
+      // inspects it, never rebuilds it (issue #849).
+      docker.runResults.addAll([_presentImage, _presentImage]);
+      final alpha = _FakeProcess();
+      final zeta = _FakeProcess();
+      docker.processes
+        ..add(alpha)
+        ..add(zeta);
       await start(orb: builder());
 
       final pending = _postRaw(server.baseUri, 'api/orb/image/rebuild', '');
-      await _until(() => docker.spawnArgs.isNotEmpty);
-      child.exit(0);
+      await _until(() => docker.spawnArgs.length == 1);
+      alpha.exit(0);
+      await _until(() => docker.spawnArgs.length == 2);
+      zeta.exit(0);
       final (status, body) = await pending;
 
       expect(status, 200);
-      expect(jsonDecode(body), {'tag': context.expectedTag()});
-      // The build context is the base tier (issue #848), not the root.
+      // The answer names every rebuilt image: the expected tag of each
+      // preset — orb:<slug>-<hash>, the tag scheme #852 owns.
+      expect(jsonDecode(body), {
+        'tags': [
+          context.expectedPresetTag('alpha'),
+          context.expectedPresetTag('zeta'),
+        ],
+      });
+      // One build per preset, in name order, from the generated context
+      // (images/<slug>/, issue #851) — the thin per-preset layer.
       expect(docker.spawnArgs, [
-        ['build', '-t', context.expectedTag(), joinUnderHome(dir.path, 'base')],
+        [
+          'build',
+          '-t',
+          context.expectedPresetTag('alpha'),
+          joinUnderHome(dir.path, 'images/alpha'),
+        ],
+        [
+          'build',
+          '-t',
+          context.expectedPresetTag('zeta'),
+          joinUnderHome(dir.path, 'images/zeta'),
+        ],
+      ]);
+      // The base is ensured (inspected once per preset — present, so
+      // never rebuilt), never built by the sweep.
+      expect(docker.runArgs, [
+        ['image', 'inspect', context.expectedTag()],
+        ['image', 'inspect', context.expectedTag()],
       ]);
     });
 
-    test('a failed build is 502 docker_build_failed naming the cause '
+    test('the base builds once — never per preset (issue #849)', () async {
+      await store.create(name: 'alpha');
+      await store.create(name: 'zeta');
+      // The base is missing when the first preset's ensure runs: it builds
+      // once; the second preset's ensure finds it present — no second base
+      // build (the two inspects, in order: missing, then present).
+      docker.runResults.addAll([_missingImage, _presentImage]);
+      final base = _FakeProcess();
+      final alpha = _FakeProcess();
+      final zeta = _FakeProcess();
+      docker.processes
+        ..add(base)
+        ..add(alpha)
+        ..add(zeta);
+      await start(orb: builder());
+
+      final pending = _postRaw(server.baseUri, 'api/orb/image/rebuild', '');
+      await _until(() => docker.spawnArgs.length == 1);
+      base.exit(0);
+      await _until(() => docker.spawnArgs.length == 2);
+      alpha.exit(0);
+      await _until(() => docker.spawnArgs.length == 3);
+      zeta.exit(0);
+      final (status, body) = await pending;
+
+      expect(status, 200);
+      expect((jsonDecode(body) as Map<String, Object?>)['tags'], [
+        context.expectedPresetTag('alpha'),
+        context.expectedPresetTag('zeta'),
+      ]);
+      // Exactly one base build — the base tier's context (issue #848) —
+      // then the two preset builds from their generated contexts.
+      expect(docker.spawnArgs, [
+        ['build', '-t', context.expectedTag(), joinUnderHome(dir.path, 'base')],
+        [
+          'build',
+          '-t',
+          context.expectedPresetTag('alpha'),
+          joinUnderHome(dir.path, 'images/alpha'),
+        ],
+        [
+          'build',
+          '-t',
+          context.expectedPresetTag('zeta'),
+          joinUnderHome(dir.path, 'images/zeta'),
+        ],
+      ]);
+    });
+
+    test('a failed preset build is 502 docker_build_failed naming the cause '
         '(issue #854)', () async {
-      final child = _FakeProcess();
-      docker.processes.add(child);
+      await store.create(name: 'alpha', toolchains: ['node']);
+      await store.create(name: 'zeta');
+      docker.runResults.addAll([_presentImage]);
+      final alpha = _FakeProcess();
+      docker.processes.add(alpha);
       await start(orb: builder());
 
       final pending = _postRaw(server.baseUri, 'api/orb/image/rebuild', '');
       await _until(() => docker.spawnArgs.isNotEmpty);
-      child.exit(1);
+      alpha.exit(1);
       final (status, body) = await pending;
 
       expect(status, 502);
       final failed = jsonDecode(body) as Map<String, Object?>;
       expect(failed['error'], 'docker_build_failed');
       // The cause is named: the failed build's tag and exit code.
-      expect(failed['details'], contains(context.expectedTag()));
+      expect(failed['details'], contains(context.expectedPresetTag('alpha')));
       expect(failed['details'], contains('exited 1'));
+      // The sweep stops at the failed build: the second preset never
+      // builds.
+      expect(docker.spawnArgs, hasLength(1));
     });
 
     test('a daemon failure is 502 docker_unreachable', () async {
+      await store.create(name: 'alpha');
       docker.spawnError = const DockerUnavailableError(
         'Cannot connect to the Docker daemon',
       );
@@ -229,6 +367,24 @@ void main() {
 
       expect(status, 404);
       expect(docker.spawnArgs, isEmpty);
+    });
+
+    test('an empty preset tier answers 200 with an empty tag list — nothing '
+        'builds', () async {
+      await start(orb: builder());
+
+      final (status, body) = await _postRaw(
+        server.baseUri,
+        'api/orb/image/rebuild',
+        '',
+      );
+
+      expect(status, 200);
+      expect(jsonDecode(body), {'tags': <String>[]});
+      // No preset, no build — and no ensure: the sweep is over the preset
+      // tier, nothing else (the base rides the ensure chain at need).
+      expect(docker.spawnArgs, isEmpty);
+      expect(docker.runArgs, isEmpty);
     });
   });
 }

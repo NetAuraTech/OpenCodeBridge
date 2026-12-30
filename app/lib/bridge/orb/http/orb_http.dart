@@ -1,11 +1,12 @@
 /// The orb domain's HTTP surface (v1.0.0 domain-based rearchitecture,
 /// ticket #462, ADR-0010): the routes, request handlers, and path definitions
-/// of the orb endpoints — the shared-base-image rebuild (issue #92), the
-/// catalogue read (issue #847), the image presets (issue #850), the
-/// per-project image defaults (issue #855), the stack detection (issue
-/// #867), the orb create/list (issue #93), the spawn surface (issues #99,
-/// #143), the agent-facing orb controls (issue #100), the protected deletion
-/// (issue #98), and the orb lifecycle actions (issues #97, #98, #102) — live
+/// of the orb endpoints — the image rebuild retargeted to every preset
+/// (issues #92, #879), the catalogue read (issue #847), the image presets
+/// (issue #850), the per-project image defaults (issue #855), the stack
+/// detection (issue #867), the orb create/list (issue #93), the spawn
+/// surface (issues #99, #143), the agent-facing orb controls (issue #100),
+/// the protected deletion (issue #98), and the orb lifecycle actions
+/// (issues #97, #98, #102) — live
 /// together in the domain's own HTTP module — the route and what it serves
 /// live together.
 /// The composition root (the bridge's start wiring) splices this table into
@@ -39,9 +40,14 @@ import '../orb_stack_detection.dart';
 import '../orb_sessions_composition.dart';
 import '../orb_task_service.dart';
 
-/// The explicit shared-base-image rebuild (spec §5.3, §9.5; issue #92):
-/// always rebuilds the image for the expected tag, the build logs streaming
-/// onto the unified event stream.
+/// The explicit image rebuild (spec §5.3, §9.5; issues #92, #879):
+/// `POST /api/orb/image/rebuild` rebuilds **every preset's expected
+/// image** — the sweep iterates the preset tier and rebuilds each
+/// `orb:<slug>-<hash>` from its generated context (issue #851), the
+/// mechanism base built once at the ensure chain's head (issue #849),
+/// never per preset — so a catalogue bump reaches all projects on demand.
+/// Success is a 200 with `{"tags": […]}` — every rebuilt image's tag — the
+/// build logs streaming onto the unified event stream.
 const String orbImageRebuildPath = '/api/orb/image/rebuild';
 
 /// The catalogue read (spec #846, issue #847): `GET /api/orb/catalogue`
@@ -217,9 +223,10 @@ const String orbNotifyPath = '/api/orb/notify';
 /// notification carries, and the listing that finds them).
 const String orbSessionsPath = '/api/orb/sessions';
 
-/// The orb domain's route table (v1.0.0, ticket #462): the shared-base-image
-/// rebuild, the catalogue read, the image presets (create/list/edit/delete,
-/// issues #850/#864), the per-project image defaults (set/get, issue #855),
+/// The orb domain's route table (v1.0.0, ticket #462): the image rebuild
+/// retargeted to every preset (issues #92, #879), the catalogue read, the
+/// image presets (create/list/edit/delete, issues #850/#864), the
+/// per-project image defaults (set/get, issue #855),
 /// the stack detection (issue #867), the orb create and list, the spawn
 /// surface (dispatch, wait,
 /// recent tasks, the fleet-health read, the model-availability probe), the
@@ -247,13 +254,13 @@ RouteTable orbRouteTable(
   OrbPresetStore presets,
   OrbImageDefaultStore imageDefaults,
 ) => RouteTable([
-  // The orb shared-base-image rebuild (issue #92), before the session
-  // matchers (a bare list path would otherwise read as a session id to
-  // them).
+  // The orb image rebuild (issues #92, #879 — retargeted to every
+  // preset), before the session matchers (a bare list path would
+  // otherwise read as a session id to them).
   RouteEntry.fixed(
     'POST',
     orbImageRebuildPath,
-    (request) => _handleOrbImageRebuild(request, orb),
+    (request) => _handleOrbImageRebuild(request, orb, presets),
   ),
   // The catalogue read (spec #846, issue #847): the app's Catalogue — what
   // an image preset can pick, at which version — a bare fixed path, before
@@ -685,14 +692,21 @@ void _writeOrbError(
   response.write(jsonEncode(body));
 }
 
-/// The explicit shared-base-image rebuild (spec §5.3, §9.5; issue #92):
-/// always rebuilds the image for the expected tag, the build logs streaming
-/// as events. No docker CLI on the host is a 503 `docker_unavailable`; a
-/// daemon failure or a failed build is a 502 (`docker_unreachable` /
-/// `docker_build_failed`); success is a 200 with the tag.
+/// The explicit image rebuild (spec §5.3, §9.5; issues #92, #879): the
+/// sweep rebuilds **every preset's expected image** — the preset tier is
+/// iterated (by name) and each `orb:<slug>-<hash>` rebuilds from its
+/// generated context, the mechanism base built once at the ensure chain's
+/// head (issue #849), never per preset — so a catalogue bump reaches all
+/// projects on demand. The build logs stream as events. No docker CLI on
+/// the host is a 503 `docker_unavailable`; a daemon failure or a failed
+/// build is a 502 (`docker_unreachable` / `docker_build_failed` naming the
+/// failed build — the first failed build stops the sweep); success is a 200
+/// with `{"tags": […]}` — every rebuilt image's tag. An empty preset tier
+/// answers the empty list: the sweep is over the preset tier, nothing else.
 Future<void> _handleOrbImageRebuild(
   HttpRequest request,
   OrbImageBuilder? orb,
+  OrbPresetStore presets,
 ) async {
   final response = request.response;
   if (orb == null) {
@@ -700,9 +714,17 @@ Future<void> _handleOrbImageRebuild(
     return;
   }
   await _withOrbErrorMapping(response, () async {
-    final tag = await orb.rebuild();
+    // The sweep (issue #879): the stored presets by name, each one's
+    // expected image rebuilt from its generated context. The first failed
+    // build stops the sweep and surfaces the named error through the
+    // family adapter (issue #854's `docker_build_failed`).
+    final descriptors = await presets.list();
+    final tags = <String>[];
+    for (final descriptor in descriptors) {
+      tags.add(await orb.rebuildPresetImage(descriptor));
+    }
     response.statusCode = HttpStatus.ok;
-    response.write(jsonEncode({'tag': tag}));
+    response.write(jsonEncode({'tags': tags}));
     await response.close();
   });
 }
