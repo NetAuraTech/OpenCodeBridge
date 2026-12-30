@@ -6,11 +6,12 @@ import 'package:opencodebridge/bridge/bridge_server.dart';
 import 'package:opencodebridge/bridge/orb/orb_embedded.dart';
 
 /// The catalogue endpoint (spec #846, issue #847): `GET /api/orb/catalogue`
-/// answers the app's Catalogue — the eight v1 entries whose install recipes
-/// already exist in the shipped image, each with its name, its kind
-/// (toolchain or service) and its resolved pinned version. Tested at the
-/// bridge HTTP seam (the One boundary), prior art: the orb endpoint test
-/// family (`orb_endpoint_test.dart`, `orb_rebuild_endpoint_test.dart`).
+/// answers the app's Catalogue — the eight entries whose install recipes
+/// ship in the image plus mysql (issue #859, the first entry whose recipe
+/// lands in a preset image), each with its name, its kind (toolchain or
+/// service) and its resolved pinned version. Tested at the bridge HTTP seam
+/// (the One boundary), prior art: the orb endpoint test family
+/// (`orb_endpoint_test.dart`, `orb_rebuild_endpoint_test.dart`).
 Future<(int, String)> _get(Uri base, String path) async {
   final client = HttpClient();
   try {
@@ -47,15 +48,19 @@ void main() {
       await server.stop();
     });
 
-    test('200 with the eight v1 entries — name, kind, resolved pinned '
+    test('200 with the catalogue\'s entries — name, kind, resolved pinned '
         'version', () async {
-      // The pins are the shipped image's ARG defaults, hardcoded here as
+      // The pins are the image definition's ARG defaults, hardcoded here as
       // the independent expectations (the issue #354 convention: the
       // endpoint resolves them off the Dockerfile and a hand-maintained
       // list must agree on both sides). The eight entries whose install
-      // recipes already exist in the shipped image — node+npm, php,
-      // flutter, rust (+ Tauri deps), postgres, redis, typesense, mailhog —
-      // toolchains first, then the services.
+      // recipes ship in the image — node+npm, php, flutter, rust (+ Tauri
+      // deps), postgres, redis, typesense, mailhog — toolchains first, then
+      // the services — plus mysql (issue #859), the service whose recipe
+      // lands in a preset image: the 8.4 LTS minimal generic tarball,
+      // pinned to the version the tarball and its binaries both carry (the
+      // tarball line's revision component never appears in a version
+      // output — verified against the tarballs).
       const expected = [
         {'name': 'node', 'kind': 'toolchain', 'version': '22.14.0'},
         {'name': 'php', 'kind': 'toolchain', 'version': '8.5'},
@@ -65,6 +70,7 @@ void main() {
         {'name': 'redis', 'kind': 'service', 'version': '7.4.0'},
         {'name': 'typesense', 'kind': 'service', 'version': '28.0'},
         {'name': 'mailhog', 'kind': 'service', 'version': '1.0.1'},
+        {'name': 'mysql', 'kind': 'service', 'version': '8.4.13'},
       ];
 
       final (status, body) = await _get(server.baseUri, 'api/orb/catalogue');
@@ -83,7 +89,7 @@ void main() {
         expect(status, 200);
         final decoded = jsonDecode(body) as Map<String, Object?>;
         final entries = decoded['entries']! as List<Object?>;
-        expect(entries, hasLength(8));
+        expect(entries, hasLength(9));
         for (final entry in entries) {
           final row = entry! as Map<String, Object?>;
           final version = row['version']! as String;
@@ -116,6 +122,7 @@ void main() {
           'redis': 'REDIS_VERSION',
           'typesense': 'TYPESENSE_VERSION',
           'mailhog': 'MAILHOG_VERSION',
+          'mysql': 'MYSQL_VERSION',
         };
 
         final (status, body) = await _get(server.baseUri, 'api/orb/catalogue');

@@ -73,12 +73,29 @@ Future<int> runInstructionUnderSh({
   required Map<String, String> env,
   required String nodeVersion,
   required String npmVersion,
+}) => runInstructionUnderShWithFakes(
+  script: script,
+  env: env,
+  fakes: {'node': 'v$nodeVersion', 'npm': npmVersion},
+);
+
+/// Runs one Dockerfile instruction under `/bin/sh` with the Dockerfile's
+/// ARG defaults exported and the [fakes] on PATH — each fake answering the
+/// instruction's tool with the given `--version` output (the entrypoint
+/// harness's precedent, the fake-toolchain pattern generalized): docker
+/// runs the RUN under `set -e`, so the exit code here is the build's
+/// verdict. [fakes] maps the tool name to the output its `--version`
+/// answers — the recipe's enforcement greps that output against the pin,
+/// so a version matching the pin passes and a drift fails.
+Future<int> runInstructionUnderShWithFakes({
+  required String script,
+  required Map<String, String> env,
+  required Map<String, String> fakes,
 }) async {
   final root = await Directory.systemTemp.createTemp('oc-orb-pin-');
   try {
     final bin = Directory('${root.path}/bin')..createSync();
-    fakeToolchain(bin, 'node', 'v$nodeVersion');
-    fakeToolchain(bin, 'npm', npmVersion);
+    fakes.forEach((name, version) => fakeToolchain(bin, name, version));
     final result = await Process.run(
       '/bin/sh',
       ['-c', script],

@@ -214,6 +214,132 @@ void main() {
     });
   });
 
+  group('the mysql recipe (issue #859)', () {
+    // The mysql pick: a service pick, nothing else — the recipe's layer in
+    // isolation.
+    const mysqlDescriptor = <String, Object?>{
+      'name': 'mysql-app',
+      'toolchains': <String>[],
+      'services': ['mysql'],
+      'packages': <String>[],
+      'sources': <String>[],
+    };
+
+    test('the mysql pick generates the 8.4 LTS minimal tarball layer — the '
+        'server and the clients', () {
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: mysqlDescriptor,
+      );
+
+      // The catalogue's resolved pin (the embedded Dockerfile's ARG
+      // default — the single source, issue #354): the generated ARG
+      // carries exactly the version the Catalogue resolves for the entry.
+      final mysql = OrbCatalogue.resolved().firstWhere(
+        (row) => row['name'] == 'mysql',
+      );
+      expect(dockerfile, contains('FROM orb:base-abc123def456'));
+      expect(dockerfile, contains('ARG MYSQL_VERSION=${mysql['version']}'));
+      // The 8.4 LTS **minimal** generic tarball — the footprint choice
+      // (~80 MB vs ~834 MB full): the minimal variant excludes the debug
+      // binaries and strips the debug symbols, at the exact pin in the
+      // URL (no rolling latest, spec §5.1).
+      expect(
+        dockerfile,
+        contains(
+          r'mysql-${MYSQL_VERSION}-linux-glibc2.28-x86_64-minimal.tar.xz',
+        ),
+      );
+      // The server and the clients: the tarball's bin tree (mysqld + the
+      // client programs) rides into /usr/local/bin, and both the server
+      // and the client binaries are exercised at build time.
+      expect(dockerfile, contains('/usr/local/mysql/bin'));
+      expect(dockerfile, contains('mysqld --version'));
+      expect(dockerfile, contains('mysql --version'));
+    });
+
+    test(
+      'the mysql pin enforcement fails the build on version drift',
+      () async {
+        // The enforcement mirrors the node recipe's idiom (spec §5.1): the
+        // produced version is grepped against the pin ARG — a drift makes
+        // the grep miss and the RUN (set -e) fail the build. Verified
+        // without a build: the enforcement runs under /bin/sh against fake
+        // mysqld/mysql answering the versions the real 8.4 LTS binaries
+        // answer — the versions matching the pin pass, a drift fails.
+        if (skipOnNonPosixHost()) return;
+        final dockerfile = OrbPresetDockerfile.generate(
+          baseTag: 'orb:base-abc123def456',
+          descriptor: mysqlDescriptor,
+        );
+        // The enforcement RUN: the generated RUN carrying the pin-check
+        // idiom (the grep against the pin ARG) — exactly one.
+        final enforcement = dockerfileRunInstructions(dockerfile)
+            .where((run) => run.contains('grep -q'))
+            .toList();
+        expect(enforcement, hasLength(1));
+        // The ARG defaults the Dockerfile pins — the environment docker
+        // expands into the build (what the RUN sees).
+        final args = dockerfileArgDefaults(dockerfile);
+        final pin = args['MYSQL_VERSION']!;
+
+        // The produced versions match the pin: the enforcement passes. The
+        // fakes answer what every real 8.4 LTS binary answers — "Ver <the
+        // three-component version> for Linux on x86_64 (…)": the tarball's
+        // revision component never appears in a version output (verified
+        // against both 8.4 LTS tarballs).
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {
+              'mysqld':
+                  'mysqld  Ver $pin for Linux on x86_64 '
+                  '(MySQL Community Server - GPL)',
+              'mysql':
+                  'mysql  Ver $pin for Linux on x86_64 '
+                  '(MySQL Community Server - GPL)',
+            },
+          ),
+          0,
+        );
+        // A mysqld drift: the produced version differs from the pin — the
+        // build fails.
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {
+              'mysqld':
+                  'mysqld  Ver 99.0.0 for Linux on x86_64 '
+                  '(MySQL Community Server - GPL)',
+              'mysql':
+                  'mysql  Ver $pin for Linux on x86_64 '
+                  '(MySQL Community Server - GPL)',
+            },
+          ),
+          isNot(0),
+        );
+        // A mysql drift: the same verdict.
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {
+              'mysqld':
+                  'mysqld  Ver $pin for Linux on x86_64 '
+                  '(MySQL Community Server - GPL)',
+              'mysql':
+                  'mysql  Ver 99.0.0 for Linux on x86_64 '
+                  '(MySQL Community Server - GPL)',
+            },
+          ),
+          isNot(0),
+        );
+      },
+    );
+  });
+
   group('the generated context materializes (issue #851)', () {
     late Directory dir;
     late OrbBuildContext context;
