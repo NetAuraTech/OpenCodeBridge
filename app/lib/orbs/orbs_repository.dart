@@ -318,6 +318,38 @@ class OrbsRepository {
     }
   }
 
+  /// Bind a project's image default (spec #846, issue #855's store; the
+  /// wizard's confirm action is #871): `POST /api/orb/image-defaults`
+  /// with the `{"project": …, "preset": …}` body — the bridge resolves the
+  /// reference against the preset tier before storing it (a name the tier
+  /// does not carry is the family's named 404 `preset_not_found`, an
+  /// [OrbPresetError]; a malformed body is a 400 `invalid_body`). Success
+  /// is 200 with the stored pair — a set replaces the project's previous
+  /// reference (there is no clear-default action, spec #846). The UI's
+  /// write carries no session: the human is unrestricted (the #819
+  /// host-only guard's null/empty rule).
+  Future<void> setImageDefault(String projectId, String preset) async {
+    try {
+      final response = await bridgeRequest(
+        sharedClientPool.forBase(_base),
+        'POST',
+        _base.replace(path: 'api/orb/image-defaults'),
+        body: jsonEncode({'project': projectId, 'preset': preset}),
+        contentType: ContentType.json,
+      );
+      final body = await response.transform(const Utf8Decoder()).join();
+      if (response.statusCode != HttpStatus.ok) {
+        throw _presetError(response.statusCode, body);
+      }
+    } on OrbPresetError {
+      rethrow;
+    } on OrbsRepositoryError {
+      rethrow;
+    } catch (error) {
+      throw OrbsRepositoryError(0, '$error');
+    }
+  }
+
   /// Create the orb [name] in [project] (spec §2.3). The bridge blocks for
   /// the whole boot (up to its 10-minute wait) before answering 201 — the
   /// create wizard keeps its sheet open over that wait and streams the
