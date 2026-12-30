@@ -96,6 +96,18 @@ _Avoid_: image profile, image template, flavour
 A language/runtime stack an orb image can install, pinned to an explicit version by the app's catalogue (flutter, node, php, rust…). A preset picks toolchains; apt packages and sources are the user's free additions outside the catalogue.
 _Avoid_: dependency, package (a package is an apt addition, not a catalogue toolchain)
 
+**Image default**:
+The image preset a project uses when a spawn names none: a human sets it in the UI (the preset wizard), per project. A project without one shows the invitation in the Orbs tab, and an agent spawn without an `image` argument is refused with the available preset list.
+_Avoid_: default image, preset default
+
+**Legacy image**:
+The all-in-one orb image an existing orb keeps after the preset system ships: no automatic migration, the app never builds it again, and the orb's update recreates on it unchanged. The orb card names it `legacy image`.
+_Avoid_: old image, retired image
+
+**Invitation**:
+The Orbs-tab state of a project without an image default: an explanatory paragraph, a tutorial sheet, and an action opening the preset wizard. Persistent until a default is set — never dismissed, never a one-time announcement; it is the migration UX.
+_Avoid_: prompt, banner, onboarding
+
 **Orb session**:
 A session hosted on an orb's service, as opposed to a session on the host's shared service.
 _Avoid_: child session, subagent session (those are subagent sessions)
