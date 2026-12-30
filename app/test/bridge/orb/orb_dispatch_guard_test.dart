@@ -104,8 +104,8 @@ Map<String, Object?> _taskRecord(String session) => {
 };
 
 class _FakeOpencode extends OpencodeService {
-  SessionDetail Function(String id) detailOf =
-      (id) => throw StateError('getDetail not scripted');
+  SessionDetail Function(String id) detailOf = (id) =>
+      throw StateError('getDetail not scripted');
 
   /// Every prompt delivered, (session id, text) — the refusal tests assert
   /// it stays empty (no session is messaged).
@@ -338,26 +338,29 @@ void main() {
   }
 
   group('the #819 host-only guard (runtime refusal)', () {
-    test('spawn from an orb-hosted caller is refused, nothing dispatched', () async {
-      // The caller session lives on the orb (the home-list stamp).
-      backend.rows = [_row('ses_orb_caller', orb: 'a1b2c3')];
-      final tasks = tasksWith(const []);
-      final server = await serverWith(tasks: tasks);
-      try {
-        final (status, body) = await _postRaw(
-          server.baseUri,
-          '/api/orb/spawn',
-          jsonEncode({'task': 'delegate it', 'session': 'ses_orb_caller'}),
-        );
-        expect(status, 403);
-        expectHostOnlyRefusal(body, 'orb_spawn');
-        // No container, no session: the dispatch never ran.
-        expect(orbs.contract.createSessionCalls, 0);
-        expect(backend.opencode.prompts, isEmpty);
-      } finally {
-        await server.stop();
-      }
-    });
+    test(
+      'spawn from an orb-hosted caller is refused, nothing dispatched',
+      () async {
+        // The caller session lives on the orb (the home-list stamp).
+        backend.rows = [_row('ses_orb_caller', orb: 'a1b2c3')];
+        final tasks = tasksWith(const []);
+        final server = await serverWith(tasks: tasks);
+        try {
+          final (status, body) = await _postRaw(
+            server.baseUri,
+            '/api/orb/spawn',
+            jsonEncode({'task': 'delegate it', 'session': 'ses_orb_caller'}),
+          );
+          expect(status, 403);
+          expectHostOnlyRefusal(body, 'orb_spawn');
+          // No container, no session: the dispatch never ran.
+          expect(orbs.contract.createSessionCalls, 0);
+          expect(backend.opencode.prompts, isEmpty);
+        } finally {
+          await server.stop();
+        }
+      },
+    );
 
     test('wait from an orb-hosted caller is refused', () async {
       backend.rows = [_row('ses_orb_caller', orb: 'a1b2c3')];
@@ -375,57 +378,58 @@ void main() {
       }
     });
 
-    test('stop, delete and export from an orb-hosted caller are refused',
-        () async {
-      backend.rows = [_row('ses_orb_caller', orb: 'a1b2c3')];
-      final server = await serverWith(tasks: tasksWith(const []));
-      try {
-        for (final path in const [
-          '/api/orb/stop',
-          '/api/orb/delete',
-          '/api/orb/export',
-        ]) {
+    test(
+      'stop, delete and export from an orb-hosted caller are refused',
+      () async {
+        backend.rows = [_row('ses_orb_caller', orb: 'a1b2c3')];
+        final server = await serverWith(tasks: tasksWith(const []));
+        try {
+          for (final path in const [
+            '/api/orb/stop',
+            '/api/orb/delete',
+            '/api/orb/export',
+          ]) {
+            final (status, body) = await _postRaw(
+              server.baseUri,
+              path,
+              jsonEncode({'orb': 'worker', 'session': 'ses_orb_caller'}),
+            );
+            expect(status, 403, reason: '$path must refuse the orb caller');
+            expectHostOnlyRefusal(body, 'orb_${path.split('/').last}');
+          }
+          // No orb is stopped/deleted/exported.
+          expect(orbs.stoppedId, isNull);
+          expect(orbs.deletedId, isNull);
+          expect(orbs.exportedId, isNull);
+        } finally {
+          await server.stop();
+        }
+      },
+    );
+
+    test(
+      'message from an orb-hosted caller is refused, no prompt delivered',
+      () async {
+        backend.rows = [_row('ses_orb_caller', orb: 'a1b2c3')];
+        final server = await serverWith(tasks: tasksWith(const []));
+        try {
           final (status, body) = await _postRaw(
             server.baseUri,
-            path,
-            jsonEncode({'orb': 'worker', 'session': 'ses_orb_caller'}),
+            '/api/orb/message',
+            jsonEncode({
+              'orb_session': 'ses_other_orb',
+              'text': 'continue',
+              'session': 'ses_orb_caller',
+            }),
           );
-          expect(status, 403, reason: '$path must refuse the orb caller');
-          expectHostOnlyRefusal(
-            body,
-            'orb_${path.split('/').last}',
-          );
+          expect(status, 403);
+          expectHostOnlyRefusal(body, 'orb_message');
+          expect(backend.opencode.prompts, isEmpty);
+        } finally {
+          await server.stop();
         }
-        // No orb is stopped/deleted/exported.
-        expect(orbs.stoppedId, isNull);
-        expect(orbs.deletedId, isNull);
-        expect(orbs.exportedId, isNull);
-      } finally {
-        await server.stop();
-      }
-    });
-
-    test('message from an orb-hosted caller is refused, no prompt delivered',
-        () async {
-      backend.rows = [_row('ses_orb_caller', orb: 'a1b2c3')];
-      final server = await serverWith(tasks: tasksWith(const []));
-      try {
-        final (status, body) = await _postRaw(
-          server.baseUri,
-          '/api/orb/message',
-          jsonEncode({
-            'orb_session': 'ses_other_orb',
-            'text': 'continue',
-            'session': 'ses_orb_caller',
-          }),
-        );
-        expect(status, 403);
-        expectHostOnlyRefusal(body, 'orb_message');
-        expect(backend.opencode.prompts, isEmpty);
-      } finally {
-        await server.stop();
-      }
-    });
+      },
+    );
 
     test('sessions from an orb-hosted caller is refused', () async {
       backend.rows = [_row('ses_orb_caller', orb: 'a1b2c3')];
@@ -443,28 +447,30 @@ void main() {
       }
     });
 
-    test('the refusal holds in the degraded-list window (durable registry)',
-        () async {
-      // The home list is blind (issue #726's degraded window): the stamp
-      // branch cannot answer, and the durable task-records registry binds
-      // the caller's session to the orb — the guard still refuses.
-      backend.rows = [_row('ses_orb_caller')];
-      final tasks = tasksWith([_taskRecord('ses_orb_caller')]);
-      final server = await serverWith(tasks: tasks);
-      try {
-        backend.blindList = true;
-        final (status, body) = await _postRaw(
-          server.baseUri,
-          '/api/orb/spawn',
-          jsonEncode({'task': 'delegate it', 'session': 'ses_orb_caller'}),
-        );
-        expect(status, 403);
-        expectHostOnlyRefusal(body, 'orb_spawn');
-        expect(orbs.contract.createSessionCalls, 0);
-      } finally {
-        await server.stop();
-      }
-    });
+    test(
+      'the refusal holds in the degraded-list window (durable registry)',
+      () async {
+        // The home list is blind (issue #726's degraded window): the stamp
+        // branch cannot answer, and the durable task-records registry binds
+        // the caller's session to the orb — the guard still refuses.
+        backend.rows = [_row('ses_orb_caller')];
+        final tasks = tasksWith([_taskRecord('ses_orb_caller')]);
+        final server = await serverWith(tasks: tasks);
+        try {
+          backend.blindList = true;
+          final (status, body) = await _postRaw(
+            server.baseUri,
+            '/api/orb/spawn',
+            jsonEncode({'task': 'delegate it', 'session': 'ses_orb_caller'}),
+          );
+          expect(status, 403);
+          expectHostOnlyRefusal(body, 'orb_spawn');
+          expect(orbs.contract.createSessionCalls, 0);
+        } finally {
+          await server.stop();
+        }
+      },
+    );
 
     test('a host caller dispatches exactly as before (unchanged)', () async {
       // No orb stamp: the guard passes the caller through, the dispatch runs.
@@ -518,55 +524,61 @@ void main() {
       }
     });
 
-    test('notify from an orb-hosted session survives (the host contact)',
-        () async {
-      // The guard never touches /api/orb/notify: the notifying session is
-      // orb-hosted (the durable registry binds it after the dispatch), and
-      // the message still reaches the calling session mid-run.
-      backend.rows = [_row('ses_caller')];
-      backend.opencode.detailOf = (id) => SessionDetail(
-        id: id,
-        title: 'task',
-        location: '/workspace',
-        cost: 0,
-        tokens: const TokenUsage(
-          input: 0,
-          output: 0,
-          reasoning: 0,
-          cacheRead: 0,
-          cacheWrite: 0,
-        ),
-      );
-      final server = await serverWith(tasks: tasksWith(const []));
-      try {
-        final (_, spawnBody) = await _postRaw(
-          server.baseUri,
-          '/api/orb/spawn',
-          jsonEncode({
-            'task': 'do the thing',
-            'wait': false,
-            'session': 'ses_caller',
-            'directory': '/home/dev/shop',
-          }),
+    test(
+      'notify from an orb-hosted session survives (the host contact)',
+      () async {
+        // The guard never touches /api/orb/notify: the notifying session is
+        // orb-hosted (the durable registry binds it after the dispatch), and
+        // the message still reaches the calling session mid-run.
+        backend.rows = [_row('ses_caller')];
+        backend.opencode.detailOf = (id) => SessionDetail(
+          id: id,
+          title: 'task',
+          location: '/workspace',
+          cost: 0,
+          tokens: const TokenUsage(
+            input: 0,
+            output: 0,
+            reasoning: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+          ),
         );
-        final taskSession =
-            (jsonDecode(spawnBody) as Map<String, Object?>)['session'] as String;
-        // The dispatch's own prompt (the task text to the orb's session) is
-        // not the notify: clear the record before the notify lands.
-        backend.opencode.prompts.clear();
+        final server = await serverWith(tasks: tasksWith(const []));
+        try {
+          final (_, spawnBody) = await _postRaw(
+            server.baseUri,
+            '/api/orb/spawn',
+            jsonEncode({
+              'task': 'do the thing',
+              'wait': false,
+              'session': 'ses_caller',
+              'directory': '/home/dev/shop',
+            }),
+          );
+          final taskSession =
+              (jsonDecode(spawnBody) as Map<String, Object?>)['session']
+                  as String;
+          // The dispatch's own prompt (the task text to the orb's session) is
+          // not the notify: clear the record before the notify lands.
+          backend.opencode.prompts.clear();
 
-        final (status, _) = await _postRaw(
-          server.baseUri,
-          '/api/orb/notify',
-          jsonEncode({'message': 'the commit is done', 'session': taskSession}),
-        );
-        expect(status, 204);
-        expect(backend.opencode.prompts, [
-          ('ses_caller', 'Orb worker reports: the commit is done'),
-        ]);
-      } finally {
-        await server.stop();
-      }
-    });
+          final (status, _) = await _postRaw(
+            server.baseUri,
+            '/api/orb/notify',
+            jsonEncode({
+              'message': 'the commit is done',
+              'session': taskSession,
+            }),
+          );
+          expect(status, 204);
+          expect(backend.opencode.prompts, [
+            ('ses_caller', 'Orb worker reports: the commit is done'),
+          ]);
+        } finally {
+          await server.stop();
+        }
+      },
+    );
   });
 }

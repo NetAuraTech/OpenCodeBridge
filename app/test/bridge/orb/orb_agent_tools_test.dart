@@ -591,7 +591,9 @@ function bridgeUrl() {''';
     // The registration gate: inside an orb only orb_notify is added.
     expect(
       source,
-      contains('if (!orbHosted || tool.name === "orb_notify") editor.add(tool)'),
+      contains(
+        'if (!orbHosted || tool.name === "orb_notify") editor.add(tool)',
+      ),
     );
     // The refusal render: the shared helper (the bridge carries the
     // canonical task-steering reason in `details`) + one branch per
@@ -617,7 +619,7 @@ function bridgeUrl() {''';
 
   // The policy's runtime shape, through node: the registered tool names
   // with and without the container's env marker.
-  Future<List<String>> _registeredToolNames({
+  Future<List<String>> registeredToolNames({
     required String source,
     Map<String, String> environment = const {},
   }) async {
@@ -669,25 +671,31 @@ process.stdout.write(JSON.stringify(Object.keys(tools)))
     // surface only. The question flow rides opencode's native question tool
     // (not this plugin), and the bridge relays it to the host.
     expect(
-      await _registeredToolNames(source: source, environment: {'ORB_ID': 'a1b2c3'}),
+      await registeredToolNames(
+        source: source,
+        environment: {'ORB_ID': 'a1b2c3'},
+      ),
       ['orb_notify'],
     );
 
     // The host (no marker): the full surface, unchanged — spawning, trees,
     // and every control behave exactly as before.
-    final host = await _registeredToolNames(source: source);
+    final host = await registeredToolNames(source: source);
     expect(host, hasLength(9));
-    expect(host, containsAll(const [
-      'orb_spawn',
-      'orb_wait',
-      'orb_stop',
-      'orb_delete',
-      'orb_export',
-      'orb_answer_question',
-      'orb_message',
-      'orb_notify',
-      'orb_sessions',
-    ]));
+    expect(
+      host,
+      containsAll(const [
+        'orb_spawn',
+        'orb_wait',
+        'orb_stop',
+        'orb_delete',
+        'orb_export',
+        'orb_answer_question',
+        'orb_message',
+        'orb_notify',
+        'orb_sessions',
+      ]),
+    );
   });
 
   test('the management tools render the bridge\'s host-only refusal with '

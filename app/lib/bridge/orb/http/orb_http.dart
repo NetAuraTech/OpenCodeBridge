@@ -844,10 +844,7 @@ Future<void> _handleOrbControl(
   await _withOrbErrorMapping(response, () async {
     // Issue #819: host-only — an orb-hosted caller is refused before the
     // lifecycle operation (no orb is stopped/deleted/exported).
-    await tasks.refuseOrbHostedCaller(
-      callerSession,
-      tool: 'orb_$action',
-    );
+    await tasks.refuseOrbHostedCaller(callerSession, tool: 'orb_$action');
     final record = await tasks.resolveOrb(
       ref,
       callerSession: callerSession,
@@ -1065,10 +1062,7 @@ Future<void> _handleOrbMessage(
     // Issue #819: host-only — an orb-hosted caller is refused before any
     // orb session is messaged (orb_message is the continuation channel of
     // delegation, not host contact; the orb's host contact is orb_notify).
-    await tasks.refuseOrbHostedCaller(
-      callerSession,
-      tool: 'orb_message',
-    );
+    await tasks.refuseOrbHostedCaller(callerSession, tool: 'orb_message');
     // The orb the session lives on — the orb domain's session-ownership
     // resolver (ticket #733): transient stamp first, durable task-records
     // registry fallback second (issue #726 — the degraded-list window must
@@ -1201,10 +1195,7 @@ Future<void> _handleOrbSessions(
   await _withOrbErrorMapping(response, () async {
     // Issue #819: host-only — an orb-hosted caller is refused before the
     // discovery read (the management surface's listing).
-    await tasks.refuseOrbHostedCaller(
-      callerSession,
-      tool: 'orb_sessions',
-    );
+    await tasks.refuseOrbHostedCaller(callerSession, tool: 'orb_sessions');
     final rows = await tasks.orbSessions(callerSession: callerSession);
     // The orb id → name map the rows' orbNames resolve through (the tool
     // renders it once; the rows already carry the name per row).
