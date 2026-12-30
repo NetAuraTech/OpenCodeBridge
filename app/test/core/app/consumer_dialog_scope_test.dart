@@ -277,6 +277,9 @@ class _FakeLauncher implements BridgeLauncher {
   int stopCalls = 0;
 
   @override
+  Stream<BridgeRespawnEvent> get respawnEvents => const Stream.empty();
+
+  @override
   Future<Uri> start() async {
     startCalls++;
     return healthUri ?? Uri.parse('http://127.0.0.1:1/');

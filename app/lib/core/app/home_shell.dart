@@ -11,6 +11,7 @@ import '../ui/locale.dart';
 import '../../settings/settings_providers.dart';
 import 'app_providers.dart';
 import 'bridge_down_banner.dart';
+import 'bridge_respawn_banner.dart';
 import '../../docker/presentation/docker_tab.dart';
 import '../../orbs/presentation/orbs_tab.dart';
 import '../../sessions/presentation/sessions_tab.dart';
@@ -96,8 +97,12 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         top: true,
         child: Column(
           children: [
-            // The bridge-down error surface (issue #513, ADR-0013): the
-            // visible error + manual relaunch banner, above the tabs — it
+            // The bounded auto-respawn notice (issue #834, amending
+            // ADR-0013's crash policy): the visible attempt banner while the
+            // launcher restarts a crashed child and after it succeeds.
+            const BridgeRespawnBanner(),
+            // The terminal bridge-down error surface (issue #513, ADR-0013):
+            // the visible error + manual relaunch banner, above the tabs — it
             // shows only in server mode when the app-owned bridge child is
             // unreachable (the root reports it on [bridgeStatusProvider]);
             // client mode never shows it. The discreet connection indicator

@@ -227,6 +227,72 @@ abstract class _$BridgeStatus extends $Notifier<BridgeDownError?> {
   }
 }
 
+/// The kept-alive home of the visible auto-respawn notice (issue #834). The
+/// root drives it from the launcher's respawn events; the shell's respawn
+/// banner reads it through `ref.watch(bridgeRespawnProvider)`.
+
+@ProviderFor(BridgeRespawn)
+final bridgeRespawnProvider = BridgeRespawnProvider._();
+
+/// The kept-alive home of the visible auto-respawn notice (issue #834). The
+/// root drives it from the launcher's respawn events; the shell's respawn
+/// banner reads it through `ref.watch(bridgeRespawnProvider)`.
+final class BridgeRespawnProvider
+    extends $NotifierProvider<BridgeRespawn, BridgeRespawnNotice?> {
+  /// The kept-alive home of the visible auto-respawn notice (issue #834). The
+  /// root drives it from the launcher's respawn events; the shell's respawn
+  /// banner reads it through `ref.watch(bridgeRespawnProvider)`.
+  BridgeRespawnProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'bridgeRespawnProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$bridgeRespawnHash();
+
+  @$internal
+  @override
+  BridgeRespawn create() => BridgeRespawn();
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(BridgeRespawnNotice? value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<BridgeRespawnNotice?>(value),
+    );
+  }
+}
+
+String _$bridgeRespawnHash() => r'8f783f58a40e903a8ff945623f05561bab2513a9';
+
+/// The kept-alive home of the visible auto-respawn notice (issue #834). The
+/// root drives it from the launcher's respawn events; the shell's respawn
+/// banner reads it through `ref.watch(bridgeRespawnProvider)`.
+
+abstract class _$BridgeRespawn extends $Notifier<BridgeRespawnNotice?> {
+  BridgeRespawnNotice? build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref = this.ref as $Ref<BridgeRespawnNotice?, BridgeRespawnNotice?>;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<BridgeRespawnNotice?, BridgeRespawnNotice?>,
+              BridgeRespawnNotice?,
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, build);
+  }
+}
+
 /// The app-level, kept-alive home of the root's imperative app actions
 /// (issue #469): the [AppActionsBag] the presentation reads through
 /// `ref.watch(appActionsProvider)` instead of receiving the callbacks down

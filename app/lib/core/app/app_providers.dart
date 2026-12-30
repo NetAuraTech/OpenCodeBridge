@@ -101,13 +101,55 @@ class BridgeStatus extends _$BridgeStatus {
   }
 }
 
-/// The user-facing bridge-down error (issue #513): what the shell's banner
-/// shows when the app-owned bridge child process is unreachable — the crash
-/// policy ADR-0013 records (visible error + manual relaunch, no
-/// auto-respawn). [message] names the failure ("The bridge stopped
-/// answering", "The bridge could not be relaunched: …"); [onRelaunch] is
-/// the manual relaunch action the banner's button drives (the root's
-/// respawn path: spawn, wait for health, re-seed the providers).
+/// A visible bounded auto-respawn notice (issue #834): shown while the
+/// launcher is automatically restarting a crashed bridge child and after the
+/// restart succeeds, so the attempts are seen rather than retried into
+/// silence. `null` when there is no notice (normal operation, terminal
+/// failure, client mode).
+class BridgeRespawnNotice {
+  const BridgeRespawnNotice({
+    required this.message,
+    required this.attempt,
+    required this.maxAttempts,
+    required this.isRestarting,
+  });
+
+  /// The user-facing notice text ("Restarting the bridge (attempt 1/3)…",
+  /// "Bridge restarted (attempt 1/3)").
+  final String message;
+
+  /// The 1-based attempt number this notice refers to.
+  final int attempt;
+
+  /// The bounded attempt cap.
+  final int maxAttempts;
+
+  /// Whether the attempt is still running (true) or succeeded (false).
+  final bool isRestarting;
+}
+
+/// The kept-alive home of the visible auto-respawn notice (issue #834). The
+/// root drives it from the launcher's respawn events; the shell's respawn
+/// banner reads it through `ref.watch(bridgeRespawnProvider)`.
+@Riverpod(keepAlive: true)
+class BridgeRespawn extends _$BridgeRespawn {
+  @override
+  BridgeRespawnNotice? build() => null;
+
+  /// Reports (or clears, with `null`) the current auto-respawn notice.
+  void report(BridgeRespawnNotice? notice) {
+    state = notice;
+  }
+}
+
+/// The user-facing bridge-down error (issue #513, amended by issue #834): what
+/// the shell's banner shows when the app-owned bridge child process is
+/// unreachable — the terminal crash-policy surface (after the bounded
+/// auto-respawn budget is exhausted, or when a relaunch fails).
+/// [message] names the failure ("The bridge stopped answering", "The bridge
+/// could not be relaunched: …"); [onRelaunch] is the manual relaunch action
+/// the banner's button drives (the root's respawn path: spawn, wait for
+/// health, re-seed the providers).
 ///
 /// Deliberate indirection (feature-envy call, #515 review): the relaunch
 /// action rides the error object instead of a banner widget parameter

@@ -510,6 +510,9 @@ enum AppStringKey {
   modeStart,
   bridgeDownStopped,
   bridgeDownRelaunchFailed,
+  bridgeDownRestartExhausted,
+  bridgeRespawning,
+  bridgeRestarted,
   relaunchBridge,
   connectionConnected,
   connectionDisconnected,
@@ -1107,6 +1110,11 @@ const Map<AppStringKey, String> _english = {
       'The bridge stopped answering. Relaunch it to continue.',
   AppStringKey.bridgeDownRelaunchFailed:
       'The bridge could not be relaunched: {error}',
+  AppStringKey.bridgeDownRestartExhausted:
+      'The bridge could not be restarted after {attempts} attempts: {error}',
+  AppStringKey.bridgeRespawning:
+      'The bridge stopped. Restarting (attempt {attempt}/{max})…',
+  AppStringKey.bridgeRestarted: 'Bridge restarted (attempt {attempt}/{max})',
   AppStringKey.relaunchBridge: 'Relaunch bridge',
   AppStringKey.connectionConnected: 'Bridge connected',
   AppStringKey.connectionDisconnected: 'Bridge disconnected',
@@ -1719,6 +1727,11 @@ const Map<AppStringKey, String> _french = {
       'Le pont a cessé de répondre. Relancez-le pour continuer.',
   AppStringKey.bridgeDownRelaunchFailed:
       'Le pont n’a pas pu être relancé : {error}',
+  AppStringKey.bridgeDownRestartExhausted:
+      'Le pont n’a pas pu être redémarré après {attempts} tentatives : {error}',
+  AppStringKey.bridgeRespawning:
+      'Le pont s’est arrêté. Redémarrage (tentative {attempt}/{max})…',
+  AppStringKey.bridgeRestarted: 'Pont redémarré (tentative {attempt}/{max})',
   AppStringKey.relaunchBridge: 'Relancer le pont',
   AppStringKey.connectionConnected: 'Pont connecté',
   AppStringKey.connectionDisconnected: 'Pont déconnecté',
