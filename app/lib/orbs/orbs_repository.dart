@@ -9,7 +9,8 @@ import 'package:opencodebridge/sessions/model/session.dart';
 
 /// The app-side data layer of the bridge's orb endpoints (issue #93, #96):
 /// the orb list (with the optional PR state), the creation (which blocks
-/// for the whole boot), the shared-base-image rebuild, and the explicit
+/// for the whole boot), the image rebuild retargeted to every preset
+/// (issues #92, #879), and the explicit
 /// orphan cleanup. The app talks only to the bridge (ADR-0001): in server
 /// mode that is loopback, in client mode the same API behind the tunnel.
 ///
@@ -277,10 +278,16 @@ class OrbsRepository {
     }
   }
 
-  /// The explicit shared-base-image rebuild (spec §5.3, #92): the tag of
-  /// the freshly built image; the build logs stream as events. A 503
-  /// `docker_unavailable` or a 502 failure is an [OrbsRepositoryError].
-  Future<String> rebuildImage() async {
+  /// The explicit image rebuild retargeted to every preset (spec §5.3,
+  /// issues #92/#879): `POST /api/orb/image/rebuild` rebuilds **every
+  /// preset's expected image** — the sweep iterates the preset tier and
+  /// rebuilds each `orb:<slug>-<hash>` from its generated context (the
+  /// mechanism base built once at the ensure chain's head, issue #849) —
+  /// and answers `{"tags": […]}`, the rebuilt images' tags (the snackbar
+  /// names them); the build logs stream as events. A 503
+  /// `docker_unavailable` or a 502 failure (the named `docker_build_failed`
+  /// of the first failed build) is an [OrbsRepositoryError].
+  Future<List<String>> rebuildImage() async {
     try {
       final response = await bridgeRequest(
         sharedClientPool.forBase(_base),
@@ -292,8 +299,13 @@ class OrbsRepository {
         throw OrbsRepositoryError(response.statusCode, body);
       }
       final decoded = jsonDecode(body);
-      final tag = decoded is Map<String, Object?> ? decoded['tag'] : null;
-      return tag is String ? tag : '';
+      final tags = decoded is Map<String, Object?> ? decoded['tags'] : null;
+      return tags is List
+          ? [
+              for (final item in tags)
+                if (item is String) item,
+            ]
+          : const <String>[];
     } on OrbsRepositoryError {
       rethrow;
     } catch (error) {

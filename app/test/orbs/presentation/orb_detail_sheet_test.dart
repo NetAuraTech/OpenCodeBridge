@@ -75,7 +75,7 @@ class _FakeOrbsRepository extends OrbsRepository {
       throw UnimplementedError();
 
   @override
-  Future<String> rebuildImage() async => '';
+  Future<List<String>> rebuildImage() async => const <String>[];
 
   @override
   Future<void> deleteOrphan(String id) async {}

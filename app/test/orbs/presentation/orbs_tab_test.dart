@@ -261,7 +261,10 @@ class _FakeOrbsRepository extends OrbsRepository {
   Completer<void>? createGate;
 
   Object? rebuildError;
-  String rebuildTag = 'orb:abc123';
+
+  /// The (issue #879) rebuild script: the tags [rebuildImage] answers —
+  /// every preset's expected image, rebuilt on demand.
+  List<String> rebuildTags = const ['orb:abc123'];
   Object? deleteError;
 
   /// The (issue #97) lifecycle scripts: errors, gates, and the wake/session
@@ -360,11 +363,11 @@ class _FakeOrbsRepository extends OrbsRepository {
   }
 
   @override
-  Future<String> rebuildImage() async {
+  Future<List<String>> rebuildImage() async {
     rebuildCalls++;
     final error = rebuildError;
     if (error is Object) throw error;
-    return rebuildTag;
+    return rebuildTags;
   }
 
   @override
@@ -1507,6 +1510,19 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Could not rebuild the image.'), findsOneWidget);
+      });
+
+      testWidgets('the shared-base-image label is retired (issue #879)', (
+        tester,
+      ) async {
+        // The label named the retired all-in-one image: the rebuild
+        // retargeted to every preset's expected image, and the label is
+        // gone from the UI — no replacement copy takes its place.
+        await _pumpTab(tester, orbs: [_running]);
+
+        expect(find.text('Shared base image'), findsNothing);
+        // The rebuild control itself stays — retargeted, not removed.
+        expect(find.byKey(const ValueKey('orbs-rebuild')), findsOneWidget);
       });
     });
 

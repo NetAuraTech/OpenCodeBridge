@@ -825,19 +825,21 @@ class OrbsTabController extends _$OrbsTabController {
     }
   }
 
-  /// The global image rebuild (spec §5.3, #92): the tag lands in a snackbar.
-  /// Guarded against a re-issue while the build is in flight.
+  /// The global image rebuild (spec §5.3, issues #92/#879): the sweep
+  /// rebuilds every preset's expected image; the rebuilt images' tags land
+  /// in a snackbar. Guarded against a re-issue while the sweep is in
+  /// flight.
   Future<String?> rebuildImage() async {
     final repository = ref.read(orbsProvider);
     if (repository == null || state.rebuildBusy) return null;
     _update((s) => s.copyWith(rebuildBusy: true));
     try {
-      final tag = await repository.rebuildImage();
+      final tags = await repository.rebuildImage();
       _update((s) => s.copyWith(rebuildBusy: false));
       if (!_alive) return null;
-      return tag.isEmpty
+      return tags.isEmpty
           ? _l10n.t(AppStringKey.imageRebuildFinished)
-          : _l10n.fmt(AppStringKey.imageRebuilt, {'tag': tag});
+          : _l10n.fmt(AppStringKey.imageRebuilt, {'tag': tags.join(', ')});
     } catch (_) {
       _update((s) => s.copyWith(rebuildBusy: false));
       if (!_alive) return null;
