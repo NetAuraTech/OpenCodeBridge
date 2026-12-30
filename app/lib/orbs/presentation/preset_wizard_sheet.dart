@@ -1,10 +1,13 @@
-/// The image-preset wizard's bottom sheet (spec #846, issue #868): one
-/// scrollable sheet mirroring the create-orb sheet's shape (ADR-0011),
-/// scaffolded in three sections — **SOURCE** (pick an existing preset or
-/// create a new one) → **COMPOSITION** → **PREVIEW**. This ticket builds
-/// the scaffold and the SOURCE section in full; COMPOSITION (#869) and
-/// PREVIEW (#870–#871) are scaffold slots — their section containers
-/// stand, their content does not.
+/// The image-preset wizard's bottom sheet (spec #846, issues #868 and
+/// #869): one scrollable sheet mirroring the create-orb sheet's shape
+/// (ADR-0011), scaffolded in three sections — **SOURCE** (pick an existing
+/// preset or create a new one) → **COMPOSITION** → **PREVIEW**. #868 built
+/// the scaffold and the SOURCE section; #869 builds the COMPOSITION
+/// section in full — the grouped catalogue toolchain and service chips
+/// pre-selected from the stack detection, the free apt packages and
+/// sources, and the editable name with its slug validation surfaced as
+/// named errors; PREVIEW (#870–#871) stays a scaffold slot — its section
+/// container stands, its content does not.
 ///
 /// SOURCE lists the stored presets over the tab-scoped autoDispose
 /// [orbPresetsProvider] — the client half's tier over the bridge's preset
@@ -12,20 +15,33 @@
 /// tool lists from): each row the preset's name and its composition summary
 /// (the Image presets section's row idiom, #865), the empty and error
 /// states as the section does, plus the "create a new one" option — the
-/// wizard's own new-composition flow, whose handoff target is the
-/// scaffold's COMPOSITION slot (#869 pre-fills it from stack detection;
-/// the detection wiring is #869's, not this ticket's).
+/// wizard's own new-composition flow, which hands off to the COMPOSITION
+/// slot (#869 pre-fills it from stack detection).
+///
+/// COMPOSITION (issue #869) is the new preset's composition, sheet-scoped
+/// state like the SOURCE pick: the editable name (its slug validation —
+/// the bridge's rule mirrored client-side, each violation its named
+/// error), the Catalogue's chips grouped toolchains / services over
+/// `GET /api/orb/catalogue` (issue #847's read, fresh at open), and the
+/// free apt packages and sources (the preset form dialog's
+/// comma-separated-token idiom, #866). The stack detection — `GET
+/// /api/orb/stacks` for the sheet's [projectId] (issue #867's read, fresh
+/// at open) — pre-selects every detected chip when the human creates a new
+/// one: the proposal is a review, not a research task, the human prunes.
+/// Without a project there is no detection and the composition starts
+/// empty (stacks can be added manually); an existing pick binds as-is at
+/// the confirm (#871) — the COMPOSITION is the new flow's composition.
 ///
 /// The SOURCE pick is one exclusive radio group (the settings' selection
 /// idiom): the preset names and [newPresetSource] — nothing is picked until
 /// the human chooses. The pick is the sheet's own state (sheet-scoped, like
-/// the create-orb sheet's form fields); #869–#871 build the later sections'
+/// the create-orb sheet's form fields); #870–#871 build the later sections'
 /// state on it (the pick tells them whether the composition is new —
 /// detection pre-fill — or an existing preset, bound as-is at the confirm).
 ///
 /// Riverpod (ADR-0011): the sheet is a consumer widget — the locale from
 /// the app settings, the presets from the tab-scoped provider it keeps
-/// alive by watching it, and the load kicked off on mount, deferred out of
+/// alive by watching it, and the loads kicked off on mount, deferred out of
 /// the widget lifecycle like the tab's kicks (the notifier guards a
 /// re-issue, so a tab that already fetched makes the kick a no-op).
 ///
@@ -42,6 +58,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/locale.dart';
 import '../../settings/settings_providers.dart';
+import '../model/orb_catalogue.dart';
 import '../orbs_providers.dart';
 import 'image_presets_section.dart';
 
@@ -52,8 +69,31 @@ import 'image_presets_section.dart';
 /// group's two kinds stay distinct whatever the tier holds.
 const String newPresetSource = '#new';
 
+/// The preset-name slug (issue #850, mirrored client-side for the wizard's
+/// live validation — the bridge's store stays the arbiter): a lowercase
+/// letter or digit first, then lowercase letters, digits or hyphens — the
+/// name is the descriptor's path-safe filename.
+final RegExp _presetSlug = RegExp(r'^[a-z0-9][a-z0-9-]*$');
+
+/// The name's maximum length (issue #850's rule, mirrored client-side):
+/// the descriptor stays a sane path segment.
+const int _presetNameMaxLength = 64;
+
+/// The reserved prefix (spec #846, issue #850's rule, mirrored
+/// client-side): the base tag's vocabulary — a preset slug starting with
+/// `base` is refused, so a preset name can never be confused with the base
+/// image's tag.
+const String _presetReservedPrefix = 'base';
+
 class PresetWizardSheet extends ConsumerStatefulWidget {
-  const PresetWizardSheet({super.key});
+  const PresetWizardSheet({super.key, this.projectId});
+
+  /// The project whose checkout the stack detection reads (issue #867) —
+  /// the entry points (#874's create-orb gate, the invitation's action,
+  /// #880's Change-default re-open) pass the project they act on; `null`
+  /// reads no detection: the composition starts empty and stacks are added
+  /// manually.
+  final String? projectId;
 
   @override
   ConsumerState<PresetWizardSheet> createState() => _PresetWizardSheetState();
@@ -65,18 +105,97 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
   /// human picks.
   String? _source;
 
+  // The COMPOSITION's state (issue #869), sheet-scoped like the SOURCE
+  // pick: the editable name and the free apt lists as text controllers
+  // (the preset form dialog's idiom, #866 — comma-separated tokens), the
+  // picked catalogue names, and the two composition reads.
+  late final TextEditingController _name;
+  late final TextEditingController _packages;
+  late final TextEditingController _sources;
+  final Set<String> _picked = <String>{};
+
+  /// The Catalogue rows the chips render from (issue #847's read) — `null`
+  /// until the first successful load; a failed read leaves the chip area
+  /// empty (the confirm's bridge-side validation is the arbiter, #871).
+  List<OrbCatalogueRow>? _catalogue;
+
+  /// The detected stack names (issue #867's read, fresh at open) — `null`
+  /// until the read answers; a failed read pre-selects nothing (the
+  /// composition starts empty — stacks can be added manually).
+  Set<String>? _detected;
+
   @override
   void initState() {
     super.initState();
+    _name = TextEditingController();
+    _packages = TextEditingController();
+    _sources = TextEditingController();
     // The presets load is deferred out of the widget lifecycle like the
     // tab's kicks (the tab's initState pattern): the notifier's load
     // writes to its state, which Riverpod forbids during the widget's
     // initState / build. The tab that opened the sheet has usually kicked
     // the load already — the notifier guards a re-issue, so the kick is a
     // no-op then; standalone, the sheet is self-sufficient.
+    //
+    // The composition reads (issue #869) ride the same deferral: the
+    // Catalogue and — when the sheet knows its project — the stack
+    // detection, both fresh at open.
     scheduleMicrotask(() {
-      if (mounted) ref.read(orbPresetsProvider.notifier).load();
+      if (!mounted) return;
+      ref.read(orbPresetsProvider.notifier).load();
+      _loadComposition();
     });
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _packages.dispose();
+    _sources.dispose();
+    super.dispose();
+  }
+
+  /// The composition reads (issue #869): the Catalogue (the chips' source —
+  /// issue #847's read) and, when the sheet knows its project, the stack
+  /// detection (the pre-fill — issue #867's read, fresh at open). Each read
+  /// degrades on its own: a failed Catalogue leaves the chip area empty; a
+  /// failed detection pre-selects nothing — the composition starts empty
+  /// and stacks can be added manually. The confirm's bridge-side
+  /// validation is the arbiter (#871).
+  Future<void> _loadComposition() async {
+    final repository = ref.read(orbsProvider);
+    if (repository == null) return;
+    try {
+      final catalogue = await repository.listCatalogue();
+      if (!mounted) return;
+      setState(() => _catalogue = catalogue);
+    } catch (_) {
+      // The chip area stays empty — the read failed (see above).
+    }
+    final projectId = widget.projectId;
+    if (projectId == null) return;
+    try {
+      final stacks = await repository.listStacks(projectId);
+      if (!mounted) return;
+      setState(() {
+        _detected = {for (final stack in stacks) stack.name};
+        _applyDetection();
+      });
+    } catch (_) {
+      // No pre-selection — the read failed (see above).
+    }
+  }
+
+  /// The detection pre-fill (issues #867/#868): every detected stack is
+  /// proposed **pre-selected** — the proposal is a review, not a research
+  /// task, and the human prunes in the wizard. It applies to the new-
+  /// composition flow only (picking "create a new one" activates it — the
+  /// existing pick binds as-is at the confirm, #871), whenever its trigger
+  /// lands first: the pick or the read.
+  void _applyDetection() {
+    final detected = _detected;
+    if (_source != newPresetSource || detected == null) return;
+    _picked.addAll(detected);
   }
 
   @override
@@ -151,7 +270,12 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
           groupValue: _source,
           onChanged: (value) {
             if (value == null) return;
-            setState(() => _source = value);
+            setState(() {
+              _source = value;
+              // Picking "create a new one" activates the new composition —
+              // the detection pre-fill applies what already landed (#869).
+              if (value == newPresetSource) _applyDetection();
+            });
           },
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -206,17 +330,155 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
     );
   }
 
-  /// The **COMPOSITION** slot (spec #846): the scaffold's section
-  /// container — #869 builds the content (the grouped catalogue toolchain
-  /// and service chips, the free apt packages and sources, the editable
-  /// name, the detection pre-fill). The container stands until then.
+  /// The **COMPOSITION** section (spec #846, issue #869): the new preset's
+  /// composition — the editable name (its slug validation surfaced as named
+  /// errors, the bridge's rule mirrored client-side), the Catalogue's chips
+  /// grouped toolchains / services (issue #847's read) pre-selected from
+  /// the stack detection when the human creates a new one (issue #867's
+  /// read — every detection pre-selected, the human prunes), and the free
+  /// apt packages and sources (the preset form dialog's comma-separated-
+  /// token idiom, #866). An existing pick binds as-is at the confirm (#871)
+  /// — this section is the new flow's composition.
   Widget _compositionSection(AppLocalizations l10n) {
+    final scheme = Theme.of(context).colorScheme;
+    final catalogue = _catalogue;
+    final nameError = _nameError(l10n);
     return Column(
       key: const ValueKey('preset-wizard-composition-section'),
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
-      children: [_sectionHeader(l10n, AppStringKey.presetWizardComposition)],
+      children: [
+        _sectionHeader(l10n, AppStringKey.presetWizardComposition),
+        const SizedBox(height: 8),
+        TextFormField(
+          key: const ValueKey('preset-wizard-name-field'),
+          controller: _name,
+          textCapitalization: TextCapitalization.none,
+          autocorrect: false,
+          decoration: InputDecoration(
+            labelText: l10n.t(AppStringKey.presetName),
+          ),
+          onChanged: (_) => setState(() {}),
+        ),
+        if (nameError != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              key: const ValueKey('preset-wizard-name-error'),
+              nameError,
+              style: TextStyle(fontSize: 13, color: scheme.error),
+            ),
+          ),
+        if (catalogue != null) ...[
+          const SizedBox(height: 12),
+          _chipGroup(
+            key: 'preset-wizard-toolchains-group',
+            label: l10n.t(AppStringKey.presetToolchains),
+            entries: [
+              for (final entry in catalogue)
+                if (entry.kind == OrbCatalogueKind.toolchain) entry,
+            ],
+          ),
+          const SizedBox(height: 8),
+          _chipGroup(
+            key: 'preset-wizard-services-group',
+            label: l10n.t(AppStringKey.presetServices),
+            entries: [
+              for (final entry in catalogue)
+                if (entry.kind == OrbCatalogueKind.service) entry,
+            ],
+          ),
+        ],
+        const SizedBox(height: 12),
+        TextFormField(
+          key: const ValueKey('preset-wizard-packages-field'),
+          controller: _packages,
+          textCapitalization: TextCapitalization.none,
+          autocorrect: false,
+          decoration: InputDecoration(
+            labelText: l10n.t(AppStringKey.presetPackages),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextFormField(
+          key: const ValueKey('preset-wizard-sources-field'),
+          controller: _sources,
+          textCapitalization: TextCapitalization.none,
+          autocorrect: false,
+          decoration: InputDecoration(
+            labelText: l10n.t(AppStringKey.presetSources),
+          ),
+        ),
+      ],
     );
+  }
+
+  /// One catalogue chip group (issue #869): a GLOSSARY kind, labelled with
+  /// its word (Toolchains / Services), carrying the catalogue entries of
+  /// that kind as chips — multi-select (the project picker's chip idiom,
+  /// the create-orb sheet): a selected chip is a pick the preset carries,
+  /// and the human prunes.
+  Widget _chipGroup({
+    required String key,
+    required String label,
+    required List<OrbCatalogueRow> entries,
+  }) {
+    return Column(
+      key: ValueKey(key),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w500,
+            color: Theme.of(context).colorScheme.outline,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final entry in entries)
+              FilterChip(
+                key: ValueKey('preset-wizard-chip-${entry.name}'),
+                label: Text(entry.name),
+                selected: _picked.contains(entry.name),
+                onSelected: (selected) => setState(() {
+                  if (selected) {
+                    _picked.add(entry.name);
+                  } else {
+                    _picked.remove(entry.name);
+                  }
+                }),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// The name's slug validation surfaced (issue #869): the bridge's rule
+  /// mirrored client-side — an over-long name, the `^[a-z0-9][a-z0-9-]*$`
+  /// alphabet, the reserved `base` prefix — each violation its named error
+  /// (the bridge's named-error idiom, not a generic string). An empty name
+  /// is not yet a violation: the confirm (#871) is where "give it a name"
+  /// lands.
+  String? _nameError(AppLocalizations l10n) {
+    final name = _name.text.trim();
+    if (name.isEmpty) return null;
+    if (name.length > _presetNameMaxLength) {
+      return l10n.t(AppStringKey.presetNameTooLong);
+    }
+    if (!_presetSlug.hasMatch(name)) {
+      return l10n.t(AppStringKey.presetNameInvalidSlug);
+    }
+    if (name.startsWith(_presetReservedPrefix)) {
+      return l10n.t(AppStringKey.presetNameReservedPrefix);
+    }
+    return null;
   }
 
   /// The **PREVIEW** slot (spec #846): the scaffold's section container —

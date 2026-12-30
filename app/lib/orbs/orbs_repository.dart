@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:opencodebridge/core/net/authenticated_http.dart';
 import 'package:opencodebridge/core/net/client_pool.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
+import 'package:opencodebridge/orbs/model/orb_catalogue.dart';
 import 'package:opencodebridge/orbs/model/orb_preset.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 
@@ -79,6 +80,74 @@ class OrbsRepository {
       return [
         for (final item in list is List ? list : const <Object?>[])
           OrbPresetRecord.fromJson(item),
+      ];
+    } on OrbsRepositoryError {
+      rethrow;
+    } catch (error) {
+      throw OrbsRepositoryError(0, '$error');
+    }
+  }
+
+  /// The app's Catalogue (spec #846, issue #847): `GET
+  /// /api/orb/catalogue` answers `{"entries": […]}` — every catalogue entry
+  /// with its name, its kind (toolchain or service) and its resolved pinned
+  /// version. The catalogue grows with app releases, never a runtime edit;
+  /// the preset wizard's COMPOSITION (#869) renders its chips grouped by
+  /// kind from this read. The UI's read carries no session: the human is
+  /// unrestricted (the #819 host-only guard's null/empty rule).
+  Future<List<OrbCatalogueRow>> listCatalogue() async {
+    try {
+      final response = await bridgeRequest(
+        sharedClientPool.forBase(_base),
+        'GET',
+        _base.replace(path: 'api/orb/catalogue'),
+      );
+      final body = await response.transform(const Utf8Decoder()).join();
+      if (response.statusCode != HttpStatus.ok) {
+        throw OrbsRepositoryError(response.statusCode, body);
+      }
+      final decoded = jsonDecode(body);
+      final map = decoded is Map<String, Object?> ? decoded : const {};
+      final list = map['entries'];
+      return [
+        for (final item in list is List ? list : const <Object?>[])
+          OrbCatalogueRow.fromJson(item),
+      ];
+    } on OrbsRepositoryError {
+      rethrow;
+    } catch (error) {
+      throw OrbsRepositoryError(0, '$error');
+    }
+  }
+
+  /// The project's detected stacks (spec #846, issue #867): `GET /api/orb/stacks`
+  /// with the `project=<id>` query answers `{"project": …, "stacks": […]}` — the
+  /// stacks the project's checkout declares, read **fresh from the host working
+  /// tree at every open** (no caching): the root-level manifests mapped to
+  /// catalogue picks and the `.env` services with a local host. The preset
+  /// wizard's COMPOSITION (#869) pre-selects its catalogue chips from them when
+  /// the human creates a new preset. The UI's read carries no session: the
+  /// human is unrestricted (the #819 host-only guard's null/empty rule).
+  Future<List<OrbStackRow>> listStacks(String projectId) async {
+    try {
+      final response = await bridgeRequest(
+        sharedClientPool.forBase(_base),
+        'GET',
+        _base.replace(
+          path: 'api/orb/stacks',
+          query: 'project=${Uri.encodeComponent(projectId)}',
+        ),
+      );
+      final body = await response.transform(const Utf8Decoder()).join();
+      if (response.statusCode != HttpStatus.ok) {
+        throw OrbsRepositoryError(response.statusCode, body);
+      }
+      final decoded = jsonDecode(body);
+      final map = decoded is Map<String, Object?> ? decoded : const {};
+      final list = map['stacks'];
+      return [
+        for (final item in list is List ? list : const <Object?>[])
+          OrbStackRow.fromJson(item),
       ];
     } on OrbsRepositoryError {
       rethrow;
