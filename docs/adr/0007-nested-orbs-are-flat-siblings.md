@@ -1,6 +1,6 @@
 # ADR-0007: Nested orbs are flat siblings — spawn tree without cascade
 
-- **Status**: accepted (2026-11-03, ticket #87, map #76)
+- **Status**: accepted (2026-11-03, ticket #87, map #76) — **reversed 2026-12-30 (ticket #819)**: nested orbs are no longer allowed — an orb's agent does not manage orbs; see the Amendment section
 
 ## Context
 
@@ -10,11 +10,11 @@ The user's driving scenario: an agent inside an orb B of project P wants an isol
 
 ## Decision
 
-- **Allowed, no special type**: a nested orb is just an orb — a sibling container with its own volume, its own services, its own `orb-<id>-data` volume, its own branch and its own PR. No container nesting, no network nesting, no UI depth: the only link to the parent is the spawn tree (bridge-internal, for permissions only).
+- **Allowed, no special type**: a nested orb is just an orb — a sibling container with its own volume, its own services, its own `orb-<id>-data` volume, its own branch and its own PR. No container nesting, no network nesting, no UI depth: the only link to the parent is the spawn tree (bridge-internal, for permissions only). *(Reversed by the Amendment below — ticket #819: an orb's agent does not manage orbs, so a nested orb can no longer come into being from inside one; the flat-siblings model stands for host-spawned orbs.)*
 - **Creation is parameterized by a `seed`** (optional orb name on `orb_spawn`): omitted → fresh clone of the project's default branch (unchanged); present → the new clone starts from the parent's **branch tip** (committed state, read **from the remote** — the branch is always pushed, #80 — so the parent may be stopped). The seed is **git state only**: no uncommitted working tree (the durable state is the branch tip; an agent that needs the exact current state commits first — the post-commit push flow, #80), no service data (the new orb's services start empty: clean base + its own migrations). Full boot preparation (#82) — only the clone source differs. A parent whose branch was never pushed cannot be seeded from (its state is the default branch anyway) → refused.
 - **The PR base is the branch the clone started from**: a seeded orb's PR stacks on the parent's branch (child branch → parent branch) — a winning variant merges into the parent, a losing one is force-deleted (the intended discard case of #79). Unseeded orbs target the default branch (unchanged). (Post-#353, the one branch contract: each orb's branch is the branch its task names — `orb/<id>` is only the internal default — so the stacking is between the two tasks' branches.)
 - **No cascade on stop**: stopping B does not stop C. Stop stays per-orb and unguarded (#84) — ADR-0006's single-trigger model keeps one death path. C keeps running as an independent workspace; its completion still reaches the calling session (moved to the host, same session id, #79/#83). Orphan reaping belongs to the automated lifecycle (#89).
-- **The tree is transitive and unbounded**: A spawns B, B spawns C ⇒ C is in A's tree (A can stop/delete C as B); B's agent cannot stop B (its own orb is outside its tree, #79); the human is unrestricted. No depth limit: the bounds are named cardinality (#84), flat visibility, and the deletion guard — the runaway-spawner risk class is identical to top-level.
+- **The tree is transitive and unbounded**: A spawns B, B spawns C ⇒ C is in A's tree (A can stop/delete C as B); B's agent cannot stop B (its own orb is outside its tree, #79); the human is unrestricted. No depth limit: the bounds are named cardinality (#84), flat visibility, and the deletion guard — the runaway-spawner risk class is identical to top-level. *(Amended by ticket #819: the in-orb edge of that walk — B spawning C — can no longer occur, an orb's agent manages nothing; the walk itself is unchanged as the host-side mechanism.)*
 
 ## Consequences
 
@@ -23,3 +23,15 @@ The user's driving scenario: an agent inside an orb B of project P wants an isol
 - Discarded variants leave their pushed branches on the remote (the task-named branch, or the internal `orb/<id>` default before the one branch contract of #353), as any force-deleted orb does — remote-branch cleanup belongs to the automated lifecycle (#89).
 - Container→host reachability — needed by **every** orb to call the bridge (even one spawned from a host session, where "localhost" is not the host) — is settled by `host.docker.internal` (`--add-host=host.docker.internal:<host IP>`), with the bridge writing its URL into the container-local config at every copy (#82 owns the copy, host-authoritative).
 - Cross-restart storage of the spawn tree is out of scope here: the tree is a bridge-side fact keyed by session id, and its recovery after crash/reboot belongs to ticket #90.
+
+## Amendment (orb→orb dispatch ban, 2026-12-30, ticket #819)
+
+**This ADR's central decision is reversed: nested orbs are no longer allowed.** An orb's agent does not spawn, wait on, stop, delete, export, list, or message orbs — the whole management surface (`orb_spawn`, `orb_wait`, `orb_stop`, `orb_delete`, `orb_export`, `orb_sessions`, `orb_message`) is **host-only**. The orb keeps contacting its host: `orb_notify` (mid-task flags and independent messages to the calling session) and the question flow (the orb raises a question, the bridge relays the "orb is asking" notification to the host, the host answers with `orb_answer_question` — host-side, unchanged). The orchestrator side is unchanged: host sessions keep the full surface and their spawn trees.
+
+Why the reversal: an orb's agent sometimes delegates its own task instead of doing it (observed 2026-12-30: a docs orb's first action was a question form asking whether to `orb_spawn`). Delegation costs the context handoff (the nested orb restarts the exploration from scratch), confuses the branch artifact (the nested spawn's completion report carries the nested orb's branch, not the task's contract branch), and duplicates work. Two real incidents showed agents stopping to ask *who owns this task* — the refusal now answers that ("you are the dispatched orb; this task is yours").
+
+What falls and what stands:
+
+- **Falls**: the permission for an in-orb agent to spawn (the "Allowed, no special type" decision); the in-orb trigger of the seed path (§3.3's `seed` stays — a host session seeds from any orb of the same project whose branch is pushed); the transitive tree's in-orb edge (an orb spawns nothing, so its spawn tree is always empty — its own orb was already outside its tree, #79/#100).
+- **Stands**: the flat-siblings model for host-spawned orbs (a host session spawning several orbs still yields flat siblings — one level deep now); the spawn-tree permission model for host sessions (#100's `canControl` — unchanged); the no-cascade stop rule; the deletion guard; the container→host reachability mechanism (`host.docker.internal`, §8.5) — which the host-contact channels now ride.
+- **Mechanism** (issue #819, both layers): the bridge refuses a forbidden tool called from an orb-hosted session with 403 `orb_host_only` carrying the task-steering reason — the authoritative layer, before any work; the global plugin registers the host-contact surface only inside an orb (detection: the container's own env marker `ORB_ID`) — the complementary layer, since the plugin config can drift (stale copies exist). ADR-0007's premise — the spawn tool riding the host config copy into every orb — still holds as a mechanism; its consequence (an orb may spawn) is removed.
