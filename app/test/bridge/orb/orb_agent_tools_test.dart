@@ -98,6 +98,11 @@ process.stdout.write(String(result?.output ?? ''))
         'PATH': Platform.environment['PATH'] ?? '',
         'HOME': dir.path, // No copied config: the env override wins anyway.
         'OPENCODEBRIDGE_URL': 'http://127.0.0.1:${(await bridge.server).port}',
+        // Issue #819: the sandbox exports the orb's env markers (they leak
+        // into the child process — AGENTS.md's environment-leak family);
+        // blank ORB_ID keeps the harness on the HOST side of the plugin's
+        // tool policy (the in-orb policy has its own test below).
+        'ORB_ID': '',
       },
     ).timeout(const Duration(seconds: 60));
     expect(
@@ -268,6 +273,22 @@ x''';
         reason:
             'the #672-era plugin (replaced by the #726 change) must stay a '
             'recognized stale copy so a startup refreshes it in place',
+      );
+      // Issue #819: this change replaces the #726-era full-surface plugin
+      // (the nine tools, as origin/main ships it) with the one whose
+      // in-orb policy registers the host-contact surface only, so the
+      // SHA-256 of the replaced version's bytes must be recorded — same
+      // contract, same convention (the digest the check re-derives from
+      // the named git reference 1264730).
+      expect(
+        OrbAgentTools.previousDigests['opencodebridge_orbs.ts']?.contains(
+          'ebcdcad9248ddb97a719585a5c0d2fdf4486562984a82de6516540660e11e323',
+        ),
+        isTrue,
+        reason:
+            'the #726-era full-surface plugin (replaced by the #819 change) '
+            'must stay a recognized stale copy so a startup refreshes it '
+            'in place',
       );
       // Issue #615: the #588-era entry be9158c0 was computed over the
       // source span (the leading newline included) of the pre-#588 plugin —
@@ -544,12 +565,187 @@ function bridgeUrl() {''';
       'orb_notify',
       'orb_sessions',
     ]) {
+      // Issue #819: each registration goes through the setup's `add` gate
+      // (inside an orb only orb_notify is added), so the block regex reads
+      // the gated form — `add({ name: …`.
       final block = RegExp(
-        'editor\\.add\\(\\{\\s*name: "$name"[\\s\\S]*?\\n      \\}\\)',
+        '\\badd\\(\\{\\s*name: "$name"[\\s\\S]*?\\n      \\}\\)',
       ).firstMatch(source);
       expect(block, isNotNull, reason: 'the $name registration');
       expect(block!.group(0), contains('codemode: false'));
     }
+  });
+
+  // Issue #819: the in-orb tool policy — inside an orb (the container's own
+  // env marker, ORB_ID) the plugin registers the **host-contact surface
+  // only** (orb_notify); the management tools stay registered for the host.
+  // The bridge's runtime refusal is the authoritative layer (a stale plugin
+  // copy can drift); every forbidden tool renders its refusal.
+  test('the plugin carries the #819 in-orb tool policy (issue #819)', () async {
+    await OrbAgentTools.materialize(into: temp);
+    final source = File('${temp.path}/opencodebridge_orbs.ts')
+        .readAsStringSync();
+    // The orb detection rides the container's own env marker — the host
+    // never carries ORB_ID (docker create sets it on every orb).
+    expect(source, contains('const orbHosted = Boolean(process.env.ORB_ID)'));
+    // The registration gate: inside an orb only orb_notify is added.
+    expect(
+      source,
+      contains('if (!orbHosted || tool.name === "orb_notify") editor.add(tool)'),
+    );
+    // The refusal render: the shared helper (the bridge carries the
+    // canonical task-steering reason in `details`) + one branch per
+    // management error ladder — orb_spawn, orb_wait, the shared control
+    // helper (orb_stop / orb_delete / orb_export), orb_message,
+    // orb_sessions.
+    expect(source, contains('function hostOnlyRefusal(row)'));
+    expect(
+      source.split('code === "orb_host_only"').length - 1,
+      5,
+      reason:
+          'one refusal branch per management ladder: orb_spawn, orb_wait, '
+          'the control helper (orb_stop/orb_delete/orb_export), orb_message, '
+          'orb_sessions',
+    );
+    // The steer is not a bare permission error: the fallback names the
+    // identity (the dispatched orb), the task (your contract branch), and
+    // the host contact (orb_notify / the question tool).
+    expect(source, contains('You are the dispatched orb'));
+    expect(source, contains('this task is yours'));
+    expect(source, contains('orb_notify or your question tool'));
+  });
+
+  // The policy's runtime shape, through node: the registered tool names
+  // with and without the container's env marker.
+  Future<List<String>> _registeredToolNames({
+    required String source,
+    Map<String, String> environment = const {},
+  }) async {
+    final dir = await Directory.systemTemp.createTemp('orb-plugin-policy');
+    try {
+      final pluginFile = File('${dir.path}/opencodebridge_orbs.mjs')
+        ..writeAsStringSync(source);
+      final driverFile = File('${dir.path}/driver.mjs')
+        ..writeAsStringSync('''
+import plugin from ${jsonEncode(Uri.file(pluginFile.path).toString())}
+
+const tools = {}
+const ctx = { tool: { transform: (cb) => cb({ add: (tool) => { tools[tool.name] = tool } }) } }
+await plugin.setup(ctx)
+process.stdout.write(JSON.stringify(Object.keys(tools)))
+''');
+      final result = await Process.run(
+        'node',
+        [driverFile.path],
+        environment: {
+          'PATH': Platform.environment['PATH'] ?? '',
+          'HOME': dir.path, // No copied config: nothing else resolves.
+          // Issue #819: blank ORB_ID neutralizes the sandbox's leaked orb
+          // marker (the environment-leak family, AGENTS.md) — the host run
+          // reads the policy's host side; the in-orb run overrides it.
+          'ORB_ID': '',
+          ...environment,
+        },
+      ).timeout(const Duration(seconds: 60));
+      expect(result.exitCode, 0, reason: 'node stderr: ${result.stderr}');
+      return List<String>.from(jsonDecode(result.stdout as String) as List);
+    } finally {
+      await dir.delete(recursive: true);
+    }
+  }
+
+  test('inside an orb the plugin registers the host-contact surface only; '
+      'the host keeps the full surface (issue #819)', () async {
+    final nodeAvailable = await Process.run('node', [
+      '--version',
+    ]).then((r) => r.exitCode == 0, onError: (_) => false);
+    if (!nodeAvailable) {
+      markTestSkipped('node not found on PATH');
+      return;
+    }
+    final source = OrbAgentTools.files['opencodebridge_orbs.ts']!;
+
+    // Inside an orb (ORB_ID — the container's own marker): the host-contact
+    // surface only. The question flow rides opencode's native question tool
+    // (not this plugin), and the bridge relays it to the host.
+    expect(
+      await _registeredToolNames(source: source, environment: {'ORB_ID': 'a1b2c3'}),
+      ['orb_notify'],
+    );
+
+    // The host (no marker): the full surface, unchanged — spawning, trees,
+    // and every control behave exactly as before.
+    final host = await _registeredToolNames(source: source);
+    expect(host, hasLength(9));
+    expect(host, containsAll(const [
+      'orb_spawn',
+      'orb_wait',
+      'orb_stop',
+      'orb_delete',
+      'orb_export',
+      'orb_answer_question',
+      'orb_message',
+      'orb_notify',
+      'orb_sessions',
+    ]));
+  });
+
+  test('the management tools render the bridge\'s host-only refusal with '
+      'the task steer (issue #819)', () async {
+    final nodeAvailable = await Process.run('node', [
+      '--version',
+    ]).then((r) => r.exitCode == 0, onError: (_) => false);
+    if (!nodeAvailable) {
+      markTestSkipped('node not found on PATH');
+      return;
+    }
+    final source = OrbAgentTools.files['opencodebridge_orbs.ts']!;
+
+    // The bridge's 403 refusal (an orb-hosted caller): the tool renders the
+    // canonical steer the body carries — identity, task, host contact — and
+    // never dispatches anything.
+    final bridge = _FakeBridge();
+    addTearDown(bridge.dispose);
+    await bridge.server;
+    bridge.status = 403;
+    bridge.body = {
+      'error': 'orb_host_only',
+      'tool': 'orb_spawn',
+      'details':
+          'You are the dispatched orb — this task is yours: do it here, on '
+          'your contract branch (commit and push; a post-commit hook '
+          'pushes). orb_spawn is host-only — an orb does not manage orbs. '
+          'To reach your host: orb_notify (mid-task flags to the calling '
+          'session), or your question tool.',
+    };
+    final spawnOutput = await _runPluginTool(
+      source: source,
+      tool: 'orb_spawn',
+      args: {'task': 'delegate it'},
+      bridge: bridge,
+      scenario: 'host-only spawn refusal',
+    );
+    expect(spawnOutput, contains('Refused (orb_host_only)'));
+    expect(spawnOutput, contains('You are the dispatched orb'));
+    expect(spawnOutput, contains('this task is yours'));
+    expect(spawnOutput, contains('orb_notify'));
+
+    // The shared control helper (orb_stop / orb_delete / orb_export)
+    // renders it too.
+    bridge.body = {
+      'error': 'orb_host_only',
+      'tool': 'orb_stop',
+      'details': 'You are the dispatched orb — this task is yours.',
+    };
+    final stopOutput = await _runPluginTool(
+      source: source,
+      tool: 'orb_stop',
+      args: {'orb': 'worker'},
+      bridge: bridge,
+      scenario: 'host-only stop refusal',
+    );
+    expect(stopOutput, contains('Refused (orb_host_only)'));
+    expect(stopOutput, contains('You are the dispatched orb'));
   });
 
   // Issue #141: the create-if-missing contract froze the fix out of every
@@ -1072,6 +1268,10 @@ process.stdout.write(JSON.stringify(shapes))
         environment: {
           'PATH': Platform.environment['PATH'] ?? '',
           'HOME': dir.path,
+          // Issue #819: neutralize the sandbox's leaked orb marker (the
+          // environment-leak family, AGENTS.md) — the schema dump reads the
+          // HOST-side surface (orb_message is host-only).
+          'ORB_ID': '',
         },
       ).timeout(const Duration(seconds: 60));
       expect(result.exitCode, 0, reason: 'node stderr: ${result.stderr}');
