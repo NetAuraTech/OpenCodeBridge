@@ -1,10 +1,11 @@
 /// The orb domain's HTTP surface (v1.0.0 domain-based rearchitecture,
 /// ticket #462, ADR-0010): the routes, request handlers, and path definitions
-/// of the orb endpoints — the shared-base-image rebuild (issue #92), the orb
-/// create/list (issue #93), the spawn surface (issues #99, #143), the
-/// agent-facing orb controls (issue #100), the protected deletion (issue #98),
-/// and the orb lifecycle actions (issues #97, #98, #102) — live together in
-/// the domain's own HTTP module — the route and what it serves live together.
+/// of the orb endpoints — the shared-base-image rebuild (issue #92), the
+/// catalogue read (issue #847), the orb create/list (issue #93), the spawn
+/// surface (issues #99, #143), the agent-facing orb controls (issue #100),
+/// the protected deletion (issue #98), and the orb lifecycle actions (issues
+/// #97, #98, #102) — live together in the domain's own HTTP module — the
+/// route and what it serves live together.
 /// The composition root (the bridge's start wiring) splices this table into
 /// the dispatch order; the order is pinned by the route shape test and is
 /// unchanged by the move.
@@ -25,6 +26,7 @@ import '../../core/http/router.dart';
 import '../../core/opencode/opencode_service.dart';
 import '../../docker/docker_repository_contract.dart';
 import '../../sessions/sessions_repository_contract.dart';
+import '../orb_catalogue.dart';
 import '../orb_image_builder.dart';
 import '../orb_project_resolver.dart';
 import '../orb_session_resolver.dart';
@@ -36,6 +38,16 @@ import '../orb_task_service.dart';
 /// always rebuilds the image for the expected tag, the build logs streaming
 /// onto the unified event stream.
 const String orbImageRebuildPath = '/api/orb/image/rebuild';
+
+/// The catalogue read (spec #846, issue #847): `GET /api/orb/catalogue`
+/// answers `{"entries": [...]}` — the app's Catalogue: every installable
+/// image entry (toolchain or service) with its name and its resolved
+/// pinned version, the pins the shipped image carries (the embedded
+/// Dockerfile's ARG defaults — [OrbCatalogue]). Read-only: what an image
+/// preset can pick and at which version; the catalogue grows with app
+/// releases (python, go and mysql join with their own recipe tickets),
+/// never with a rolling `latest`.
+const String orbCataloguePath = '/api/orb/catalogue';
 
 /// The orbs (issue #93): `GET` composes the orb list from the `ocb.*`
 /// labels (spec §2.2); `POST` creates one — the body is
@@ -138,10 +150,11 @@ const String orbNotifyPath = '/api/orb/notify';
 const String orbSessionsPath = '/api/orb/sessions';
 
 /// The orb domain's route table (v1.0.0, ticket #462): the shared-base-image
-/// rebuild, the orb create and list, the spawn surface (dispatch, wait,
-/// recent tasks, the fleet-health read, the model-availability probe), the
-/// agent-facing orb controls (stop, delete, export), the protected deletion,
-/// and the orb lifecycle actions, in dispatch order.
+/// rebuild, the catalogue read, the orb create and list, the spawn surface
+/// (dispatch, wait, recent tasks, the fleet-health read, the
+/// model-availability probe), the agent-facing orb controls (stop, delete,
+/// export), the protected deletion, and the orb lifecycle actions, in
+/// dispatch order.
 /// Built over the domain's live components — the image [OrbImageBuilder]
 /// (`null` when this machine has no docker CLI, in which case the rebuild
 /// endpoint reports `docker_unavailable`), the [SessionsRepositoryContract] (the
@@ -165,6 +178,15 @@ RouteTable orbRouteTable(
     'POST',
     orbImageRebuildPath,
     (request) => _handleOrbImageRebuild(request, orb),
+  ),
+  // The catalogue read (spec #846, issue #847): the app's Catalogue — what
+  // an image preset can pick, at which version — a bare fixed path, before
+  // the session matchers like the other bare paths (the session detail
+  // matcher would otherwise read the path's tail as a session id).
+  RouteEntry.fixed(
+    'GET',
+    orbCataloguePath,
+    (request) => _handleOrbCatalogue(request),
   ),
   // The orbs (issue #93): `POST` creates, `GET` composes the list.
   RouteEntry.fixed(
@@ -495,6 +517,25 @@ Future<void> _handleOrbImageRebuild(
     final tag = await orb.rebuild();
     response.statusCode = HttpStatus.ok;
     response.write(jsonEncode({'tag': tag}));
+    await response.close();
+  });
+}
+
+/// The catalogue read (spec #846, issue #847): `GET /api/orb/catalogue`
+/// answers 200 with `{"entries": [...]}` — every catalogue entry with its
+/// name, its kind (`toolchain` or `service`) and its resolved pinned
+/// version, resolved from the embedded Dockerfile's ARG defaults (the
+/// single source of truth — [OrbCatalogue], issue #354). A pure read of the
+/// app's shipped pins: no docker, no build, no mutation — the surface an
+/// image preset picks from. The error shape is the orb family's: the
+/// impossible case (an entry whose ARG the image definition no longer
+/// carries) is a 500 `internal_error` through the adapter, never a
+/// silently version-less row.
+Future<void> _handleOrbCatalogue(HttpRequest request) async {
+  final response = request.response;
+  await _withOrbErrorMapping(response, () async {
+    response.statusCode = HttpStatus.ok;
+    response.write(jsonEncode({'entries': OrbCatalogue.resolved()}));
     await response.close();
   });
 }
