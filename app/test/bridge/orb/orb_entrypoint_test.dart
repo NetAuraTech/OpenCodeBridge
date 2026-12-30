@@ -196,6 +196,13 @@ class _Harness {
       ? File('${fakeState.path}/mysql-bound').readAsStringSync()
       : '';
 
+  /// The SQL the fake mysql client received (issue #861): the provisioning
+  /// heredoc the entrypoint feeds it. The fake state resets at every start,
+  /// so this is the last start's SQL.
+  String mysqlSql() => File('${fakeState.path}/mysql-sql').existsSync()
+      ? File('${fakeState.path}/mysql-sql').readAsStringSync()
+      : '';
+
   void dispose() {
     root.deleteSync(recursive: true);
   }
@@ -416,6 +423,21 @@ if [ -f "$FAKE_STATE/mysql-bound" ]; then
     bound=$(sed -n 's/^port=//p' "$FAKE_STATE/mysql-bound" | tail -n 1)
 fi
 [ -n "$bound" ] && [ "$bound" = "$pport" ] || exit 1
+exit 0
+''',
+      // The mysql client (issue #861): the provisioning client — the #859
+      // recipe puts it on PATH next to the server. The fake models the
+      // connectability contract: it answers only when the fake server is up
+      // (the real client cannot connect to a server that is not listening —
+      // which is why the entrypoint provisions after the health gate), and
+      // records the SQL the heredoc feeds it.
+      'mysql': r'''
+echo "mysql $*" >> "$FAKE_LOG"
+if [ ! -f "$FAKE_STATE/mysql-up" ]; then
+    echo "mysql: Can't connect to local MySQL server" >&2
+    exit 1
+fi
+cat >> "$FAKE_STATE/mysql-sql"
 exit 0
 ''',
       'curl': r'''
@@ -1000,6 +1022,168 @@ void main() {
           isFalse,
           reason: 'mysql was already healthy',
         );
+      });
+    });
+
+    group('mysql provisioning from the .env (issue #861, spec §6.4)', () {
+      // The #861 shape as the postgres family: the role + database the `.env`
+      // names are provisioned — created only when missing, the password
+      // re-asserted — after the health gate (the gate is the proof the
+      // listener answers: the fake mysql client connects only to an up
+      // server, as the real one does). The #860 init-only-if-empty guard
+      // keeps the wake idempotent.
+
+      test('mysql is provisioned from the .env (role + database)', () async {
+        // The postgres heredoc's shape: CREATE ... IF NOT EXISTS creates
+        // only when missing, the password is re-asserted, the role is
+        // granted the database.
+        final r = await h.run(
+          firstStart: true,
+          workspaceFiles: {
+            '.env':
+                'MYSQL_HOST=127.0.0.1\nMYSQL_USER=appuser\n'
+                'MYSQL_PASSWORD=apppass\nMYSQL_DB_NAME=appdb\n',
+          },
+        );
+        expect(r.exitCode, 0);
+        expect(
+          r.called('mysql '),
+          isTrue,
+          reason: 'the provisioning client ran',
+        );
+        expect(
+          h.mysqlSql(),
+          contains(
+            "CREATE USER IF NOT EXISTS 'appuser'@'localhost' "
+            "IDENTIFIED BY 'apppass'",
+          ),
+        );
+        expect(h.mysqlSql(), contains('CREATE DATABASE IF NOT EXISTS `appdb`'));
+        expect(
+          h.mysqlSql(),
+          contains(
+            "GRANT ALL PRIVILEGES ON `appdb`.* "
+            "TO 'appuser'@'localhost'",
+          ),
+        );
+        expect(
+          h.mysqlSql(),
+          contains(
+            "ALTER USER 'appuser'@'localhost' "
+            "IDENTIFIED BY 'apppass'",
+          ),
+        );
+      });
+
+      test('no MYSQL_USER / MYSQL_DB_NAME: no provisioning', () async {
+        // The postgres family's guard, mirrored: a declared service with no
+        // role/database named is started as-is, nothing is provisioned.
+        final r = await h.run(
+          firstStart: true,
+          workspaceFiles: {'.env': 'MYSQL_HOST=127.0.0.1\n'},
+        );
+        expect(r.exitCode, 0);
+        expect(r.called('mysql '), isFalse);
+      });
+
+      test(
+        'the provisioning runs after the health gate, before serving',
+        () async {
+          // The gate is the proof the listener answers: mysqld's nohup
+          // launch has no wait flag (the postgres family's pg_ctl -w start
+          // does), so the provisioning client connects only after the gate —
+          // the fake client refuses an un-up server, as the real one does.
+          final r = await h.run(
+            firstStart: true,
+            workspaceFiles: {
+              '.env':
+                  'MYSQL_HOST=127.0.0.1\nMYSQL_USER=appuser\n'
+                  'MYSQL_PASSWORD=apppass\nMYSQL_DB_NAME=appdb\n',
+            },
+          );
+          expect(r.exitCode, 0);
+          final gateAt = r.calls.indexWhere((c) => c.startsWith('mysqladmin'));
+          final provisionAt = r.calls.indexWhere((c) => c.startsWith('mysql '));
+          final serveAt = r.calls.indexWhere((c) => c.startsWith('opencode'));
+          expect(gateAt, isNot(-1), reason: 'the gate ran');
+          expect(provisionAt, isNot(-1), reason: 'the provisioning ran');
+          expect(
+            gateAt,
+            lessThan(provisionAt),
+            reason: 'the gate precedes the provisioning',
+          );
+          expect(
+            provisionAt,
+            lessThan(serveAt),
+            reason: 'the provisioning precedes serving',
+          );
+        },
+      );
+
+      test(
+        'the password is re-asserted on every start: the wake re-provisions, '
+        'the init stays once',
+        () async {
+          final create = await h.run(
+            firstStart: true,
+            workspaceFiles: {
+              '.env':
+                  'MYSQL_HOST=127.0.0.1\nMYSQL_USER=appuser\n'
+                  'MYSQL_PASSWORD=apppass\nMYSQL_DB_NAME=appdb\n',
+            },
+          );
+          expect(create.exitCode, 0);
+          expect(
+            create.called('mysql '),
+            isTrue,
+            reason: 'the create provisioned',
+          );
+
+          // The wake: the services are dead again, the data volume persists.
+          // The #860 init guard keeps the initialization to the empty datadir
+          // (the fake mysqld aborts a re-run, so exit 0 proves the skip), and
+          // the provisioning re-runs: re-asserting the same password is a
+          // no-op, not an error — the wake stays idempotent.
+          final wake = await h.run();
+          expect(wake.exitCode, 0);
+          expect(wake.stdout, contains('mysql: healthy'));
+          expect(
+            h.mysqlSql(),
+            contains(
+              "ALTER USER 'appuser'@'localhost' IDENTIFIED BY 'apppass'",
+            ),
+            reason:
+                'the wake re-asserted the password — the fake state '
+                'resets at every start, so this is the SQL of the wake',
+          );
+          expect(
+            h.callCount('mysql '),
+            2,
+            reason: 'one provisioning per start: the create and the wake',
+          );
+          expect(
+            h.callCount('mysqld --initialize-insecure'),
+            1,
+            reason: 'the init ran once: the data volume persists across starts',
+          );
+        },
+      );
+
+      test('a non-local mysql is not provisioned', () async {
+        // The §6.4 local-host rule covers the provisioning too: a declared
+        // service the orb does not serve in-container gets nothing created.
+        final r = await h.run(
+          firstStart: true,
+          workspaceFiles: {
+            '.env':
+                'MYSQL_HOST=db.internal.example.com\nMYSQL_USER=appuser\n'
+                'MYSQL_PASSWORD=apppass\nMYSQL_DB_NAME=appdb\n',
+          },
+        );
+        expect(r.exitCode, 0);
+        expect(r.called('mysql '), isFalse);
+        expect(r.stdout, contains('mysql: host'));
+        expect(r.stdout, contains('not local'));
       });
     });
 
