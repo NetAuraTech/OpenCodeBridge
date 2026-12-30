@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_embedded.dart';
+import 'package:opencodebridge/bridge/orb/orb_preset_dockerfile.dart';
+import 'package:opencodebridge/core/host/host_path_join.dart';
 
 void main() {
   group('OrbBuildContext.materialize (issue #92)', () {
@@ -185,6 +187,68 @@ void main() {
         File('${dir.path}/base/Dockerfile').readAsStringSync(),
         OrbEmbedded.files['Dockerfile'],
       );
+    });
+  });
+
+  group('OrbBuildContext preset tags (issue #852)', () {
+    // The tracer bullet's descriptor: the node pick, nothing else.
+    const nodeDescriptor = <String, Object?>{
+      'name': 'node-dev',
+      'toolchains': ['node'],
+    };
+
+    late Directory dir;
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('oc-orb-preset-tag');
+    });
+
+    tearDown(() async {
+      await dir.delete(recursive: true);
+    });
+
+    test('the preset tag is orb:<slug>-<12 hex characters>', () async {
+      final context = OrbBuildContext(dir: dir);
+      await context.materialize();
+      await OrbPresetDockerfile.materialize(
+        context: context,
+        descriptor: nodeDescriptor,
+      );
+
+      // The single `orb` docker repo, the preset's slug, the 12-hex content
+      // hash of its generated context (issue #851's materialization).
+      expect(
+        context.expectedPresetTag('node-dev'),
+        matches(RegExp(r'^orb:node-dev-[0-9a-f]{12}$')),
+      );
+    });
+
+    test('the preset tag tracks the generated context: the same descriptor '
+        'regenerates the same tag, an edited context moves it', () async {
+      final context = OrbBuildContext(dir: dir);
+      await context.materialize();
+      await OrbPresetDockerfile.materialize(
+        context: context,
+        descriptor: nodeDescriptor,
+      );
+      final first = context.expectedPresetTag('node-dev');
+
+      // The same descriptor regenerates the same context: the tag is
+      // stable across the lazy builds (the tag does not churn).
+      await OrbPresetDockerfile.materialize(
+        context: context,
+        descriptor: nodeDescriptor,
+      );
+      expect(context.expectedPresetTag('node-dev'), first);
+
+      // The generated file's content moves the tag: the preset image is in
+      // sync with its context by construction (the base tier's rule,
+      // issue #849).
+      final file = File(
+        joinUnderHome(context.imagesDir.path, 'node-dev/Dockerfile'),
+      );
+      await file.writeAsString('FROM orb:base-000000000000\n');
+      expect(context.expectedPresetTag('node-dev'), isNot(first));
     });
   });
 

@@ -7,6 +7,7 @@ import 'package:opencodebridge/bridge/orb/orb_preset_dockerfile.dart';
 import 'package:opencodebridge/bridge/orb/orb_preset_store.dart';
 import 'package:opencodebridge/core/host/host_path_join.dart';
 
+import '../../support/orb_dockerfile_harness.dart';
 import '../../support/posix_skip.dart';
 
 /// The generated preset Dockerfile (spec #846, issue #851): generation is
@@ -78,17 +79,17 @@ void main() {
         );
         // The enforcement RUN: the generated RUN carrying the pin-check
         // idiom (the grep against the pin ARGs) — exactly one.
-        final enforcement = _runInstructions(dockerfile)
+        final enforcement = dockerfileRunInstructions(dockerfile)
             .where((run) => run.contains('grep -q'))
             .toList();
         expect(enforcement, hasLength(1));
         // The ARG defaults the Dockerfile pins — the environment docker
         // expands into the build (what the RUN sees).
-        final args = _argDefaults(dockerfile);
+        final args = dockerfileArgDefaults(dockerfile);
 
         // The produced versions match the pins: the enforcement passes.
         expect(
-          await _runUnderSh(
+          await runInstructionUnderSh(
             script: enforcement.single,
             env: args,
             nodeVersion: args['NODE_VERSION']!,
@@ -99,7 +100,7 @@ void main() {
         // A node drift: the produced version differs from the pin — the
         // build fails.
         expect(
-          await _runUnderSh(
+          await runInstructionUnderSh(
             script: enforcement.single,
             env: args,
             nodeVersion: '99.0.0',
@@ -109,7 +110,7 @@ void main() {
         );
         // An npm drift: the same verdict.
         expect(
-          await _runUnderSh(
+          await runInstructionUnderSh(
             script: enforcement.single,
             env: args,
             nodeVersion: args['NODE_VERSION']!,
@@ -281,91 +282,4 @@ void main() {
       expect(content, contains('FROM ${context.expectedTag()}'));
     });
   });
-}
-
-/// The Dockerfile's RUN instructions, line continuations joined — the
-/// shell docker runs per instruction.
-List<String> _runInstructions(String dockerfile) {
-  final instructions = <String>[];
-  final buffer = StringBuffer();
-  var collecting = false;
-  for (final raw in dockerfile.split('\n')) {
-    var line = raw.trim();
-    if (line.isEmpty || line.startsWith('#')) continue;
-    var continues = false;
-    if (line.endsWith('\\')) {
-      continues = true;
-      line = line.substring(0, line.length - 1).trimRight();
-    }
-    if (!collecting) {
-      if (!line.startsWith('RUN ')) continue;
-      collecting = true;
-      buffer.clear();
-      buffer.write(line.substring(4));
-    } else {
-      buffer.write(line);
-    }
-    if (continues) {
-      buffer.write(' ');
-    } else {
-      instructions.add(buffer.toString());
-      collecting = false;
-    }
-  }
-  return instructions;
-}
-
-/// The Dockerfile's ARG defaults — the environment docker expands into the
-/// build (the ARGs a RUN sees).
-Map<String, String> _argDefaults(String dockerfile) {
-  final args = <String, String>{};
-  for (final line in dockerfile.split('\n')) {
-    final match = RegExp(r'^ARG (\w+)=(\S+)').firstMatch(line);
-    if (match == null) continue;
-    final name = match.group(1);
-    final version = match.group(2);
-    if (name == null || version == null) continue;
-    args[name] = version;
-  }
-  return args;
-}
-
-/// Runs one generated RUN instruction under /bin/sh with the Dockerfile's
-/// ARG defaults exported and a fake `node`/`npm` on PATH answering the
-/// given versions — the enforcement's shell semantics (the entrypoint
-/// harness's precedent): docker runs the RUN under `set -e`, so the exit
-/// code here is the build's verdict.
-Future<int> _runUnderSh({
-  required String script,
-  required Map<String, String> env,
-  required String nodeVersion,
-  required String npmVersion,
-}) async {
-  final root = await Directory.systemTemp.createTemp('oc-orb-pin-');
-  try {
-    final bin = Directory('${root.path}/bin')..createSync();
-    _fakeTool(bin, 'node', 'v$nodeVersion');
-    _fakeTool(bin, 'npm', npmVersion);
-    final result = await Process.run(
-      '/bin/sh',
-      ['-c', script],
-      environment: {
-        ...env,
-        // The `:` PATH separator (the POSIX list separator — the
-        // entrypoint harness's convention), the fake toolchain first.
-        'PATH': '${bin.path}:${Platform.environment['PATH']!}',
-      },
-    );
-    return result.exitCode;
-  } finally {
-    await root.delete(recursive: true);
-  }
-}
-
-/// A fake tool answering [version] to `--version` (the entrypoint
-/// harness's fake-toolchain pattern).
-void _fakeTool(Directory bin, String name, String version) {
-  final file = File('${bin.path}/$name')
-    ..writeAsStringSync('#!/bin/sh\nprintf \'%s\\n\' \'$version\'\n');
-  Process.runSync('chmod', ['+x', file.path]);
 }

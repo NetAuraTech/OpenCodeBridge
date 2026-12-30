@@ -146,6 +146,28 @@ class OrbBuildContext {
     return '$baseTagPrefix${hash.substring(0, tagHashLength)}';
   }
 
+  /// The expected image tag for the preset image of [slug] (spec #846,
+  /// issue #852): `orb:<slug>-<hash>` — `<hash>` the first
+  /// [tagHashLength] hex characters of the SHA-256 content hash of the
+  /// preset's generated context ([presetContextDir], issue #851's
+  /// materialization). The tag tracks the generated context's content — the
+  /// descriptor's composition and the base tag its `FROM` line carries — so
+  /// the preset image is in sync with its context by construction, exactly
+  /// like [expectedTag] tracks the base tier. The single `orb` docker repo
+  /// ([tagPrefix]); the `base` prefix stays reserved (#849/#850), so a
+  /// preset tag can never collide with the base tag.
+  String expectedPresetTag(String slug) {
+    final hash = _presetContentHash(slug);
+    return '$tagPrefix$slug-${hash.substring(0, tagHashLength)}';
+  }
+
+  /// The generated context directory for [slug] — `images/<slug>/` under
+  /// [imagesDir] (issue #848's two-tier layout): [OrbPresetDockerfile.
+  /// materialize]'s target (issue #851), the `docker build` context the
+  /// preset image builds from (issue #852).
+  Directory presetContextDir(String slug) =>
+      Directory(joinUnderHome(imagesDir.path, slug));
+
   /// The SHA-256 hex digest over the on-disk build context — the base tier
   /// ([baseDir], what `docker build` sees; spec §5.3): every file under
   /// [baseDir], recursively, in relative-path order, each contributing its
@@ -154,9 +176,24 @@ class OrbBuildContext {
   /// a build for the new tag leaves the existing image untouched. Files
   /// outside the base tier (the preset tiers, issue #848) are not part of the
   /// built image, so they never move the tag.
-  String contentHash() {
-    final files = _files(baseDir);
-    final root = baseDir.path;
+  String contentHash() => _hashDirectory(baseDir);
+
+  /// The SHA-256 hex digest over [slug]'s generated context — every file
+  /// under [presetContextDir], by the same rule as [contentHash]: the
+  /// digest tracks the generated Dockerfile's content (issue #851's
+  /// artefact), so a composition edit or a base-tag move changes the
+  /// preset tag with it (issue #852).
+  String _presetContentHash(String slug) =>
+      _hashDirectory(presetContextDir(slug));
+
+  /// The SHA-256 hex digest over every file under [scope], recursively, in
+  /// relative-path order — each contributing its relative path, a NUL, its
+  /// raw bytes, and a NUL (the rule [contentHash] and [_presetContentHash]
+  /// share): the digest tracks *content*, so an edit under [scope] changes
+  /// the tag derived from it.
+  String _hashDirectory(Directory scope) {
+    final files = _files(scope);
+    final root = scope.path;
     final bytes = BytesBuilder(copy: false);
     for (final file in files) {
       final relative = file.path.substring(root.length + 1);

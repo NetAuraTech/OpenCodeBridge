@@ -177,10 +177,10 @@ abstract class OrbPresetDockerfile {
   }
 
   /// Materialize the generated context for [descriptor] under the build
-  /// context's images tier ([OrbBuildContext.imagesDir]): the generated
-  /// Dockerfile lands at `images/<slug>/Dockerfile` — the `docker build`
-  /// context the preset image (#852) builds from. Returns the context
-  /// directory.
+  /// context's images tier ([OrbBuildContext.presetContextDir]): the
+  /// generated Dockerfile lands at `images/<slug>/Dockerfile` — the
+  /// `docker build` context the preset image (#852) builds from. Returns
+  /// the context directory.
   ///
   /// The generated file is the app's artefact: it is regenerated from the
   /// descriptor + the recipes at every need and overwritten (the app-code
@@ -196,7 +196,7 @@ abstract class OrbPresetDockerfile {
       baseTag: context.expectedTag(),
       descriptor: descriptor,
     );
-    final dir = Directory(joinUnderHome(context.imagesDir.path, name));
+    final dir = context.presetContextDir(name);
     await dir.create(recursive: true);
     await File(joinUnderHome(dir.path, 'Dockerfile')).writeAsString(dockerfile);
     return dir;

@@ -1,25 +1,31 @@
+import '../../core/host/host_path_join.dart';
 import '../docker/docker_repository_contract.dart';
 import '../events/bridge_event.dart';
 import '../events/event_publisher.dart';
 import 'orb_build_context.dart';
 import 'orb_move_contract.dart';
+import 'orb_preset_dockerfile.dart';
 
 // The move-to-orb seam and the orb domain's cross-domain error taxonomy now
 // live in the contract (ticket #463, ADR-0010). Re-export so the orb domain's
 // own surface (and its tests) keep resolving them through this file.
 export 'orb_move_contract.dart';
 
-/// The bridge-side builder of the orb **mechanism base** image (spec §5.3,
-/// issue #92; the two-tier base, issue #849, spec #846): the base — the
-/// mandatory set every orb image carries (git, gh, the opencode CLI,
+/// The bridge-side builder of the orb images (spec §5.3, issue #92; the
+/// two-tier structure, issues #849/#852, spec #846): the **mechanism base**
+/// — the mandatory set every orb image carries (git, gh, the opencode CLI,
 /// openssh-client, curl/ca-certificates, the entrypoint and the boot
 /// stages) — builds once as its own image `orb:base-<hash>` from the base
-/// tier's context. The ensure chain builds the base before any image on top
-/// of it: the preset images (#851/#852) build `FROM` the base, and their
-/// ensure goes through this builder's base step first. The docker CLI
-/// invocations go through the same [DockerRunner]/[DockerSpawner] seams as
-/// the Docker backend, and the build logs stream onto the unified event
-/// stream as [BridgeEventType.orbImageBuild] events, like container logs.
+/// tier's context, and every **preset image** — `FROM` the base plus the
+/// catalogue layers of its generated Dockerfile (`images/<slug>/`, issue
+/// #851) — builds as `orb:<slug>-<hash>` from its own generated context,
+/// lazily at need ([ensurePresetImage], issue #852). The ensure chain
+/// builds the base before any image on top of it: the preset images build
+/// `FROM` the base, and their ensure goes through this builder's base step
+/// first. The docker CLI invocations go through the same
+/// [DockerRunner]/[DockerSpawner] seams as the Docker backend, and the
+/// build logs stream onto the unified event stream as
+/// [BridgeEventType.orbImageBuild] events, like container logs.
 class OrbImageBuilder {
   OrbImageBuilder({
     required this.context,
@@ -66,7 +72,7 @@ class OrbImageBuilder {
   Future<String> ensureImage() async {
     final tag = expectedTag;
     if (await imageExists(tag)) return tag;
-    return _build(tag);
+    return _build(tag, context.baseDir.path);
   }
 
   /// Always rebuild the base image (the explicit path, spec §5.3: the
@@ -74,7 +80,38 @@ class OrbImageBuilder {
   /// without creating an orb). A rebuild never deletes the previous image —
   /// it tags the freshly built one under the current expected tag. Returns
   /// the tag.
-  Future<String> rebuild() => _build(expectedTag);
+  Future<String> rebuild() => _build(expectedTag, context.baseDir.path);
+
+  /// Ensure the preset image for [descriptor] exists — the lazy build at
+  /// need (spec #846, issue #852, the first preset image's tracer bullet):
+  /// the ensure chain builds the mechanism base first ([ensureImage], issue
+  /// #849 — every preset image builds `FROM` the base), then materializes
+  /// the generated context ([OrbPresetDockerfile.materialize]: the preset's
+  /// Dockerfile under `images/<slug>/`, issue #851) and builds the preset
+  /// image `orb:<slug>-<hash>` from that context when the image is missing
+  /// — the tag is the 12-hex content hash of the generated context
+  /// ([OrbBuildContext.expectedPresetTag]) — or reuses it when it is
+  /// present. The build logs stream like the base's, a failing build
+  /// propagates as [OrbImageBuildError] with its tag and exit code.
+  /// Returns the tag.
+  Future<String> ensurePresetImage(Map<String, Object?> descriptor) async {
+    // The ensure chain's head: the base builds before any image on top of
+    // it (issue #849) — the preset image builds `FROM` it.
+    await ensureImage();
+    // The generated context (issue #851): the descriptor + the catalogue
+    // recipes materialize under `images/<slug>/` — the `docker build`
+    // context the preset image builds from.
+    final dir = await OrbPresetDockerfile.materialize(
+      context: context,
+      descriptor: descriptor,
+    );
+    // The tag's slug is the built context's slug — the store validates the
+    // descriptor's name as a path-safe slug at create (#850), so the tag
+    // names the context the build consumes, by construction.
+    final tag = context.expectedPresetTag(hostPathBasename(dir.path));
+    if (await imageExists(tag)) return tag;
+    return _build(tag, dir.path);
+  }
 
   /// Whether the image [tag] exists on the host (`docker image inspect`). A
   /// daemon failure surfaces as [DockerUnavailableError], not as "missing".
@@ -90,26 +127,30 @@ class OrbImageBuilder {
     throw DockerUnavailableError(result.stderr.trim());
   }
 
-  /// Build [tag] under the per-tag lock (issue #849): a build for [tag]
-  /// already in flight is joined, not duplicated. The lock releases when
-  /// the build settles — success or failure — so a failed build is retried
-  /// by the next caller, never cached as failed.
-  Future<String> _build(String tag) {
+  /// Build [tag] from the context at [contextDir] under the per-tag lock
+  /// (issue #849): a build for [tag] already in flight is joined, not
+  /// duplicated. The lock releases when the build settles — success or
+  /// failure — so a failed build is retried by the next caller, never
+  /// cached as failed. [contextDir] is the tier the image builds from: the
+  /// base tier ([OrbBuildContext.baseDir]) for the base image, the
+  /// generated `images/<slug>/` context for a preset image (issue #852).
+  Future<String> _build(String tag, String contextDir) {
     final inFlight = _inFlightBuilds[tag];
     if (inFlight != null) return inFlight;
-    final build = _runBuild(tag).whenComplete(() {
+    final build = _runBuild(tag, contextDir).whenComplete(() {
       _inFlightBuilds.remove(tag);
     });
     _inFlightBuilds[tag] = build;
     return build;
   }
 
-  /// Run `docker build -t <tag> <base tier>` (issue #848: the `docker build`
-  /// context is the context's base tier, not its root), streaming the build's
-  /// stdout and stderr lines onto the event stream as
-  /// [BridgeEventType.orbImageBuild] events.
-  Future<String> _runBuild(String tag) async {
-    final process = await spawn(['build', '-t', tag, context.baseDir.path]);
+  /// Run `docker build -t <tag> <contextDir>` (issue #848: the `docker
+  /// build` context is the tier the image builds from — the base tier for
+  /// the base image, the generated `images/<slug>/` context for a preset
+  /// image, issue #852), streaming the build's stdout and stderr lines onto
+  /// the event stream as [BridgeEventType.orbImageBuild] events.
+  Future<String> _runBuild(String tag, String contextDir) async {
+    final process = await spawn(['build', '-t', tag, contextDir]);
     void line(String l) {
       final emitter = emit;
       if (emitter == null) return;
