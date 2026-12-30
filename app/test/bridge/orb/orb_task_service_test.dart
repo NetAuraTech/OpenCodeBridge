@@ -12,6 +12,7 @@ import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/notify/fcm_sender.dart';
 import 'package:opencodebridge/bridge/notify/notify_service.dart';
 import 'package:opencodebridge/bridge/notify/notify_service_contract.dart';
+import 'package:opencodebridge/bridge/orb/orb_embedded.dart';
 import 'package:opencodebridge/bridge/orb/orb_question_route.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_task.dart';
@@ -4645,13 +4646,17 @@ void main() {
   // container is an orphan every `canControl` walk refuses forever), and a
   // spawn onto an existing orb with no creating record ADOPTS it.
   group('spawn atomicity and orphan adoption (issue #757)', () {
-    test('a spawn whose create fails records nothing — the create window is '
-        'the orb service\'s (it cleans up its own container)', () async {
+    test('a spawn whose create fails settles a failed record — the attempt\'s '
+        'durable fact, carrying no orb edge (issue #841, closing #757\'s '
+        'gap)', () async {
       orbs.listResult = const [];
       // The create itself fails (a boot error): the service-level atomicity
-      // test pins that the container the failed create made is cleaned up,
-      // so at this layer the spawn propagates the failure untouched and
-      // writes NO record — no orphan edge to fabricate, no phantom record.
+      // test pins that the container the failed create made is cleaned up.
+      // The spawn propagates the failure untouched — and the pre-record
+      // window (issue #841) settles a best-effort failed record: the
+      // attempt's durable fact (the incident's EMFILE shape escaped with no
+      // record at all — only the #798 catch-all 500), carrying no orb edge:
+      // no orphan to fabricate, the record names no orb.
       orbs.createError = const OrbBootError(
         'orb757',
         'the orb container exited during boot',
@@ -4668,7 +4673,12 @@ void main() {
         throwsA(isA<OrbBootError>()),
       );
 
-      expect(service.tasks, isEmpty);
+      expect(service.tasks, hasLength(1));
+      final settled = service.tasks.single;
+      expect(settled.status, 'failed');
+      expect(settled.orb, isEmpty, reason: 'no edge is fabricated');
+      expect(settled.createdOrb, isFalse);
+      expect(settled.summary, contains('the orb container exited during boot'));
       expect(
         await service.canControl(callerSession: 'ses_caller', orbId: 'orb757'),
         isFalse,
@@ -5102,6 +5112,68 @@ void main() {
     test('an unknown session resolves to nothing', () {
       expect(service.orbOfSession('ses_gone'), isNull);
       expect(service.orbOfSession(''), isNull);
+    });
+  });
+
+  // Issue #841 (closing #757's gap): the spawn's pre-record window — the
+  // targeting runs before any record exists. A real failure there used to
+  // escape to the #798 catch-all 500 with no durable fact of the attempt
+  // (the EMFILE spawn failure the incident showed); it now settles a
+  // best-effort `failed` record, then rethrows. The typed answers — the
+  // caller's refusals, the ambiguity, the project refusal — stay
+  // unrecorded: they are the answer the caller acts on.
+  group('spawn pre-window failure settlement (issue #841, closing #757)', () {
+    /// The persisted task rows, straight off tasks.json ([] when the file
+    /// does not exist yet — nothing was ever persisted).
+    List<Map<String, Object?>> readRows() {
+      if (!tasksFile.existsSync()) return [];
+      final rows = jsonDecode(tasksFile.readAsStringSync()) as List;
+      return rows.cast<Map<String, Object?>>();
+    }
+
+    test('a non-typed throw in the window settles a failed record and '
+        'rethrows', () async {
+      // The list read dies (the incident's shape: EMFILE at the inherited
+      // fd ceiling stops the spawn's docker reads).
+      orbs.listError = StateError('the orb list read failed: EMFILE');
+
+      await expectLater(
+        service.spawn(task: 'do it', wait: false, callerSession: 'ses_caller'),
+        throwsA(isA<StateError>()),
+      );
+
+      // The durable fact: a failed record, settled before any dispatch.
+      final rows = readRows();
+      expect(rows, hasLength(1));
+      expect(rows.single['status'], 'failed');
+      expect(
+        rows.single['summary'],
+        contains('the spawn failed before it dispatched the task'),
+      );
+      expect(rows.single['summary'], contains('EMFILE'));
+      expect(rows.single['project'], 'prj_1');
+      expect(rows.single['task'], 'do it');
+      // The window never resolved a target orb: no orb, no creating edge.
+      expect(rows.single['orb'], '');
+      expect(rows.single.containsKey('createdOrb'), isFalse);
+      // The image's toolchain rides the failure too (#354).
+      expect(rows.single['toolchain'], OrbEmbedded.toolchain);
+    });
+
+    test('a typed refusal inside the window stays unrecorded', () async {
+      // Two orbs in the project, no name given: the targeting answers
+      // OrbAmbiguousError — the caller's typed answer, never a failed task.
+      orbs.listResult = [
+        _runningOrb(id: 'aaa111', name: 'first'),
+        _runningOrb(id: 'bbb222', name: 'second'),
+      ];
+
+      await expectLater(
+        service.spawn(task: 'do it', wait: false, callerSession: 'ses_caller'),
+        throwsA(isA<OrbAmbiguousError>()),
+      );
+
+      expect(readRows(), isEmpty);
     });
   });
 }

@@ -688,6 +688,378 @@ void main() {
     });
   });
 
+  group('ProcessBridgeLauncher fd-limit hardening (issue #841)', () {
+    // The orb spawn's EMFILE at the bridge child's inherited soft limit
+    // (the pre-release 1.3.0 incident): the launcher wraps the child
+    // command so it raises its soft limit to the inherited hard limit
+    // before its first instruction. The wrap is observable only through
+    // the spawner seam — every test captures the argv.
+    final health = Uri.parse('http://127.0.0.1:48401/api/health');
+
+    test(
+      'the spawn is wrapped when the inherited limits have headroom',
+      () async {
+        final child = _FakeChild(4401);
+        final spawned = <List<String>>[];
+        final launcher = ProcessBridgeLauncher(
+          command: ['bridge-child'],
+          spawner: (argv) async {
+            spawned.add(argv);
+            return child;
+          },
+          fileLimits: () =>
+              const InheritedFileLimits(soft: '1024', hard: '524288'),
+          isWindows: false,
+        );
+
+        final started = launcher.start();
+        child.emit(bridgeReadyLine(health));
+        expect(await started, health);
+
+        expect(spawned.single, [
+          'sh',
+          '-c',
+          kBridgeFileLimitWrapperScript,
+          'sh',
+          '524288',
+          'bridge-child',
+        ]);
+        await launcher.stop();
+      },
+    );
+
+    test('the spawn is unchanged when soft already equals hard', () async {
+      final child = _FakeChild(4402);
+      final spawned = <List<String>>[];
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async {
+          spawned.add(argv);
+          return child;
+        },
+        fileLimits: () =>
+            const InheritedFileLimits(soft: '524288', hard: '524288'),
+        isWindows: false,
+      );
+
+      final started = launcher.start();
+      child.emit(bridgeReadyLine(health));
+      expect(await started, health);
+
+      expect(spawned.single, [
+        'bridge-child',
+      ], reason: 'no headroom: the wrapper would raise nothing');
+      await launcher.stop();
+    });
+
+    test('the spawn is unchanged when the hard limit is unlimited', () async {
+      final child = _FakeChild(4403);
+      final spawned = <List<String>>[];
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async {
+          spawned.add(argv);
+          return child;
+        },
+        fileLimits: () =>
+            const InheritedFileLimits(soft: '1024', hard: 'unlimited'),
+        isWindows: false,
+      );
+
+      final started = launcher.start();
+      child.emit(bridgeReadyLine(health));
+      expect(await started, health);
+
+      expect(spawned.single, [
+        'bridge-child',
+      ], reason: 'the hard limit is not a number: never wrap, never fail');
+      await launcher.stop();
+    });
+
+    test('the spawn is unchanged when the limits cannot be read', () async {
+      final child = _FakeChild(4404);
+      final spawned = <List<String>>[];
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async {
+          spawned.add(argv);
+          return child;
+        },
+        fileLimits: () => null,
+        isWindows: false,
+      );
+
+      final started = launcher.start();
+      child.emit(bridgeReadyLine(health));
+      expect(await started, health);
+
+      expect(spawned.single, [
+        'bridge-child',
+      ], reason: 'unreadable limits degrade to the unwrapped spawn');
+      await launcher.stop();
+    });
+
+    test('Windows never wraps and never even reads the limits', () async {
+      final child = _FakeChild(4405);
+      final spawned = <List<String>>[];
+      var reads = 0;
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async {
+          spawned.add(argv);
+          return child;
+        },
+        fileLimits: () {
+          reads++;
+          return const InheritedFileLimits(soft: '1024', hard: '524288');
+        },
+        isWindows: true,
+      );
+
+      final started = launcher.start();
+      child.emit(bridgeReadyLine(health));
+      expect(await started, health);
+
+      expect(spawned.single, [
+        'bridge-child',
+      ], reason: 'the wrapper is POSIX-only (sh ulimit builtin)');
+      expect(reads, 0, reason: 'the platform gate precedes the limits read');
+      await launcher.stop();
+    });
+
+    test('the auto-respawn path is wrapped too (one chokepoint)', () async {
+      final first = _FakeChild(4406);
+      final second = _FakeChild(4407);
+      final spawned = <List<String>>[];
+      var spawns = 0;
+      final launcher = ProcessBridgeLauncher(
+        command: ['bridge-child'],
+        spawner: (argv) async {
+          spawned.add(argv);
+          return ++spawns == 1 ? first : second;
+        },
+        respawnDelay: const Duration(milliseconds: 5),
+        fileLimits: () =>
+            const InheritedFileLimits(soft: '1024', hard: '524288'),
+        isWindows: false,
+      );
+      final events = <BridgeRespawnEvent>[];
+      final sub = launcher.respawnEvents.listen(events.add);
+      addTearDown(sub.cancel);
+
+      final started = launcher.start();
+      first.emit(bridgeReadyLine(health));
+      expect(await started, health);
+
+      first.die(1);
+      await _waitUntil(() => spawns == 2);
+      second.emit(bridgeReadyLine(health));
+      await _waitUntil(
+        () => events.any((e) => e.kind == BridgeRespawnEventKind.restarted),
+      );
+
+      expect(spawns, 2);
+      expect(spawned[1], [
+        'sh',
+        '-c',
+        kBridgeFileLimitWrapperScript,
+        'sh',
+        '524288',
+        'bridge-child',
+      ], reason: 'the respawn goes through the same wrap as the first start');
+      await launcher.stop();
+    });
+  });
+
+  group('fd-limit helpers (issue #841)', () {
+    test('raisesSoftToHard: a numeric hard strictly above the soft only', () {
+      expect(
+        const InheritedFileLimits(
+          soft: '1024',
+          hard: '524288',
+        ).raisesSoftToHard,
+        isTrue,
+      );
+      expect(
+        const InheritedFileLimits(
+          soft: '524288',
+          hard: '524288',
+        ).raisesSoftToHard,
+        isFalse,
+        reason: 'equal limits: nothing to raise',
+      );
+      expect(
+        const InheritedFileLimits(
+          soft: '1024',
+          hard: 'unlimited',
+        ).raisesSoftToHard,
+        isFalse,
+        reason: 'unlimited is not a number',
+      );
+      expect(
+        const InheritedFileLimits(soft: null, hard: '524288').raisesSoftToHard,
+        isFalse,
+      );
+      expect(
+        const InheritedFileLimits(soft: '1024', hard: null).raisesSoftToHard,
+        isFalse,
+      );
+    });
+
+    test('the wrapper builder keeps the command when hard is not a number', () {
+      expect(
+        wrapBridgeChildCommandForFileLimits([
+          'bridge-child',
+        ], const InheritedFileLimits(soft: '1024', hard: 'unlimited')),
+        ['bridge-child'],
+        reason: 'the gate is the caller guarantee, kept local',
+      );
+    });
+
+    test('readInheritedFileLimits parses the /proc/self/limits format', () {
+      final dir = Directory.systemTemp.createTempSync('ocb841');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final limits = File('${dir.path}/limits');
+      limits.writeAsStringSync(_procLimitsFixture);
+
+      final read = readInheritedFileLimits(path: limits.path);
+      expect(read, isNotNull);
+      expect(read!.soft, '1024');
+      expect(read.hard, '524288');
+      expect(read.raisesSoftToHard, isTrue);
+    });
+
+    test('a missing limits file reads as null', () {
+      expect(
+        readInheritedFileLimits(path: '/nonexistent-ocb841/limits'),
+        isNull,
+        reason: 'no limits, no wrap (a non-POSIX host has no /proc)',
+      );
+    });
+
+    test('a limits file without the Max open files line reads as null', () {
+      final dir = Directory.systemTemp.createTempSync('ocb841');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final limits = File('${dir.path}/limits');
+      limits.writeAsStringSync(
+        'Limit                     Soft Limit           Hard Limit           Units\n'
+        'Max cpu time              unlimited            unlimited            seconds\n',
+      );
+      expect(readInheritedFileLimits(path: limits.path), isNull);
+    });
+
+    test('a malformed Max open files line reads as null', () {
+      final dir = Directory.systemTemp.createTempSync('ocb841');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final limits = File('${dir.path}/limits');
+      limits.writeAsStringSync('Max open files\n');
+      expect(readInheritedFileLimits(path: limits.path), isNull);
+    });
+  });
+
+  posixSkipGroup('ProcessBridgeLauncher fd-limit hardening on a real shell '
+      '(issue #841)', () {
+    // The EMFILE probe (the incident's shape): a python3 script that opens
+    // 200 file descriptors and reports the outcome — `opened=200` when all
+    // land, `errno=24` when the first EMFILE stops it. python3 absent: the
+    // probe cannot run (a named skip — the hardening itself is unaffected).
+    final python3 = _python3Available();
+    // The host's own inherited limits: the wrapper raises to these, so the
+    // probe host must report a numeric hard above the lowered soft (64).
+    final limits = readInheritedFileLimits();
+    final hard = limits?.hard;
+    final hardValue = hard == null ? null : int.tryParse(hard);
+    const notPosixProbe =
+        'python3 not found on PATH: the fd-burst probe cannot run';
+    const noHeadroom =
+        'the inherited hard file-descriptor limit is not a number above 64 '
+        'on this host: the wrapper cannot raise above the lowered soft';
+
+    test('the incident shape reproduces: the fd burst dies at the lowered '
+        'soft limit with EMFILE', () async {
+      if (!python3) {
+        markTestSkipped(notPosixProbe);
+        return;
+      }
+      final dir = Directory.systemTemp.createTempSync('ocb841-shell');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final probe = _writeFdProbe(dir);
+
+      // The outer shell lowers the soft limit (the inherited 1024 shape),
+      // then execs the probe: it dies at the ceiling with errno 24 — the
+      // exact failure the orb spawn's docker child hit.
+      final result = await Process.run('sh', [
+        '-c',
+        'ulimit -S -n 64; exec "\$@"',
+        'sh',
+        'python3',
+        probe.path,
+      ]).timeout(const Duration(seconds: 30));
+      expect(result.exitCode, 0);
+      expect(
+        result.stdout as String,
+        contains('errno=24'),
+        reason: 'the incident shape: EMFILE at the lowered soft limit',
+      );
+    });
+
+    test('the wrapper defeats the EMFILE: the burst lands at the raised '
+        'limit', () async {
+      if (!python3) {
+        markTestSkipped(notPosixProbe);
+        return;
+      }
+      if (limits == null || hardValue == null || hardValue <= 64) {
+        markTestSkipped(noHeadroom);
+        return;
+      }
+      final dir = Directory.systemTemp.createTempSync('ocb841-shell');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final probe = _writeFdProbe(dir);
+
+      // The same lowered-soft shape, through the constructed wrapper: the
+      // child raises its soft limit to the inherited hard before the probe
+      // runs, and the 200-fd burst lands.
+      final result = await Process.run('sh', [
+        '-c',
+        'ulimit -S -n 64; exec "\$@"',
+        'sh',
+        ...wrapBridgeChildCommandForFileLimits(['python3', probe.path], limits),
+      ]).timeout(const Duration(seconds: 30));
+      expect(result.exitCode, 0);
+      expect(
+        result.stdout as String,
+        contains('opened=200'),
+        reason: 'the wrapper raised the soft limit: the burst lands',
+      );
+    });
+
+    test('the wrapper raises the soft limit the child reports', () async {
+      if (limits == null || hardValue == null || hardValue <= 64) {
+        markTestSkipped(noHeadroom);
+        return;
+      }
+      // The inner command reports the limit it runs under: lowered to 64
+      // outside, raised to the inherited hard through the wrapper.
+      final result = await Process.run('sh', [
+        '-c',
+        'ulimit -S -n 64; exec "\$@"',
+        'sh',
+        ...wrapBridgeChildCommandForFileLimits([
+          'sh',
+          '-c',
+          'echo limit=\$(ulimit -n)',
+        ], limits),
+      ]).timeout(const Duration(seconds: 30));
+      expect(result.exitCode, 0);
+      expect(
+        (result.stdout as String).trim(),
+        'limit=$hard',
+        reason: 'the child runs at the inherited hard limit',
+      );
+    });
+  });
+
   group('resolveBridgeChildCommand (issue #512)', () {
     test('the environment override wins, split on whitespace', () {
       final command = resolveBridgeChildCommand(
@@ -853,3 +1225,59 @@ Future<void> _waitUntil(
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }
 }
+
+/// Whether python3 is runnable on this host (the fd-burst probe's engine,
+/// issue #841): a missing interpreter is a named skip, never a failure.
+bool _python3Available() {
+  try {
+    return Process.runSync('python3', ['--version']).exitCode == 0;
+  } on ProcessException {
+    return false;
+  }
+}
+
+/// The EMFILE probe script (issue #841): opens 200 file descriptors and
+/// reports the outcome — `opened=200` when all land, `errno=24` when the
+/// first EMFILE stops it (the incident's errno: the orb spawn's docker
+/// child at the inherited soft limit).
+const String _fdBurstProbe = '''
+import sys
+count = int(sys.argv[1]) if len(sys.argv) > 1 else 200
+fds = []
+try:
+    for _ in range(count):
+        fds.append(open('/dev/null'))
+    print('opened=%d' % len(fds))
+except OSError as exc:
+    print('errno=%s' % exc.errno)
+''';
+
+/// Writes the fd-burst probe into [dir] and returns its file.
+File _writeFdProbe(Directory dir) {
+  final probe = File('${dir.path}/fd_probe.py');
+  probe.writeAsStringSync(_fdBurstProbe);
+  return probe;
+}
+
+/// A real `/proc/self/limits` fixture (the "Max open files" line with the
+/// incident's shape: soft 1024, hard 524288), surrounded by the file's own
+/// other lines so the parse is exercised on the real format.
+const String _procLimitsFixture = '''
+Limit                     Soft Limit           Hard Limit           Units
+Max cpu time              unlimited            unlimited            seconds
+Max file size             unlimited            unlimited            bytes
+Max data size             unlimited            unlimited            bytes
+Max stack size            8388608              unlimited            bytes
+Max core file size        0                    unlimited            bytes
+Max resident set          unlimited            unlimited            bytes
+Max processes             62273                62273                processes
+Max open files            1024                 524288               files
+Max locked memory         65536                65536                bytes
+Max address space         unlimited            unlimited            bytes
+Max file locks            unlimited            unlimited            locks
+Max pending signals       62273                62273                signals
+Max msgqueue size         819200               819200               bytes
+Max nice priority         0                    0
+Max realtime priority     0                    0
+Max realtime timeout      unlimited            unlimited            us
+''';

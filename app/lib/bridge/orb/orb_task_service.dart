@@ -715,55 +715,86 @@ class OrbTaskService {
     // (a fresh clone has no running task, so a new-orb spawn is never a
     // retry).
     final gate = afkGate();
-    final existingOrbId = await _existingTargetOrbId(projectId, orb);
-    if (existingOrbId != null) {
-      // A retry of a dispatch that is already running on the target orb
-      // returns that task — a retried spawn (the caller's transport timed out
-      // or the agent repeats the same call) is not a second task. The identity
-      // is the raw caller text (exactly what was delivered) plus the calling
-      // session and, when the caller sends one, its dispatch id — never a
-      // lossy normalization. The per-project serialization above makes
-      // check-then-dispatch race-free.
-      final retried = _retriedTaskOn(
-        existingOrbId,
-        task,
-        callerSession,
-        dispatchId,
-      );
-      if (retried != null) return retried;
-    }
+    // The pre-record window (issue #841, closing #757's gap): the targeting
+    // runs before any record exists — a throw here used to escape to the
+    // #798 catch-all 500 with no durable fact of the attempt (the EMFILE
+    // spawn failure the incident showed). A real failure (not the caller's
+    // typed answer) settles a best-effort `failed` record here, then
+    // rethrows; the typed answers stay unrecorded — they are the answer the
+    // caller acts on, never a failed task.
+    String? existingOrbId;
+    final OrbRecord record;
+    final bool created;
+    try {
+      existingOrbId = await _existingTargetOrbId(projectId, orb);
+      if (existingOrbId != null) {
+        // A retry of a dispatch that is already running on the target orb
+        // returns that task — a retried spawn (the caller's transport timed out
+        // or the agent repeats the same call) is not a second task. The identity
+        // is the raw caller text (exactly what was delivered) plus the calling
+        // session and, when the caller sends one, its dispatch id — never a
+        // lossy normalization. The per-project serialization above makes
+        // check-then-dispatch race-free.
+        final retried = _retriedTaskOn(
+          existingOrbId,
+          task,
+          callerSession,
+          dispatchId,
+        );
+        if (retried != null) return retried;
+      }
 
-    // The AFK cap itself (spec #376 T4, reshaped by #407 T5): an
-    // AFK-attributed spawn (its caller session is **any** AFK session in the
-    // gate's set — the bridge's own persisted facts) that would put AFK orbs
-    // in flight above the cap is refused, the answer carrying the counter (in
-    // flight vs cap) and the positive path (wait for a slot, then
-    // re-dispatch). The refusal does not end the agent's turn: it has
-    // already read the issue and composed the orb prompt; it waits for a
-    // slot and re-dispatches. The counter is the **host total** — all
-    // AFK-attributed orbs in flight across all repos (arming two repos never
-    // doubles orbs in flight) — and a developer spawn (a caller session in
-    // no AFK session) is never capped; with no AFK session there are no AFK
-    // orbs to count.
-    if (gate != null && gate.isAfk(callerSession)) {
-      final inFlight = _afkOrbsInFlight(gate.sessionIds);
-      if (inFlight >= gate.cap) {
-        throw OrbRefusalError(
-          OrbRefusalError.afkCap,
-          'the AFK parallel-orbs cap is reached: $inFlight in flight of '
-          '${gate.cap}. Wait for a slot to free up, then re-dispatch this '
-          'task.',
+      // The AFK cap itself (spec #376 T4, reshaped by #407 T5): an
+      // AFK-attributed spawn (its caller session is **any** AFK session in the
+      // gate's set — the bridge's own persisted facts) that would put AFK orbs
+      // in flight above the cap is refused, the answer carrying the counter (in
+      // flight vs cap) and the positive path (wait for a slot, then
+      // re-dispatch). The refusal does not end the agent's turn: it has
+      // already read the issue and composed the orb prompt; it waits for a
+      // slot and re-dispatches. The counter is the **host total** — all
+      // AFK-attributed orbs in flight across all repos (arming two repos never
+      // doubles orbs in flight) — and a developer spawn (a caller session in
+      // no AFK session) is never capped; with no AFK session there are no AFK
+      // orbs to count.
+      if (gate != null && gate.isAfk(callerSession)) {
+        final inFlight = _afkOrbsInFlight(gate.sessionIds);
+        if (inFlight >= gate.cap) {
+          throw OrbRefusalError(
+            OrbRefusalError.afkCap,
+            'the AFK parallel-orbs cap is reached: $inFlight in flight of '
+            '${gate.cap}. Wait for a slot to free up, then re-dispatch this '
+            'task.',
+          );
+        }
+      }
+
+      (record, created) = await _targetOrCreateOrb(
+        projectId,
+        task,
+        orb,
+        seed,
+        branch: branch,
+      );
+    } catch (e) {
+      // The typed answers are the caller's, never recorded (issue #841): a
+      // refusal, an ambiguity, or a project refusal is the answer the caller
+      // acts on; only a real failure (the spawn could not proceed) settles
+      // the pre-window record. The caller-orb lookup inside is best-effort.
+      if (e is! OrbRefusalError &&
+          e is! OrbAmbiguousError &&
+          e is! OrbSpawnProjectError) {
+        await _settleSpawnPreFailure(
+          projectId: projectId,
+          task: task,
+          orb: orb,
+          existingOrbId: existingOrbId,
+          error: e,
+          callerSession: callerSession,
+          callerDirectory: callerDirectory,
         );
       }
+      rethrow;
     }
-
-    final (record, created) = await _targetOrCreateOrb(
-      projectId,
-      task,
-      orb,
-      seed,
-      branch: branch,
-    );
     if (created) {
       // The retention's liveness fact: this spawn just created the orb —
       // the spawn's own list read predates the create, so the id is added
@@ -1014,6 +1045,58 @@ class OrbTaskService {
       }
       rethrow;
     }
+  }
+
+  /// The pre-record window's failed settlement (issue #841, closing #757's
+  /// gap): the targeting window before the spawned record exists — a throw
+  /// that is **not** the caller's typed answer (a refusal, an ambiguity, a
+  /// project refusal) settles a best-effort `failed` record here, so the
+  /// caller sees a settled task instead of only the HTTP 500 (the #798
+  /// catch-all), and the spawn surface keeps a durable fact of the attempt.
+  ///
+  /// The record carries no creating edge ([createdOrb] false) and the
+  /// target's id only when the list read resolved one: the window never
+  /// resolved the created orb's id with certainty — an orb the create left
+  /// behind is adopted by the next spawn (#757 part 2), never fabricated
+  /// over here. The caller-orb lookup is best-effort: it must never lose the
+  /// record.
+  Future<void> _settleSpawnPreFailure({
+    required String projectId,
+    required String task,
+    required String? orb,
+    required String? existingOrbId,
+    required Object error,
+    required String? callerSession,
+    required String? callerDirectory,
+  }) async {
+    String? callerOrb;
+    try {
+      callerOrb = await _hostOrbOf(callerSession ?? '');
+    } catch (_) {
+      // Best-effort: the record still settles the attempt.
+    }
+    final failed = OrbTask(
+      id: 'task_${_token()}',
+      orb: existingOrbId ?? '',
+      project: projectId,
+      orbName: orb ?? '',
+      branch: '',
+      session: '',
+      callerSession: callerSession,
+      callerDirectory: callerDirectory,
+      callerOrb: callerOrb,
+      createdOrb: false,
+      task: task,
+      created: DateTime.now().millisecondsSinceEpoch,
+      status: 'failed',
+      summary: 'the spawn failed before it dispatched the task: $error',
+      completed: DateTime.now().millisecondsSinceEpoch,
+      // The image's toolchain (issue #354): the answer carries it even on a
+      // failure — it is a property of the image, not of the run.
+      toolchain: OrbEmbedded.toolchain,
+    );
+    _tasks.insert(0, failed);
+    _persist();
   }
 
   /// Block until the task completes; returns the settled record (an

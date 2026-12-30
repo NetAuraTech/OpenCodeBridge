@@ -71,6 +71,18 @@ class CompositeOpencodeService implements OpencodeService {
 
   Future<void>? _refreshing;
 
+  /// Closes the composite's per-orb upstream clients (issue #841): the
+  /// services the reconcile built for the live orbs. The host service is
+  /// shared (injected) — never closed here. Idempotent: a second call is a
+  /// no-op (the map is cleared).
+  @override
+  void dispose() {
+    for (final upstream in _upstreams.values.toList()) {
+      upstream.service.dispose();
+    }
+    _upstreams.clear();
+  }
+
   @override
   Future<List<OpencodeSession>> listSessions() async {
     await _refresh();
@@ -424,10 +436,17 @@ class CompositeOpencodeService implements OpencodeService {
       live.add(upstream.id);
       final existing = _upstreams[upstream.id];
       if (existing != null && existing.key == upstream.key) continue;
+      // The new service is built first, then the replaced one is closed
+      // (issue #841 — the same close-on-replace the events composite
+      // already does): a respawned orb's wake mints a fresh password, so
+      // the key changes and the old client would otherwise leak its pooled
+      // connection (and its file descriptors) for the life of the bridge.
+      // A factory failure leaves the old entry untouched.
       final service = upstreamFactory(
         Uri.parse(upstream.url),
         upstream.password,
       );
+      existing?.service.dispose();
       _upstreams[upstream.id] = _OrbUpstream(
         key: upstream.key,
         service: service,
@@ -435,7 +454,10 @@ class CompositeOpencodeService implements OpencodeService {
     }
     for (final gone
         in _upstreams.keys.where((id) => !live.contains(id)).toList()) {
-      _upstreams.remove(gone);
+      final removed = _upstreams.remove(gone)!;
+      // The dropped orb's service is closed too (issue #841): its upstream
+      // is gone (stopped, gate-less) — the client must not outlive it.
+      removed.service.dispose();
       for (final sessionId in _owner.keys.toList()) {
         if (_owner[sessionId] == gone) _owner.remove(sessionId);
       }

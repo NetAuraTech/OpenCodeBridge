@@ -48,6 +48,11 @@ class FakeComposerService implements OpencodeService {
 
   // The facts the composer reads.
 
+  /// The contract's disposal (issue #841): this fake owns no client — the
+  /// no-op keeps the contract's member satisfied.
+  @override
+  void dispose() {}
+
   @override
   Future<List<OpencodeSession>> listSessions() async => List.of(sessions);
 

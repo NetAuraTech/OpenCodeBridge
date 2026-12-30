@@ -150,6 +150,7 @@ class OpencodeHttpService implements OpencodeService {
   /// connection still held. Idempotent: a second call is a no-op. An
   /// injected client is closed here too (its lifecycle stays with the
   /// injecter).
+  @override
   void dispose() {
     if (_disposed) return;
     _disposed = true;

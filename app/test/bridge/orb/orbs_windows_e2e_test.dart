@@ -808,6 +808,13 @@ class _FakeOpencode implements OpencodeService {
   final List<OpencodeSession> sessions = [];
   final List<String> deleted = [];
 
+  /// How many times [dispose] was called (issue #841): the per-call orb
+  /// services are closed — the counter is how a test observes the closure.
+  var disposals = 0;
+
+  @override
+  void dispose() => disposals++;
+
   @override
   Future<List<OpencodeSession>> listSessions() async => List.of(sessions);
 

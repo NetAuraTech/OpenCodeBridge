@@ -5613,6 +5613,11 @@ class _FakeService implements OpencodeService {
   /// the order route's probe path never walks the list — issue #272).
   var listSessionsCalls = 0;
 
+  /// The contract's disposal (issue #841): this fake owns no client — the
+  /// no-op keeps the contract's member satisfied.
+  @override
+  void dispose() {}
+
   /// The ids [probe] was asked about (the order route's existence check,
   /// issue #272).
   final List<String> probedIds = [];

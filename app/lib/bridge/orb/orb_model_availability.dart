@@ -89,11 +89,12 @@ Future<ModelAvailability> modelAvailabilityFor(
     );
   }
   List<ModelOption> registry;
+  OpencodeService? service;
   try {
     // Build the per-orb client from the descriptor (the factory can itself
     // reject the descriptor, e.g. a non-http url) and read the registry — the
     // try covers both the build and the read.
-    final service = modelService(Uri.parse(upstream.url), upstream.password);
+    service = modelService(Uri.parse(upstream.url), upstream.password);
     registry = await service.listModels();
   } catch (_) {
     return const ModelAvailability(
@@ -105,6 +106,12 @@ Future<ModelAvailability> modelAvailabilityFor(
           'check that the orb\'s opencode service is up and re-dispatch the '
           'task',
     );
+  } finally {
+    // The per-call client is disposed here (issue #841): the probe builds one
+    // service per call and never keeps it — its pooled client would
+    // otherwise leak a file descriptor per probe, under the bridge child's
+    // inherited fd ceiling.
+    service?.dispose();
   }
   for (final option in registry) {
     if (option.providerId == model.providerId && option.id == model.id) {

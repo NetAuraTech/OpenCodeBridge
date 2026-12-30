@@ -434,4 +434,12 @@ abstract class OpencodeService {
   /// Reload the service's configuration (the service's
   /// `POST /api/location/reload`).
   Future<void> reload();
+
+  /// Closes the service's pooled client (issue #812's dispose, promoted to
+  /// the contract by issue #841): the per-call services the orb service,
+  /// the composite's upstream reconcile, and the model probe build each
+  /// dispose what they built — a service that owns no client (a fake, a
+  /// stateless implementation) answers the default no-op. Idempotent: a
+  /// second call is a no-op.
+  void dispose() {}
 }
