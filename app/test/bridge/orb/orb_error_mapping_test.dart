@@ -72,6 +72,7 @@ class _FakeOrbs implements OrbService {
     required String checkout,
     String? base,
     String? branch,
+    String? image,
   }) async {
     final error = createError;
     if (error != null) throw error;

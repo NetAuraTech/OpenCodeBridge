@@ -220,12 +220,14 @@ class _FakeOrbs implements OrbService {
     required String checkout,
     String? base,
     String? branch,
+    String? image,
   }) => contract.create(
     project: project,
     name: name,
     checkout: checkout,
     base: base,
     branch: branch,
+    image: image,
   );
 
   @override

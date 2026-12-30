@@ -53,12 +53,19 @@ abstract interface class OrbTaskContract {
 
   /// Create the orb [name] in [project] (spec §2.3) and wait for its boot —
   /// the full bridge-owned creation sequence.
+  ///
+  /// [image] (issue #853, spec #846) is the resolved image tag the orb is
+  /// created on: the task service hands the preset image's tag when the
+  /// spawn named an `image` (it resolves the descriptor and ensures the
+  /// image first), `null` on the default path — the orb service ensures the
+  /// base image itself ([OrbImageBuilder.ensureImage]).
   Future<OrbRecord> create({
     required String project,
     required String name,
     required String checkout,
     String? base,
     String? branch,
+    String? image,
   });
 
   /// Resolve the `seed` of a new orb's clone (issue #100, spec §3.3): the

@@ -113,6 +113,7 @@ class _FakeOrbs implements OrbService {
   String? createProject;
   String? createName;
   String? createCheckout;
+  String? createImage;
   OrbRecord? createRecord;
   Object? createError;
 
@@ -129,10 +130,12 @@ class _FakeOrbs implements OrbService {
     required String checkout,
     String? base,
     String? branch,
+    String? image,
   }) async {
     createProject = project;
     createName = name;
     createCheckout = checkout;
+    createImage = image;
     final error = createError;
     if (error != null) throw error;
     return createRecord!;

@@ -197,7 +197,9 @@ class OrbContainerStart {
   /// - the **create variant** passes [repoUrl] + [gitIdentity] (the env the
   ///   entrypoint's first-start clone and commit need) and [base] (the
   ///   seed branch, issue #100 — an `ORB_BASE_BRANCH` env and an `ocb.base`
-  ///   label);
+  ///   label); [image] (issue #853, spec #846) is the resolved image tag,
+  ///   recorded as the `ocb.image` label when given — the `ocb.base`
+  ///   pattern, written only when the parameter is;
   /// - the **update variant** (issue #98, spec §2.8) passes no repo env —
   ///   the recreated container carries the old one's `ORB_*` entries
   ///   forward through [env] (the repo and the commit identity it committed
@@ -223,6 +225,7 @@ class OrbContainerStart {
     String? repoUrl,
     (String, String)? gitIdentity,
     String? base,
+    String? image,
     List<String> env = const [],
   }) => [
     'create',
@@ -267,6 +270,9 @@ class OrbContainerStart {
     '-l',
     'ocb.branch=$branch',
     if (base != null) ...['-l', 'ocb.base=$base'],
+    // Issue #853: the orb's image tag — written only when the create named
+    // an image (the `ocb.base` pattern: the default path writes no label).
+    if (image != null) ...['-l', 'ocb.image=$image'],
     '-l',
     'ocb.created=$created',
     tag,
@@ -287,6 +293,7 @@ class OrbContainerStart {
     String? repoUrl,
     (String, String)? gitIdentity,
     String? base,
+    String? image,
     List<String> env = const [],
   }) async {
     final host = await hostIp();
@@ -306,6 +313,7 @@ class OrbContainerStart {
         repoUrl: repoUrl,
         gitIdentity: gitIdentity,
         base: base,
+        image: image,
         env: env,
       ),
     );

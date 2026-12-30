@@ -94,8 +94,10 @@ const String orbsPath = '/api/orbs';
 
 /// The spawn surface's dispatch (issue #99, spec §8.2): `POST` with the
 /// body `{"task": …, "model"?: …, "wait"?: bool, "session"?: …,
-/// "directory"?: …}` — the wake-or-create + task dispatch behind the
-/// global `orb_spawn` tool.
+/// "directory"?: …, "image"?: …}` — the wake-or-create + task dispatch
+/// behind the global `orb_spawn` tool. `image` (issue #853, spec #846) is
+/// the image preset's name the new orb is created on — the preset's image
+/// is ensured lazily before the create; absent keeps the default orb image.
 const String orbSpawnPath = '/api/orb/spawn';
 
 /// The spawn surface's wait (issue #99, spec §8.3): `POST` with the body
@@ -892,13 +894,15 @@ Future<void> _handleOrbCreate(
 /// "wait"?: bool (default true), "session"?: the calling session id,
 /// "directory"?: the calling working directory, "branch"?: the named
 /// branch the task's work lands on (issue #353 — the one branch contract;
-/// absent keeps the internal `orb/<id>` default), "dispatchId"?: the
-/// caller's own id for this dispatch — a retry repeats it and returns the
-/// running task, a new id dispatches anew (issue #147)}. The
-/// session/directory pair identifies the caller (the tool's context): the
-/// project is resolved from them — never an argument — and the session is
-/// the completion-injection target. `wait: true` blocks until the task
-/// completes and answers the structured result; `wait: false` answers the
+/// absent keeps the internal `orb/<id>` default), "image"?: the image
+/// preset's name the new orb is created on (issue #853, spec #846 — the
+/// preset's image is ensured lazily before the create; absent keeps the
+/// default orb image), "dispatchId"?: the caller's own id for this dispatch —
+/// a retry repeats it and returns the running task, a new id dispatches anew
+/// (issue #147)}. The session/directory pair identifies the caller (the tool's
+/// context): the project is resolved from them — never an argument — and the
+/// session is the completion-injection target. `wait: true` blocks until the
+/// task completes and answers the structured result; `wait: false` answers the
 /// dispatched task immediately.
 Future<void> _handleOrbSpawn(HttpRequest request, OrbTaskService? tasks) async {
   final response = request.response;
@@ -929,6 +933,7 @@ Future<void> _handleOrbSpawn(HttpRequest request, OrbTaskService? tasks) async {
       orb: _stringField(body, 'orb'),
       seed: _stringField(body, 'seed'),
       branch: _stringField(body, 'branch'),
+      image: _stringField(body, 'image'),
       callerSession: _stringField(body, 'session'),
       callerDirectory: _stringField(body, 'directory'),
       dispatchId: _stringField(body, 'dispatchId'),

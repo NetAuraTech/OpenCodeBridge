@@ -3,12 +3,19 @@
 // orb_spawn/orb_wait tools. The service seams are the same fakes as the
 // task-service tests, driving the real OrbTaskService.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
+import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/health.dart';
+import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
+import 'package:opencodebridge/bridge/orb/orb_catalogue_recipes.dart';
+import 'package:opencodebridge/bridge/orb/orb_embedded.dart';
+import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
+import 'package:opencodebridge/bridge/orb/orb_preset_store.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_task_service.dart';
 import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
@@ -19,6 +26,7 @@ import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
+import 'package:opencodebridge/core/host/host_path_join.dart';
 
 import '../../support/orb_task_contract_fake.dart';
 
@@ -204,6 +212,8 @@ class _FakeOrbs implements OrbService {
 
   String? get createBranch => contract.createBranch;
 
+  String? get createImage => contract.createImage;
+
   String? get seedBranchResult => contract.seedBranchResult;
   set seedBranchResult(String? value) => contract.seedBranchResult = value;
 
@@ -240,12 +250,14 @@ class _FakeOrbs implements OrbService {
     required String checkout,
     String? base,
     String? branch,
+    String? image,
   }) => contract.create(
     project: project,
     name: name,
     checkout: checkout,
     base: base,
     branch: branch,
+    image: image,
   );
 
   @override
@@ -357,6 +369,82 @@ class _FakeOrbs implements OrbService {
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('orbs: ${invocation.memberName}');
 }
+
+/// A scripted docker CLI child (the image builder's seam, issue #853): the
+/// build's streams and exit are scripted — a pre-exited child answers
+/// immediately, the builder listening on the closed streams.
+class _FakeProcess {
+  final StreamController<String> stdout = StreamController<String>();
+  final StreamController<String> stderr = StreamController<String>();
+  final Completer<int> _exit = Completer<int>();
+
+  DockerProcess toProcess() => DockerProcess(
+    stdout: stdout.stream,
+    stderr: stderr.stream,
+    exitCode: _exit.future,
+    kill: kill,
+  );
+
+  Future<void> kill() async {
+    exit(0);
+  }
+
+  void exit(int code) {
+    stdout.close();
+    stderr.close();
+    if (!_exit.isCompleted) _exit.complete(code);
+  }
+}
+
+/// The DockerRunner/DockerSpawner seam, scripted (the image builder's).
+class _FakeDocker {
+  final List<List<String>> runArgs = [];
+  final List<List<String>> spawnArgs = [];
+  final List<DockerCliResult> runResults = [];
+  DockerCliResult runResult = const DockerCliResult(
+    exitCode: 0,
+    stdout: '',
+    stderr: '',
+  );
+
+  /// The next children the spawner returns, in order.
+  final List<_FakeProcess> processes = [];
+
+  (DockerRunner, DockerSpawner) bind() => (_run, _spawn);
+
+  Future<DockerCliResult> _run(
+    List<String> argv, {
+    String? workingDirectory,
+  }) async {
+    runArgs.add(List.of(argv));
+    return runResults.isNotEmpty ? runResults.removeAt(0) : runResult;
+  }
+
+  Future<DockerProcess> _spawn(
+    List<String> argv, {
+    String? workingDirectory,
+  }) async {
+    spawnArgs.add(List.of(argv));
+    final process = processes.isNotEmpty
+        ? processes.removeAt(0)
+        : _FakeProcess();
+    return process.toProcess();
+  }
+}
+
+/// The `docker image inspect` answers of the seam's fakes: the image is
+/// missing (the daemon's "No such image" — the builder's missing verdict),
+/// or present (the reuse verdict).
+const DockerCliResult _imageMissing = DockerCliResult(
+  exitCode: 1,
+  stdout: '',
+  stderr: 'Error response from daemon: No such image',
+);
+const DockerCliResult _presentImage = DockerCliResult(
+  exitCode: 0,
+  stdout: '[]',
+  stderr: '',
+);
 
 SessionDetail _detail(String id, {String? outcome}) => SessionDetail(
   id: id,
@@ -737,6 +825,292 @@ void main() {
           'error': 'orb_ambiguous',
           'orbs': ['alpha', 'beta'],
         });
+      } finally {
+        await server.stop();
+      }
+    });
+  });
+
+  group('POST /api/orb/spawn — image (issue #853)', () {
+    // The spawn's `image` parameter (spec #846): a preset NAME, applied at
+    // create only. The create path resolves the descriptor up front, builds
+    // the preset image lazily when missing (the two-tier ensure chain,
+    // issues #849/#852), hands the resolved tag to the create, and stamps
+    // the preset's resolved toolchain pins on the answer; a wake keeps the
+    // orb's own image, like `branch`.
+    late Directory dir;
+    late OrbBuildContext context;
+    late OrbPresetStore store;
+    late OrbImageBuilder builder;
+    late _FakeDocker docker;
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('orb-spawn-image');
+      context = OrbBuildContext(dir: dir);
+      await context.materialize();
+      store = OrbPresetStore(dir: context.presetsDir);
+      docker = _FakeDocker();
+      final (run, spawn) = docker.bind();
+      builder = OrbImageBuilder(context: context, run: run, spawn: spawn);
+    });
+
+    tearDown(() async {
+      await dir.delete(recursive: true);
+    });
+
+    OrbTaskService taskService() => OrbTaskService(
+      orbs: orbs,
+      sessions: backend,
+      file: tasksFile,
+      modelService: modelClient,
+      presets: store,
+      presetImages: builder,
+    );
+
+    test('a named preset creates the orb on its image — built lazily before '
+        'the create, stamped on the answer (issue #853)', () async {
+      await store.create(name: 'dev', toolchains: ['node']);
+      // No orb yet: the spawn creates one on the preset's image.
+      orbs.listResult = const [];
+      orbs.createResult = _runningOrb();
+      backend.opencode.detailOf = (id) => _detail(id);
+      // Both images are missing: the ensure chain builds the base tier,
+      // then the generated preset context (issues #849/#852).
+      docker.runResult = _imageMissing;
+      docker.processes
+        ..add(_FakeProcess()..exit(0))
+        ..add(_FakeProcess()..exit(0));
+      final server = await serverWith(tasks: taskService());
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+            'image': 'dev',
+          }),
+        );
+        expect(status, 201);
+        // The lazy build ran the ensure chain: each image inspected first,
+        // then built — the base tier, then the generated preset context.
+        expect(docker.runArgs, [
+          ['image', 'inspect', context.expectedTag()],
+          ['image', 'inspect', context.expectedPresetTag('dev')],
+        ]);
+        expect(docker.spawnArgs, [
+          [
+            'build',
+            '-t',
+            context.expectedTag(),
+            joinUnderHome(dir.path, 'base'),
+          ],
+          [
+            'build',
+            '-t',
+            context.expectedPresetTag('dev'),
+            joinUnderHome(context.imagesDir.path, 'dev'),
+          ],
+        ]);
+        // The create carries the resolved preset tag.
+        expect(orbs.createImage, context.expectedPresetTag('dev'));
+        final row = jsonDecode(body);
+        expect(row['status'], 'running');
+        // The answer stamps the preset's resolved toolchain pins — the same
+        // wire shape as the embedded toolchain (issue #354), derived here
+        // independently of the stamp's own rule: the catalogue recipe's ARGs
+        // at the embedded Dockerfile's pins.
+        final pins = {
+          for (final line in OrbEmbedded.toolchain)
+            line.substring(0, line.indexOf('=')): line.substring(
+              line.indexOf('=') + 1,
+            ),
+        };
+        expect(row['toolchain'], [
+          for (final arg in OrbCatalogueRecipes.recipeFor('node')!.args)
+            '$arg=${pins[arg]}',
+        ]);
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('the preset image is reused when it is present — no build, the '
+        'create still carries the tag (issue #853)', () async {
+      await store.create(name: 'dev', toolchains: ['node']);
+      orbs.listResult = const [];
+      orbs.createResult = _runningOrb();
+      backend.opencode.detailOf = (id) => _detail(id);
+      // Both inspects answer "present": nothing builds.
+      docker.runResults.addAll([_presentImage, _presentImage]);
+      final server = await serverWith(tasks: taskService());
+      try {
+        final (status, _) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+            'image': 'dev',
+          }),
+        );
+        expect(status, 201);
+        expect(docker.runArgs, [
+          ['image', 'inspect', context.expectedTag()],
+          ['image', 'inspect', context.expectedPresetTag('dev')],
+        ]);
+        expect(docker.spawnArgs, isEmpty);
+        expect(orbs.createImage, context.expectedPresetTag('dev'));
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('an unknown preset name is a 404 preset_not_found on both the wake '
+        'and the create path, settling no record (issue #853)', () async {
+      final tasks = taskService();
+      final server = await serverWith(tasks: tasks);
+      try {
+        // The wake path: the project's single orb runs — the unknown name
+        // 404s before any wake or dispatch.
+        final (wakeStatus, wakeBody) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+            'image': 'nope',
+          }),
+        );
+        expect(wakeStatus, 404);
+        expect(jsonDecode(wakeBody), {
+          'error': 'preset_not_found',
+          'name': 'nope',
+        });
+        // The create path: no orb — the same 404, no create.
+        orbs.listResult = const [];
+        final (createStatus, createBody) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+            'image': 'nope',
+          }),
+        );
+        expect(createStatus, 404);
+        expect(jsonDecode(createBody), {
+          'error': 'preset_not_found',
+          'name': 'nope',
+        });
+        // Nothing dispatched, nothing recorded: the unknown name is the
+        // caller's typed answer, never a failed task.
+        expect(orbs.createName, isNull);
+        expect(orbs.wokenId, isNull);
+        expect(tasks.tasks, isEmpty);
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('a wake keeps the orb\'s own image — the named preset builds nothing '
+        'and stamps nothing (issue #853)', () async {
+      await store.create(name: 'dev', toolchains: ['node']);
+      // The default list: one running orb — the spawn wakes-or-uses it.
+      backend.opencode.detailOf = (id) => _detail(id);
+      final server = await serverWith(tasks: taskService());
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+            'image': 'dev',
+          }),
+        );
+        expect(status, 201);
+        // No create, no docker call: the wake never builds or relabels.
+        expect(orbs.createName, isNull);
+        expect(docker.runArgs, isEmpty);
+        expect(docker.spawnArgs, isEmpty);
+        // The answer stamps the orb's own image's toolchain — the embedded
+        // pins (issue #354), not the preset's.
+        final row = jsonDecode(body);
+        expect(row['toolchain'], OrbEmbedded.toolchain);
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('a failing preset build is a 502 docker_build_failed with a failed '
+        'record carrying the cause (issue #853)', () async {
+      await store.create(name: 'dev', toolchains: ['node']);
+      orbs.listResult = const [];
+      backend.opencode.detailOf = (id) => _detail(id);
+      // The base is present, the preset image is missing: the preset build
+      // fails (exit 1).
+      docker.runResults.addAll([_presentImage, _imageMissing]);
+      docker.processes.add(_FakeProcess()..exit(1));
+      final tasks = taskService();
+      final server = await serverWith(tasks: tasks);
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+            'image': 'dev',
+          }),
+        );
+        expect(status, 502);
+        expect(jsonDecode(body), {'error': 'docker_build_failed'});
+        // The attempt settles a failed record — the durable fact of the
+        // spawn that could not proceed (issue #841's window rule).
+        expect(tasks.tasks, hasLength(1));
+        final record = tasks.tasks.single;
+        expect(record.status, 'failed');
+        expect(record.summary, contains('OrbImageBuildError'));
+        expect(orbs.createName, isNull);
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('an image on a bridge with no preset pipeline wired is a 400 '
+        'image_unavailable, settling no record (issue #853)', () async {
+      // No presets/presetImages seams: the library consumer that wires
+      // neither cannot serve the parameter.
+      final tasks = OrbTaskService(
+        orbs: orbs,
+        sessions: backend,
+        file: tasksFile,
+        modelService: modelClient,
+      );
+      final server = await serverWith(tasks: tasks);
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+            'image': 'dev',
+          }),
+        );
+        expect(status, 400);
+        final refused = jsonDecode(body) as Map<String, Object?>;
+        expect(refused['error'], 'image_unavailable');
+        expect(refused['details'], isNotNull);
+        expect(tasks.tasks, isEmpty);
       } finally {
         await server.stop();
       }

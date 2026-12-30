@@ -121,11 +121,18 @@ class OrbRefusalError implements Exception {
   /// does not end the agent's turn: it waits for a slot and re-dispatches.
   static const String afkCap = 'afk_cap';
 
+  /// The bridge has no preset image pipeline wired (issue #853, spec
+  /// #846): the spawn named an `image` but the task service carries no
+  /// preset store / image builder to resolve the descriptor and ensure the
+  /// image. The composition root always wires both; a consumer that does
+  /// not cannot serve the parameter.
+  static const String imageUnavailable = 'image_unavailable';
+
   /// The refusal code (`no_remote`, `non_github_remote`,
   /// `missing_git_identity`, `not_wakeable`, `missing_checkout`,
   /// `not_running`, `not_updatable`, `update_busy`, `missing_workspace`,
   /// `seed_not_found`, `seed_not_pushed`, `seed_conflict`, `no_shell`,
-  /// `orb_busy`, `afk_cap`).
+  /// `orb_busy`, `afk_cap`, `image_unavailable`).
   final String code;
 
   /// The clear message for the app.
