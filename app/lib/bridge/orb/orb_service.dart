@@ -1397,7 +1397,10 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// removes the `ocb.stopped` marker only on success. It is lossless by
   /// construction: after a clean stop the orb holds no sessions, and after
   /// a crash its own are re-attached by the composite services. A
-  /// re-issue while running is a safe no-op.
+  /// re-issue while running is a safe no-op. The wake never recreates the
+  /// container: the orb keeps its own image — the `ocb.image` tag, the
+  /// create-only pattern issue #853 established for `branch` (pinned by
+  /// issue #876; only the update recreates, on that same provenance).
   @override
   Future<OrbRecord> wake(String id) async {
     final record = await _record(id);
@@ -1896,19 +1899,26 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     throw DockerUnavailableError(result.stderr.trim());
   }
 
-  /// The per-orb image update (issue #98, spec §2.8): the container is
-  /// recreated on the current shared image over the same workspace and data
-  /// volumes — the code lives in the volume and is preserved, the
-  /// container is disposable, the in-container rw layer (config, auth) is
-  /// re-injected wake-style, and the `ocb.stopped` marker is untouched: a
-  /// stopped orb is recreated (not started) and stays stopped. A running
-  /// orb is only updatable while it is not busy — no active session and no
-  /// pending permission (the update is never forced, and never automatic
-  /// on wake) — and comes back running, with a fresh boot and a fresh
-  /// ephemeral port. [OrbNotFoundError] for an unknown id; the named
-  /// refusals are [OrbRefusalError.notUpdatable] (a state that is neither
-  /// running nor stopped — `preparing`, `broken:*` — or a missing state
-  /// dir) and [OrbRefusalError.updateBusy].
+  /// The per-orb image update (issue #98, spec §2.8; issue #876, spec #846
+  /// §2.8 amendment): the container is recreated on the orb's **own** image
+  /// provenance — the `ocb.image` label the create recorded (issues
+  /// #853/#856), read while the container still exists — over the same
+  /// workspace and data volumes (the code lives in the volume and is
+  /// preserved, the container is disposable); the label rides forward onto
+  /// the recreated container, so the provenance survives the update. The
+  /// project's image default is **never** consulted (it is a creation-only
+  /// fact, issue #856), and a legacy orb (no `ocb.image` label — kept on
+  /// the retired all-in-one image) updates on the base image ensured here,
+  /// as before (the migration onto a configured default is #877). The
+  /// in-container rw layer (config, auth) is re-injected wake-style, and the
+  /// `ocb.stopped` marker is untouched: a stopped orb is recreated (not
+  /// started) and stays stopped. A running orb is only updatable while it is
+  /// not busy — no active session and no pending permission (the update is
+  /// never forced, and never automatic on wake) — and comes back running,
+  /// with a fresh boot and a fresh ephemeral port. [OrbNotFoundError] for an
+  /// unknown id; the named refusals are [OrbRefusalError.notUpdatable] (a
+  /// state that is neither running nor stopped — `preparing`, `broken:*` —
+  /// or a missing state dir) and [OrbRefusalError.updateBusy].
   Future<OrbRecord> update(String id) async {
     final record = await _record(id);
     if (record == null) throw OrbNotFoundError(id);
@@ -1954,7 +1964,16 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     // recreate re-applies it — the repo and the commit identity it
     // committed under are kept, spec §3.1).
     final env = await _orbEnv(container);
-    final newTag = await imageBuilder.ensureImage();
+    // Issue #876 (spec #846, §2.8 amendment): the recreate follows the
+    // orb's OWN image provenance — the `ocb.image` label the create
+    // recorded (issues #853/#856), read here while the container still
+    // exists — never the project's image default (the spawn fallback of
+    // #856 is a creation-only fact). A legacy orb (no label — kept on
+    // the retired all-in-one image) updates on the base image ensured
+    // here, as before; the migration onto a configured default is the
+    // referencing ticket's (#877).
+    final ownImage = await _orbImage(container);
+    final newTag = ownImage ?? await imageBuilder.ensureImage();
     // The recreate mints a fresh container — and a fresh log (a fresh
     // password on its next start): the cached password dies with the
     // container it was read from (issue #812). A stopped orb's recreate
@@ -1969,7 +1988,9 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     // the update variant carrying the old container's `ORB_*` env forward
     // (the repo and the commit identity it committed under are kept, spec
     // §3.1) — `ocb.base` rides as the label only (the env came forward with
-    // the container env).
+    // the container env). Issue #876: the orb's own `ocb.image` label rides
+    // forward too — the recreated container keeps the provenance the create
+    // recorded (a legacy orb writes no label, the create's pattern).
     await startPath.createContainer(
       id: id,
       container: container,
@@ -1980,6 +2001,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       created: record.created,
       stateDirPath: stateDir.path,
       base: record.base,
+      image: ownImage,
       env: env,
     );
     // The wake-style re-injection (host-authoritative, §6): the checkout's
@@ -2050,6 +2072,28 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
             !entry.startsWith('ORB_ID='))
           entry,
     ];
+  }
+
+  /// The orb's own image tag — the `ocb.image` label the create recorded
+  /// (issue #853's `image` parameter, #856's default fallback), read while
+  /// the container still exists: the update recreates on THIS tag, never
+  /// on anything the project carries (spec #846 §2.8 amendment, issue
+  /// #876). `null` for a legacy orb — no label, kept on the retired
+  /// all-in-one image.
+  Future<String?> _orbImage(String container) async {
+    final result = await run([
+      'inspect',
+      '--format',
+      '{{json .Config.Labels}}',
+      container,
+    ]);
+    if (result.exitCode != 0) {
+      throw DockerUnavailableError(result.stderr.trim());
+    }
+    final decoded = jsonDecode(result.stdout);
+    if (decoded is! Map<String, Object?>) return null;
+    final image = decoded['ocb.image'];
+    return image is String && image.isNotEmpty ? image : null;
   }
 
   // ------------------------------------------------------------------------

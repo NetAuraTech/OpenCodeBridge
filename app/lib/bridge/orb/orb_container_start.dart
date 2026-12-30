@@ -204,7 +204,10 @@ class OrbContainerStart {
   ///   the recreated container carries the old one's `ORB_*` entries
   ///   forward through [env] (the repo and the commit identity it committed
   ///   under are kept, spec §3.1) — and [base] rides as the label only
-  ///   (the env came forward with [env]).
+  ///   (the env came forward with [env]); the orb's own [image] rides
+  ///   forward as the `ocb.image` label when it has one (issue #876 — the
+  ///   provenance survives the recreate; a legacy orb passes nothing, and
+  ///   the default path writes no label, the `ocb.base` pattern);
   ///
   /// The mounts (ssh, gh config read-only; the labeled workspace/data
   /// volumes; the state dir at `/root/.local`), the ephemeral `-p` mapping,
