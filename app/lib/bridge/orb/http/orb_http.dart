@@ -1,11 +1,12 @@
 /// The orb domain's HTTP surface (v1.0.0 domain-based rearchitecture,
 /// ticket #462, ADR-0010): the routes, request handlers, and path definitions
 /// of the orb endpoints — the shared-base-image rebuild (issue #92), the
-/// catalogue read (issue #847), the orb create/list (issue #93), the spawn
-/// surface (issues #99, #143), the agent-facing orb controls (issue #100),
-/// the protected deletion (issue #98), and the orb lifecycle actions (issues
-/// #97, #98, #102) — live together in the domain's own HTTP module — the
-/// route and what it serves live together.
+/// catalogue read (issue #847), the image presets (issue #850), the orb
+/// create/list (issue #93), the spawn surface (issues #99, #143), the
+/// agent-facing orb controls (issue #100), the protected deletion (issue
+/// #98), and the orb lifecycle actions (issues #97, #98, #102) — live
+/// together in the domain's own HTTP module — the route and what it serves
+/// live together.
 /// The composition root (the bridge's start wiring) splices this table into
 /// the dispatch order; the order is pinned by the route shape test and is
 /// unchanged by the move.
@@ -28,6 +29,7 @@ import '../../docker/docker_repository_contract.dart';
 import '../../sessions/sessions_repository_contract.dart';
 import '../orb_catalogue.dart';
 import '../orb_image_builder.dart';
+import '../orb_preset_store.dart';
 import '../orb_project_resolver.dart';
 import '../orb_session_resolver.dart';
 import '../orb_service.dart';
@@ -48,6 +50,21 @@ const String orbImageRebuildPath = '/api/orb/image/rebuild';
 /// releases (python, go and mysql join with their own recipe tickets),
 /// never with a rolling `latest`.
 const String orbCataloguePath = '/api/orb/catalogue';
+
+/// The image presets (spec #846, issue #850): `POST /api/orb/presets`
+/// creates one — the body is `{"name": "my-preset", "toolchains"?: […],
+/// "services"?: […], "packages"?: […], "sources"?: […]}` (the pick fields
+/// optional — an absent field is an empty list) — and `GET
+/// /api/orb/presets` answers `{"presets": […]}`, the stored descriptors by
+/// name. The store behind them ([OrbPresetStore]) validates the name
+/// (globally-unique, path-safe lowercase slug, ≤64 chars, the `base` prefix
+/// reserved for the base tag) and the picks against the Catalogue
+/// ([OrbCatalogue]), and writes the descriptor atomically under the
+/// app-owned config dir. The failure family is named: `invalid_preset`
+/// (invalid descriptor), `toolchain_unknown` (a pick the catalogue does not
+/// carry), `preset_name_taken` (a taken name), `preset_not_found` (the
+/// edit/delete surface's, defined with the family).
+const String orbPresetsPath = '/api/orb/presets';
 
 /// The orbs (issue #93): `GET` composes the orb list from the `ocb.*`
 /// labels (spec §2.2); `POST` creates one — the body is
@@ -150,26 +167,29 @@ const String orbNotifyPath = '/api/orb/notify';
 const String orbSessionsPath = '/api/orb/sessions';
 
 /// The orb domain's route table (v1.0.0, ticket #462): the shared-base-image
-/// rebuild, the catalogue read, the orb create and list, the spawn surface
-/// (dispatch, wait, recent tasks, the fleet-health read, the
-/// model-availability probe), the agent-facing orb controls (stop, delete,
-/// export), the protected deletion, and the orb lifecycle actions, in
-/// dispatch order.
+/// rebuild, the catalogue read, the image presets (create/list, issue
+/// #850), the orb create and list, the spawn surface (dispatch, wait,
+/// recent tasks, the fleet-health read, the model-availability probe), the
+/// agent-facing orb controls (stop, delete, export), the protected deletion,
+/// and the orb lifecycle actions, in dispatch order.
 /// Built over the domain's live components — the image [OrbImageBuilder]
 /// (`null` when this machine has no docker CLI, in which case the rebuild
 /// endpoint reports `docker_unavailable`), the [SessionsRepositoryContract] (the
 /// create's project resolution; `null` when this machine has no shared
-/// opencode service), the [OrbService] (create/list/delete/actions), and the
-/// task service (the spawn surface) read per request through [tasks] (the
-/// task-service re-arm, issue #211: a running bridge re-arms the service the
-/// moment the backend resolves, so the live value is read per request — not
-/// snapshotted at build time) — so a wiring change is visible to a running
-/// bridge without re-building the table.
+/// opencode service), the [OrbService] (create/list/delete/actions), the
+/// preset descriptor store [OrbPresetStore] (the preset endpoints — pure
+/// filesystem, always wired: the default is the app-owned config dir's
+/// preset tier), and the task service (the spawn surface) read per request
+/// through [tasks] (the task-service re-arm, issue #211: a running bridge
+/// re-arms the service the moment the backend resolves, so the live value is
+/// read per request — not snapshotted at build time) — so a wiring change is
+/// visible to a running bridge without re-building the table.
 RouteTable orbRouteTable(
   OrbImageBuilder? orb,
   SessionsRepositoryContract? sessions,
   OrbService? orbs,
   OrbTaskService? Function() tasks,
+  OrbPresetStore presets,
 ) => RouteTable([
   // The orb shared-base-image rebuild (issue #92), before the session
   // matchers (a bare list path would otherwise read as a session id to
@@ -187,6 +207,20 @@ RouteTable orbRouteTable(
     'GET',
     orbCataloguePath,
     (request) => _handleOrbCatalogue(request),
+  ),
+  // The image presets (spec #846, issue #850): `POST` creates a descriptor,
+  // `GET` lists the stored ones — bare fixed paths, before the session
+  // matchers like the other bare paths. The store is pure filesystem (no
+  // docker, no service): the endpoints are always wired.
+  RouteEntry.fixed(
+    'POST',
+    orbPresetsPath,
+    (request) => _handleOrbPresetCreate(request, presets),
+  ),
+  RouteEntry.fixed(
+    'GET',
+    orbPresetsPath,
+    (request) => _handleOrbPresetList(request, presets),
   ),
   // The orbs (issue #93): `POST` creates, `GET` composes the list.
   RouteEntry.fixed(
@@ -337,6 +371,21 @@ String? _stringField(Map<String, Object?>? body, String key) {
   return value is String ? value : null;
 }
 
+/// A string-list field of a body (issue #850): `null` when malformed (not a
+/// list, or a non-string entry — a malformed body), an empty list when
+/// absent (the field is optional — an absent field carries no picks).
+List<String>? _stringListField(Map<String, Object?>? body, String key) {
+  final value = body?[key];
+  if (value == null) return const [];
+  if (value is! List) return null;
+  final items = <String>[];
+  for (final entry in value) {
+    if (entry is! String) return null;
+    items.add(entry);
+  }
+  return items;
+}
+
 /// The `model` field of a set-model body as the service's `Model.Ref`, or
 /// `null` when the body carries none.
 ModelRef? _modelRef(Map<String, Object?>? body) {
@@ -435,6 +484,36 @@ Future<void> _withOrbErrorMapping(
     _writeOrbError(response, HttpStatus.conflict, {
       'error': 'name_taken',
       'name': e.name,
+    });
+  } on OrbPresetNameTakenError catch (e) {
+    // Issue #850: the preset name is the globally-unique reference key — a
+    // create against a taken descriptor is a conflict, never an overwrite.
+    _writeOrbError(response, HttpStatus.conflict, {
+      'error': 'preset_name_taken',
+      'name': e.name,
+    });
+  } on OrbPresetNotFoundError catch (e) {
+    // Issue #850: the edit/delete surface's named 404 (the family joins the
+    // endpoints that resolve a preset by name).
+    _writeOrbError(response, HttpStatus.notFound, {
+      'error': 'preset_not_found',
+      'name': e.name,
+    });
+  } on OrbPresetInvalidError catch (e) {
+    // Issue #850: an invalid descriptor (the name is not a valid slug, a
+    // pick sits in the wrong catalogue-kind field) — 400 with the reason,
+    // the refusal family's code+details shape.
+    _writeOrbError(response, HttpStatus.badRequest, {
+      'error': 'invalid_preset',
+      'details': e.message,
+    });
+  } on OrbToolchainUnknownError catch (e) {
+    // Issue #850: a pick the catalogue does not carry — 400 naming the
+    // pick, so the caller can fix the composition deterministically.
+    _writeOrbError(response, HttpStatus.badRequest, {
+      'error': 'toolchain_unknown',
+      'pick': e.pick,
+      'details': e.message,
     });
   } on OrbRefusalError catch (e) {
     _writeOrbError(response, HttpStatus.badRequest, {
@@ -536,6 +615,75 @@ Future<void> _handleOrbCatalogue(HttpRequest request) async {
   await _withOrbErrorMapping(response, () async {
     response.statusCode = HttpStatus.ok;
     response.write(jsonEncode({'entries': OrbCatalogue.resolved()}));
+    await response.close();
+  });
+}
+
+/// The preset create (spec #846, issue #850): `POST /api/orb/presets` with
+/// the body `{"name": "my-preset", "toolchains"?: […], "services"?: […],
+/// "packages"?: […], "sources"?: […]}` — the pick fields optional (an
+/// absent field is an empty list). The store validates the whole descriptor:
+/// the name (globally-unique, path-safe lowercase slug, ≤64 chars, the
+/// `base` prefix reserved for the base tag) and the picks against the
+/// Catalogue ([OrbCatalogue]), then writes the descriptor atomically under
+/// the app-owned config dir's preset tier ([OrbPresetStore]).
+///
+/// Success is a 201 with the stored row — the same JSON the descriptor file
+/// holds. The named errors: 400 `invalid_body` (a malformed body — no
+/// `name`, a non-string pick field, a non-string list entry), 400
+/// `invalid_preset` (an invalid descriptor — the name is not a valid slug,
+/// a catalogue entry in the wrong field), 400 `toolchain_unknown` (a pick
+/// the catalogue does not carry), 409 `preset_name_taken` (the name is
+/// taken — the name is the globally-unique reference key).
+Future<void> _handleOrbPresetCreate(
+  HttpRequest request,
+  OrbPresetStore presets,
+) async {
+  final response = request.response;
+  final body = await _jsonBody(request);
+  final name = _stringField(body, 'name');
+  final toolchains = _stringListField(body, 'toolchains');
+  final services = _stringListField(body, 'services');
+  final packages = _stringListField(body, 'packages');
+  final sources = _stringListField(body, 'sources');
+  if (name == null ||
+      toolchains == null ||
+      services == null ||
+      packages == null ||
+      sources == null) {
+    await _invalidBody(response);
+    return;
+  }
+  await _withOrbErrorMapping(response, () async {
+    final row = await presets.create(
+      name: name,
+      toolchains: toolchains,
+      services: services,
+      packages: packages,
+      sources: sources,
+    );
+    response.statusCode = HttpStatus.created;
+    response.write(jsonEncode(row));
+    await response.close();
+  });
+}
+
+/// The preset list (spec #846, issue #850): `GET /api/orb/presets` answers
+/// 200 with `{"presets": […]}` — the stored preset descriptors ([OrbPresetStore]
+/// 's rows), by name. A pure read of the app-owned config dir's preset tier:
+/// no docker, no build, no mutation — the surface the UI's Image presets
+/// section and the agent's `orb_presets` tool list from. The error shape is
+/// the orb family's: an unreadable tier is a 500 `internal_error` through
+/// the adapter, never a silently empty list.
+Future<void> _handleOrbPresetList(
+  HttpRequest request,
+  OrbPresetStore presets,
+) async {
+  final response = request.response;
+  await _withOrbErrorMapping(response, () async {
+    final rows = await presets.list();
+    response.statusCode = HttpStatus.ok;
+    response.write(jsonEncode({'presets': rows}));
     await response.close();
   });
 }

@@ -52,6 +52,7 @@ import 'tunnel/tailscale_status.dart';
 import 'orb/orb_build_context.dart';
 import 'orb/orb_agent_tools.dart';
 import 'orb/orb_image_builder.dart';
+import 'orb/orb_preset_store.dart';
 import 'orb/orb_project_resolver.dart';
 import 'orb/orb_question_route.dart';
 import 'orb/orb_service.dart';
@@ -88,6 +89,7 @@ class BridgeServer {
     this._docker,
     this._orb,
     this._orbs,
+    this._presets,
     this._tasks,
     this._tailscale,
     this._tailscaleServe,
@@ -162,6 +164,13 @@ class BridgeServer {
   /// when this machine has no docker CLI, no git CLI, or no image builder,
   /// in which case the orbs endpoints report `docker_unavailable`.
   final OrbService? _orbs;
+
+  /// The image-preset descriptor store (spec #846, issue #850): the preset
+  /// endpoints' one boundary — descriptor files under the app-owned config
+  /// dir's preset tier, mutated only through the bridge HTTP API. Pure
+  /// filesystem (no docker, no service): never null, the default built over
+  /// the host adapter's home.
+  final OrbPresetStore _presets;
 
   /// The spawn surface's task service (issue #99, spec §8.2/§8.3): the
   /// wake-or-create + dispatch + wait + completion injection behind the
@@ -329,6 +338,10 @@ class BridgeServer {
   /// [orbs], when provided, serves the orbs create/list endpoints (issue
   /// #93, tests); the default builds an [OrbService] over the host docker
   /// and git CLIs, the orb state under `~/.config/opencodebridge/orbs`.
+  /// [presets], when provided, serves the image-preset endpoints (issue
+  /// #850, tests); the default builds an [OrbPresetStore] over the
+  /// app-owned config dir's preset tier (pure filesystem — the preset
+  /// endpoints are always wired, never a 503 component).
   /// [tunnelEnabled] is the explicit tunnel-support switch (issue #678):
   /// `true` (the default — the production bridge) builds the documented
   /// tunnel defaults; `false` (a test's bridge without tunnel support)
@@ -396,6 +409,7 @@ class BridgeServer {
     DockerHealthProbe? dockerHealthProbe,
     OrbImageBuilder? orb,
     OrbService? orbs,
+    OrbPresetStore? presets,
     OrbTaskService? tasks,
     bool tunnelEnabled = true,
     TailscaleStatusDetector? tailscale,
@@ -479,6 +493,12 @@ class BridgeServer {
     // password — the host-only answer, exactly what the per-consumer
     // closures did.
     final orbUpstreams = LiveOrbUpstreams(orbService: orbService);
+    // The preset descriptor store (spec #846, issue #850): the caller's, or
+    // the bridge's own default over the app-owned config dir's preset tier
+    // (the two-tier layout's `presets/`, issue #848). Pure path resolution —
+    // no I/O at construction, no docker, no service: the preset endpoints
+    // are always available.
+    final presetStore = presets ?? OrbPresetStore.host(hostAdapter);
     // The session order store (issue #237): the app-owned
     // `sessionID -> position` map. Built first, before the backend, because
     // the backend the bridge builds itself is constructed with it (issue
@@ -749,6 +769,7 @@ class BridgeServer {
       dockerBackend,
       orbBuilder,
       orbService,
+      presetStore,
       null, // The task service; assigned below (issue #260).
       tunnelDetector,
       tunnelServeController,
@@ -1371,6 +1392,7 @@ class BridgeServer {
     final docker = _docker;
     final orb = _orb;
     final orbs = _orbs;
+    final presets = _presets;
     final tailscale = _tailscale;
     final tailscaleServe = _tailscaleServe;
     final tailscaleDaemon = _tailscaleDaemon;
@@ -1405,11 +1427,12 @@ class BridgeServer {
       // 6/9 — docker (issue #21; before the session matchers — see the
       // dispatch-order doc on [_buildRoutes]).
       ...dockerRouteTable(docker, sessions, dockerLogKeepAlive).entries,
-      // 7/9 — orb (image rebuild / create-list / spawn / agent controls /
-      // deletion / lifecycle, issues #92/#93/#99; before the session matchers
-      // — see the dispatch-order doc on [_buildRoutes]). The live [_tasks] is
+      // 7/9 — orb (image rebuild / catalogue / presets / create-list / spawn
+      // / agent controls / deletion / lifecycle, issues
+      // #92/#847/#850/#93/#99; before the session matchers — see the
+      // dispatch-order doc on [_buildRoutes]). The live [_tasks] is
       // read per request (the task-service re-arm, issue #211).
-      ...orbRouteTable(orb, sessions, orbs, () => _tasks).entries,
+      ...orbRouteTable(orb, sessions, orbs, () => _tasks, presets).entries,
       // 8/9 — tunnel (the Tailscale state detection + the serve
       // configuration + the daemon start/stop, ADR-0014/#654/#655/#656;
       // before the session matchers — see the dispatch-order doc on
