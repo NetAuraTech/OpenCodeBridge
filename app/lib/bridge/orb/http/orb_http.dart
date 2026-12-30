@@ -2,10 +2,10 @@
 /// ticket #462, ADR-0010): the routes, request handlers, and path definitions
 /// of the orb endpoints — the shared-base-image rebuild (issue #92), the
 /// catalogue read (issue #847), the image presets (issue #850), the
-/// per-project image defaults (issue #855), the orb
-/// create/list (issue #93), the spawn surface (issues #99, #143), the
-/// agent-facing orb controls (issue #100), the protected deletion (issue
-/// #98), and the orb lifecycle actions (issues #97, #98, #102) — live
+/// per-project image defaults (issue #855), the stack detection (issue
+/// #867), the orb create/list (issue #93), the spawn surface (issues #99,
+/// #143), the agent-facing orb controls (issue #100), the protected deletion
+/// (issue #98), and the orb lifecycle actions (issues #97, #98, #102) — live
 /// together in the domain's own HTTP module — the route and what it serves
 /// live together.
 /// The composition root (the bridge's start wiring) splices this table into
@@ -35,6 +35,7 @@ import '../orb_preset_store.dart';
 import '../orb_project_resolver.dart';
 import '../orb_session_resolver.dart';
 import '../orb_service.dart';
+import '../orb_stack_detection.dart';
 import '../orb_sessions_composition.dart';
 import '../orb_task_service.dart';
 
@@ -94,6 +95,23 @@ const String orbPresetsPath = '/api/orb/presets';
 /// with the spawn ticket, #856); the wizard and the agent tooling read it
 /// through these two — the same API in every mode, the One boundary.
 const String orbImageDefaultsPath = '/api/orb/image-defaults';
+
+/// The stack detection (spec #846, issue #867): `GET /api/orb/stacks` with
+/// the `project=<id>` query answers 200 with `{"project": …, "stacks": […]}`
+/// — the stacks the project's checkout declares, read fresh from the host
+/// **working tree** at every open (no caching): the root-level manifests
+/// mapped to catalogue picks (pubspec→flutter, package.json→node,
+/// composer→php, go.mod→go, Cargo.toml→rust, src-tauri→rust,
+/// requirements/pyproject→python) and the `.env` services the entrypoint's
+/// exact detection set declares with a local host (the local-host rule — a
+/// non-local host is never proposed). Every detection answers **pre-selected**
+/// (the human prunes in the wizard); the scan is **root only** (the monorepo
+/// gap is accepted — stacks can be added manually). The project resolves to
+/// its canonical checkout through the sessions contract (the same rule the
+/// orb create reads): an unknown project is the family's 404, a missing
+/// `project` query a 400 `invalid_body`, no sessions backend a 503
+/// `opencode_unavailable`.
+const String orbStacksPath = '/api/orb/stacks';
 
 /// The orbs (issue #93): `GET` composes the orb list from the `ocb.*`
 /// labels (spec §2.2); `POST` creates one — the body is
@@ -201,8 +219,9 @@ const String orbSessionsPath = '/api/orb/sessions';
 
 /// The orb domain's route table (v1.0.0, ticket #462): the shared-base-image
 /// rebuild, the catalogue read, the image presets (create/list/edit/delete,
-/// issues #850/#864), the per-project image defaults (set/get, issue #855), the orb
-/// create and list, the spawn surface (dispatch, wait,
+/// issues #850/#864), the per-project image defaults (set/get, issue #855),
+/// the stack detection (issue #867), the orb create and list, the spawn
+/// surface (dispatch, wait,
 /// recent tasks, the fleet-health read, the model-availability probe), the
 /// agent-facing orb controls (stop, delete, export), the protected deletion,
 /// and the orb lifecycle actions, in dispatch order.
@@ -288,6 +307,18 @@ RouteTable orbRouteTable(
     'GET',
     orbImageDefaultsPath,
     (request) => _handleOrbImageDefaultGet(request, imageDefaults),
+  ),
+  // The stack detection (spec #846, issue #867): `GET ?project=…` answers the
+  // stacks the project's checkout declares — the working tree read fresh at
+  // every open — before the session matchers like the other bare paths (the
+  // session detail matcher would otherwise read the path's tail as a session
+  // id). The detection is pure filesystem (no docker, no service): the
+  // endpoint is always wired; the project→checkout resolution rides the
+  // sessions contract (its unavailability is the family's 503).
+  RouteEntry.fixed(
+    'GET',
+    orbStacksPath,
+    (request) => _handleOrbStacks(request, sessions),
   ),
   // The orbs (issue #93): `POST` creates, `GET` composes the list.
   RouteEntry.fixed(
@@ -993,6 +1024,58 @@ Future<void> _handleOrbImageDefaultGet(
     response.statusCode = HttpStatus.ok;
     response.write(
       jsonEncode({'project': project, 'preset': imageDefaults.get(project)}),
+    );
+    await response.close();
+  });
+}
+
+/// The stack detection (spec #846, issue #867): `GET /api/orb/stacks` with
+/// the `project=<id>` query answers 200 with `{"project": …, "stacks": […]}`
+/// — the stacks the project's checkout declares, read **fresh from the host
+/// working tree at every open** (no caching): the root-level manifests mapped
+/// to catalogue picks and the `.env` services the entrypoint's exact
+/// detection set declares with a local host (the local-host rule — a
+/// non-local host is never proposed). Every detection answers **pre-selected**
+/// (the human prunes in the wizard) and the scan is **root only** (the
+/// monorepo gap is accepted — stacks can be added manually).
+///
+/// The project id resolves to its canonical checkout through the sessions
+/// contract — the same raw read the orb create rides (a 404 service error is
+/// a 404, any other a 502; the family's adapter maps it). The named errors:
+/// 400 `invalid_body` (a missing or empty `project` query), 404 `not_found`
+/// (the project is unknown), 503 `opencode_unavailable` (no sessions
+/// backend — the resolution needs one). A checkout gone from the host answers
+/// an empty list: nothing is detected, the wizard's composition starts empty.
+Future<void> _handleOrbStacks(
+  HttpRequest request,
+  SessionsRepositoryContract? sessions,
+) async {
+  final response = request.response;
+  if (sessions == null) {
+    _unavailable(response);
+    return;
+  }
+  final project = request.uri.queryParameters['project'];
+  if (project == null || project.isEmpty) {
+    await _invalidBody(response);
+    return;
+  }
+  await _withOrbErrorMapping(response, () async {
+    // The project id → the project row (the same raw read the orb create
+    // rides — the 404/502 mapping through the family adapter).
+    final row = await projectRow(sessions, project);
+    if (row == null) {
+      await _notFound(response);
+      return;
+    }
+    // The working tree read, fresh at every open (no caching, issue #867).
+    final stacks = OrbStackDetection.detect(row.canonical);
+    response.statusCode = HttpStatus.ok;
+    response.write(
+      jsonEncode({
+        'project': project,
+        'stacks': [for (final stack in stacks) stack.toJson()],
+      }),
     );
     await response.close();
   });

@@ -1470,9 +1470,9 @@ class BridgeServer {
       // dispatch-order doc on [_buildRoutes]).
       ...dockerRouteTable(docker, sessions, dockerLogKeepAlive).entries,
       // 7/9 — orb (image rebuild / catalogue / presets / image-defaults /
-      // create-list / spawn
+      // stack detection / create-list / spawn
       // / agent controls / deletion / lifecycle, issues
-      // #92/#847/#850/#855/#93/#99; before the session matchers — see the
+      // #92/#847/#850/#855/#867/#93/#99; before the session matchers — see the
       // dispatch-order doc on [_buildRoutes]). The live [_tasks] is
       // read per request (the task-service re-arm, issue #211).
       ...orbRouteTable(

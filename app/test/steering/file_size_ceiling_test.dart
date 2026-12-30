@@ -62,6 +62,12 @@ Directory _libDir() {
 ///     presentation batches and this branch's lint fixes added the rest);
 ///     flagged with the same mechanism (no re-baseline), pending
 ///     decomposition of the tables.
+///   - `bridge/orb/http/orb_http.dart` (2020) — the bridge orb domain's HTTP
+///     surface; crossed the 2000-line ceiling with issue #867's stack
+///     detection landing on top of its 1937-line state (the #846 preset /
+///     image-default batches); flagged with the same mechanism as
+///     `orb_task_service.dart` (no re-baseline), pending decomposition, out
+///     of the #867 batch scope.
 ///
 /// GENERATED: the 13 `*.g.dart` Riverpod codegen files are excluded by
 /// EXTENSION, deliberately, not via the allowlist (see `kGeneratedSuffix`).
@@ -85,6 +91,7 @@ const Set<String> kFlaggedDebt = {
   'bridge/orb/orb_service.dart', // 3747 — no re-baseline; flagged by #502
   'bridge/orb/orb_task_service.dart', // 2189 — crossed the 2000-line ceiling with the #495/#496 retro-hardening features (batch of #491/#473 retro); pending decomposition, no re-baseline
   'core/ui/locale.dart', // 2069 — EN/FR tables crossed the 2000-line ceiling with the #784–#788 i18n batches (2040 at #788; #789–#791 and this branch's lint fixes added the rest); pending decomposition, no re-baseline
+  'bridge/orb/http/orb_http.dart', // 2020 — orb HTTP surface crossed the 2000-line ceiling with issue #867's stack detection on top of its 1937-line state (#846 batches); pending decomposition, no re-baseline
 };
 
 /// Riverpod codegen output; excluded by extension (13 files), not the allowlist.

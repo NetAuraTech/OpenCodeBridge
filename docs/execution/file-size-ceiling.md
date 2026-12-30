@@ -89,6 +89,19 @@ The sizes on the clean base this is anchored to (re-verified against
   branch carries, added the remaining lines), and the decomposition of the
   EN/FR tables is the pending follow-on of the i18n batches #784–#788.
 
+- `bridge/orb/http/orb_http.dart` (2020 after the #867 features; 1937 on the
+  clean base) — the bridge orb domain's HTTP surface (the routes, handlers,
+  and path definitions of every orb endpoint). It has **no** re-baseline; it
+  is named here as **pending decomposition** and reported by the test on
+  every run, but it does **not** fail. Rationale: the file crossed the
+  2000-line ceiling as a direct consequence of one legitimate batch feature
+  landing on top of its 1937-line state — issue #867's stack-detection
+  endpoint (the spec #846 preset / image-default batches had already grown
+  it); the flagging mechanism with a pending-decomposition reason is the
+  exact precedent of `orb_task_service.dart` (crossed with the #495/#496
+  features). Decomposition of the orb HTTP surface (per-endpoint handler
+  modules) is future work, out of the #867 batch scope.
+
 **Semantics the guard encodes:** the test asserts that the *computed*
 over-threshold-and-unallowlisted set is a **subset** of the flagged-debt list
 — so a new, undocumented monster file fails the guard — but it does **not**
