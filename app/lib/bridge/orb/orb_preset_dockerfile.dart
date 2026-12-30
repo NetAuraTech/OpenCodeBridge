@@ -45,7 +45,7 @@ import 'orb_preset_store.dart';
 /// the app ships no mechanism for — generation refuses with the pick named
 /// rather than silently dropping the layer (the image would carry a pick
 /// it does not install). The recipe lands with the entry's recipe ticket
-/// (#857 python, #858 go, #859 mysql); the refusal lifts with it.
+/// (#857 python, #858 go); the refusal lifts with it.
 class OrbPresetRecipeMissingError implements Exception {
   const OrbPresetRecipeMissingError(this.pick, this.message);
 

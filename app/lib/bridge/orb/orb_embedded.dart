@@ -83,6 +83,10 @@ ARG REDIS_VERSION=7.4.0
 ARG POSTGRES_VERSION=16
 ARG TYPESENSE_VERSION=28.0
 ARG MAILHOG_VERSION=1.0.1
+# mysql's pin lives here for the Catalogue's single source (issue #354) —
+# the base image itself does not install mysql: its binaries ride a preset's
+# recipe (issue #859, the 8.4 LTS minimal generic tarball).
+ARG MYSQL_VERSION=8.4.13
 ARG GIT_VERSION=2.43
 ARG OPENCODE_VERSION=2.2.7
 ARG GH_VERSION=2.103.3

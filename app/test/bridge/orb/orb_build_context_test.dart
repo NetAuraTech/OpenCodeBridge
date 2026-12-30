@@ -265,6 +265,10 @@ void main() {
       'POSTGRES_VERSION=16',
       'TYPESENSE_VERSION=28.0',
       'MAILHOG_VERSION=1.0.1',
+      // mysql's pin rides the same parse (issue #859 — the catalogue's
+      // single source, issue #354; the base image itself does not install
+      // mysql: its binaries ride a preset's recipe).
+      'MYSQL_VERSION=8.4.13',
       'GIT_VERSION=2.43',
       'OPENCODE_VERSION=2.2.7',
       'GH_VERSION=2.103.3',
@@ -319,6 +323,7 @@ void main() {
         'POSTGRES_VERSION=16',
         'TYPESENSE_VERSION=28.0',
         'MAILHOG_VERSION=1.0.1',
+        'MYSQL_VERSION=8.4.13',
         'GIT_VERSION=2.43',
         'OPENCODE_VERSION=2.2.7',
         'GH_VERSION=2.103.3',
