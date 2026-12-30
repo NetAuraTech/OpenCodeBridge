@@ -8,6 +8,13 @@
 /// The composition root (the bridge's start wiring) splices this table into
 /// the dispatch order; the order is pinned by the route shape test and is
 /// unchanged by the move.
+///
+/// Issue #819: the management endpoints (`/api/orb/spawn`, `/api/orb/wait`,
+/// `/api/orb/stop|delete|export`, `/api/orb/message`, `/api/orb/sessions`)
+/// refuse an **orb-hosted** caller with 403 `orb_host_only` — the in-orb
+/// surface is host-contact only (`orb_notify` + the question flow); the
+/// guard runs in the handlers through [OrbTaskService.refuseOrbHostedCaller],
+/// before any work.
 library;
 
 import 'dart:convert';
@@ -362,6 +369,16 @@ Future<void> _withOrbErrorMapping(
       'error': 'permission_denied',
       'orb': e.orb,
     });
+  } on OrbHostOnlyError catch (e) {
+    // Issue #819: the caller lives on an orb — the management surface is
+    // host-only. 403 with the task-steering refusal in `details`: the tool
+    // renders it, and a stale plugin's generic fallback appends it too (the
+    // refusal holds regardless of the plugin version on the caller's side).
+    _writeOrbError(response, HttpStatus.forbidden, {
+      'error': 'orb_host_only',
+      'tool': e.tool,
+      'details': e.message,
+    });
   } on OrbTaskNotFoundError catch (e) {
     _writeOrbError(response, HttpStatus.notFound, {
       'error': 'not_found',
@@ -560,6 +577,12 @@ Future<void> _handleOrbSpawn(HttpRequest request, OrbTaskService? tasks) async {
   final waitField = body?['wait'];
   final wait = waitField is bool ? waitField : true;
   await _withOrbErrorMapping(response, () async {
+    // Issue #819: the management surface is host-only — an orb-hosted
+    // caller is refused before any dispatch (no container, no session).
+    await tasks.refuseOrbHostedCaller(
+      _stringField(body, 'session'),
+      tool: 'orb_spawn',
+    );
     final dispatched = await tasks.spawn(
       task: task,
       model: _modelRef(body),
@@ -597,6 +620,12 @@ Future<void> _handleOrbWait(HttpRequest request, OrbTaskService? tasks) async {
     return;
   }
   await _withOrbErrorMapping(response, () async {
+    // Issue #819: host-only — an orb-hosted caller is refused before the
+    // wait (it monitors tasks it can no longer dispatch).
+    await tasks.refuseOrbHostedCaller(
+      _stringField(body, 'session'),
+      tool: 'orb_wait',
+    );
     final settled = await tasks.wait(
       id,
       callerSession: _stringField(body, 'session'),
@@ -813,6 +842,12 @@ Future<void> _handleOrbControl(
   }
   final callerSession = _stringField(body, 'session');
   await _withOrbErrorMapping(response, () async {
+    // Issue #819: host-only — an orb-hosted caller is refused before the
+    // lifecycle operation (no orb is stopped/deleted/exported).
+    await tasks.refuseOrbHostedCaller(
+      callerSession,
+      tool: 'orb_$action',
+    );
     final record = await tasks.resolveOrb(
       ref,
       callerSession: callerSession,
@@ -1027,6 +1062,13 @@ Future<void> _handleOrbMessage(
   }
   final callerSession = _stringField(body, 'session');
   await _withOrbErrorMapping(response, () async {
+    // Issue #819: host-only — an orb-hosted caller is refused before any
+    // orb session is messaged (orb_message is the continuation channel of
+    // delegation, not host contact; the orb's host contact is orb_notify).
+    await tasks.refuseOrbHostedCaller(
+      callerSession,
+      tool: 'orb_message',
+    );
     // The orb the session lives on — the orb domain's session-ownership
     // resolver (ticket #733): transient stamp first, durable task-records
     // registry fallback second (issue #726 — the degraded-list window must
@@ -1157,6 +1199,12 @@ Future<void> _handleOrbSessions(
   final body = await _jsonBody(request);
   final callerSession = _stringField(body, 'session');
   await _withOrbErrorMapping(response, () async {
+    // Issue #819: host-only — an orb-hosted caller is refused before the
+    // discovery read (the management surface's listing).
+    await tasks.refuseOrbHostedCaller(
+      callerSession,
+      tool: 'orb_sessions',
+    );
     final rows = await tasks.orbSessions(callerSession: callerSession);
     // The orb id → name map the rows' orbNames resolve through (the tool
     // renders it once; the rows already carry the name per row).

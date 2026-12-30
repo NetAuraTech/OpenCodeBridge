@@ -73,6 +73,39 @@ class OrbPermissionError implements Exception {
   String toString() => 'OrbPermissionError($orb)';
 }
 
+/// The caller lives on an orb (issue #819): the whole management surface
+/// (`orb_spawn`, `orb_wait`, `orb_stop`, `orb_delete`, `orb_export`,
+/// `orb_sessions`, `orb_message`) is **host-only** — an orb's agent does not
+/// manage orbs (it would delegate its own task instead of doing it); it
+/// keeps contacting its host through `orb_notify` and the question flow
+/// (the orb raises a question, the bridge relays it, the host answers with
+/// `orb_answer_question`). This is the runtime refusal — the authoritative
+/// layer behind the plugin's in-orb tool policy: the plugin config can drift
+/// (stale copies exist), the bridge refuses regardless.
+class OrbHostOnlyError implements Exception {
+  const OrbHostOnlyError(this.tool);
+
+  /// The management tool the orb-hosted caller tried (the refusal names it).
+  final String tool;
+
+  /// The canonical refusal the answer carries in `details`: the identity
+  /// steer (you are the dispatched orb — two real incidents showed agents
+  /// stopping to ask *who owns this task*), the task steer (do it here, on
+  /// your contract branch), and the host-contact steer (orb_notify / the
+  /// question tool). Never a bare permission error.
+  String get message =>
+      'You are the dispatched orb — this task is yours: do it here, on your '
+      'contract branch (commit and push; a post-commit hook pushes). '
+      '$tool is host-only — an orb does not manage orbs, and delegating your '
+      'own task costs the context handoff and confuses the branch artifact. '
+      'To reach your host: orb_notify (mid-task flags to the calling '
+      'session), or your question tool (the bridge relays the question to '
+      'the host, which answers it).';
+
+  @override
+  String toString() => 'OrbHostOnlyError($tool)';
+}
+
 /// The outcome of an orb's mid-task notify (issue #672, the orb → host
 /// direction): what [OrbTaskService.handleNotify] resolved the notifying
 /// session to, and whether the message reached the calling session.
@@ -1543,6 +1576,35 @@ class OrbTaskService {
       hop = edge.callerOrb;
     }
     return false;
+  }
+
+  /// Whether the session [session] lives on an orb (issue #819) — the
+  /// resolver rule the orb routes read ([OrbSessionResolver]), in its two
+  /// branches: the transient home-list stamp first ([_hostOrbOf], which
+  /// swallows a degraded service error), the durable task-records registry
+  /// second ([orbOfSession] — the degraded-list window must not let an
+  /// orb-hosted caller slip through as a "host" session).
+  Future<bool> isOrbHosted(String session) async {
+    if (session.isEmpty) return false;
+    if (await _hostOrbOf(session) != null) return true;
+    return orbOfSession(session) != null;
+  }
+
+  /// The #819 guard: refuse a management-surface call whose caller session
+  /// lives on an orb. A `null`/empty caller is the human (unrestricted); a
+  /// host session passes untouched; an orb-hosted caller throws
+  /// [OrbHostOnlyError] — the route maps it to the 403 `orb_host_only`
+  /// refusal carrying [OrbHostOnlyError.message] as `details` (the tool
+  /// renders it; a stale plugin's generic fallback appends it too). The
+  /// guard runs **before** any work: no container is created, no session is
+  /// messaged, no orb is stopped/deleted/exported.
+  Future<void> refuseOrbHostedCaller(
+    String? callerSession, {
+    required String tool,
+  }) async {
+    final session = callerSession ?? '';
+    if (session.isEmpty) return; // No caller: the human's own call.
+    if (await isOrbHosted(session)) throw OrbHostOnlyError(tool);
   }
 
   /// The orb the session [session] runs inside, resolved from the task
