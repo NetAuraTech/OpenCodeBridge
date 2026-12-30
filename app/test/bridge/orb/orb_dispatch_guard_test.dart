@@ -1,10 +1,11 @@
 // The #819 host-only guard (runtime refusal — the authoritative layer):
 // the management endpoints (`POST /api/orb/spawn`, `/api/orb/wait`,
-// `/api/orb/stop|delete|export`, `/api/orb/message`, `/api/orb/sessions`)
-// refuse a caller whose session lives on an orb with 403 `orb_host_only`
-// — the refusal names the tool, carries the task-steering reason in
-// `details`, and runs **before** any work: no container is created, no
-// session is messaged, no orb is stopped/deleted/exported.
+// `/api/orb/stop|delete|export`, `/api/orb/message`, `/api/orb/sessions`,
+// and the image presets' `/api/orb/presets` — issue #863) refuse a caller
+// whose session lives on an orb with 403 `orb_host_only` — the refusal
+// names the tool, carries the task-steering reason in `details`, and runs
+// **before** any work: no container is created, no session is messaged, no
+// orb is stopped/deleted/exported, no preset descriptor is written.
 //
 // The surviving channels and the unchanged side, pinned here too:
 //
@@ -33,6 +34,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/health.dart';
+import 'package:opencodebridge/bridge/orb/orb_preset_store.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_task_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
@@ -53,6 +55,26 @@ Future<(int, String)> _postRaw(Uri base, String path, String body) async {
     final response = await request.close();
     final raw = await response.transform(const Utf8Decoder()).join();
     return (response.statusCode, raw);
+  } finally {
+    client.close(force: true);
+  }
+}
+
+/// A GET read (issue #863: the preset list carries the caller session as a
+/// `?session=` query — the GET has no body).
+Future<(int, String)> _get(
+  Uri base,
+  String path, {
+  Map<String, String>? query,
+}) async {
+  final client = HttpClient();
+  try {
+    final request = await client.getUrl(
+      base.replace(path: path, queryParameters: query),
+    );
+    final response = await request.close();
+    final body = await response.transform(const Utf8Decoder()).join();
+    return (response.statusCode, body);
   } finally {
     client.close(force: true);
   }
@@ -307,18 +329,21 @@ void main() {
     );
   }
 
-  Future<BridgeServer> serverWith({OrbTaskService? tasks}) =>
-      BridgeServer.start(
-        port: 0,
-        health: () => const HealthReport(
-          bridge: ComponentStatus.ok,
-          opencode: ComponentStatus.ok,
-          docker: ComponentStatus.ok,
-        ),
-        sessions: backend,
-        orbs: orbs,
-        tasks: tasks,
-      );
+  Future<BridgeServer> serverWith({
+    OrbTaskService? tasks,
+    OrbPresetStore? presets,
+  }) => BridgeServer.start(
+    port: 0,
+    health: () => const HealthReport(
+      bridge: ComponentStatus.ok,
+      opencode: ComponentStatus.ok,
+      docker: ComponentStatus.ok,
+    ),
+    sessions: backend,
+    orbs: orbs,
+    tasks: tasks,
+    presets: presets,
+  );
 
   /// The decoded body of a 403 refusal: the error code, the tool the caller
   /// tried, and the task-steering `details`.
@@ -442,6 +467,74 @@ void main() {
         );
         expect(status, 403);
         expectHostOnlyRefusal(body, 'orb_sessions');
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('presets create and list from an orb-hosted caller are refused '
+        '(issue #863)', () async {
+      // The #863 boundary: the agent tool's endpoints carry the caller
+      // session (the create body's `session`, the list's `?session=`
+      // query) — an orb-hosted caller is refused before the tier is
+      // touched, with the canonical steer.
+      backend.rows = [_row('ses_orb_caller', orb: 'a1b2c3')];
+      final presetsDir = Directory('${temp.path}/presets-refused');
+      final server = await serverWith(
+        tasks: tasksWith(const []),
+        presets: OrbPresetStore(dir: presetsDir),
+      );
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/presets',
+          jsonEncode({'name': 'dev', 'session': 'ses_orb_caller'}),
+        );
+        expect(status, 403);
+        expectHostOnlyRefusal(body, 'orb_presets');
+        // The refusal runs before the tier is written: no descriptor.
+        expect(presetsDir.existsSync(), isFalse);
+
+        final (listStatus, listBody) = await _get(
+          server.baseUri,
+          '/api/orb/presets',
+          query: {'session': 'ses_orb_caller'},
+        );
+        expect(listStatus, 403);
+        expectHostOnlyRefusal(listBody, 'orb_presets');
+      } finally {
+        await server.stop();
+      }
+    });
+
+    test('a host caller creates and lists presets (the guard passes it '
+        'through, issue #863)', () async {
+      // No orb stamp: the guard passes the caller through — the create
+      // stores, the list answers.
+      backend.rows = [_row('ses_caller')];
+      final presetsDir = Directory('${temp.path}/presets-host');
+      final server = await serverWith(
+        tasks: tasksWith(const []),
+        presets: OrbPresetStore(dir: presetsDir),
+      );
+      try {
+        final (status, _) = await _postRaw(
+          server.baseUri,
+          '/api/orb/presets',
+          jsonEncode({'name': 'dev', 'session': 'ses_caller'}),
+        );
+        expect(status, 201);
+        expect(File('${presetsDir.path}/dev').existsSync(), isTrue);
+
+        final (listStatus, listBody) = await _get(
+          server.baseUri,
+          '/api/orb/presets',
+          query: {'session': 'ses_caller'},
+        );
+        expect(listStatus, 200);
+        final decoded = jsonDecode(listBody) as Map<String, Object?>;
+        final presets = decoded['presets']! as List;
+        expect((presets.single as Map<String, Object?>)['name'], 'dev');
       } finally {
         await server.stop();
       }
