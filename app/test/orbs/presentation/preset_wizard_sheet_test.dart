@@ -11,13 +11,20 @@
 // PREVIEW section (issue #870): the semantic composition summary (the
 // Catalogue picks at their resolved pins, the free apt lists) and the
 // `.env` coherence alert when a declared service is absent from the
-// composition.
+// composition — and the CONFIRM (issue #871): the wizard's output, a named
+// reusable preset bound as the project's image default (GLOSSARY: Image
+// default) — "create the preset and set as default" for the new flow
+// (create `POST /api/orb/presets`, then bind `POST /api/orb/image-defaults`),
+// "set as default" for a picked existing preset (bind as-is), and the
+// bound outcome's **Change** re-opening the wizard at the picker (there is
+// no clear-default action, spec #846 story 11).
 //
 // The sheet is pumped through the `showModalBottomSheet` route it will be
 // opened in (the orb_detail_sheet_test idiom): the entry points are separate
-// tickets (#874's create-orb gate, #880's Change-default re-open), so this
-// suite opens the sheet itself — the route's modal barrier and the sheet
-// inside it are part of what the tests pin, not a bare pump of the widget.
+// tickets (#874's create-orb gate, the invitation's action, a later
+// Change-default re-open), so this suite opens the sheet itself — the
+// route's modal barrier and the sheet inside it are part of what the tests
+// pin, not a bare pump of the widget.
 
 import 'dart:async';
 
@@ -90,10 +97,12 @@ const _detectedStacks = [
 /// A scripted [OrbsRepository] for the wizard tests (no real bridge): the
 /// preset tier's rows, the catalogue rows and the detected stacks the
 /// composition reads answer (issue #869), the error each read throws, and
-/// the gate that holds the preset fetch in flight. The wizard's only
-/// repository reads are the preset list, the catalogue and the detection —
-/// anything else reaching the repository fails the test loudly (the base
-/// class's real HTTP methods stand).
+/// the gate that holds the preset fetch in flight. The confirm's writes
+/// (issue #871) answer from the scripted errors too — the created presets
+/// and the bound (project, preset) pairs are recorded for the assertions,
+/// and the tier grows with each created preset (the confirm's reload
+/// sees the new row). Anything else reaching the repository fails the
+/// test loudly (the base class's real HTTP methods stand).
 class _FakeOrbsRepository extends OrbsRepository {
   _FakeOrbsRepository({
     this.presets = const [],
@@ -113,6 +122,13 @@ class _FakeOrbsRepository extends OrbsRepository {
   var listStacksCalls = 0;
   final stackProjects = <String>[];
 
+  // The confirm writes (issue #871): the created presets and the bound
+  // (project, preset) pairs, plus the error each write throws.
+  final createdPresets = <OrbPresetRecord>[];
+  Object? createError;
+  final binds = <(String, String)>[];
+  Object? bindError;
+
   @override
   Future<List<OrbPresetRecord>> listPresets() async {
     listPresetsCalls++;
@@ -121,6 +137,37 @@ class _FakeOrbsRepository extends OrbsRepository {
     final error = presetsError;
     if (error is Object) throw error;
     return presets;
+  }
+
+  @override
+  Future<OrbPresetRecord> createPreset({
+    required String name,
+    List<String> toolchains = const [],
+    List<String> services = const [],
+    List<String> packages = const [],
+    List<String> sources = const [],
+  }) async {
+    final error = createError;
+    if (error is Object) throw error;
+    final record = OrbPresetRecord(
+      name: name,
+      toolchains: toolchains,
+      services: services,
+      packages: packages,
+      sources: sources,
+    );
+    createdPresets.add(record);
+    // The tier grows with the created preset (issue #871): the confirm's
+    // reload sees the new row.
+    presets = [...presets, record];
+    return record;
+  }
+
+  @override
+  Future<void> setImageDefault(String projectId, String preset) async {
+    final error = bindError;
+    if (error is Object) throw error;
+    binds.add((projectId, preset));
   }
 
   @override
@@ -158,6 +205,8 @@ Future<_FakeOrbsRepository> _pumpWizard(
   Object? catalogueError,
   List<OrbStackRow> stacks = const [],
   Object? stacksError,
+  Object? createError,
+  Object? bindError,
 }) async {
   final repo = _FakeOrbsRepository(
     presets: presets,
@@ -168,6 +217,8 @@ Future<_FakeOrbsRepository> _pumpWizard(
   repo.presetsGate = presetsGate;
   repo.catalogueError = catalogueError;
   repo.stacksError = stacksError;
+  repo.createError = createError;
+  repo.bindError = bindError;
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
@@ -908,5 +959,334 @@ void main() {
         findsNothing,
       );
     });
+  });
+
+  group('PresetWizardSheet CONFIRM (issue #871)', () {
+    testWidgets('the confirm action is keyed off the pick', (tester) async {
+      await _pumpWizard(
+        tester,
+        presets: [_webStackPreset],
+        projectId: 'p1',
+        catalogue: _catalogueRows,
+      );
+
+      // Nothing picked: no confirm action — the wizard has no output yet.
+      expect(find.byKey(const ValueKey('preset-wizard-confirm')), findsNothing);
+
+      // The new flow: the preset is created and then bound as the
+      // project's image default.
+      await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+      await tester.pump();
+      expect(find.text('Create the preset and set as default'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const ValueKey('preset-wizard-confirm')),
+            )
+            .enabled,
+        isTrue,
+      );
+
+      // The picked existing preset: bound as-is — no create.
+      await tester.tap(find.byKey(const ValueKey('preset-source-web-stack')));
+      await tester.pump();
+      expect(find.text('Set as default'), findsOneWidget);
+      expect(find.text('Create the preset and set as default'), findsNothing);
+    });
+
+    testWidgets(
+      'the new flow\'s confirm creates the preset and binds it as the '
+      'project\'s image default',
+      (tester) async {
+        final repo = await _pumpWizard(
+          tester,
+          projectId: 'p1',
+          catalogue: _catalogueRows,
+          stacks: _detectedStacks,
+        );
+        await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+        await tester.pump();
+
+        final name = find.byKey(const ValueKey('preset-wizard-name-field'));
+        await tester.ensureVisible(name);
+        await tester.enterText(name, 'web-new');
+        await tester.pump();
+
+        final confirm = find.byKey(const ValueKey('preset-wizard-confirm'));
+        await tester.ensureVisible(confirm);
+        await tester.tap(confirm);
+        await tester.pumpAndSettle();
+
+        // The create carries the composition's picks split by kind — the
+        // detection pre-fill (node, postgres) in the pick's order.
+        expect(repo.createdPresets, [
+          const OrbPresetRecord(
+            name: 'web-new',
+            toolchains: ['node'],
+            services: ['postgres'],
+          ),
+        ]);
+        // Then the bind: the project's image default names the created
+        // preset (the same endpoints the section's CRUD rides, #866).
+        expect(repo.binds, [('p1', 'web-new')]);
+        expect(
+          find.text(
+            'Image preset "web-new" is now the project\'s image default.',
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets('a picked existing preset binds as-is — no create', (
+      tester,
+    ) async {
+      final repo = await _pumpWizard(
+        tester,
+        presets: [_webStackPreset],
+        projectId: 'p1',
+      );
+      await tester.tap(find.byKey(const ValueKey('preset-source-web-stack')));
+      await tester.pump();
+
+      final confirm = find.byKey(const ValueKey('preset-wizard-confirm'));
+      await tester.ensureVisible(confirm);
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+
+      expect(repo.createdPresets, isEmpty);
+      expect(repo.binds, [('p1', 'web-stack')]);
+      expect(
+        find.text(
+          'Image preset "web-stack" is now the project\'s image default.',
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets(
+      'the new flow\'s confirm with an empty name surfaces the name error '
+      'and writes nothing',
+      (tester) async {
+        final repo = await _pumpWizard(
+          tester,
+          projectId: 'p1',
+          catalogue: _catalogueRows,
+        );
+        await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+        await tester.pump();
+
+        // "Give it a name" lands at the confirm (#869's note): the empty
+        // name is the confirm's refusal, not the field's.
+        final confirm = find.byKey(const ValueKey('preset-wizard-confirm'));
+        await tester.ensureVisible(confirm);
+        await tester.tap(confirm);
+        await tester.pump();
+
+        expect(find.text('Give the preset a name.'), findsOneWidget);
+        expect(repo.createdPresets, isEmpty);
+        expect(repo.binds, isEmpty);
+
+        // Typing a name clears the error.
+        final name = find.byKey(const ValueKey('preset-wizard-name-field'));
+        await tester.ensureVisible(name);
+        await tester.enterText(name, 'web-new');
+        await tester.pump();
+        expect(find.text('Give the preset a name.'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'the bound outcome\'s Change re-opens the wizard at the picker',
+      (tester) async {
+        await _pumpWizard(
+          tester,
+          presets: [_webStackPreset],
+          projectId: 'p1',
+          catalogue: _catalogueRows,
+          stacks: _detectedStacks,
+        );
+        await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+        await tester.pump();
+        final name = find.byKey(const ValueKey('preset-wizard-name-field'));
+        await tester.ensureVisible(name);
+        await tester.enterText(name, 'web-new');
+        final confirm = find.byKey(const ValueKey('preset-wizard-confirm'));
+        await tester.ensureVisible(confirm);
+        await tester.tap(confirm);
+        await tester.pumpAndSettle();
+
+        // The bound outcome replaced the three sections: the wizard's job
+        // is done. Its only action is Change — there is no clear-default
+        // action (spec #846 story 11: a set replaces the reference).
+        final boundSection = find.byKey(
+          const ValueKey('preset-wizard-bound-section'),
+        );
+        expect(boundSection, findsOneWidget);
+        expect(
+          find.descendant(of: boundSection, matching: find.byType(TextButton)),
+          findsOneWidget,
+        );
+        expect(find.text('Change'), findsOneWidget);
+        expect(find.text('Clear'), findsNothing);
+        expect(
+          find.byKey(const ValueKey('preset-wizard-source-section')),
+          findsNothing,
+        );
+
+        // Change re-opens the wizard at the picker: nothing picked, the
+        // composition empty again, and the tier reloaded by the confirm
+        // carries the created preset's row.
+        await tester.tap(find.byKey(const ValueKey('preset-wizard-change')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('preset-wizard-source-section')),
+          findsOneWidget,
+        );
+        expect(_groupValue(tester), isNull);
+        expect(
+          find.byKey(const ValueKey('preset-wizard-confirm')),
+          findsNothing,
+        );
+        expect(
+          find.text(
+            'Image preset "web-new" is now the project\'s image default.',
+          ),
+          findsNothing,
+        );
+        expect(tester.widget<TextFormField>(name).controller?.text, isEmpty);
+        expect(
+          find.byKey(const ValueKey('preset-source-web-new')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'the confirm and the bound outcome render in the chosen locale (FR)',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final settings = await SettingsRepository.load();
+        settings.locale = AppLocale.french;
+
+        await _pumpWizard(
+          tester,
+          presets: [_webStackPreset],
+          projectId: 'p1',
+          settings: settings,
+        );
+        await tester.tap(find.byKey(const ValueKey('preset-source-web-stack')));
+        await tester.pump();
+
+        expect(find.text('Définir par défaut'), findsOneWidget);
+        expect(find.text('Set as default'), findsNothing);
+
+        final confirm = find.byKey(const ValueKey('preset-wizard-confirm'));
+        await tester.ensureVisible(confirm);
+        await tester.tap(confirm);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text(
+            'Le préréglage d’image « web-stack » est désormais le défaut '
+            'd’image du projet.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Changer'), findsOneWidget);
+        // No English copy leaks into the FR render.
+        expect(find.text('Change'), findsNothing);
+        expect(
+          find.text(
+            'Image preset "web-stack" is now the project\'s image default.',
+          ),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets('a create refusal surfaces its named cause and binds nothing', (
+      tester,
+    ) async {
+      final repo = await _pumpWizard(
+        tester,
+        projectId: 'p1',
+        catalogue: _catalogueRows,
+        createError: const OrbPresetError(
+          statusCode: 409,
+          code: OrbPresetError.nameTaken,
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+      await tester.pump();
+      final name = find.byKey(const ValueKey('preset-wizard-name-field'));
+      await tester.ensureVisible(name);
+      await tester.enterText(name, 'web-new');
+      final confirm = find.byKey(const ValueKey('preset-wizard-confirm'));
+      await tester.ensureVisible(confirm);
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Could not create the image preset: preset_name_taken'),
+        findsOneWidget,
+      );
+      expect(repo.binds, isEmpty);
+      expect(
+        find.byKey(const ValueKey('preset-wizard-bound-section')),
+        findsNothing,
+      );
+      // The confirm stays: the refusal is the sheet's to surface, the
+      // human retries or changes the pick.
+      expect(
+        find.byKey(const ValueKey('preset-wizard-confirm')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('a bind refusal surfaces its named cause', (tester) async {
+      await _pumpWizard(
+        tester,
+        presets: [_webStackPreset],
+        projectId: 'p1',
+        bindError: const OrbPresetError(
+          statusCode: 404,
+          code: OrbPresetError.notFound,
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey('preset-source-web-stack')));
+      await tester.pump();
+
+      final confirm = find.byKey(const ValueKey('preset-wizard-confirm'));
+      await tester.ensureVisible(confirm);
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Could not set the image default: preset_not_found'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('preset-wizard-bound-section')),
+        findsNothing,
+      );
+    });
+
+    testWidgets(
+      'without a project the confirm action is disabled — the default is '
+      'the project\'s',
+      (tester) async {
+        await _pumpWizard(tester, presets: [_webStackPreset]);
+        await tester.tap(find.byKey(const ValueKey('preset-source-web-stack')));
+        await tester.pump();
+
+        // The section renders (the pick is the wizard's output), but the
+        // bind needs the project the default belongs to.
+        final confirm = find.byKey(const ValueKey('preset-wizard-confirm'));
+        expect(confirm, findsOneWidget);
+        expect(tester.widget<FilledButton>(confirm).enabled, isFalse);
+      },
+    );
   });
 }

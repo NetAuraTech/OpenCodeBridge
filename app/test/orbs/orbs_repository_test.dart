@@ -35,6 +35,7 @@ void main() {
   late List<String> presetMethods;
   late List<Map<String, Object?>> presetBodies;
   late List<String?> stackProjects;
+  late List<Map<String, Object?>> defaultBodies;
 
   setUp(() async {
     prQueries = [];
@@ -46,6 +47,7 @@ void main() {
     presetMethods = [];
     presetBodies = [];
     stackProjects = [];
+    defaultBodies = [];
     server = await HttpServer.bind('127.0.0.1', 0);
     base = Uri.parse('http://127.0.0.1:${server.port}/');
     client = OrbsRepository(base);
@@ -393,6 +395,30 @@ void main() {
               ],
             }),
           );
+        }
+        await response.close();
+        return;
+      }
+      if (request.method == 'POST' && path == '/api/orb/image-defaults') {
+        // The image-default bind (issue #855's endpoint; the wizard's
+        // confirm action is #871): the body names the project and the
+        // preset; a name the tier does not carry is the family's named
+        // 404, anything else stores the reference (the 200 echoes it).
+        final raw = await utf8.decodeStream(request);
+        final decoded = jsonDecode(raw);
+        defaultBodies.add(decoded is Map<String, Object?> ? decoded : const {});
+        response.headers.contentType = ContentType.json;
+        final preset = decoded is Map<String, Object?>
+            ? decoded['preset']
+            : null;
+        if (preset == 'ghost') {
+          response.statusCode = HttpStatus.notFound;
+          response.write(
+            jsonEncode({'error': 'preset_not_found', 'name': preset}),
+          );
+        } else {
+          response.statusCode = HttpStatus.ok;
+          response.write(raw);
         }
         await response.close();
         return;
@@ -913,5 +939,56 @@ void main() {
         );
       },
     );
+  });
+
+  group('OrbsRepository image default (issue #871)', () {
+    test('setImageDefault posts the project and the preset', () async {
+      await client.setImageDefault('p1', 'web-stack');
+      expect(defaultBodies, [
+        {'project': 'p1', 'preset': 'web-stack'},
+      ]);
+    });
+
+    test('a 404 preset_not_found is an OrbPresetError', () async {
+      await expectLater(
+        client.setImageDefault('p1', 'ghost'),
+        throwsA(
+          isA<OrbPresetError>()
+              .having((e) => e.statusCode, 'statusCode', HttpStatus.notFound)
+              .having((e) => e.code, 'code', OrbPresetError.notFound),
+        ),
+      );
+    });
+
+    test('the confirm new flow creates the preset and then binds it', () async {
+      // The wizard's confirm action is the same sequence as the sheet's:
+      // a create over the preset API, then a bind of the just-created
+      // name over the image-defaults API.
+      await client.createPreset(
+        name: 'web-new',
+        toolchains: ['node'],
+        services: ['postgres'],
+      );
+      await client.setImageDefault('p1', 'web-new');
+      expect(presetMethods, ['POST']);
+      expect(presetBodies.last, {
+        'name': 'web-new',
+        'toolchains': ['node'],
+        'services': ['postgres'],
+        'packages': <String>[],
+        'sources': <String>[],
+      });
+      expect(defaultBodies, [
+        {'project': 'p1', 'preset': 'web-new'},
+      ]);
+    });
+
+    test('the confirm picked flow binds the picked preset as-is', () async {
+      await client.setImageDefault('p1', 'web-stack');
+      expect(presetMethods, isEmpty);
+      expect(defaultBodies, [
+        {'project': 'p1', 'preset': 'web-stack'},
+      ]);
+    });
   });
 }

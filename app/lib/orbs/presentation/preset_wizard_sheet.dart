@@ -1,14 +1,16 @@
-/// The image-preset wizard's bottom sheet (spec #846, issues #868, #869
-/// and #870): one scrollable sheet mirroring the create-orb sheet's shape
-/// (ADR-0011), scaffolded in three sections — **SOURCE** (pick an existing
-/// preset or create a new one) → **COMPOSITION** → **PREVIEW**. #868 built
-/// the scaffold and the SOURCE section; #869 builds the COMPOSITION
-/// section in full — the grouped catalogue toolchain and service chips
+/// The image-preset wizard's bottom sheet (spec #846, issues #868, #869,
+/// #870 and #871): one scrollable sheet mirroring the create-orb sheet's
+/// shape (ADR-0011), scaffolded in three sections — **SOURCE** (pick an
+/// existing preset or create a new one) → **COMPOSITION** → **PREVIEW** —
+/// and the **CONFIRM** (#871), the wizard's output. #868 built the
+/// scaffold and the SOURCE section; #869 builds the COMPOSITION section
+/// in full — the grouped catalogue toolchain and service chips
 /// pre-selected from the stack detection, the free apt packages and
 /// sources, and the editable name with its slug validation surfaced as
 /// named errors; #870 builds the PREVIEW section in full — the semantic
-/// composition summary and the `.env` coherence alert; the confirm
-/// (#871) stays a scaffold slot.
+/// composition summary and the `.env` coherence alert; #871 builds the
+/// CONFIRM in full — the named reusable preset bound as the project's
+/// image default.
 ///
 /// SOURCE lists the stored presets over the tab-scoped autoDispose
 /// [orbPresetsProvider] — the client half's tier over the bridge's preset
@@ -44,6 +46,15 @@
 /// #862's coherence rule), so the alert surfaces it at creation time
 /// instead. The confirm (#871) acts on the previewed composition.
 ///
+/// CONFIRM (issue #871) is the wizard's output — a named, reusable preset
+/// bound as the project's **image default** (GLOSSARY: Image default): the
+/// new flow creates the preset over the bridge's preset API (`POST
+/// /api/orb/presets`, #850's endpoint) and then binds it over the
+/// image-defaults API (`POST /api/orb/image-defaults`, #855's store); a
+/// picked existing preset binds as-is (no create). The bound outcome
+/// replaces the sections, and its **Change** re-opens the wizard at the
+/// picker — there is no clear-default action (spec #846 story 11).
+///
 /// The SOURCE pick is one exclusive radio group (the settings' selection
 /// idiom): the preset names and [newPresetSource] — nothing is picked until
 /// the human chooses. The pick is the sheet's own state (sheet-scoped, like
@@ -58,7 +69,7 @@
 /// re-issue, so a tab that already fetched makes the kick a no-op).
 ///
 /// The entry points are separate tickets (#874's create-orb gate, the
-/// invitation's action, #880's Change-default re-open): the sheet is opened
+/// invitation's action, a later Change-default re-open): the sheet is opened
 /// by its callers through `showModalBottomSheet` — the create-orb sheet's
 /// route — and the widget-seam tests open it the same way.
 library;
@@ -72,6 +83,7 @@ import '../../core/ui/locale.dart';
 import '../../settings/settings_providers.dart';
 import '../model/orb_catalogue.dart';
 import '../orbs_providers.dart';
+import '../orbs_repository.dart';
 import 'image_presets_section.dart';
 
 /// The SOURCE radio group's value for the "create a new one" option (the
@@ -102,9 +114,10 @@ class PresetWizardSheet extends ConsumerStatefulWidget {
 
   /// The project whose checkout the stack detection reads (issue #867) —
   /// the entry points (#874's create-orb gate, the invitation's action,
-  /// #880's Change-default re-open) pass the project they act on; `null`
+  /// a later Change-default re-open) pass the project they act on; `null`
   /// reads no detection: the composition starts empty and stacks are added
-  /// manually.
+  /// manually. The confirm's bind (#871) needs it too — the image default
+  /// is the project's.
   final String? projectId;
 
   @override
@@ -131,10 +144,12 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
   /// empty (the confirm's bridge-side validation is the arbiter, #871).
   List<OrbCatalogueRow>? _catalogue;
 
-  /// The detected stack names (issue #867's read, fresh at open) — `null`
-  /// until the read answers; a failed read pre-selects nothing (the
-  /// composition starts empty — stacks can be added manually).
-  Set<String>? _detected;
+  /// The detected stacks (issue #867's read, fresh at open) by name and
+  /// their catalogue kind — `null` until the read answers; a failed read
+  /// pre-selects nothing (the composition starts empty — stacks can be
+  /// added manually). The kinds are the confirm's fallback (#871): a pick
+  /// the Catalogue read does not carry splits by the detection's kind.
+  Map<String, OrbCatalogueKind?>? _detected;
 
   /// The `.env`-declared services (issue #870's coherence alert): the
   /// detection's service-kind names — issue #867's detection set, the
@@ -143,6 +158,19 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
   /// answers; a failed read declares nothing (no alert — the composition
   /// starts empty, stacks added manually).
   Set<String>? _declaredServices;
+
+  // The CONFIRM's state (issue #871), sheet-scoped like the pick: the
+  // write in flight, the last refusal's message, the empty-name attempt
+  // flag ("give it a name" lands at the confirm), and the bound preset's
+  // name once the confirm succeeded.
+  bool _confirming = false;
+  String? _confirmError;
+  bool _confirmAttempted = false;
+  String? _bound;
+
+  AppLocalizations get _l10n => AppLocalizations(
+    ref.read(appSettingsProvider)?.locale ?? AppLocale.english,
+  );
 
   @override
   void initState() {
@@ -198,7 +226,7 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
       final stacks = await repository.listStacks(projectId);
       if (!mounted) return;
       setState(() {
-        _detected = {for (final stack in stacks) stack.name};
+        _detected = {for (final stack in stacks) stack.name: stack.kind};
         // The `.env`-declared services (issue #870): the detection's
         // service-kind names — the entrypoint's exact keys with the
         // local-host rule (#867), the set #862's coherence check runs
@@ -223,7 +251,7 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
   void _applyDetection() {
     final detected = _detected;
     if (_source != newPresetSource || detected == null) return;
-    _picked.addAll(detected);
+    _picked.addAll(detected.keys);
   }
 
   @override
@@ -232,9 +260,11 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
       ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
     );
     final presets = ref.watch(orbPresetsProvider);
+    final bound = _bound;
     // The create-orb sheet's shape (spec §9.3): the view-inset
     // padding, the 70% height cap, and one scrollable wrapping the whole
-    // sheet — the three sections live inside it.
+    // sheet — the sections live inside it; the bound outcome (issue
+    // #871) replaces them once the confirm succeeded.
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: ConstrainedBox(
@@ -266,11 +296,19 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
                   ],
                 ),
                 const SizedBox(height: 8),
-                _sourceSection(presets, l10n),
-                const SizedBox(height: 16),
-                _compositionSection(l10n),
-                const SizedBox(height: 16),
-                _previewSection(l10n),
+                if (bound != null)
+                  _boundSection(l10n, bound)
+                else ...[
+                  _sourceSection(presets, l10n),
+                  const SizedBox(height: 16),
+                  _compositionSection(l10n),
+                  const SizedBox(height: 16),
+                  _previewSection(l10n),
+                  if (_source != null) ...[
+                    const SizedBox(height: 16),
+                    _confirmSection(l10n),
+                  ],
+                ],
               ],
             ),
           ),
@@ -300,6 +338,10 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
             if (value == null) return;
             setState(() {
               _source = value;
+              // A new pick supersedes the confirm's state: the stale
+              // refusal clears, the empty-name attempt resets (#871).
+              _confirmError = null;
+              _confirmAttempted = false;
               // Picking "create a new one" activates the new composition —
               // the detection pre-fill applies what already landed (#869).
               if (value == newPresetSource) _applyDetection();
@@ -500,7 +542,11 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
   /// lands.
   String? _nameError(AppLocalizations l10n) {
     final name = _name.text.trim();
-    if (name.isEmpty) return null;
+    if (name.isEmpty) {
+      // An empty name is not yet a violation — until the confirm asks
+      // for it (#871): "give it a name" lands there.
+      return _confirmAttempted ? l10n.t(AppStringKey.presetNameRequired) : null;
+    }
     if (name.length > _presetNameMaxLength) {
       return l10n.t(AppStringKey.presetNameTooLong);
     }
@@ -652,6 +698,218 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
         if (!carried.contains(name)) name,
     ];
   }
+
+  /// The **CONFIRM** section (spec #846, issue #871): the wizard's output —
+  /// the picked composition bound as the project's image default. The new
+  /// flow creates the preset and then binds it ("create the preset and set
+  /// as default"); a picked existing preset binds as-is ("set as default").
+  /// The action needs the project (the default is the project's) and is
+  /// disabled while its write is in flight; the last refusal's message
+  /// renders above it.
+  Widget _confirmSection(AppLocalizations l10n) {
+    final isNew = _source == newPresetSource;
+    return Column(
+      key: const ValueKey('preset-wizard-confirm-section'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (_confirmError != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(
+              key: const ValueKey('preset-wizard-confirm-error'),
+              _confirmError!,
+              style: TextStyle(
+                fontSize: 13,
+                color: Theme.of(context).colorScheme.error,
+              ),
+            ),
+          ),
+        Align(
+          alignment: Alignment.centerRight,
+          child: FilledButton(
+            key: const ValueKey('preset-wizard-confirm'),
+            onPressed: _confirming || widget.projectId == null
+                ? null
+                : () => unawaited(_confirm()),
+            child: Text(
+              l10n.t(
+                isNew
+                    ? AppStringKey.presetWizardConfirmCreate
+                    : AppStringKey.presetWizardConfirmBind,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// The bound outcome (issue #871): the confirmation replaces the three
+  /// sections — the preset is bound, the wizard's job is done. Its only
+  /// action is **Change**: re-open the wizard at the picker. There is no
+  /// clear-default action (spec #846 story 11): changing the default is
+  /// setting another one.
+  Widget _boundSection(AppLocalizations l10n, String bound) {
+    return Column(
+      key: const ValueKey('preset-wizard-bound-section'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              Icons.check_circle,
+              size: 16,
+              color: Theme.of(context).colorScheme.primary,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                key: const ValueKey('preset-wizard-bound'),
+                l10n.fmt(AppStringKey.presetBound, {'name': bound}),
+                style: const TextStyle(fontSize: 13),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton(
+            key: const ValueKey('preset-wizard-change'),
+            onPressed: _resetToPicker,
+            child: Text(l10n.t(AppStringKey.presetWizardChange)),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// The confirm action (spec #846, issue #871): the wizard's output — a
+  /// named, reusable preset bound as the project's **image default**
+  /// (GLOSSARY: Image default). The new flow creates the preset over the
+  /// bridge's preset API (`POST /api/orb/presets`, #850's endpoint) and
+  /// then binds it over the image-defaults API (`POST /api/orb/image-defaults`,
+  /// #855's store); a picked existing preset binds as-is (no create). The
+  /// writes ride the repository directly — the same idiom as the section's
+  /// reads — and the tier reloads on completion (success or failure): the
+  /// sheet's own state carries the outcome.
+  Future<void> _confirm() async {
+    final source = _source;
+    final projectId = widget.projectId;
+    if (source == null || projectId == null || _confirming) return;
+    final l10n = _l10n;
+    final isNew = source == newPresetSource;
+    final name = _name.text.trim();
+    if (isNew && name.isEmpty) {
+      // "Give it a name" lands here, at the confirm (#869's note): the
+      // empty name is the confirm's refusal, not the field's.
+      setState(() => _confirmAttempted = true);
+      return;
+    }
+    final repository = ref.read(orbsProvider);
+    if (repository == null) {
+      setState(() {
+        _confirmError = _confirmFailure(
+          l10n,
+          // The refused write is the flow's first: the new flow's create,
+          // the picked flow's bind.
+          !isNew,
+          l10n.t(AppStringKey.cannotReachBridge),
+        );
+      });
+      return;
+    }
+    setState(() {
+      _confirming = true;
+      _confirmError = null;
+    });
+    String? failure;
+    var boundName = source;
+    var binding = false;
+    try {
+      if (isNew) {
+        final record = await repository.createPreset(
+          name: name,
+          toolchains: _pickedOf(OrbCatalogueKind.toolchain),
+          services: _pickedOf(OrbCatalogueKind.service),
+        );
+        boundName = record.name;
+      }
+      // The refusing write from here is the bind: the create either
+      // succeeded or never ran (the picked flow binds as-is) — a refusal
+      // names the bind (#871).
+      binding = true;
+      await repository.setImageDefault(projectId, boundName);
+    } on OrbPresetError catch (e) {
+      failure = _confirmFailure(l10n, binding, e.details ?? e.code);
+    } on OrbsRepositoryError catch (e) {
+      failure = _confirmFailure(
+        l10n,
+        binding,
+        e.statusCode == 0 ? l10n.t(AppStringKey.cannotReachBridge) : e.message,
+      );
+    } catch (e) {
+      failure = _confirmFailure(l10n, binding, '$e');
+    }
+    if (!mounted) return;
+    // The tier reloads on completion (success or failure) — the created
+    // preset's row belongs to the SOURCE list whatever the outcome.
+    unawaited(ref.read(orbPresetsProvider.notifier).load());
+    setState(() {
+      _confirming = false;
+      _confirmError = failure;
+      _bound = failure == null ? boundName : null;
+    });
+  }
+
+  /// The bound outcome's **Change** (issue #871): re-open the wizard at
+  /// the picker — the pick, the composition and the outcome state all
+  /// reset; the tier stands as reloaded by the confirm.
+  void _resetToPicker() {
+    setState(() {
+      _source = null;
+      _bound = null;
+      _confirmError = null;
+      _confirmAttempted = false;
+      _picked.clear();
+      _name.clear();
+      _packages.clear();
+      _sources.clear();
+    });
+  }
+
+  /// The confirm failure's message (issue #871): the create-side or the
+  /// bind-side refusal's named cause — the same mapping the presets
+  /// notifier's mutations use (#866): a preset refusal's `details ?? code`,
+  /// the wire message otherwise (status 0 is the unreachable bridge).
+  String _confirmFailure(AppLocalizations l10n, bool binding, String detail) =>
+      l10n.fmt(
+        binding
+            ? AppStringKey.couldNotSetImageDefault
+            : AppStringKey.couldNotCreatePreset,
+        {'detail': detail},
+      );
+
+  /// The catalogue kind of a picked name (issue #871's create body): the
+  /// Catalogue row first, the detection's kind as the fallback — `null`
+  /// when neither carries it (the bridge's create validation is the
+  /// arbiter).
+  OrbCatalogueKind? _kindOf(String name) {
+    for (final row in _catalogue ?? const <OrbCatalogueRow>[]) {
+      if (row.name == name) return row.kind;
+    }
+    return _detected?[name];
+  }
+
+  /// The picked names of one kind, in the pick's order (issue #871's
+  /// create body: the descriptor's typed lists).
+  List<String> _pickedOf(OrbCatalogueKind kind) => [
+    for (final name in _picked)
+      if (_kindOf(name) == kind) name,
+  ];
 
   /// The section header (the Image presets section's heading idiom, #865):
   /// the scaffold's three sections are named the same way.

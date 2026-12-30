@@ -252,6 +252,12 @@ enum AppStringKey {
   presetNameTooLong,
   // Preset wizard PREVIEW (spec #846, issue #870).
   presetCoherenceAlert,
+  // Preset wizard CONFIRM + bind-as-default (spec #846, issue #871).
+  presetWizardConfirmCreate,
+  presetWizardConfirmBind,
+  presetWizardChange,
+  presetBound,
+  couldNotSetImageDefault,
   // New project dialog (#785).
   back,
   newFolder,
@@ -776,6 +782,14 @@ const Map<AppStringKey, String> _english = {
       'The project’s .env declares {services}, but this composition does '
       'not carry them — the orb would fail at boot. Pick them in the '
       'composition, or drop the declarations from the .env.',
+  AppStringKey.presetWizardConfirmCreate:
+      'Create the preset and set as default',
+  AppStringKey.presetWizardConfirmBind: 'Set as default',
+  AppStringKey.presetWizardChange: 'Change',
+  AppStringKey.presetBound:
+      'Image preset "{name}" is now the project\'s image default.',
+  AppStringKey.couldNotSetImageDefault:
+      'Could not set the image default: {detail}',
   AppStringKey.couldNotLoadOrbList: 'Could not load the orb list.',
   AppStringKey.couldNotListOrbs:
       'The bridge could not list orbs (status {status}).',
@@ -1481,6 +1495,15 @@ const Map<AppStringKey, String> _french = {
       'Le .env du projet déclare {services}, mais cette composition ne les '
       'porte pas — l’orb échouerait au démarrage. Sélectionnez-les dans la '
       'composition, ou retirez les déclarations du .env.',
+  AppStringKey.presetWizardConfirmCreate:
+      'Créer le préréglage et le définir par défaut',
+  AppStringKey.presetWizardConfirmBind: 'Définir par défaut',
+  AppStringKey.presetWizardChange: 'Changer',
+  AppStringKey.presetBound:
+      'Le préréglage d’image « {name} » est désormais le défaut d’image du '
+      'projet.',
+  AppStringKey.couldNotSetImageDefault:
+      'Impossible de définir le défaut d’image : {detail}',
   AppStringKey.couldNotLoadOrbList: 'Impossible de charger la liste des orbs.',
   AppStringKey.couldNotListOrbs:
       'Le pont n’a pas pu lister les orbs (statut {status}).',
