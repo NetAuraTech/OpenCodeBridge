@@ -31,8 +31,9 @@
 /// the bridge's rule mirrored client-side, each violation its named
 /// error), the Catalogue's chips grouped toolchains / services over
 /// `GET /api/orb/catalogue` (issue #847's read, fresh at open), and the
-/// free apt packages and sources (the preset form dialog's
-/// comma-separated-token idiom, #866). The stack detection — `GET
+/// free apt packages and sources as **repeated rows** (issue #902 — the
+/// shared [PresetRowsField]: one field per entry with its remove button,
+/// the Add button appending rows). The stack detection — `GET
 /// /api/orb/stacks` for the sheet's [projectId] (issue #867's read, fresh
 /// at open) — pre-selects every detected chip when the human creates a new
 /// one: the proposal is a review, not a research task, the human prunes.
@@ -95,6 +96,7 @@ import '../model/orb_catalogue.dart';
 import '../orbs_providers.dart';
 import '../orbs_repository.dart';
 import 'image_presets_section.dart';
+import 'preset_rows_field.dart';
 
 /// The SOURCE radio group's value for the "create a new one" option (the
 /// wizard's new-composition flow). A preset name is a path-safe lowercase
@@ -141,12 +143,15 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
   String? _source;
 
   // The COMPOSITION's state (issue #869), sheet-scoped like the SOURCE
-  // pick: the editable name and the free apt lists as text controllers
-  // (the preset form dialog's idiom, #866 — comma-separated tokens), the
-  // picked catalogue names, and the two composition reads.
+  // pick: the editable name, the picked catalogue names, the apt rows'
+  // keys (issue #902 — the shared PresetRowsField holds the rows; the
+  // preview and the confirm read the raw rows through these keys), and
+  // the two composition reads.
   late final TextEditingController _name;
-  late final TextEditingController _packages;
-  late final TextEditingController _sources;
+  final GlobalKey<PresetRowsFieldState> _packageRowsKey =
+      GlobalKey<PresetRowsFieldState>();
+  final GlobalKey<PresetRowsFieldState> _sourceRowsKey =
+      GlobalKey<PresetRowsFieldState>();
   final Set<String> _picked = <String>{};
 
   /// The Catalogue rows the chips render from (issue #847's read) — `null`
@@ -186,8 +191,6 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
   void initState() {
     super.initState();
     _name = TextEditingController();
-    _packages = TextEditingController();
-    _sources = TextEditingController();
     // The presets load is deferred out of the widget lifecycle like the
     // tab's kicks (the tab's initState pattern): the notifier's load
     // writes to its state, which Riverpod forbids during the widget's
@@ -208,8 +211,6 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
   @override
   void dispose() {
     _name.dispose();
-    _packages.dispose();
-    _sources.dispose();
     super.dispose();
   }
 
@@ -425,9 +426,9 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
   /// grouped toolchains / services (issue #847's read) pre-selected from
   /// the stack detection when the human creates a new one (issue #867's
   /// read — every detection pre-selected, the human prunes), and the free
-  /// apt packages and sources (the preset form dialog's comma-separated-
-  /// token idiom, #866). An existing pick binds as-is at the confirm (#871)
-  /// — this section is the new flow's composition.
+  /// apt packages and sources as repeated rows (issue #902 — the shared
+  /// [PresetRowsField], one row per entry). An existing pick binds as-is at
+  /// the confirm (#871) — this section is the new flow's composition.
   Widget _compositionSection(AppLocalizations l10n) {
     final scheme = Theme.of(context).colorScheme;
     final catalogue = _catalogue;
@@ -479,28 +480,29 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
           ),
         ],
         const SizedBox(height: 12),
-        TextFormField(
-          key: const ValueKey('preset-wizard-packages-field'),
-          controller: _packages,
-          textCapitalization: TextCapitalization.none,
-          autocorrect: false,
-          decoration: InputDecoration(
-            labelText: l10n.t(AppStringKey.presetPackages),
-          ),
-          // The PREVIEW (#870) summarizes the free lists: typing rebuilds
-          // the sheet so the summary keeps up (the name field's idiom).
-          onChanged: (_) => setState(() {}),
+        // The free apt lists as repeated rows (issue #902): one field per
+        // entry with its remove button, the Add button appending rows —
+        // the shared widget the form dialog carries too. The new
+        // composition starts empty: one empty row per list.
+        PresetRowsField(
+          key: _packageRowsKey,
+          l10n: l10n,
+          heading: AppStringKey.presetPackages,
+          initialValues: const [],
+          rowKeyPrefix: 'preset-wizard-packages',
+          // The PREVIEW (#870) summarizes the rows: every mutation
+          // rebuilds the sheet so the summary keeps up (the name field's
+          // idiom).
+          onChanged: () => setState(() {}),
         ),
         const SizedBox(height: 12),
-        TextFormField(
-          key: const ValueKey('preset-wizard-sources-field'),
-          controller: _sources,
-          textCapitalization: TextCapitalization.none,
-          autocorrect: false,
-          decoration: InputDecoration(
-            labelText: l10n.t(AppStringKey.presetSources),
-          ),
-          onChanged: (_) => setState(() {}),
+        PresetRowsField(
+          key: _sourceRowsKey,
+          l10n: l10n,
+          heading: AppStringKey.presetSources,
+          initialValues: const [],
+          rowKeyPrefix: 'preset-wizard-sources',
+          onChanged: () => setState(() {}),
         ),
       ],
     );
@@ -608,8 +610,11 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
         if (row.kind == OrbCatalogueKind.service && _picked.contains(row.name))
           row,
     ];
-    final packages = _parseTokens(_packages.text);
-    final sources = _parseTokens(_sources.text);
+    // The apt rows (issue #902): the raw rows through the field's state,
+    // trim-empty rows dropped — the state is null before the composition
+    // section mounts, and the rows start empty either way.
+    final packages = _entries(_packageRowsKey.currentState?.values);
+    final sources = _entries(_sourceRowsKey.currentState?.values);
     final missing = _missingDeclaredServices();
     final lines = <Widget>[
       if (toolchains.isNotEmpty)
@@ -693,11 +698,11 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
   String _resolvedLabel(OrbCatalogueRow row) =>
       row.version.isEmpty ? row.name : '${row.name} ${row.version}';
 
-  /// The comma-separated field back to its tokens (the preset form
-  /// dialog's idiom, #866): trimmed, empty tokens dropped.
-  static List<String> _parseTokens(String value) => [
-    for (final part in value.split(','))
-      if (part.trim().isNotEmpty) part.trim(),
+  /// The rows back to the wire's flat list (issue #902): trimmed, empty
+  /// rows dropped — today's trim/empty-drop rule, applied per row.
+  static List<String> _entries(List<String>? rows) => [
+    for (final row in rows ?? const <String>[])
+      if (row.trim().isNotEmpty) row.trim(),
   ];
 
   /// The `.env`-declared services the **image** does not carry (issue #870's
@@ -876,6 +881,12 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
           name: name,
           toolchains: _pickedOf(OrbCatalogueKind.toolchain),
           services: _pickedOf(OrbCatalogueKind.service),
+          // The apt rows (issue #902): the create carries what the rows
+          // collected — the wizard's apt text reaches the descriptor (the
+          // gap #902 closes: the form dialog already passed all four
+          // lists). Trim-empty rows dropped, the wire's flat lists.
+          packages: _entries(_packageRowsKey.currentState?.values),
+          sources: _entries(_sourceRowsKey.currentState?.values),
         );
         boundName = record.name;
       }
@@ -908,7 +919,10 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
 
   /// The bound outcome's **Change** (issue #871): re-open the wizard at
   /// the picker — the pick, the composition and the outcome state all
-  /// reset; the tier stands as reloaded by the confirm.
+  /// reset; the tier stands as reloaded by the confirm. The apt rows reset
+  /// with the composition section (issue #902): hiding it disposes the
+  /// rows field, and re-picking the new flow mounts it with one empty row
+  /// again.
   void _resetToPicker() {
     setState(() {
       _source = null;
@@ -917,8 +931,6 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
       _confirmAttempted = false;
       _picked.clear();
       _name.clear();
-      _packages.clear();
-      _sources.clear();
     });
   }
 

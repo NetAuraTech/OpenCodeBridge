@@ -6,10 +6,12 @@
 // "create a new one" option — and the COMPOSITION section (issue #869): the
 // catalogue chips grouped toolchains / services pre-selected from the stack
 // detection (`GET /api/orb/catalogue` + `GET /api/orb/stacks`, the client
-// tier's reads), the editable free apt packages and sources, and the
+// tier's reads), the free apt packages and sources as **repeated rows**
+// (issue #902 — one field per entry with its remove button, the Add button
+// appending rows; the submit drops the trim-empty rows), and the
 // editable name with its slug validation surfaced as named errors — and the
 // PREVIEW section (issue #870): the semantic composition summary (the
-// Catalogue picks at their resolved pins, the free apt lists) and the
+// Catalogue picks at their resolved pins, the apt rows' values) and the
 // `.env` coherence alert when a declared service is absent from the
 // **image** the composition builds — its picks plus the base tier (#893:
 // postgres, redis, typesense and mailhog ride the mechanism base, so a
@@ -19,7 +21,9 @@
 // (create `POST /api/orb/presets`, then bind `POST /api/orb/image-defaults`),
 // "set as default" for a picked existing preset (bind as-is), and the
 // bound outcome's **Change** re-opening the wizard at the picker (there is
-// no clear-default action, spec #846 story 11).
+// no clear-default action, spec #846 story 11). The new flow's create
+// carries the apt rows' values (issue #902 closes the gap: the wizard's
+// apt text reaches the descriptor).
 //
 // Issue #901 gates the COMPOSITION and the PREVIEW on the SOURCE pick:
 // they configure the **new** preset only — an existing pick binds as-is
@@ -328,6 +332,33 @@ String? _groupValue(WidgetTester tester) => tester
 bool _chipSelected(WidgetTester tester, String name) => tester
     .widget<FilterChip>(find.byKey(ValueKey('preset-wizard-chip-$name')))
     .selected;
+
+/// Types into the apt row at [index] of the list keyed [prefix] (issue
+/// #902), scrolling it into view first (the chip tap idiom).
+Future<void> _typeRow(
+  WidgetTester tester,
+  String prefix,
+  int index,
+  String text,
+) async {
+  final row = find.byKey(ValueKey('$prefix-row-$index'));
+  await tester.ensureVisible(row);
+  await tester.enterText(row, text);
+}
+
+/// Taps one of the list's row controls (issue #902) — the Add button
+/// (`add`) or a row's remove button (`remove-<index>`) — scrolling it into
+/// view first and settling the mutation.
+Future<void> _tapRowControl(
+  WidgetTester tester,
+  String prefix,
+  String name,
+) async {
+  final control = find.byKey(ValueKey('$prefix-$name'));
+  await tester.ensureVisible(control);
+  await tester.tap(control);
+  await tester.pump();
+}
 
 void main() {
   group('PresetWizardSheet (issue #868)', () {
@@ -723,7 +754,7 @@ void main() {
       },
     );
 
-    testWidgets('the free apt packages and sources are editable', (
+    testWidgets('the free apt packages and sources are editable rows', (
       tester,
     ) async {
       await _pumpWizard(tester, catalogue: _catalogueRows);
@@ -731,25 +762,49 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('preset-source-new')));
       await tester.pump();
 
-      // The free apt lists are the form dialog's editable fields (#866):
-      // what the human types is what the field carries.
-      final packages = find.byKey(
-        const ValueKey('preset-wizard-packages-field'),
+      // The rows (issue #902): what the human types into a row is what the
+      // row carries; the Add button appends a row, the remove button drops
+      // it. The new composition starts with one empty row per list.
+      expect(
+        find.byKey(const ValueKey('preset-wizard-packages-row-0')),
+        findsOneWidget,
       );
-      final sources = find.byKey(const ValueKey('preset-wizard-sources-field'));
-      await tester.ensureVisible(packages);
-      await tester.enterText(packages, 'curl jq');
-      await tester.ensureVisible(sources);
-      await tester.enterText(
-        sources,
+      await _typeRow(tester, 'preset-wizard-packages', 0, 'curl');
+      await _tapRowControl(tester, 'preset-wizard-packages', 'add');
+      expect(
+        find.byKey(const ValueKey('preset-wizard-packages-row-1')),
+        findsOneWidget,
+      );
+      await _typeRow(tester, 'preset-wizard-packages', 1, 'jq');
+      await _typeRow(
+        tester,
+        'preset-wizard-sources',
+        0,
         'deb https://packages.example.com/debian',
       );
       await tester.pump();
 
-      expect(find.text('curl jq'), findsOneWidget);
+      expect(find.text('curl'), findsOneWidget);
+      expect(find.text('jq'), findsOneWidget);
       expect(
         find.text('deb https://packages.example.com/debian'),
         findsOneWidget,
+      );
+
+      // The remove button drops its row — the rows re-index.
+      await _tapRowControl(tester, 'preset-wizard-packages', 'remove-0');
+      expect(
+        find.byKey(const ValueKey('preset-wizard-packages-row-1')),
+        findsNothing,
+      );
+      expect(
+        tester
+            .widget<TextFormField>(
+              find.byKey(const ValueKey('preset-wizard-packages-row-0')),
+            )
+            .controller
+            ?.text,
+        'jq',
       );
     });
 
@@ -823,6 +878,9 @@ void main() {
       expect(find.text('Services'), findsOneWidget);
       expect(find.text('Paquets'), findsOneWidget);
       expect(find.text('Sources'), findsOneWidget);
+      // The apt rows' headings stay the existing keys' words, and the rows'
+      // Add button renders in FR (issue #902).
+      expect(find.text('+ Ajouter'), findsNWidgets(2));
 
       // The slug validation surfaces in FR.
       final name = find.byKey(const ValueKey('preset-wizard-name-field'));
@@ -840,6 +898,7 @@ void main() {
       // No English copy leaks into the FR render.
       expect(find.text('Preset name'), findsNothing);
       expect(find.text('Packages'), findsNothing);
+      expect(find.text('+ Add'), findsNothing);
     });
 
     testWidgets('no project reads no detection — the composition starts '
@@ -891,18 +950,16 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('preset-source-new')));
       await tester.pump();
 
-      // The free apt lists (the form dialog's comma-separated-token idiom,
-      // #866) and the remaining chips, so the composition carries the full
-      // catalogue: two toolchains, two services, packages, sources.
-      final packages = find.byKey(
-        const ValueKey('preset-wizard-packages-field'),
-      );
-      await tester.ensureVisible(packages);
-      await tester.enterText(packages, 'curl, jq');
-      final sources = find.byKey(const ValueKey('preset-wizard-sources-field'));
-      await tester.ensureVisible(sources);
-      await tester.enterText(
-        sources,
+      // The free apt rows (issue #902 — one row per entry) and the
+      // remaining chips, so the composition carries the full catalogue:
+      // two toolchains, two services, packages, sources.
+      await _typeRow(tester, 'preset-wizard-packages', 0, 'curl');
+      await _tapRowControl(tester, 'preset-wizard-packages', 'add');
+      await _typeRow(tester, 'preset-wizard-packages', 1, 'jq');
+      await _typeRow(
+        tester,
+        'preset-wizard-sources',
+        0,
         'deb https://packages.example.com/debian',
       );
       for (final name in ['flutter', 'redis']) {
@@ -1103,14 +1160,12 @@ void main() {
       await tester.pump();
 
       // The summary renders in FR: the detection pre-fill (node, mysql)
-      // and the typed packages.
+      // and the typed apt rows (issue #902 — one row per entry).
       expect(find.text('Toolchains: node 22.14.0'), findsOneWidget);
       expect(find.text('Services: mysql 8.4.13'), findsOneWidget);
-      final packages = find.byKey(
-        const ValueKey('preset-wizard-packages-field'),
-      );
-      await tester.ensureVisible(packages);
-      await tester.enterText(packages, 'curl, jq');
+      await _typeRow(tester, 'preset-wizard-packages', 0, 'curl');
+      await _tapRowControl(tester, 'preset-wizard-packages', 'add');
+      await _typeRow(tester, 'preset-wizard-packages', 1, 'jq');
       await tester.pump();
       expect(find.text('Paquets: curl, jq'), findsOneWidget);
 
@@ -1194,18 +1249,36 @@ void main() {
         await tester.enterText(name, 'web-new');
         await tester.pump();
 
+        // The apt rows (issue #902): the create carries what the rows
+        // collected — the wizard's apt text reaches the descriptor (the
+        // gap #902 closes: the form dialog already passed all four lists).
+        // One empty row stands behind the typed ones; the submit drops it.
+        await _typeRow(tester, 'preset-wizard-packages', 0, 'curl');
+        await _tapRowControl(tester, 'preset-wizard-packages', 'add');
+        await _typeRow(tester, 'preset-wizard-packages', 1, 'jq');
+        await _typeRow(
+          tester,
+          'preset-wizard-sources',
+          0,
+          'deb https://packages.example.com/debian',
+        );
+        await _tapRowControl(tester, 'preset-wizard-sources', 'add');
+
         final confirm = find.byKey(const ValueKey('preset-wizard-confirm'));
         await tester.ensureVisible(confirm);
         await tester.tap(confirm);
         await tester.pumpAndSettle();
 
         // The create carries the composition's picks split by kind — the
-        // detection pre-fill (node, postgres) in the pick's order.
+        // detection pre-fill (node, postgres) in the pick's order — plus
+        // the apt rows' values, the trim-empty rows dropped.
         expect(repo.createdPresets, [
           const OrbPresetRecord(
             name: 'web-new',
             toolchains: ['node'],
             services: ['postgres'],
+            packages: ['curl', 'jq'],
+            sources: ['deb https://packages.example.com/debian'],
           ),
         ]);
         // Then the bind: the project's image default names the created
@@ -1293,6 +1366,14 @@ void main() {
         final name = find.byKey(const ValueKey('preset-wizard-name-field'));
         await tester.ensureVisible(name);
         await tester.enterText(name, 'web-new');
+        // The apt rows carry a value before the confirm (issue #902): the
+        // reset check below proves the rows reset with the composition.
+        // The deferred show-caret scroll settles before the confirm tap (the
+        // form test's idiom): a pending show-on-screen animation from the
+        // row's edit flips the dialog Scrollable's IgnorePointer to
+        // ignoring, which would make the confirm tap miss.
+        await _typeRow(tester, 'preset-wizard-packages', 0, 'curl');
+        await tester.pumpAndSettle();
         final confirm = find.byKey(const ValueKey('preset-wizard-confirm'));
         await tester.ensureVisible(confirm);
         await tester.tap(confirm);
@@ -1348,6 +1429,18 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('preset-source-new')));
         await tester.pump();
         expect(tester.widget<TextFormField>(name).controller?.text, isEmpty);
+        // The apt rows reset with the composition (issue #902): hiding the
+        // section disposed the rows field, and the re-mount starts with one
+        // empty row again — the typed 'curl' is gone.
+        expect(
+          tester
+              .widget<TextFormField>(
+                find.byKey(const ValueKey('preset-wizard-packages-row-0')),
+              )
+              .controller
+              ?.text,
+          isEmpty,
+        );
         expect(
           find.byKey(const ValueKey('preset-source-web-new')),
           findsOneWidget,

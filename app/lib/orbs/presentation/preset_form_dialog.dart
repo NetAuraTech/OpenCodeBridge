@@ -3,8 +3,9 @@
 /// wire shape the agent's `orb_presets` tool writes — the name (the
 /// globally-unique reference key, read-only in edit: the edit is a full
 /// replacement with no rename), the **Catalogue picks as checkable chips**,
-/// and the **free apt lists as comma-separated tokens** (GLOSSARY: Image
-/// preset, Catalogue, Toolchain).
+/// and the **free apt lists as repeated rows** (issue #902 — one field per
+/// entry with its remove button, the Add button appending rows; GLOSSARY:
+/// Image preset, Catalogue, Toolchain).
 ///
 /// The toolchains and services are **not free text** (issue #900): the
 /// Catalogue (#847) is a fixed, known set and a name it does not carry is
@@ -18,7 +19,8 @@
 /// descriptor's list. The read failing degrades gracefully — the chip area
 /// stays empty, like the wizard's — never a crash. **Packages** and
 /// **sources** stay free text: they are the user's apt additions *outside*
-/// the Catalogue (spec §5.1), with the existing content rules (#850's
+/// the Catalogue (spec §5.1) — carried as the shared [PresetRowsField]'s
+/// repeated rows (issue #902), with the existing content rules (#850's
 /// contract, consumed by the build per #891).
 ///
 /// The section is host-global: no project context, no stack detection, no
@@ -53,6 +55,7 @@ import '../../settings/settings_providers.dart';
 import '../model/orb_catalogue.dart';
 import '../model/orb_preset.dart';
 import '../orbs_providers.dart';
+import 'preset_rows_field.dart';
 
 class PresetFormDialog extends ConsumerStatefulWidget {
   const PresetFormDialog({super.key, this.existing});
@@ -69,8 +72,16 @@ class PresetFormDialog extends ConsumerStatefulWidget {
 class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
   final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
   late final TextEditingController _name;
-  late final TextEditingController _packages;
-  late final TextEditingController _sources;
+
+  /// The apt lists' rows (issue #902): the shared [PresetRowsField] holds
+  /// one row per entry — the submit reads the raw rows through these keys
+  /// and drops the trim-empty ones (the wire's flat lists, unchanged). The
+  /// create flow starts with one empty row; the edit pre-fills one row per
+  /// existing entry (`existing.packages` / `existing.sources`).
+  final GlobalKey<PresetRowsFieldState> _packageRowsKey =
+      GlobalKey<PresetRowsFieldState>();
+  final GlobalKey<PresetRowsFieldState> _sourceRowsKey =
+      GlobalKey<PresetRowsFieldState>();
 
   /// The Catalogue picks by kind (issue #900): the checked chips toggle the
   /// entry's name in the descriptor's typed list — the wire's flat lists,
@@ -95,8 +106,6 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
     super.initState();
     final existing = widget.existing;
     _name = TextEditingController(text: existing?.name ?? '');
-    _packages = TextEditingController(text: _csv(existing?.packages));
-    _sources = TextEditingController(text: _csv(existing?.sources));
     // The edit pre-check (issue #900): the existing descriptor's picks
     // light up their chips. The create flow pre-fills nothing beyond the
     // chips — the section is host-global (no project, no detection).
@@ -116,8 +125,6 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
   @override
   void dispose() {
     _name.dispose();
-    _packages.dispose();
-    _sources.dispose();
     super.dispose();
   }
 
@@ -138,17 +145,11 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
     }
   }
 
-  /// The free lists pre-fill as comma-separated tokens (the wire shape's
-  /// flat lists, edited inline — packages and sources stay free text,
-  /// issue #900: they are the user's apt additions outside the Catalogue).
-  static String _csv(List<String>? values) =>
-      values == null || values.isEmpty ? '' : values.join(', ');
-
-  /// The comma-separated field back to the wire's flat list: trimmed, empty
-  /// tokens dropped.
-  static List<String> _parseCsv(String value) => [
-    for (final part in value.split(','))
-      if (part.trim().isNotEmpty) part.trim(),
+  /// The rows back to the wire's flat list (issue #902): trimmed, empty
+  /// rows dropped — today's trim/empty-drop rule, applied per row.
+  static List<String> _entries(List<String>? rows) => [
+    for (final row in rows ?? const <String>[])
+      if (row.trim().isNotEmpty) row.trim(),
   ];
 
   Future<void> _submit() async {
@@ -161,8 +162,10 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
     // descriptor's typed lists: the wire shape is unchanged.
     final toolchains = _pickedToolchains.toList();
     final services = _pickedServices.toList();
-    final packages = _parseCsv(_packages.text);
-    final sources = _parseCsv(_sources.text);
+    // The apt rows (issue #902): the raw rows through the field's state,
+    // trim-empty rows dropped — the wire's flat lists, unchanged.
+    final packages = _entries(_packageRowsKey.currentState?.values);
+    final sources = _entries(_sourceRowsKey.currentState?.values);
     final notifier = ref.read(orbPresetsProvider.notifier);
     final result = existing == null
         ? await notifier.createPreset(
@@ -251,17 +254,30 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
                       picked: _pickedServices,
                     ),
                   ],
-                  _pickField(
-                    l10n,
-                    key: 'preset-packages-field',
-                    controller: _packages,
-                    label: l10n.t(AppStringKey.presetPackages),
+                  // The apt lists as repeated rows (issue #902): one field
+                  // per entry with its remove button, the Add button
+                  // appending rows — the shared widget both preset surfaces
+                  // carry. The create flow starts with one empty row; the
+                  // edit pre-fills one row per existing entry.
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: PresetRowsField(
+                      key: _packageRowsKey,
+                      l10n: l10n,
+                      heading: AppStringKey.presetPackages,
+                      initialValues: widget.existing?.packages ?? const [],
+                      rowKeyPrefix: 'preset-form-packages',
+                    ),
                   ),
-                  _pickField(
-                    l10n,
-                    key: 'preset-sources-field',
-                    controller: _sources,
-                    label: l10n.t(AppStringKey.presetSources),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: PresetRowsField(
+                      key: _sourceRowsKey,
+                      l10n: l10n,
+                      heading: AppStringKey.presetSources,
+                      initialValues: widget.existing?.sources ?? const [],
+                      rowKeyPrefix: 'preset-form-sources',
+                    ),
                   ),
                   const SizedBox(height: 8),
                   Row(
@@ -369,24 +385,4 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
   /// alone).
   static String _chipLabel(OrbCatalogueRow entry) =>
       entry.version.isEmpty ? entry.name : '${entry.name} ${entry.version}';
-
-  /// One free-text composition field (issue #900 keeps these for the apt
-  /// lists only): the wire's flat list, edited as comma-separated tokens.
-  Widget _pickField(
-    AppLocalizations l10n, {
-    required String key,
-    required TextEditingController controller,
-    required String label,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: TextFormField(
-        key: ValueKey(key),
-        controller: controller,
-        textCapitalization: TextCapitalization.none,
-        autocorrect: false,
-        decoration: InputDecoration(labelText: label),
-      ),
-    );
-  }
 }

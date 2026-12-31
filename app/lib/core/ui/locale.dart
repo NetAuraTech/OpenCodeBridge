@@ -202,6 +202,10 @@ enum AppStringKey {
   presetServices,
   presetPackages,
   presetSources,
+  // The apt lists' repeated rows (issue #902): the Add button below the
+  // rows, and the remove button's tooltip.
+  presetRowsAdd,
+  presetRowsRemove,
   presetNoPicks,
   // Image preset CRUD (spec #846, issue #866).
   newImagePreset,
@@ -693,6 +697,8 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.presetServices: 'Services',
   AppStringKey.presetPackages: 'Packages',
   AppStringKey.presetSources: 'Sources',
+  AppStringKey.presetRowsAdd: '+ Add',
+  AppStringKey.presetRowsRemove: 'Remove',
   AppStringKey.presetNoPicks: '(no picks)',
   AppStringKey.newImagePreset: 'New image preset',
   AppStringKey.editPreset: 'Edit',
@@ -1391,6 +1397,8 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.presetServices: 'Services',
   AppStringKey.presetPackages: 'Paquets',
   AppStringKey.presetSources: 'Sources',
+  AppStringKey.presetRowsAdd: '+ Ajouter',
+  AppStringKey.presetRowsRemove: 'Retirer',
   AppStringKey.presetNoPicks: '(aucun choix)',
   AppStringKey.newImagePreset: 'Nouveau préréglage',
   AppStringKey.editPreset: 'Modifier',

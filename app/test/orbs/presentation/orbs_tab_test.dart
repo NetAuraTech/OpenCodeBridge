@@ -1733,7 +1733,12 @@ void main() {
           await tester.tap(chip);
           await tester.pump();
           expect(_chipSelected(tester, 'flutter'), isTrue);
-          await tester.tap(find.byKey(const ValueKey('preset-form-submit')));
+          // The dialog grew taller with the repeated rows (issue #902): the
+          // submit button can sit below the fold — scroll it into view first
+          // or the tap misses.
+          final submit = find.byKey(const ValueKey('preset-form-submit'));
+          await tester.ensureVisible(submit);
+          await tester.tap(submit);
           await tester.pumpAndSettle();
 
           // The submitted descriptor carries the picked name — the typed
@@ -1808,7 +1813,9 @@ void main() {
         await tester.ensureVisible(python);
         await tester.tap(python);
         await tester.pump();
-        await tester.tap(find.byKey(const ValueKey('preset-form-submit')));
+        final submit = find.byKey(const ValueKey('preset-form-submit'));
+        await tester.ensureVisible(submit);
+        await tester.tap(submit);
         await tester.pumpAndSettle();
 
         expect(tab.orbs.editedPresets, [
@@ -1905,7 +1912,9 @@ void main() {
           find.byKey(const ValueKey('preset-name-field')),
           'web-stack',
         );
-        await tester.tap(find.byKey(const ValueKey('preset-form-submit')));
+        final submit = find.byKey(const ValueKey('preset-form-submit'));
+        await tester.ensureVisible(submit);
+        await tester.tap(submit);
         await tester.pumpAndSettle();
 
         expect(
@@ -1932,7 +1941,9 @@ void main() {
           find.byKey(const ValueKey('preset-action-web-stack-Edit')),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('preset-form-submit')));
+        final submit = find.byKey(const ValueKey('preset-form-submit'));
+        await tester.ensureVisible(submit);
+        await tester.tap(submit);
         await tester.pumpAndSettle();
 
         expect(
@@ -2007,7 +2018,9 @@ void main() {
 
         await tester.tap(find.byKey(const ValueKey('new-preset')));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('preset-form-submit')));
+        final submit = find.byKey(const ValueKey('preset-form-submit'));
+        await tester.ensureVisible(submit);
+        await tester.tap(submit);
         await tester.pumpAndSettle();
 
         expect(find.text('Give the preset a name.'), findsOneWidget);
