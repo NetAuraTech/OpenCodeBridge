@@ -116,8 +116,11 @@ void main() {
         'the filename', () async {
       const body = {
         'name': 'dev',
-        'toolchains': ['node', 'flutter'],
-        'services': ['postgres'],
+        // Satisfiable picks only (the store validates them at create —
+        // #910): node + python toolchains (#851/#857), the mysql service
+        // (#859). The recipe-less entries are refused, not stored.
+        'toolchains': ['node', 'python'],
+        'services': ['mysql'],
         'packages': ['build-essential'],
         'sources': ['deb https://packages.example.com/ubuntu noble main'],
       };
@@ -399,7 +402,7 @@ void main() {
         'api/orb/presets',
         jsonEncode({
           'name': 'alpha',
-          'services': ['redis'],
+          'services': ['mysql'],
         }),
       );
 
@@ -411,7 +414,7 @@ void main() {
           {
             'name': 'alpha',
             'toolchains': <String>[],
-            'services': ['redis'],
+            'services': ['mysql'],
             'packages': <String>[],
             'sources': <String>[],
             'usedBy': <String>[],
@@ -540,7 +543,7 @@ void main() {
         'api/orb/presets',
         jsonEncode({
           'name': 'dev',
-          'services': ['redis'],
+          'services': ['mysql'],
         }),
       );
 
@@ -548,7 +551,7 @@ void main() {
       expect(jsonDecode(answer), {
         'name': 'dev',
         'toolchains': <String>[],
-        'services': ['redis'],
+        'services': ['mysql'],
         'packages': <String>[],
         'sources': <String>[],
       });
@@ -773,24 +776,23 @@ void main() {
     });
   });
 
-  group('POST/PUT /api/orb/presets — the pick carriers (issue #907)', () {
-    // The store's satisfiability validation (issue #907): a pick resolves
-    // through either carrier — the base image installs it or the app ships
-    // an install recipe ([OrbCatalogue.isSatisfiable]) — and a pick neither
-    // carries is refused with the generator's named reason
+  group('POST/PUT /api/orb/presets — the recipe-only rule (issue #907, '
+      'narrowed by #910)', () {
+    // The store's satisfiability validation (issue #907, narrowed to
+    // recipe-only by #910 / ADR-0017): a pick resolves only when the app
+    // ships an install recipe for the entry ([OrbCatalogue.isSatisfiable] —
+    // the base image carries mechanism only), and a pick the app carries no
+    // recipe for is refused with the generator's named reason
     // (`preset_recipe_missing`), the same rule the create/bind validation
-    // applies. Every catalogue entry is satisfiable today, so the refusal
-    // is reached through the store's oracle seam.
+    // applies. php carries no recipe yet (its recipe lands entry by entry
+    // after the base slim), so the real oracle refuses it — no seam needed.
     late Directory dir;
     late OrbPresetStore store;
     late BridgeServer server;
 
     setUp(() async {
-      dir = await Directory.systemTemp.createTemp('oc-orb-presets-carriers');
-      store = OrbPresetStore(
-        dir: Directory('${dir.path}/presets'),
-        pickSatisfiable: (name) => name != 'php',
-      );
+      dir = await Directory.systemTemp.createTemp('oc-orb-presets-recipe-only');
+      store = OrbPresetStore(dir: Directory('${dir.path}/presets'));
       server = await BridgeServer.start(port: 0, presets: store);
     });
 
@@ -799,9 +801,9 @@ void main() {
       await dir.delete(recursive: true);
     });
 
-    test('a create whose pick resolves through no carrier is refused, '
-        'nothing stored (issue #907)', () async {
-      // php is base-carried today; the oracle seam says it is not — the
+    test('a create whose pick carries no install recipe is refused, '
+        'nothing stored (issue #907, narrowed by #910)', () async {
+      // php carries no install recipe yet — the real oracle says so — the
       // create refuses with the family's named reason, and the tier stays
       // empty: a descriptor no image could satisfy is never stored.
       final (status, body) = await _postRaw(
@@ -824,11 +826,11 @@ void main() {
       expect(File('${dir.path}/presets/dev').existsSync(), isFalse);
     });
 
-    test('an edit whose pick resolves through no carrier is refused, the '
-        'stored descriptor untouched (issue #907)', () async {
-      // Seed a satisfiable descriptor, then edit it onto an
-      // unsatisfiable pick: the refusal leaves the stored descriptor as it
-      // was — the edit never half-replaces.
+    test('an edit whose pick carries no install recipe is refused, the '
+        'stored descriptor untouched (issue #907, narrowed by #910)', () async {
+      // Seed a satisfiable descriptor (node — recipe #851), then edit it
+      // onto an unsatisfiable pick: the refusal leaves the stored
+      // descriptor as it was — the edit never half-replaces.
       await _postRaw(
         server.baseUri,
         'api/orb/presets',

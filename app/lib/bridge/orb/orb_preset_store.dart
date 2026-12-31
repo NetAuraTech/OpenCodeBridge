@@ -10,9 +10,9 @@
 /// the whole descriptor — the name (globally-unique, path-safe lowercase
 /// slug, ≤64 chars, the `base` prefix reserved for the base tag) and the
 /// picks (an entry the catalogue does not carry is refused, an entry in the
-/// wrong catalogue-kind field with it, a pick neither the base image nor an
-/// install recipe carries is refused with the generator's named reason —
-/// issue #907) — and writes atomically: a sibling
+/// wrong catalogue-kind field with it, a pick the app carries no install
+/// recipe for is refused with the generator's named reason — issue #907,
+/// narrowed to recipe-only by #910) — and writes atomically: a sibling
 /// staging file renamed over the target (the staging contract,
 /// issue #418), so a reader mid-write sees either no descriptor or the
 /// complete one, never a torn file. [OrbPresetStore.list] answers the stored
@@ -124,12 +124,12 @@ class OrbPresetStore {
   /// two-tier layout's `presets/`).
   final Directory dir;
 
-  /// The satisfiability oracle (issue #907): whether a pick resolves —
-  /// the base image carries its install ([OrbCatalogueEntry.baseCarried])
-  /// or the app ships an install recipe ([OrbCatalogueRecipes]) —
-  /// [OrbCatalogue.isSatisfiable]. The seam replaces it: the tests' route
-  /// to the refusal (every catalogue entry is satisfiable today, so the
-  /// real oracle never refuses).
+  /// The satisfiability oracle (issue #907, narrowed to recipe-only by
+  /// #910 / ADR-0017): whether a pick resolves — the app ships an install
+  /// recipe for the entry ([OrbCatalogue.isSatisfiable]); the base image
+  /// carries mechanism only, so the recipe is the whole rule. The seam
+  /// replaces it: a tightening seam is the tests' route to the refusal (the
+  /// real oracle already refuses the recipe-less entries).
   final bool Function(String pick) _pickSatisfiable;
 
   /// The host store: the preset tier of the app-owned config dir
@@ -175,11 +175,11 @@ class OrbPresetStore {
   /// entry must be a catalogue toolchain and every [services] entry a
   /// catalogue service; a name the catalogue does not carry raises
   /// [OrbToolchainUnknownError], a catalogue entry in the wrong field raises
-  /// [OrbPresetInvalidError], and a pick neither the base image nor an
-  /// install recipe carries raises [OrbPresetRecipeMissingError] (issue
-  /// #907 — the same reason the generator refuses, so a descriptor never
-  /// stores a pick no image could satisfy). [packages] and [sources] are
-  /// the user's free
+  /// [OrbPresetInvalidError], and a pick the app carries no install recipe
+  /// for raises [OrbPresetRecipeMissingError] (issue #907, narrowed to
+  /// recipe-only by #910 — the same reason the generator refuses, so a
+  /// descriptor never stores a pick no image could satisfy). [packages] and
+  /// [sources] are the user's free
   /// additions outside the catalogue (GLOSSARY: Catalogue) — stored as
   /// given; their content rules (bare Debian tokens, the https `deb` shape)
   /// ride with the build that consumes them.
@@ -335,11 +335,11 @@ class OrbPresetStore {
     }
   }
 
-  /// The catalogue validation (issue #850, extended by #907): every pick
-  /// against the Catalogue ([OrbCatalogue]) — the app's installable
-  /// entries, the only vocabulary a preset picks from — and against the
-  /// carriers ([_validateSatisfiable]): a pick neither the base image nor
-  /// an install recipe resolves is refused with the generator's named
+  /// The catalogue validation (issue #850, extended by #907, narrowed by
+  /// #910): every pick against the Catalogue ([OrbCatalogue]) — the app's
+  /// installable entries, the only vocabulary a preset picks from — and
+  /// against the recipe rule ([_validateSatisfiable]): a pick the app
+  /// carries no install recipe for is refused with the generator's named
   /// reason.
   void _validatePicks(List<String> toolchains, List<String> services) {
     final catalogue = {
@@ -355,16 +355,17 @@ class OrbPresetStore {
     }
   }
 
-  /// Validate a resolved descriptor's picks (issue #907): the rule
-  /// [create]/[edit]'s validation applies to a row the store did not
-  /// itself validate — the resolve-by-name surface ([require]) answers the
-  /// stored row as-is, so the image-default set surface runs the check
-  /// before the reference binds. A malformed pick field raises
-  /// [OrbPresetInvalidError] (the generator's pick-list rule, mirrored in
-  /// [_pickField]), a pick outside the catalogue [OrbToolchainUnknownError],
-  /// a pick in the wrong kind field [OrbPresetInvalidError], a pick
-  /// neither carrier resolves [OrbPresetRecipeMissingError] — one rule,
-  /// the same reason the generator and the create/bind validation refuse.
+  /// Validate a resolved descriptor's picks (issue #907, narrowed by
+  /// #910): the rule [create]/[edit]'s validation applies to a row the
+  /// store did not itself validate — the resolve-by-name surface
+  /// ([require]) answers the stored row as-is, so the image-default set
+  /// surface runs the check before the reference binds. A malformed pick
+  /// field raises [OrbPresetInvalidError] (the generator's pick-list rule,
+  /// mirrored in [_pickField]), a pick outside the catalogue
+  /// [OrbToolchainUnknownError], a pick in the wrong kind field
+  /// [OrbPresetInvalidError], a pick the app carries no install recipe for
+  /// [OrbPresetRecipeMissingError] — one rule, the same reason the
+  /// generator and the create/bind validation refuse.
   void validateDescriptor(Map<String, Object?> descriptor) {
     final catalogue = {
       for (final entry in OrbCatalogue.entries) entry.name: entry,
@@ -379,18 +380,20 @@ class OrbPresetStore {
     }
   }
 
-  /// The satisfiability check (issue #907): the pick resolves through one
-  /// of the carriers — the base image installs it
-  /// ([OrbCatalogueEntry.baseCarried]) or the app ships an install recipe
-  /// ([OrbCatalogueRecipes]) — the same rule [OrbPresetDockerfile.generate]
-  /// applies at generation, refused here with the generator's named reason
-  /// so a descriptor can never store a pick no image could ever satisfy.
+  /// The satisfiability check (issue #907, narrowed to recipe-only by
+  /// #910 / ADR-0017): the pick resolves only when the app ships an
+  /// install recipe for the entry ([OrbCatalogueRecipes]) — the base image
+  /// carries mechanism only, so there is no other carrier — the same rule
+  /// [OrbPresetDockerfile.generate] applies at generation, refused here
+  /// with the generator's named reason so a descriptor can never store a
+  /// pick no image could ever satisfy.
   void _validateSatisfiable(String pick) {
     if (_pickSatisfiable(pick)) return;
     throw OrbPresetRecipeMissingError(
       pick,
-      'the catalogue entry "$pick" is carried by neither the base image nor '
-      'an install recipe — its recipe lands with the entry\'s recipe ticket',
+      'the catalogue entry "$pick" carries no install recipe — its recipe '
+      'lands with the entry\'s recipe ticket (the base carries mechanism '
+      'only, ADR-0017)',
     );
   }
 

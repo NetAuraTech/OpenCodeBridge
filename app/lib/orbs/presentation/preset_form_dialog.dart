@@ -40,9 +40,9 @@
 /// (`preset_name_taken`, `invalid_preset`, `toolchain_unknown`,
 /// `preset_recipe_missing`, `preset_not_found`) arrive as the notifier's
 /// message — and the catalogue row carries the `satisfiable` statement
-/// (issue #907): an entry neither the base image nor an install recipe
-/// carries renders as a disabled chip with the reason, so the form cannot
-/// even propose a pick the bridge would refuse.
+/// (issue #907, narrowed by #910): an entry the app carries no install
+/// recipe for renders as a disabled chip with the reason, so the form
+/// cannot even propose a pick the bridge would refuse.
 ///
 /// Riverpod (ADR-0011): the client half's form — the locale comes from the
 /// app settings, the mutation from the tab-scoped notifier, the Catalogue
@@ -335,8 +335,8 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
   /// §5.1), and tapping toggles the entry's name in the descriptor's typed
   /// list. No free typing for these two fields: the `toolchain_unknown`
   /// refusal is unreachable by typing here. An **unsatisfiable** entry
-  /// (issue #907 — the row's `satisfiable` is false: neither the base image
-  /// nor an install recipe carries it) renders as a **disabled chip**
+  /// (issue #907, narrowed by #910 — the row's `satisfiable` is false: the
+  /// app carries no install recipe for it) renders as a **disabled chip**
   /// (`onSelected: null`) with the reason as its tooltip — the surface's
   /// statement of what the bridge would refuse; the stored pick set cannot
   /// hold one (the validation refuses), so the disabled chip's `selected`
@@ -387,11 +387,11 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
                     }),
                   )
                 else
-                  // Issue #907: the entry the app cannot install yet —
-                  // neither the base image nor an install recipe carries
-                  // it — is a disabled chip (no tap) carrying the reason
-                  // as its tooltip: the surface never proposes a pick the
-                  // bridge would refuse `preset_recipe_missing`.
+                  // Issue #907 (narrowed by #910): the entry the app
+                  // cannot install yet — no install recipe carries it — is
+                  // a disabled chip (no tap) carrying the reason as its
+                  // tooltip: the surface never proposes a pick the bridge
+                  // would refuse `preset_recipe_missing`.
                   Tooltip(
                     message: l10n.t(AppStringKey.presetChipUnsatisfiable),
                     child: FilterChip(

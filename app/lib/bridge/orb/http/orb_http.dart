@@ -608,15 +608,16 @@ Future<void> _withOrbErrorMapping(
       'details': e.message,
     });
   } on OrbPresetRecipeMissingError catch (e) {
-    // Spec #846 §5.1 / issue #851, extended by #907: a pick neither the
-    // base image nor an install recipe carries is the family's named
-    // refusal — 400 naming the pick and the reason (the recipe lands with
-    // the entry's recipe ticket), never a silently dropped layer and never
-    // the generic 500. The generator's refusal trio beside `invalid_preset`
-    // / `toolchain_unknown` — the code is the family-consistent
-    // `preset_recipe_missing` (no code is promised for this edge in the
-    // spec, the glossary, or the ticket). The create/bind and image-default
-    // surfaces raise it too (issue #907) — one rule, one code.
+    // Spec #846 §5.1 / issue #851, narrowed by #910 / ADR-0017: a pick the
+    // app carries no install recipe for is the family's named refusal — 400
+    // naming the pick and the reason (the recipe lands with the entry's
+    // recipe ticket; the base carries mechanism only), never a silently
+    // dropped pick and never the generic 500. The generator's refusal trio
+    // beside `invalid_preset` / `toolchain_unknown` — the code is the
+    // family-consistent `preset_recipe_missing` (no code is promised for
+    // this edge in the spec, the glossary, or the ticket). The
+    // create/bind and image-default surfaces raise it too (issue #907) —
+    // one rule, one code.
     _writeOrbError(response, HttpStatus.badRequest, {
       'error': 'preset_recipe_missing',
       'pick': e.pick,
@@ -754,16 +755,13 @@ Future<void> _handleOrbImageRebuild(
 /// The catalogue read (spec #846, issue #847): `GET /api/orb/catalogue`
 /// answers 200 with `{"entries": [...]}` — every catalogue entry with its
 /// name, its kind (`toolchain` or `service`), its resolved pinned version,
-/// and the additive `satisfiable` field (issue #907: whether a pick of the
-/// entry resolves — the base image carries its install or the app ships an
-/// install recipe, [OrbCatalogue.isSatisfiable]) — resolved from the
-/// embedded Dockerfile's ARG defaults (the
-/// single source of truth — [OrbCatalogue], issue #354). A pure read of the
-/// app's shipped pins: no docker, no build, no mutation — the surface an
-/// image preset picks from. The error shape is the orb family's: the
-/// impossible case (an entry whose ARG the image definition no longer
-/// carries) is a 500 `internal_error` through the adapter, never a
-/// silently version-less row.
+/// and the additive `satisfiable` field (issue #907, narrowed to
+/// recipe-only by #910: whether the app ships an install recipe for the
+/// entry, [OrbCatalogue.isSatisfiable]) — resolved from the Catalogue's own
+/// Dart pins ([OrbCatalogue], ADR-0017's single source: the base Dockerfile
+/// carries no catalogue-entry ARGs). A pure read of the app's shipped pins:
+/// no docker, no build, no mutation — the surface an image preset picks
+/// from. The error shape is the orb family's.
 Future<void> _handleOrbCatalogue(HttpRequest request) async {
   final response = request.response;
   await _withOrbErrorMapping(response, () async {
@@ -788,8 +786,8 @@ Future<void> _handleOrbCatalogue(HttpRequest request) async {
 /// `name`, a non-string pick field, a non-string list entry), 400
 /// `invalid_preset` (an invalid descriptor — the name is not a valid slug,
 /// a catalogue entry in the wrong field), 400 `toolchain_unknown` (a pick
-/// the catalogue does not carry), 400 `preset_recipe_missing` (a pick
-/// neither the base image nor an install recipe carries — issue #907, the
+/// the catalogue does not carry), 400 `preset_recipe_missing` (a pick the
+/// app carries no install recipe for — issue #907, narrowed by #910, the
 /// same refusal the generator answers), 409 `preset_name_taken` (the name is
 /// taken — the name is the globally-unique reference key).
 ///
@@ -1016,8 +1014,8 @@ Future<void> _handleOrbPresetDelete(
 /// unknown, malformed, the reserved `base` prefix — is the family's named
 /// 404 `preset_not_found`, never a dangling reference stored silently. The
 /// stored descriptor's picks run through the store's satisfiability rule
-/// (issue #907) before the reference binds — a pick neither the base image
-/// nor an install recipe carries is the family's named 400
+/// (issue #907, narrowed by #910) before the reference binds — a pick the
+/// app carries no install recipe for is the family's named 400
 /// `preset_recipe_missing`, never a reference to a preset that could never
 /// build an image.
 ///
@@ -1026,8 +1024,9 @@ Future<void> _handleOrbPresetDelete(
 /// is no clear-default action, spec #846). The named errors: 400
 /// `invalid_body` (a malformed body — a missing, non-string, or empty
 /// `project`/`preset`), 404 `preset_not_found` (the name is not a stored
-/// preset), 400 `preset_recipe_missing` (the stored descriptor's picks
-/// resolve through no carrier, issue #907). The project itself is **not**
+/// preset), 400 `preset_recipe_missing` (the stored descriptor carries a
+/// pick the app has no install recipe for, issue #907/#910). The project
+/// itself is **not**
 /// resolved here: the default is stored for the id as given (a reference of
 /// an unknown project is inert — no spawn resolves it), keeping the
 /// endpoints pure filesystem like the preset ones.

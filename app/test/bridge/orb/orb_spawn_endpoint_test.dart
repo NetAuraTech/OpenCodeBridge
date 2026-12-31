@@ -13,6 +13,7 @@ import 'package:opencodebridge/bridge/bridge_server.dart';
 import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/health.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
+import 'package:opencodebridge/bridge/orb/orb_catalogue.dart';
 import 'package:opencodebridge/bridge/orb/orb_catalogue_recipes.dart';
 import 'package:opencodebridge/bridge/orb/orb_embedded.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
@@ -1023,16 +1024,15 @@ void main() {
         // The answer stamps the preset's resolved toolchain pins — the same
         // wire shape as the embedded toolchain (issue #354), derived here
         // independently of the stamp's own rule: the catalogue recipe's ARGs
-        // at the embedded Dockerfile's pins.
-        final pins = {
-          for (final line in OrbEmbedded.toolchain)
-            line.substring(0, line.indexOf('=')): line.substring(
-              line.indexOf('=') + 1,
-            ),
-        };
+        // at the catalogue's Dart pins (ADR-0017 / issue #910 — the base
+        // image carries mechanism only, so the catalogue is the single
+        // source: the entry's own pin and its companion pins).
+        final node = OrbCatalogue.entries.firstWhere(
+          (entry) => entry.name == 'node',
+        );
         expect(row['toolchain'], [
           for (final arg in OrbCatalogueRecipes.recipeFor('node')!.args)
-            '$arg=${pins[arg]}',
+            '$arg=${arg == node.arg ? node.pin : node.companions[arg]!}',
         ]);
       } finally {
         await server.stop();
@@ -1372,17 +1372,21 @@ void main() {
     });
   });
 
-  group('POST /api/orb/spawn — the pick carriers (spec #846 §5.1, issues #851/#907)', () {
-    // A pick resolves through either carrier (issue #907): the base image
-    // installs the base-carried entries (php — the generated Dockerfile is
-    // FROM the base alone, no layer), the recipes install the rest. A pick
-    // neither carrier resolves is the family's NAMED refusal at the
-    // boundary — every catalogue entry is satisfiable today, so the
-    // refusal is reached through the builder's oracle seam: the generation
-    // refuses with the pick named, never a silently dropped layer, never
-    // the generic 500 — and the refusal is the caller's typed answer: no
-    // record settles (issue #841's window rule), and nothing spawns: the
-    // refusal strikes at generation, before any docker build.
+  group('POST /api/orb/spawn — the recipe-only rule (spec #846 §5.1, '
+      'issues #851/#907/#910)', () {
+    // Since ADR-0017 (issue #910) the base image carries mechanism only: a
+    // pick resolves through the install recipe alone, and a pick whose
+    // entry carries no recipe yet is the family's NAMED refusal at the
+    // boundary — the generation refuses with the pick named, never a
+    // silently dropped pick, never the generic 500 — and the refusal is the
+    // caller's typed answer: no record settles (issue #841's window rule),
+    // and nothing spawns: the refusal strikes at generation, before any
+    // docker build. The store's create/bind validation refuses a
+    // recipe-less pick too (#850/#907 — the real oracle), so a recipe-less
+    // pick reaches the generator only out-of-band: a descriptor file
+    // written into the tier any other way (the spawn resolves it through
+    // `require`, which answers the stored row as-is), and the generation
+    // is where it is refused.
     late Directory dir;
     late OrbBuildContext context;
     late OrbPresetStore store;
@@ -1390,7 +1394,7 @@ void main() {
     late _FakeDocker docker;
 
     setUp(() async {
-      dir = await Directory.systemTemp.createTemp('orb-spawn-pick-carriers');
+      dir = await Directory.systemTemp.createTemp('orb-spawn-recipe-only');
       context = OrbBuildContext(dir: dir);
       await context.materialize();
       store = OrbPresetStore(dir: context.presetsDir);
@@ -1403,82 +1407,87 @@ void main() {
       await dir.delete(recursive: true);
     });
 
-    test(
-      'a base-carried pick resolves through the base image — the spawn '
-      'proceeds on the FROM-base image, stamped with no pins (issue #907)',
-      () async {
-        // php is a catalogue toolchain the base image installs itself: the
-        // store accepts the pick, the generation emits no layer for it —
-        // the generated Dockerfile is FROM the base alone — and the spawn
-        // proceeds: the preset image builds (a bare context), the create
-        // carries the tag, and the answer stamps no toolchain pin (the
-        // php-only preset installs nothing through a recipe — the pins are
-        // the recipes' ARGs).
-        await store.create(name: 'dev', toolchains: ['php']);
-        orbs.listResult = const [];
-        orbs.createResult = _runningOrb();
-        backend.opencode.detailOf = (id) => _detail(id);
-        // The base is present: the ensure chain's head reuses it; the
-        // preset image is missing: one build spawns from the generated
-        // context.
-        docker.runResults.addAll([_presentImage, _imageMissing]);
-        docker.processes.add(_FakeProcess()..exit(0));
-        final server = await serverWith(
-          tasks: OrbTaskService(
-            orbs: orbs,
-            sessions: backend,
-            file: tasksFile,
-            modelService: modelClient,
-            presets: store,
-            presetImages: builder,
-          ),
+    test('an out-of-band recipe-less pick refuses the spawn with the named '
+        'refusal, settling no record (issue #907, narrowed by #910)', () async {
+      // php carries no install recipe yet (its recipe lands entry by
+      // entry after the base slim — ADR-0017): a descriptor file written
+      // into the preset tier out-of-band (the store's create would refuse
+      // the pick under the real oracle) resolves through `require` at the
+      // spawn — no pick validation on that path — and the generation
+      // refuses it with the pick named, under the REAL oracle: no seam.
+      await File(joinUnderHome(context.presetsDir.path, 'dev')).writeAsString(
+        jsonEncode({
+          'name': 'dev',
+          'toolchains': ['php'],
+          'services': <String>[],
+          'packages': <String>[],
+          'sources': <String>[],
+        }),
+      );
+      orbs.listResult = const [];
+      backend.opencode.detailOf = (id) => _detail(id);
+      // The base is present: the ensure chain's head reuses it, and the
+      // generated context's refusal strikes before any preset build
+      // spawns.
+      docker.runResults.add(_presentImage);
+      final tasks = OrbTaskService(
+        orbs: orbs,
+        sessions: backend,
+        file: tasksFile,
+        modelService: modelClient,
+        presets: store,
+        presetImages: builder,
+      );
+      final server = await serverWith(tasks: tasks);
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'session': 'ses_caller',
+            'image': 'dev',
+          }),
         );
-        try {
-          final (status, body) = await _postRaw(
-            server.baseUri,
-            '/api/orb/spawn',
-            jsonEncode({
-              'task': 'do the thing',
-              'session': 'ses_caller',
-              'image': 'dev',
-            }),
-          );
-          expect(status, 201);
-          // The generated context carries no layer for the base-carried
-          // pick — FROM the base alone (issue #907: the base installs it).
-          final generated = File(
-            joinUnderHome(context.imagesDir.path, 'dev/Dockerfile'),
-          ).readAsStringSync();
-          expect(generated, contains('FROM ${context.expectedTag()}'));
-          expect(generated, isNot(contains('ARG ')));
-          expect(generated, isNot(contains('RUN ')));
-          // The create carries the resolved preset tag, and the answer
-          // stamps no toolchain pin.
-          expect(orbs.createImage, context.expectedPresetTag('dev'));
-          final row = jsonDecode(body);
-          expect(row['status'], 'running');
-          expect(row['toolchain'], isEmpty);
-        } finally {
-          await server.stop();
-        }
-      },
-    );
+        // The family's named refusal — never the generic 500.
+        expect(status, 400);
+        final refused = jsonDecode(body) as Map<String, Object?>;
+        expect(refused['error'], 'preset_recipe_missing');
+        expect(refused['error'], isNot('internal_error'));
+        // The offending pick is named, with the reason.
+        expect(refused['pick'], 'php');
+        final details = refused['details'] as String?;
+        expect(details, isNotNull);
+        expect(details, contains('php'));
+        expect(details, contains('recipe'));
+        // The refusal is the caller's typed answer — no record settles,
+        // no create runs, nothing dispatches, and no docker build
+        // spawns: the generation refused before the build (never a
+        // silently dropped pick, spec #846 §5.1).
+        expect(tasks.tasks, isEmpty);
+        expect(orbs.createName, isNull);
+        expect(docker.spawnArgs, isEmpty);
+        expect(backend.opencode.prompts, isEmpty);
+      } finally {
+        await server.stop();
+      }
+    });
 
-    test('a pick neither carrier resolves refuses the spawn with the named '
-        'refusal, settling no record (issue #907)', () async {
-      // The builder's oracle seam replaces the predicate: php (base-
-      // carried today) is unsatisfiable through it — the generation
-      // refuses with the pick named, never a silently dropped layer,
-      // never the generic 500. The store keeps the real oracle: it
-      // accepts the php pick at create (#850 validates against the
-      // catalogue), the generation refuses it.
-      await store.create(name: 'dev', toolchains: ['php']);
+    test('a tightening oracle seam refuses a recipe-carrying pick — the '
+        'seam still reaches the generation refusal (issue #907)', () async {
+      // The builder's oracle seam replaces the predicate: node (recipe-
+      // carried today) is unsatisfiable through it — the generation refuses
+      // with the pick named, never a silently dropped pick, never the
+      // generic 500. The store keeps the real oracle: it accepts the node
+      // pick at create (#850 validates against the catalogue), the
+      // generation refuses it.
+      await store.create(name: 'dev', toolchains: ['node']);
       final (run, spawn) = docker.bind();
       final refusing = OrbImageBuilder(
         context: context,
         run: run,
         spawn: spawn,
-        pickSatisfiable: (name) => name != 'php',
+        pickSatisfiable: (name) => name != 'node',
       );
       orbs.listResult = const [];
       backend.opencode.detailOf = (id) => _detail(id);
@@ -1511,15 +1520,15 @@ void main() {
         expect(refused['error'], 'preset_recipe_missing');
         expect(refused['error'], isNot('internal_error'));
         // The offending pick is named, with the reason.
-        expect(refused['pick'], 'php');
+        expect(refused['pick'], 'node');
         final details = refused['details'] as String?;
         expect(details, isNotNull);
-        expect(details, contains('php'));
+        expect(details, contains('node'));
         expect(details, contains('recipe'));
         // The refusal is the caller's typed answer — no record settles,
         // no create runs, nothing dispatches, and no docker build
         // spawns: the generation refused before the build (never a
-        // silently dropped layer, spec #846 §5.1).
+        // silently dropped pick, spec #846 §5.1).
         expect(tasks.tasks, isEmpty);
         expect(orbs.createName, isNull);
         expect(docker.spawnArgs, isEmpty);
@@ -1628,16 +1637,15 @@ void main() {
         expect(row['status'], 'running');
         // The answer stamps the default preset's resolved toolchain pins —
         // the same wire shape as the embedded toolchain (issue #354), derived
-        // here independently of the stamp's own rule.
-        final pins = {
-          for (final line in OrbEmbedded.toolchain)
-            line.substring(0, line.indexOf('=')): line.substring(
-              line.indexOf('=') + 1,
-            ),
-        };
+        // here independently of the stamp's own rule: the catalogue recipe's
+        // ARGs at the catalogue's Dart pins (ADR-0017 / issue #910 — the
+        // entry's own pin and its companion pins).
+        final node = OrbCatalogue.entries.firstWhere(
+          (entry) => entry.name == 'node',
+        );
         expect(row['toolchain'], [
           for (final arg in OrbCatalogueRecipes.recipeFor('node')!.args)
-            '$arg=${pins[arg]}',
+            '$arg=${arg == node.arg ? node.pin : node.companions[arg]!}',
         ]);
       } finally {
         await server.stop();

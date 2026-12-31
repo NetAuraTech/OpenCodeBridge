@@ -18,10 +18,10 @@ import '../../support/posix_skip.dart';
 /// three acceptance criteria: the Dockerfile is `FROM orb:base-<hash>` +
 /// the node layer + the pin ARG; the build-time pin enforcement fails the
 /// build on version drift; the generation is deterministic (the output
-/// verifiable without a build). Issue #907: a pick resolves through
-/// either carrier — the base image installs the base-carried entries (no
-/// layer, no refusal), the recipes install the rest — and a pick neither
-/// carrier resolves is the named refusal.
+/// verifiable without a build). Issue #907, narrowed by #910 / ADR-0017:
+/// the base image carries mechanism only, so a pick resolves through the
+/// install recipe alone — a pick whose entry carries no recipe yet is the
+/// named refusal, under the real oracle.
 void main() {
   // The tracer bullet's descriptor: the node pick, nothing else.
   const nodeDescriptor = <String, Object?>{
@@ -51,8 +51,8 @@ void main() {
     });
 
     test('the pin ARG carries the catalogue\'s resolved pin for the entry', () {
-      // The pin is the Catalogue's current pin (the embedded Dockerfile's
-      // ARG default — the single source, issue #354): the generated ARG
+      // The pin is the Catalogue's current pin (the entry's Dart constant —
+      // the single source, ADR-0017 / issue #910): the generated ARG
       // carries exactly the version the Catalogue resolves for the
       // entry, never a frozen copy beside it.
       final dockerfile = OrbPresetDockerfile.generate(
@@ -146,60 +146,42 @@ void main() {
       expect(bare, isNot(first));
     });
 
-    test('a base-carried pick resolves through the base image — no layer, '
-        'no refusal (issue #907)', () {
-      // Every base-carried entry the app ships no recipe for — the base
-      // image's Dockerfile layers install it (php, flutter, rust,
-      // postgres, redis, typesense, mailhog): the pick resolves as the
-      // base satisfies it — the generated Dockerfile carries no install
-      // layer and no pin ARG for the pick, and generation does not
-      // refuse. (node is dual-carried — its recipe wins at generation,
-      // #851's behavior — so it is not in this set; the recipe entries
-      // are covered by their own groups.)
+    test('a pick whose entry carries no install recipe is a named refusal '
+        '(issue #907, narrowed by #910 / ADR-0017)', () {
+      // The base image carries mechanism only — the recipe is the whole
+      // rule: every catalogue entry the app ships no recipe for (php,
+      // flutter, rust, postgres, redis, typesense, mailhog — their recipes
+      // land entry by entry after the slim, flutter first) is refused at
+      // generation with the pick named, under the REAL oracle: never a
+      // silently dropped pick, and the same reason the store's
+      // create/bind validation refuses.
       for (final entry in OrbCatalogue.entries) {
-        if (!entry.baseCarried) continue;
         if (OrbCatalogueRecipes.recipeFor(entry.name) != null) continue;
-        final dockerfile = OrbPresetDockerfile.generate(
-          baseTag: 'orb:base-abc123def456',
-          descriptor: {
-            'name': 'app',
-            entry.kind.wire: [entry.name],
-          },
+        // The descriptor's pick field per kind — the wire's plural form
+        // (toolchains / services), not the catalogue row's kind word.
+        final field = entry.kind == OrbCatalogueKind.toolchain
+            ? 'toolchains'
+            : 'services';
+        expect(
+          () => OrbPresetDockerfile.generate(
+            baseTag: 'orb:base-abc123def456',
+            descriptor: {
+              'name': 'app-${entry.name}',
+              field: [entry.name],
+            },
+          ),
+          throwsA(
+            isA<OrbPresetRecipeMissingError>()
+                .having((e) => e.pick, 'pick', entry.name)
+                .having(
+                  (e) => e.message,
+                  'message',
+                  allOf(contains(entry.name), contains('recipe')),
+                ),
+          ),
+          reason: entry.name,
         );
-        expect(dockerfile, contains('FROM orb:base-abc123def456'));
-        expect(dockerfile, isNot(contains('ARG ')), reason: entry.name);
-        expect(dockerfile, isNot(contains('RUN ')), reason: entry.name);
       }
-    });
-
-    test('a pick neither carrier resolves is a named refusal — the seam '
-        'reaches it (issue #907)', () {
-      // Every catalogue entry is satisfiable today (the base carries eight
-      // of them, the recipes carry the rest), so the refusal is reached
-      // through the oracle seam: a pick the oracle says is unsatisfiable
-      // refuses with the pick named — neither the base image nor an
-      // install recipe carries it, and its recipe lands with the entry's
-      // recipe ticket (the same reason the store's create/bind validation
-      // refuses).
-      expect(
-        () => OrbPresetDockerfile.generate(
-          baseTag: 'orb:base-abc123def456',
-          descriptor: {
-            'name': 'php-dev',
-            'toolchains': ['php'],
-          },
-          satisfiable: (name) => false,
-        ),
-        throwsA(
-          isA<OrbPresetRecipeMissingError>()
-              .having((e) => e.pick, 'pick', 'php')
-              .having(
-                (e) => e.message,
-                'message',
-                allOf(contains('php'), contains('recipe')),
-              ),
-        ),
-      );
     });
 
     test('a pick outside the catalogue is a named refusal', () {
@@ -498,8 +480,8 @@ void main() {
         descriptor: mysqlDescriptor,
       );
 
-      // The catalogue's resolved pin (the embedded Dockerfile's ARG
-      // default — the single source, issue #354): the generated ARG
+      // The catalogue's resolved pin (the entry's Dart constant — the
+      // single source, ADR-0017 / issue #910): the generated ARG
       // carries exactly the version the Catalogue resolves for the entry.
       final mysql = OrbCatalogue.resolved().firstWhere(
         (row) => row['name'] == 'mysql',
@@ -624,10 +606,11 @@ void main() {
         descriptor: pythonDescriptor,
       );
 
-      // The catalogue's resolved pin (the embedded Dockerfile's ARG default
-      // — the single source, issue #354): the generated ARG carries exactly
-      // the version the Catalogue resolves for the entry — the full version
-      // + build date (the immutable release's identity, spec §5.1).
+      // The catalogue's resolved pin (the entry's Dart constant — the
+      // single source, ADR-0017 / issue #910): the generated ARG carries
+      // exactly the version the Catalogue resolves for the entry — the
+      // full version + build date (the immutable release's identity,
+      // spec §5.1).
       final python = OrbCatalogue.resolved().firstWhere(
         (row) => row['name'] == 'python',
       );
@@ -729,10 +712,10 @@ void main() {
         descriptor: goDescriptor,
       );
 
-      // The catalogue's resolved pin (the embedded Dockerfile's ARG default
-      // — the single source, issue #354): the generated ARGs carry exactly
-      // the pin and the published sha256 the Catalogue resolves for the
-      // entry, never frozen copies beside them.
+      // The catalogue's resolved pin (the entry's Dart constant — the
+      // single source, ADR-0017 / issue #910): the generated ARGs carry
+      // exactly the pin and the published sha256 the Catalogue resolves
+      // for the entry, never frozen copies beside them.
       final go = OrbCatalogue.resolved().firstWhere(
         (row) => row['name'] == 'go',
       );

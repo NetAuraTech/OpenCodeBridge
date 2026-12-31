@@ -215,37 +215,37 @@ void main() {
     });
   });
 
-  group('POST /api/orb/image-defaults — the pick carriers (issue #907)', () {
+  group('POST /api/orb/image-defaults — the recipe-only rule (issue #907, '
+      'narrowed by #910)', () {
     // The set surface validates the stored descriptor's picks before the
-    // reference binds (issue #907): a pick neither the base image nor an
-    // install recipe carries is the family's named 400
-    // `preset_recipe_missing` — never a reference to a preset that could
-    // never build an image. Every catalogue entry is satisfiable today, so
-    // the refusal is reached through the store's oracle seam; the
-    // descriptor arrives out-of-band (the tier is API-mutated — a file that
-    // got there any other way still resolves through `require`, which
-    // answers the row as stored, so the endpoint's own validation is what
-    // refuses the reference).
+    // reference binds (issue #907, narrowed to recipe-only by #910 /
+    // ADR-0017): a pick the app carries no install recipe for is the
+    // family's named 400 `preset_recipe_missing` — never a reference to a
+    // preset that could never build an image. php carries no recipe yet
+    // (its recipe lands entry by entry after the base slim), so the real
+    // oracle refuses it — no seam needed; the descriptor arrives
+    // out-of-band (the tier is API-mutated — a file that got there any
+    // other way still resolves through `require`, which answers the row as
+    // stored, so the endpoint's own validation is what refuses the
+    // reference).
     late Directory dir;
     late BridgeServer server;
 
     setUp(() async {
       dir = await Directory.systemTemp.createTemp(
-        'oc-orb-image-defaults-carriers',
+        'oc-orb-image-defaults-recipe-only',
       );
       final presets = Directory('${dir.path}/presets');
       await presets.create(recursive: true);
-      // The out-of-band descriptor: a stored preset whose pick no carrier
-      // resolves — `require` resolves it (the file is named after its
-      // name), the endpoint's validation refuses the reference.
+      // The out-of-band descriptor: a stored preset whose pick the app
+      // carries no install recipe for — `require` resolves it (the file is
+      // named after its name), the endpoint's validation refuses the
+      // reference.
       File('${presets.path}/dev')
           .writeAsStringSync('{"name": "dev", "toolchains": ["php"]}');
       server = await BridgeServer.start(
         port: 0,
-        presets: OrbPresetStore(
-          dir: presets,
-          pickSatisfiable: (name) => name != 'php',
-        ),
+        presets: OrbPresetStore(dir: presets),
         imageDefaults: OrbImageDefaultStore(
           file: File('${dir.path}/image-defaults.json'),
         ),
@@ -257,8 +257,8 @@ void main() {
       await dir.delete(recursive: true);
     });
 
-    test('a reference to a preset whose pick resolves through no carrier is '
-        'refused, nothing stored (issue #907)', () async {
+    test('a reference to a preset whose pick carries no install recipe is '
+        'refused, nothing stored (issue #907, narrowed by #910)', () async {
       final (status, body) = await _postRaw(
         server.baseUri,
         'api/orb/image-defaults',

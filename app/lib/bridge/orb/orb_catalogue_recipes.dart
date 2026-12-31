@@ -19,10 +19,11 @@
 ///
 /// The pins are **not** carried here: a recipe names the ARGs it pins
 /// ([OrbCatalogueRecipe.args]), and the generated Dockerfile resolves each
-/// to its default from the embedded Dockerfile — the single source of
-/// truth (issue #354), the same parse [OrbCatalogue.resolved] rides. A pin
-/// that moves in the image definition moves the generated ARG with it:
-/// there is no hand-maintained copy to drift.
+/// to its pin from the Catalogue's Dart constants — the single source
+/// (ADR-0017 / issue #910: the base Dockerfile carries no catalogue-entry
+/// ARGs, so #354's embedded-Dockerfile parse is deprecated for catalogue
+/// entries). The recipe answers *how* the entry installs and *which* ARGs
+/// it pins; the Catalogue answers *which versions*.
 library;
 
 /// One Catalogue entry's install recipe: the layer the generated preset
@@ -44,8 +45,9 @@ class OrbCatalogueRecipe {
   /// The build ARGs the recipe pins, in emission order: the entry's own
   /// pin ARG ([OrbCatalogueEntry.arg]) plus the companions its mechanism
   /// needs (the node recipe pins `NODE_VERSION` and `NPM_VERSION`). Each
-  /// resolves to its default from the embedded Dockerfile at generation
-  /// time (issue #354's single source).
+  /// resolves to its pin from the Catalogue's Dart constants at generation
+  /// time (ADR-0017's single source: the entry's [OrbCatalogueEntry.pin]
+  /// or its companion pins).
   final List<String> args;
 
   /// The install instruction — the complete `RUN` block (comment-free; the

@@ -13,9 +13,9 @@
 // PREVIEW section (issue #870): the semantic composition summary (the
 // Catalogue picks at their resolved pins, the apt rows' values) and the
 // `.env` coherence alert when a declared service is absent from the
-// **image** the composition builds — its picks plus the base tier (#893:
-// postgres, redis, typesense and mailhog ride the mechanism base, so a
-// `.env` declaring one is never flagged) — and the CONFIRM (issue #871): the wizard's output, a named
+// **image** the composition builds — its picks alone (#910 / ADR-0017: the
+// mechanism base installs no service unpicked, so a declared service the
+// composition does not pick is always flagged) — and the CONFIRM (issue #871): the wizard's output, a named
 // reusable preset bound as the project's image default (GLOSSARY: Image
 // default) — "create the preset and set as default" for the new flow
 // (create `POST /api/orb/presets`, then bind `POST /api/orb/image-defaults`),
@@ -31,11 +31,11 @@
 // centered dialog (the PresetFormDialog's idiom) instead of a
 // bottom-anchored sheet.
 //
-// Issue #907: an entry the Catalogue marks **unsatisfiable** — neither the
-// base image nor an install recipe carries it — renders as a **disabled
-// chip** carrying the reason as its tooltip, and the detection pre-fill
-// never pre-selects one: the surface never proposes a pick the bridge
-// would refuse `preset_recipe_missing`.
+// Issue #907: an entry the Catalogue marks **unsatisfiable** — no install
+// recipe carries it (#910 / ADR-0017: the base is mechanism-only) — renders
+// as a **disabled chip** carrying the reason as its tooltip, and the
+// detection pre-fill never pre-selects one: the surface never proposes a
+// pick the bridge would refuse `preset_recipe_missing`.
 //
 // The surface is pumped through the `showDialog` route it will be opened
 // in (#901, the orb_detail_sheet_test idiom): the entry points are separate
@@ -112,20 +112,18 @@ const _detectedStacks = [
   OrbStackRow(name: 'postgres', kind: OrbCatalogueKind.service),
 ];
 
-/// The unsatisfiable-chip hint copy (issue #907), pinned inline — the
-/// locale key's EN answer the disabled chip carries as its tooltip.
+/// The unsatisfiable-chip hint copy (issue #907, copy narrowed by #910),
+/// pinned inline — the locale key's EN answer the disabled chip carries as
+/// its tooltip.
 const _unsatisfiableHint =
-    'The app cannot install this entry yet — neither the base image nor '
-    'an install recipe carries it.';
+    'The app cannot install this entry yet — no install recipe carries it.';
 
-/// The catalogue rows the coherence-alert tests read (issue #893): one
-/// toolchain plus **every** Catalogue service — the four **base-tier** ones
-/// (postgres, redis, typesense, mailhog: the mechanism base installs them,
-/// spec §5.2 / #849, so every image carries them pick or no pick) and
-/// **mysql**, the **recipe-tier** service (#859/#860) whose binaries ride a
-/// preset's recipe instead — a composition without the mysql pick genuinely
-/// lacks it, so mysql is the one declared service the alert can name. The
-/// pins are the catalogue's own (the `_catalogueRows` fixture's idiom).
+/// The catalogue rows the coherence-alert tests read (issue #870, narrowed
+/// by #910 / ADR-0017): one toolchain plus **every** Catalogue service —
+/// since the base is mechanism-only, every service the image carries rides
+/// a composition pick, so a declared service the composition does not pick
+/// is always legitimately flaggable. The pins are the catalogue's own (the
+/// `_catalogueRows` fixture's idiom).
 const _serviceCatalogueRows = [
   OrbCatalogueRow(
     name: 'node',
@@ -159,18 +157,18 @@ const _serviceCatalogueRows = [
   ),
 ];
 
-/// The detected stacks the base-tier case declares (issue #893): every
-/// base-tier service with a local host — the detection's service set
-/// (issue #867), in the catalogue's order.
-const _baseTierStacks = [
+/// The detected stacks the all-pruned case declares (issue #910): every
+/// service with a local host — the detection's service set (issue #867),
+/// in the catalogue's order.
+const _allServicesStacks = [
   OrbStackRow(name: 'postgres', kind: OrbCatalogueKind.service),
   OrbStackRow(name: 'redis', kind: OrbCatalogueKind.service),
   OrbStackRow(name: 'typesense', kind: OrbCatalogueKind.service),
   OrbStackRow(name: 'mailhog', kind: OrbCatalogueKind.service),
 ];
 
-/// The detected stacks the recipe-tier case declares (issue #893): node plus
-/// **mysql** — the one service whose binaries do not ride the mechanism base.
+/// The detected stacks the coherence-alert cases declare (issue #870):
+/// node plus **mysql** — the declared services the alert tests prune.
 const _mysqlStacks = [
   OrbStackRow(name: 'node', kind: OrbCatalogueKind.toolchain),
   OrbStackRow(name: 'mysql', kind: OrbCatalogueKind.service),
@@ -786,10 +784,10 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('preset-source-new')));
         await tester.pump();
 
-        // The entry the app cannot install yet — neither the base image nor
-        // an install recipe carries it — renders as a disabled chip: no tap
-        // callback (`onSelected` null), the reason as its tooltip — the
-        // surface never proposes a pick the bridge would refuse.
+        // The entry the app cannot install yet — no install recipe carries
+        // it (#910) — renders as a disabled chip: no tap callback
+        // (`onSelected` null), the reason as its tooltip — the surface never
+        // proposes a pick the bridge would refuse.
         final chip = find.byKey(const ValueKey('preset-wizard-chip-future-db'));
         expect(chip, findsOneWidget);
         expect(tester.widget<FilterChip>(chip).onSelected, isNull);
@@ -1066,8 +1064,7 @@ void main() {
       );
 
       // Every declared service is carried (the detection proposed postgres
-      // pre-selected — and postgres rides the mechanism base anyway, #893):
-      // no coherence alert.
+      // pre-selected and the human adds redis): no coherence alert.
       expect(
         find.byKey(const ValueKey('preset-wizard-coherence-alert')),
         findsNothing,
@@ -1088,9 +1085,9 @@ void main() {
         await tester.pump();
 
         // The detection proposed mysql pre-selected; the human prunes it —
-        // and mysql is **not** base-tier (its binaries ride a Catalogue
-        // recipe, #859/#860, not the mechanism base), so the image genuinely
-        // lacks it: the incoherence #862 fails the boot on is real.
+        // and since #910 the image carries the composition's picks alone
+        // (the base installs no service unpicked), so the image genuinely
+        // lacks mysql: the incoherence #862 fails the boot on is real.
         final chip = find.byKey(const ValueKey('preset-wizard-chip-mysql'));
         await tester.ensureVisible(chip);
         await tester.tap(chip);
@@ -1141,17 +1138,20 @@ void main() {
       );
     });
 
-    testWidgets('a base-tier service the composition does not pick is not '
-        'flagged (issue #893)', (tester) async {
-      // The `.env` declares all four base-tier services and the composition
-      // picks none of them: they ride the **mechanism base** (#849, spec
-      // §5.2), so the image carries them and #862's boot does not fail — the
-      // alert stays silent (the mis-flag #893 corrects).
+    testWidgets('a declared service the composition does not pick is '
+        'flagged — the base-tier exemption is gone (issue #910)', (
+      tester,
+    ) async {
+      // The `.env` declares all four services and the composition picks
+      // none of them: since #910 the image carries the picks alone (the
+      // mechanism base installs no service unpicked, ADR-0017), so every
+      // declared service is legitimately flagged — the alert names all
+      // four, in the detection's order.
       await _pumpWizard(
         tester,
         projectId: 'p1',
         catalogue: _serviceCatalogueRows,
-        stacks: _baseTierStacks,
+        stacks: _allServicesStacks,
       );
       await tester.tap(find.byKey(const ValueKey('preset-source-new')));
       await tester.pump();
@@ -1168,16 +1168,25 @@ void main() {
 
       expect(
         find.byKey(const ValueKey('preset-wizard-coherence-alert')),
-        findsNothing,
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          'The project’s .env declares postgres, redis, typesense, '
+          'mailhog, but this composition does not carry them — the orb '
+          'would fail at boot. Pick them in the composition, or drop the '
+          'declarations from the .env.',
+        ),
+        findsOneWidget,
       );
     });
 
     testWidgets('the alert names the declared services the image lacks, in '
-        'the detection\'s order, and never a base-tier one', (tester) async {
+        'the detection\'s order — every unpicked one', (tester) async {
       // A `.env` declaring postgres, mysql and redis — in the detection's
-      // order (the catalogue's enumeration, #847). Only mysql is genuinely
-      // lacking: the two base-tier services ride the mechanism base (#849),
-      // so the alert names mysql alone — the exact copy pins the named set.
+      // order (the catalogue's enumeration, #847) — and the human prunes
+      // all three: since #910 the image carries the picks alone, so the
+      // alert names all three — the exact copy pins the named set.
       await _pumpWizard(
         tester,
         projectId: 'p1',
@@ -1200,9 +1209,10 @@ void main() {
 
       expect(
         find.text(
-          'The project’s .env declares mysql, but this composition does '
-          'not carry them — the orb would fail at boot. Pick them in the '
-          'composition, or drop the declarations from the .env.',
+          'The project’s .env declares postgres, mysql, redis, but this '
+          'composition does not carry them — the orb would fail at boot. '
+          'Pick them in the composition, or drop the declarations from '
+          'the .env.',
         ),
         findsOneWidget,
       );
@@ -1251,8 +1261,8 @@ void main() {
       expect(find.text('Paquets: curl, jq'), findsOneWidget);
 
       // The coherence alert renders in FR when the declared service is
-      // pruned — mysql, the recipe-tier service the image genuinely lacks
-      // when the composition does not pick it (#893).
+      // pruned — the image genuinely lacks mysql when the composition does
+      // not pick it (#910: the picks alone carry the image).
       final chip = find.byKey(const ValueKey('preset-wizard-chip-mysql'));
       await tester.ensureVisible(chip);
       await tester.tap(chip);

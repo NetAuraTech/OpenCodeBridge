@@ -799,9 +799,9 @@ class OrbTaskService {
     } catch (e) {
       // The typed answers are the caller's, never recorded (issue #841): a
       // refusal, an ambiguity, a project refusal, an unknown preset name
-      // (issue #853's `preset_not_found`), a pick neither the base image nor
-      // an install recipe carries (spec #846 §5.1's named
-      // `preset_recipe_missing`, issues #851/#907), a missing image
+      // (issue #853's `preset_not_found`), a pick the app carries no
+      // install recipe for (spec #846 §5.1's named `preset_recipe_missing`,
+      // issues #851/#907/#910), a missing image
       // (issue #880's `image_required`), or a failed image build (issue
       // #854's `docker_build_failed`) is the answer the caller acts on;
       // only a real failure (the spawn could not proceed — a boot failure,
@@ -830,11 +830,13 @@ class OrbTaskService {
       rethrow;
     }
     // Issue #853/#880: the answer stamps the image the orb runs on — the
-    // preset's resolved pins when this spawn created an orb (issue #880:
-    // every create resolves a descriptor up front — the named `image` or
-    // the project's default; the all-in-one's null case is retired), the
-    // embedded toolchain on a wake (a wake keeps the targeted orb's own
-    // image, issue #354 — never the default's pins).
+    // preset's resolved Catalogue pins when this spawn created an orb
+    // (issue #880: every create resolves a descriptor up front — the named
+    // `image` or the project's default; the all-in-one's null case is
+    // retired), the base's mechanism pins on a wake (a wake keeps the
+    // targeted orb's own image, issue #354 — never the default's pins;
+    // since ADR-0017 the base carries mechanism only, so what it stamps is
+    // the mechanism).
     final toolchain = created
         ? OrbPresetDockerfile.toolchainPins(preset)
         : OrbEmbedded.toolchain;
@@ -1007,11 +1009,12 @@ class OrbTaskService {
         created: DateTime.now().millisecondsSinceEpoch,
         // The sandbox image's toolchain (issue #354, acceptance #1): the
         // driver reads the toolchain off the spawn answer instead of spending
-        // a probe orb. It is the image definition's own pins —
-        // `OrbEmbedded.toolchain` parses the Dockerfile's ARG defaults — so a
-        // pin that moves there moves the answer with it (never a prose copy).
-        // Issue #853: the preset's resolved pins when this spawn created the
-        // orb on a named preset (the stamp variable above).
+        // a probe orb. On a wake it is the base image's own pins —
+        // `OrbEmbedded.toolchain` parses the Dockerfile's ARG defaults
+        // (the mechanism only since ADR-0017) — so a pin that moves there
+        // moves the answer with it (never a prose copy). Issue #853: the
+        // preset's resolved Catalogue pins when this spawn created the orb
+        // on a named preset (the stamp variable above).
         toolchain: toolchain,
       );
       spawnedRecord = dispatched;
@@ -1391,8 +1394,8 @@ class OrbTaskService {
   /// and the resolved tag is handed to the create. A failing ensure
   /// propagates as the ensure chain's named refusal — [OrbImageBuildError]
   /// (issue #854, the build retried at the next spawn) or
-  /// [OrbPresetRecipeMissingError] (spec #846 §5.1, issues #851/#907: a
-  /// pick neither the base image nor an install recipe carries, the refusal
+  /// [OrbPresetRecipeMissingError] (spec #846 §5.1, issues #851/#907/
+  /// #910: a pick the app carries no install recipe for, the refusal
   /// lifting with the entry's recipe ticket) — the spawn's typed refusal
   /// naming the cause, settling no record. `null` is defensive-only — every
   /// spawn resolves a descriptor up front since #880 — and the create resolves

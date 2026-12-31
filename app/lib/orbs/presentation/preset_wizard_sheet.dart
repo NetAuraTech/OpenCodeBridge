@@ -37,9 +37,9 @@
 /// /api/orb/stacks` for the sheet's [projectId] (issue #867's read, fresh
 /// at open) — pre-selects every detected chip when the human creates a new
 /// one: the proposal is a review, not a research task, the human prunes.
-/// An entry the catalogue marks unsatisfiable (issue #907 — neither the
-/// base image nor an install recipe carries it) is never pre-selected and
-/// renders as a disabled chip with the reason. Without a project there is
+/// An entry the catalogue marks unsatisfiable (issue #907, narrowed by
+/// #910 — the app carries no install recipe for it) is never pre-selected
+/// and renders as a disabled chip with the reason. Without a project there is
 /// no detection and the composition starts
 /// empty (stacks can be added manually); an existing pick binds as-is at
 /// the confirm (#871) — the COMPOSITION is the new flow's composition.
@@ -53,11 +53,10 @@
 /// the entrypoint's exact keys with the local-host rule) that the **image**
 /// does not carry fails the boot at the services stage (issue #862's
 /// coherence rule), so the alert surfaces it at creation time instead. What
-/// the image carries is the composition's picks **plus the base tier**
-/// (issue #893, spec §5.2): postgres, redis, typesense and mailhog ride the
-/// mechanism base (#849), so a `.env` declaring one is never named — the
-/// boot's own coherence rule judges against the same two sources. The
-/// confirm (#871) acts on the previewed composition.
+/// the image carries is the composition's **picks alone** (since ADR-0017,
+/// issue #910: the base carries mechanism only — no service rides it
+/// unpicked), so a declared service the composition does not pick is
+/// always named. The confirm (#871) acts on the previewed composition.
 ///
 /// CONFIRM (issue #871) is the wizard's output — a named, reusable preset
 /// bound as the project's **image default** (GLOSSARY: Image default): the
@@ -269,9 +268,9 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
   /// The detection pre-fill (issues #867/#868): every detected stack is
   /// proposed **pre-selected** — the proposal is a review, not a research
   /// task, and the human prunes in the wizard — **except** an entry the
-  /// catalogue marks unsatisfiable (issue #907: neither the base image nor
-  /// an install recipe carries it — the bridge would refuse the pick). It
-  /// applies to the new-
+  /// catalogue marks unsatisfiable (issue #907, narrowed by #910: the app
+  /// carries no install recipe for it — the bridge would refuse the pick).
+  /// It applies to the new-
   /// composition flow only (picking "create a new one" activates it — the
   /// existing pick binds as-is at the confirm, #871), whenever its trigger
   /// lands first: the pick or the read.
@@ -284,8 +283,8 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
     ]);
   }
 
-  /// Whether a catalogue name resolves (issue #907): the row's statement —
-  /// the base image carries its install or the app ships an install recipe.
+  /// Whether a catalogue name resolves (issue #907, narrowed by #910): the
+  /// row's statement — the app ships an install recipe for the entry.
   /// `true` when the catalogue read has not landed or the row is absent —
   /// the detection pre-fill degrades to proposing everything, and the
   /// bridge's validation is the arbiter.
@@ -545,9 +544,9 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
   /// its word (Toolchains / Services), carrying the catalogue entries of
   /// that kind as chips — multi-select (the project picker's chip idiom,
   /// the create-orb sheet): a selected chip is a pick the preset carries,
-  /// and the human prunes. An **unsatisfiable** entry (issue #907 — the
-  /// row's `satisfiable` is false: neither the base image nor an install
-  /// recipe carries it) renders as a **disabled chip** (`onSelected: null`)
+  /// and the human prunes. An **unsatisfiable** entry (issue #907, narrowed
+  /// by #910 — the row's `satisfiable` is false: the app carries no install
+  /// recipe for it) renders as a **disabled chip** (`onSelected: null`)
   /// with the reason as its tooltip — the surface never proposes a pick the
   /// bridge would refuse; the stored pick set cannot hold one (the
   /// validation refuses), so the disabled chip's `selected` stays honest
@@ -591,9 +590,9 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
                   }),
                 )
               else
-                // Issue #907: the entry the app cannot install yet —
-                // neither the base image nor an install recipe carries it
-                // — is a disabled chip (no tap) carrying the reason as its
+                // Issue #907 (narrowed by #910): the entry the app cannot
+                // install yet — no install recipe carries it — is a
+                // disabled chip (no tap) carrying the reason as its
                 // tooltip.
                 Tooltip(
                   message: l10n.t(AppStringKey.presetChipUnsatisfiable),
@@ -645,12 +644,11 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
   /// (issue #867's detection set — the entrypoint's exact keys with the
   /// local-host rule) that the image does not carry fails the boot at the
   /// services stage (issue #862's coherence rule), so the alert surfaces it
-  /// at creation time instead. The image carries the composition's picks
-  /// **plus the base tier** (issue #893, spec §5.2 — the mechanism base
-  /// installs postgres, redis, typesense and mailhog, #849), which is the
-  /// entrypoint's own rule: a declared service's binaries ride "the base
-  /// image or the preset's Catalogue recipe". The confirm (#871) acts on the
-  /// previewed composition.
+  /// at creation time instead. Since ADR-0017 (issue #910) the image
+  /// carries the composition's picks **alone** — the mechanism base installs
+  /// no service unpicked — which is the entrypoint's own rule: a declared
+  /// service's binaries ride "the preset's Catalogue recipe". The confirm
+  /// (#871) acts on the previewed composition.
   Widget _previewSection(AppLocalizations l10n) {
     final scheme = Theme.of(context).colorScheme;
     final rows = _catalogue ?? const <OrbCatalogueRow>[];
@@ -761,33 +759,33 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
   ];
 
   /// The `.env`-declared services the **image** does not carry (issue #870's
-  /// coherence alert, corrected by issue #893): the detection's service-kind
-  /// names — issue #867's detection set, the entrypoint's exact `.env` keys
-  /// with the local-host rule (the set #862's boot check runs against) —
-  /// minus **what the image carries**, which is two sources and no more:
+  /// coherence alert, corrected by issue #893 and narrowed by #910 /
+  /// ADR-0017): the detection's service-kind names — issue #867's detection
+  /// set, the entrypoint's exact `.env` keys with the local-host rule (the
+  /// set #862's boot check runs against) — minus **what the image carries**,
+  /// which is one source and no more:
   ///
-  /// - the **base tier** ([baseTierServices], spec §5.2): postgres, redis,
-  ///   typesense and mailhog ride the mechanism base, so every orb image
-  ///   carries them whether or not the composition picks them — a `.env`
-  ///   declaring one is never incoherent with the image;
-  /// - the composition's **service picks**: the Catalogue rows of kind service
-  ///   the human picked, each one layer of the generated preset Dockerfile.
+  /// - the composition's **service picks**: the Catalogue rows of kind
+  ///   service the human picked, each one layer of the generated preset
+  ///   Dockerfile.
   ///
-  /// Those are exactly the entrypoint's own coherence rule (#862): a declared
-  /// service's binaries "ride the base image or the preset's Catalogue
-  /// recipe" — so the alert and the boot judge against the same image and fail
-  /// on the same incoherence (a declared **mysql** the composition does not
-  /// pick: the alert names it here, the boot fails there). The boot rule stays
-  /// the arbiter: it checks the binaries in the image actually built.
+  /// Since #910 the image carries the picks alone — the mechanism base
+  /// installs no service unpicked — so a declared service the composition
+  /// does not pick is **always** named: every declared service is now
+  /// legitimately flaggable (the base-tier exemption is gone). Those are
+  /// exactly the entrypoint's own coherence rule (#862): a declared
+  /// service's binaries ride "the preset's Catalogue recipe" — so the alert
+  /// and the boot judge against the same image and fail on the same
+  /// incoherence. The boot rule stays the arbiter: it checks the binaries in
+  /// the image actually built.
   ///
   /// Empty when there is no detection (no project, or the read failed) or
-  /// every declared service is carried. The detection's order is kept: the
+  /// every declared service is picked. The detection's order is kept: the
   /// alert names the missing services deterministically.
   List<String> _missingDeclaredServices() {
     final declared = _declaredServices;
     if (declared == null || declared.isEmpty) return const [];
     final carried = <String>{
-      ...baseTierServices,
       for (final row in _catalogue ?? const <OrbCatalogueRow>[])
         if (row.kind == OrbCatalogueKind.service && _picked.contains(row.name))
           row.name,

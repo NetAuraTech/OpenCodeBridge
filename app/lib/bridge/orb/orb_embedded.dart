@@ -27,24 +27,33 @@ abstract class OrbEmbedded {
   /// from the embedded copy at every startup (issue #145).
   static const Set<String> pinnedFiles = {'Dockerfile'};
 
-  /// The toolchain the sandbox image installs (issue #354), parsed from the
-  /// image definition: the toolchain pins ([parseToolchain] over the
+  /// The mechanism pins the base image carries (issue #354's parse, content
+  /// settled by ADR-0017 / issue #910): parsed from the image definition —
+  /// the mechanism's own implementation pins ([parseToolchain] over the
   /// embedded Dockerfile's `ARG` defaults), one `NAME=version` per line in
-  /// the Dockerfile's own order. This is the single source of truth — the
-  /// embedded Dockerfile — so a pin that moves there (an ARG bump) moves
-  /// the surfaced list with it: there is no hand-maintained copy to drift.
+  /// the Dockerfile's own order. Post-slim the base carries **no**
+  /// catalogue-entry ARGs (ADR-0017): the catalogue's pins live as Dart
+  /// constants in the Catalogue ([OrbCatalogue]) — #354's parse is
+  /// deprecated for catalogue entries — so what surfaces here is the
+  /// mechanism only (the internal node/npm — opencode's execution runtime —
+  /// the opencode CLI, the mechanism's git/gh pins). This is the single
+  /// source for them — the embedded Dockerfile — so a pin that moves there
+  /// (an ARG bump) moves the surfaced list with it: there is no
+  /// hand-maintained copy to drift.
   ///
   /// Where it is visible: stamped on the task answer at spawn
   /// (`OrbTaskService` puts it on the `OrbTask`) and rendered in the
-  /// `orb_spawn` output, so the driver sees it without a probe
-  /// orb.
+  /// `orb_spawn` output — the mechanism pins on a wake (a create stamps the
+  /// preset's Catalogue pins instead, issue #853), so the driver sees it
+  /// without a probe orb.
   static List<String> get toolchain => parseToolchain(_dockerfile);
 
-  /// The toolchain pins of an orb Dockerfile (issue #354): the `ARG
-  /// NAME=version` defaults — the toolchains the image installs, each
-  /// explicit, no rolling `latest` (spec §5.1). A one-argument `ARG NAME`
-  /// (no default) is not a pin and is skipped, and the base-image `ARG` is
-  /// excluded — an image is not a toolchain.
+  /// The pins of an orb Dockerfile (issue #354): the `ARG NAME=version`
+  /// defaults — each explicit, no rolling `latest` (spec §5.1). A
+  /// one-argument `ARG NAME` (no default) is not a pin and is skipped, and
+  /// the base-image `ARG` is excluded — an image is not a toolchain. On the
+  /// base Dockerfile post-slim (ADR-0017) these are the mechanism pins
+  /// only — no catalogue-entry ARGs remain there.
   static List<String> parseToolchain(String dockerfile) {
     final lines = <String>[];
     for (final line in dockerfile.split('\n')) {
@@ -57,11 +66,23 @@ abstract class OrbEmbedded {
     return lines;
   }
 
-  /// The shared base image (spec §5.1). One image for all projects: node,
-  /// npm, php, flutter, redis, postgres, typesense, mailhog, opencode, git —
-  /// every one pinned to an explicit version (the ARGs below; no rolling
-  /// `latest`). Updating the base = bump an ARG default + rebuild, which
-  /// yields a new `orb:base-<hash>` tag without touching existing images.
+  /// The shared base image (spec §5.2, ADR-0017): **mechanism only** — the
+  /// mandatory mechanism every orb image carries (git, gh, the opencode CLI,
+  /// openssh-client, curl/ca-certificates, the entrypoint and the boot
+  /// stages) and nothing pickable. No toolchains, no services, no
+  /// catalogue-entry install layers: every catalogue entry installs through
+  /// a preset-layer recipe ([OrbCatalogueRecipes]), and its pin lives as a
+  /// Dart constant in the Catalogue ([OrbCatalogue]) — the single source
+  /// (spec §5.1/§5.2). The ARGs below pin the mechanism's own
+  /// implementation: node/npm solely as opencode's execution runtime (not a
+  /// catalogue pick — the catalogue's node entry installs as a project
+  /// toolchain through its recipe, #851), the opencode CLI kept **in step
+  /// with the host CLI** (v2.2.7 — the v2.1.4 host CLI lost data on its own
+  /// stdout write on oversized session exports, issue #173 — and v2.2.x
+  /// answers a version-mismatch warning instead of the import), and the
+  /// mechanism's git/gh pins. No rolling `latest`: updating the mechanism =
+  /// bump an ARG default + rebuild, which yields a new `orb:base-<hash>`
+  /// tag without touching existing images.
   static const String _dockerfile = r'''
 ARG BASE_IMAGE=ubuntu:24.04
 FROM ${BASE_IMAGE}
@@ -69,91 +90,40 @@ FROM ${BASE_IMAGE}
 ENV DEBIAN_FRONTEND=noninteractive \
     PIPED_FAILURES=1
 
-# Pinned toolchain versions (spec §5.1). Every toolchain the orb mechanism
-# depends on is an ARG with a default; no rolling latest. opencode is pinned
-# to v2.2.7, kept in step with the host CLI: a client/service mix no longer
-# works (the v2.1.4 host CLI lost data in its own stdout write on oversized
-# session exports — issue #173 — and v2.2.x answers a version-mismatch
-# warning instead of the import).
+# Mechanism pins only (ADR-0017): the base's own implementation pins — the
+# internal node/npm (opencode's execution runtime), the opencode CLI, and
+# the mechanism's git/gh. No catalogue-entry ARGs remain: the catalogue's
+# pins live as Dart constants in the Catalogue ([OrbCatalogue]), the single
+# source (spec §5.1/§5.2, ADR-0017).
 ARG NODE_VERSION=22.14.0
 ARG NPM_VERSION=10.9.2
-ARG PHP_VERSION=8.5
-ARG FLUTTER_VERSION=3.50.1
-ARG REDIS_VERSION=7.4.0
-ARG POSTGRES_VERSION=16
-ARG TYPESENSE_VERSION=28.0
-ARG MAILHOG_VERSION=1.0.1
-# mysql's pin lives here for the Catalogue's single source (issue #354) —
-# the base image itself does not install mysql: its binaries ride a preset's
-# recipe (issue #859, the 8.4 LTS minimal generic tarball).
-ARG MYSQL_VERSION=8.4.13
-# python's pin lives here for the Catalogue's single source (issue #354) —
-# the base image itself does not install python: its binaries ride a preset's
-# recipe (issue #857, the python-build-standalone install_only tarball). The
-# pin is the immutable release's full identity: the version + the build date
-# (`3.13.18+20261215` — the release tag is the build date), no rolling latest.
-ARG PYTHON_VERSION=3.13.18+20261215
-# go's pins live here for the Catalogue's single source (issue #354) — the
-# base image itself does not install go: its binaries ride a preset's recipe
-# (issue #858, the official dl.google.com/go tarball). The pin is the exact
-# version the tarball's file name carries — no `v` prefix — and its published
-# sha256 rides beside it as the pinned checksum (the typesense idiom): the
-# recipe verifies the download with `sha256sum -c` before install, a mismatch
-# fails the build.
-ARG GO_VERSION=1.27.5
-ARG GO_SHA256=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
-ARG GIT_VERSION=2.43
 ARG OPENCODE_VERSION=2.2.7
+ARG GIT_VERSION=2.43
 ARG GH_VERSION=2.103.3
-ARG RUST_VERSION=1.100.1
 
-# --- System packages: build tools + git + ssh + C build deps ------------
-# build-essential/libc6-dev/make back the redis source build (below); the
-# rest are runtime deps of the pinned toolchains. openssh-client backs the
-# entrypoint's git-over-ssh and its `ssh-keyscan` host-key fallback (spec §4,
-# issue #93) — without it an orb cannot authenticate to an ssh remote. The C
-# build deps back the Rust crates the projects build in the orb (pkg-config:
-# required by every -sys crate; libudev-dev: the udev/async-hid device access
-# on Linux; libssl-dev: the openssl bindings) and the Tauri 2 stack (below).
+# --- System packages: the mechanism's own deps -----------------------------
+# git + gh back the clone/push mechanism (spec §4); openssh-client backs
+# the entrypoint's git-over-ssh and its `ssh-keyscan` host-key fallback
+# (spec §4, issue #93) — without it an orb cannot authenticate to an ssh
+# remote; curl + ca-certificates back the pinned tarball installs below;
+# xz-utils backs the node tarball's xz extraction. The toolchain build deps
+# (build-essential, make, libc6-dev, libssl-dev, libudev-dev, pkg-config)
+# and the Tauri 2 prerequisites ride the recipes that need them
+# (ADR-0017) — not the base.
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-        build-essential \
         ca-certificates \
         curl \
-        file \
         git \
-        libc6-dev \
-        libssl-dev \
-        libudev-dev \
-        make \
         openssh-client \
-        pkg-config \
-        unzip \
-        wget \
         xz-utils; \
     rm -rf /var/lib/apt/lists/*;
 
-# --- php (sury.org archive — the base image's repos stop at PHP 8.3) ------
-# The pinned ${PHP_VERSION} is not in noble's archive, so it comes from the
-# sury.org PHP archive — same signed-by keyring idiom as the postgresql-pgdg
-# step below; curl is the system-packages install above.
-RUN set -eux; \
-    install -d /usr/share/keyrings; \
-    curl -fsSL -o /usr/share/keyrings/sury-php.gpg \
-        https://packages.sury.org/php/apt.gpg; \
-    echo "deb [signed-by=/usr/share/keyrings/sury-php.gpg] \
-https://packages.sury.org/php/ noble main" \
-        > /etc/apt/sources.list.d/sury-php.list; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends \
-        php${PHP_VERSION}-cli \
-        php${PHP_VERSION}-common \
-        php${PHP_VERSION}-mbstring \
-        php${PHP_VERSION}-xml; \
-    rm -rf /var/lib/apt/lists/*;
-
-# --- node + npm (official tarball, exact version) -------------------------
+# --- node + npm (opencode's execution runtime — official tarball, exact
+# version; ADR-0017: node stays SOLELY as opencode's runtime, pinned here
+# internally — it is NOT a catalogue pick; the catalogue's node entry
+# installs as a project toolchain through its recipe, #851) ---------------
 RUN set -eux; \
     curl -fsSL -o /tmp/node.tar.xz \
         "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
@@ -179,110 +149,25 @@ RUN set -eux; \
     rm -rf /tmp/gh.tar.gz /tmp/gh_${GH_VERSION}_linux_amd64; \
     gh --version;
 
-# --- flutter (SDK pinned to a git tag) ------------------------------------
-ENV FLUTTER_ROOT=/opt/flutter \
-    PATH="/opt/flutter/bin:${PATH}"
-RUN set -eux; \
-    git clone --depth 1 --branch "${FLUTTER_VERSION}" \
-        https://github.com/flutter/flutter "${FLUTTER_ROOT}"; \
-    "${FLUTTER_ROOT}/bin/flutter" --version;
-
-# --- redis (source, pinned to a tag) --------------------------------------
-RUN set -eux; \
-    git clone --depth 1 --branch "${REDIS_VERSION}" \
-        https://github.com/redis/redis /usr/src/redis; \
-    make -C /usr/src/redis; \
-    make -C /usr/src/redis install; \
-    rm -rf /usr/src/redis; \
-    redis-server --version;
-
-# --- postgres (official pgdg repo, pinned to a major) ---------------------
-RUN set -eux; \
-    install -d /usr/share/postgresql-common/pgdg; \
-    curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
-        https://www.postgresql.org/media/keys/ACCC4CF8.asc; \
-    echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
-http://apt.postgresql.org/pub/repos/apt noble-pgdg main" \
-        > /etc/apt/sources.list.d/pgdg.list; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends "postgresql-${POSTGRES_VERSION}"; \
-    rm -rf /var/lib/apt/lists/*;
-
-# --- typesense (official static binary, exact version) --------------------
-# Official release tarball on dl.typesense.org, with the pinned md5
-# verified before install: a tampered or wrong-version binary fails the
-# build.
-RUN set -eux; \
-    curl -fsSL -o /tmp/typesense.tar.gz \
-        "https://dl.typesense.org/releases/${TYPESENSE_VERSION}/typesense-server-${TYPESENSE_VERSION}-linux-amd64.tar.gz"; \
-    tar -xzf /tmp/typesense.tar.gz -C /tmp \
-        typesense-server typesense-server.md5.txt; \
-    [ "$(cat /tmp/typesense-server.md5.txt)" = "$(md5sum /tmp/typesense-server | cut -d' ' -f1)" ]; \
-    install /tmp/typesense-server /usr/local/bin/typesense-server; \
-    rm -rf /tmp/typesense.tar.gz /tmp/typesense-server /tmp/typesense-server.md5.txt; \
-    typesense-server 2>&1 | grep -q "Typesense ${TYPESENSE_VERSION}";
-
-# --- mailhog (official release binary, exact version) ---------------------
-RUN set -eux; \
-    curl -fsSL -o /usr/local/bin/mailhog \
-        "https://github.com/mailhog/MailHog/releases/download/v${MAILHOG_VERSION}/MailHog_linux_amd64"; \
-    chmod +x /usr/local/bin/mailhog; \
-    mailhog -version;
-
-# --- Tauri 2 Linux prerequisites (Ubuntu 24.04 / noble) -------------------
-# WebKitGTK 4.1 and the Tauri 2 build deps so Tauri UI tickets (T8–T11) run
-# in the orb without a second rebuild — the heavy WebKitGTK toolchain goes in
-# once, now. curl/wget/file/build-essential/libssl-dev are already installed
-# above; no duplicate apt-get here.
-RUN set -eux; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends \
-        libwebkit2gtk-4.1-dev \
-        libxdo-dev \
-        libayatana-appindicator3-dev \
-        librsvg2-dev; \
-    rm -rf /var/lib/apt/lists/*;
-
-# --- rust (rustup, pinned stable toolchain, minimal profile) --------------
-# Installed last so `rustc`/`cargo` exist at the pin check below. The default
-# toolchain is the pinned ${RUST_VERSION} (not rolling stable): a fresh
-# image always resolves the same toolchain and the pin check fails the build
-# on any drift. The toolchain lives under CARGO_HOME (root: /root/.cargo);
-# its bin dir rides on PATH like the flutter SDK's, so every shell the agent
-# spawns sees `cargo`/`rustc` without sourcing a profile.
-ENV CARGO_HOME=/root/.cargo \
-    RUSTUP_HOME=/root/.rustup \
-    PATH="/root/.cargo/bin:${PATH}"
-RUN set -eux; \
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-        | sh -s -- -y --default-toolchain "${RUST_VERSION}" --profile minimal; \
-    . "$HOME/.cargo/env"; \
-    rustc --version; \
-    cargo --version;
-
 # --- Boot scripts (spec §6.6): the entrypoint (clone, installers, local
 # services, health gate, serve — issues #93/#94) is part of the build
 # context and therefore of the image (edit-the-files model, no app/bridge
-# knob).
+# knob). The post-commit push hook (spec §6.1) rides the entrypoint script —
+# the entrypoint installs it at first start.
 COPY orb-entrypoint.sh /usr/local/bin/orb-entrypoint
 RUN chmod +x /usr/local/bin/orb-entrypoint
 
-# Enforce the pins at build time: if an ARG default no longer matches what the
-# installer actually produced, the build fails here rather than shipping a
-# silently drifted base image (spec §5.1).
+# Enforce the mechanism pins at build time: if an ARG default no longer
+# matches what the installer actually produced, the build fails here rather
+# than shipping a silently drifted base image (spec §5.1). The catalogue
+# entries' pins are enforced by their recipes' build-time checks in the
+# generated preset Dockerfiles (ADR-0017).
 RUN set -eux; \
     git --version | grep -q "git version ${GIT_VERSION}"; \
     node --version | grep -q "v${NODE_VERSION}"; \
     npm --version | grep -q "^${NPM_VERSION}$"; \
-    php --version | grep -q "^PHP ${PHP_VERSION}"; \
-    "${FLUTTER_ROOT}/bin/flutter" --version | grep -q "${FLUTTER_VERSION}"; \
-    redis-server --version | grep -q "v=${REDIS_VERSION}"; \
-    pg_config --version | grep -q "PostgreSQL ${POSTGRES_VERSION}"; \
-    typesense-server 2>&1 | grep -q "Typesense ${TYPESENSE_VERSION}"; \
-    mailhog -version | grep -qi "${MAILHOG_VERSION}"; \
     opencode --version | grep -qi "v${OPENCODE_VERSION}\|${OPENCODE_VERSION}"; \
-    gh --version | grep -q "gh version ${GH_VERSION}"; \
-    rustc --version | grep -q "rustc ${RUST_VERSION}";
+    gh --version | grep -q "gh version ${GH_VERSION}";
 
 ENTRYPOINT ["/usr/local/bin/orb-entrypoint"]
 ''';
