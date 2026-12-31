@@ -166,28 +166,6 @@ _Avoid_: do-not-disturb, DND, mute
 The app's EN/FR localization (#784): the locale choice persisted in Settings (like the theme), a localized string lookup, and locale-aware date/time/number formatting. English is the fallback — an unknown or missing stored value, and any key without a French entry, answers in English, never blank. Client-half only (ADR-0011): the bridge stays plain Dart and never localizes.
 _Avoid_: translation (there is no translation file — the EN/FR strings are inline maps in the client half)
 
-### The AFK agent
-
-**AFK agent**:
-One resident opencode session per armed project (per repo identity), on the host's shared service and visible in the app's session list; each lives in its own checkout of its project and reads its own tracker (its own `gh` reader from that checkout, its run rows scoped by repo). The bridge feeds it the project's ready issues; per issue it runs the `implement-spec` skill and dispatches implementation into orbs. It runs the **default agent** (no custom agent — its standing rules ride the feed, versioned in the app source, and its human-boundary denials are applied to the session at creation). It never merges, force-pushes, or deletes: its runs end at a PR.
-_Avoid_: pilot, bot, worker, daemon
-
-**AFK run**:
-One complete execution of the AFK agent for one issue: from the bridge's dispatch of the issue to the PR (or to a recorded failure). The run's implementers are the orbs it spawned; the run is durable only in the bridge's state, the tracker, and the PRs.
-_Avoid_: task (that's an orb task), job
-
-**Ready gate**:
-The `ready-for-agent` label as the entry to the AFK system: an issue enters when the label is added and leaves the run's input side when the run reaches its PR (the human's review is the exit). The label is the gate, not a remote control: removing it mid-run does not stop the run.
-_Avoid_: trigger (mechanism-impl specific), queue
-
-**Arm** (a repo):
-Opting a project in to the AFK system: the per-project-group toggle in the Sessions tab (server mode only) adds the repo identity to the persisted `afk.armedRepos` set, and the bridge creates (or reuses) that repo's AFK session. Arming is per repo identity: disarming holds the work — the session and its stored id outlive the disarm, and a re-arm reuses the session.
-_Avoid_: enable, activate, arm the AFK agent (the system is per repo)
-
-**AFK settings**:
-The persisted settings that shape every armed repo's AFK agent: the model (a `provider/model` reference, empty = inherit the service's default) and the parallel-orb cap (the max concurrent AFK orbs across the repo's runs). Changed in the Settings tab's AFK section; a changed model applies from the next AFK session creation, a changed cap from the next orb spawn — no restart.
-_Avoid_: AFK config, agent settings
-
 ### v1.0.0 architecture (the two halves, one boundary)
 
 **Two halves**:
@@ -203,7 +181,7 @@ The data-access layer of a domain — its source of data (ADR-0010). Client side
 A use case / business logic, present in both halves (ADR-0010). _Avoid_: controller, manager, handler
 
 **Domain**:
-The unit that owns everything for one concern (ADR-0010): the domains are sessions, orbs, docker, tunnel (the Tailscale tailnet), notify, afk, and filesystem (fs) in both halves — the bridge spells its orb domain `orb/` — with **settings** and **sound** (desktop session sounds) on the client side and **events** (the unified event stream) on the bridge side — each one module holding its models, repository, service, and (client side) presentation — plus the cross-cutting **core** of support that belongs to no single domain. A change to one concern stays inside one domain.
+The unit that owns everything for one concern (ADR-0010): the domains are sessions, orbs, docker, tunnel (the Tailscale tailnet), notify, and filesystem (fs) in both halves — the bridge spells its orb domain `orb/` — with **settings** and **sound** (desktop session sounds) on the client side and **events** (the unified event stream) on the bridge side — each one module holding its models, repository, service, and (client side) presentation — plus the cross-cutting **core** of support that belongs to no single domain. A change to one concern stays inside one domain.
 
 **Contract**:
 The narrow interface (a type) one domain exposes to its siblings: inter-domain dependencies are sanitized into contracts (ADR-0010) — a bridge domain that depends on a sibling depends on the sibling's contract, not its implementation, and the composition root injects the concrete, keeping the dependency graph acyclic. A domain's models are its serialized contract (one physical copy, both halves).
