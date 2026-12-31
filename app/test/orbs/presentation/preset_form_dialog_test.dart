@@ -6,13 +6,17 @@
 // kind (toolchains, then services — the Catalogue's order), each labelled
 // with the entry's name and its pinned version; tapping toggles the name
 // in the descriptor's typed list. **Packages** and **sources** stay
-// free-text (the user's apt additions outside the Catalogue, spec §5.1).
-// The edit flow pre-checks the existing descriptor's picks; the create
-// flow pre-fills nothing beyond the chips (the section is host-global — no
-// project context, no detection). The submitted descriptor still carries
-// the typed lists — the wire shape is unchanged, and typing can no longer
-// produce a `toolchain_unknown`. A failed Catalogue read degrades
-// gracefully — the chip area empty, like the wizard's — never a crash.
+// free-text additions (the user's apt additions outside the Catalogue,
+// spec §5.1), carried as **repeated rows** (issue #902): one field per
+// entry with its remove button, the Add button appending rows — the submit
+// drops the trim-empty rows, the wire's flat lists unchanged.
+// The edit flow pre-checks the existing descriptor's picks and pre-fills
+// one row per existing apt entry; the create flow pre-fills nothing beyond
+// the chips (the section is host-global — no project context, no
+// detection). The submitted descriptor still carries the typed lists — the
+// wire shape is unchanged, and typing can no longer produce a
+// `toolchain_unknown`. A failed Catalogue read degrades gracefully — the
+// chip area empty, like the wizard's — never a crash.
 //
 // The dialog is pumped through the `showDialog` route the Image presets
 // section opens it in (the wizard sheet's test idiom): the route's modal
@@ -211,6 +215,33 @@ Future<void> _tapChip(WidgetTester tester, String name) async {
   await tester.pump();
 }
 
+/// Types into the apt row at [index] of the list keyed [prefix] (issue
+/// #902), scrolling it into view first (the chip tap idiom).
+Future<void> _typeRow(
+  WidgetTester tester,
+  String prefix,
+  int index,
+  String text,
+) async {
+  final row = find.byKey(ValueKey('$prefix-row-$index'));
+  await tester.ensureVisible(row);
+  await tester.enterText(row, text);
+}
+
+/// Taps one of the list's row controls (issue #902) — the Add button
+/// (`add`) or a row's remove button (`remove-<index>`) — scrolling it into
+/// view first and settling the mutation.
+Future<void> _tapRowControl(
+  WidgetTester tester,
+  String prefix,
+  String name,
+) async {
+  final control = find.byKey(ValueKey('$prefix-$name'));
+  await tester.ensureVisible(control);
+  await tester.tap(control);
+  await tester.pump();
+}
+
 void main() {
   group('PresetFormDialog (issue #900)', () {
     testWidgets(
@@ -289,13 +320,31 @@ void main() {
         );
 
         // Packages and sources STAY free-text (spec §5.1: the user's apt
-        // additions outside the Catalogue).
+        // additions outside the Catalogue) — as repeated rows (issue #902):
+        // the create flow starts with one empty row per list, each with its
+        // remove button, and the Add button below appends rows.
         expect(
-          find.byKey(const ValueKey('preset-packages-field')),
+          find.byKey(const ValueKey('preset-form-packages-row-0')),
           findsOneWidget,
         );
         expect(
-          find.byKey(const ValueKey('preset-sources-field')),
+          find.byKey(const ValueKey('preset-form-packages-remove-0')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('preset-form-packages-add')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('preset-form-sources-row-0')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('preset-form-sources-remove-0')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('preset-form-sources-add')),
           findsOneWidget,
         );
 
@@ -337,17 +386,24 @@ void main() {
         await _tapChip(tester, 'rust');
         expect(_chipSelected(tester, 'rust'), isFalse);
 
-        // The free apt lists stay typed (comma-separated tokens).
-        await tester.enterText(
-          find.byKey(const ValueKey('preset-packages-field')),
-          'curl, jq',
-        );
-        await tester.enterText(
-          find.byKey(const ValueKey('preset-sources-field')),
+        // The free apt lists stay typed — as rows (issue #902): curl in the
+        // first row, jq in a row the Add button appended, and one empty row
+        // the submit drops (today's trim/empty-drop rule, applied per row).
+        await _typeRow(tester, 'preset-form-packages', 0, 'curl');
+        await _tapRowControl(tester, 'preset-form-packages', 'add');
+        await _typeRow(tester, 'preset-form-packages', 1, 'jq');
+        await _tapRowControl(tester, 'preset-form-packages', 'add');
+        await _typeRow(
+          tester,
+          'preset-form-sources',
+          0,
           'deb https://packages.example.com/debian',
         );
+        await _tapRowControl(tester, 'preset-form-sources', 'add');
 
-        await tester.tap(find.byKey(const ValueKey('preset-form-submit')));
+        final submit = find.byKey(const ValueKey('preset-form-submit'));
+        await tester.ensureVisible(submit);
+        await tester.tap(submit);
         await tester.pumpAndSettle();
 
         // The submitted descriptor carries the picked names in the pick's
@@ -386,7 +442,8 @@ void main() {
         expect(_chipSelected(tester, 'redis'), isFalse);
 
         // The name is the immutable reference key: pre-filled and read-only
-        // in edit; the free lists pre-fill from the descriptor (unchanged).
+        // in edit; the apt rows pre-fill one row per existing entry
+        // (issue #902 — the descriptor's flat lists, one per row).
         final name = find.byKey(const ValueKey('preset-name-field'));
         expect(
           tester.widget<TextFormField>(name).controller?.text,
@@ -395,7 +452,7 @@ void main() {
         expect(
           tester
               .widget<TextFormField>(
-                find.byKey(const ValueKey('preset-packages-field')),
+                find.byKey(const ValueKey('preset-form-packages-row-0')),
               )
               .controller
               ?.text,
@@ -404,7 +461,7 @@ void main() {
         expect(
           tester
               .widget<TextFormField>(
-                find.byKey(const ValueKey('preset-sources-field')),
+                find.byKey(const ValueKey('preset-form-sources-row-0')),
               )
               .controller
               ?.text,
@@ -416,7 +473,9 @@ void main() {
         await _tapChip(tester, 'postgres');
         expect(_chipSelected(tester, 'postgres'), isFalse);
 
-        await tester.tap(find.byKey(const ValueKey('preset-form-submit')));
+        final submit = find.byKey(const ValueKey('preset-form-submit'));
+        await tester.ensureVisible(submit);
+        await tester.tap(submit);
         await tester.pumpAndSettle();
 
         // The edit carries the descriptor's typed lists under the immutable
@@ -429,6 +488,76 @@ void main() {
             sources: ['deb https://packages.example.com/debian'],
           ),
         ]);
+        expect(find.byType(Dialog), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'the rows add and remove — the Add appends, rows go to zero, the '
+      'submit drops the empty ones',
+      (tester) async {
+        final repo = await _pumpForm(tester);
+
+        // The create flow starts with one empty row per list, the Add
+        // button below it (issue #902).
+        expect(
+          find.byKey(const ValueKey('preset-form-packages-row-0')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('preset-form-packages-add')),
+          findsOneWidget,
+        );
+
+        // The Add button appends an empty row: curl in the first, jq in the
+        // appended one.
+        await _typeRow(tester, 'preset-form-packages', 0, 'curl');
+        await _tapRowControl(tester, 'preset-form-packages', 'add');
+        expect(
+          find.byKey(const ValueKey('preset-form-packages-row-1')),
+          findsOneWidget,
+        );
+        await _typeRow(tester, 'preset-form-packages', 1, 'jq');
+
+        // The remove button drops its row — the rows re-index.
+        await _tapRowControl(tester, 'preset-form-packages', 'remove-0');
+        expect(
+          find.byKey(const ValueKey('preset-form-packages-row-1')),
+          findsNothing,
+        );
+        expect(
+          tester
+              .widget<TextFormField>(
+                find.byKey(const ValueKey('preset-form-packages-row-0')),
+              )
+              .controller
+              ?.text,
+          'jq',
+        );
+
+        // Rows go to zero — the Add button remains.
+        await _tapRowControl(tester, 'preset-form-packages', 'remove-0');
+        expect(
+          find.byKey(const ValueKey('preset-form-packages-row-0')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('preset-form-packages-add')),
+          findsOneWidget,
+        );
+
+        await tester.enterText(
+          find.byKey(const ValueKey('preset-name-field')),
+          'bare',
+        );
+        final submit = find.byKey(const ValueKey('preset-form-submit'));
+        await tester.ensureVisible(submit);
+        await tester.tap(submit);
+        await tester.pumpAndSettle();
+
+        // The submit drops the trim-empty rows: no rows stand, the wire's
+        // flat list is empty — the shape unchanged.
+        expect(repo.createdPresets, [const OrbPresetRecord(name: 'bare')]);
         expect(find.byType(Dialog), findsNothing);
       },
     );
@@ -474,16 +603,19 @@ void main() {
       await _pumpForm(tester, catalogue: _catalogueRows, settings: settings);
 
       // The headings keep the existing keys' words (Toolchains / Services
-      // are the same in FR); the free lists' labels render in FR.
+      // are the same in FR); the apt rows' headings render in FR, and the
+      // rows' Add button with them (issue #902).
       expect(find.text('Nouveau préréglage'), findsOneWidget);
       expect(find.text('Nom du préréglage'), findsOneWidget);
       expect(find.text('Toolchains'), findsOneWidget);
       expect(find.text('Services'), findsOneWidget);
       expect(find.text('Paquets'), findsOneWidget);
       expect(find.text('Sources'), findsOneWidget);
+      expect(find.text('+ Ajouter'), findsNWidgets(2));
       // No English copy leaks into the FR render.
       expect(find.text('New image preset'), findsNothing);
       expect(find.text('Packages'), findsNothing);
+      expect(find.text('+ Add'), findsNothing);
     });
   });
 }
