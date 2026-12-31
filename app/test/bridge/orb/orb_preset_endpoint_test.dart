@@ -784,10 +784,12 @@ void main() {
     // the base image carries mechanism only), and a pick the app carries no
     // recipe for is refused with the generator's named reason
     // (`preset_recipe_missing`), the same rule the create/bind validation
-    // applies. php carries no recipe yet (its recipe lands entry by entry
-    // after the base slim), so the real oracle refuses it — no seam needed;
-    // flutter's recipe landed (#912, ADR-0017's first recipe ticket), so
-    // the same oracle accepts it — the acceptance twin below.
+    // applies. Every catalogue entry carries a recipe now (#914 landed the
+    // six remaining — php, rust, postgres, redis, typesense, mailhog,
+    // ADR-0017's lot after flutter), so the real oracle answers every pick
+    // satisfiable: the acceptance twin below runs the six through create +
+    // edit, and the refusal routes through the store's seam — a tightening
+    // oracle is the tests' route to the refusal.
     late Directory dir;
     late OrbPresetStore store;
     late BridgeServer server;
@@ -805,66 +807,92 @@ void main() {
 
     test('a create whose pick carries no install recipe is refused, '
         'nothing stored (issue #907, narrowed by #910)', () async {
-      // php carries no install recipe yet — the real oracle says so — the
-      // create refuses with the family's named reason, and the tier stays
-      // empty: a descriptor no image could satisfy is never stored.
-      final (status, body) = await _postRaw(
-        server.baseUri,
-        'api/orb/presets',
-        jsonEncode({
-          'name': 'dev',
-          'toolchains': ['php'],
-        }),
+      // The refusal routes through the store's seam: a tightening oracle
+      // (php unsatisfiable through it — every entry carries a recipe now,
+      // #914) — the create refuses with the family's named reason, and the
+      // tier stays empty: a descriptor no image could satisfy is never
+      // stored.
+      final seamDir = Directory('${dir.path}/presets-seam-create');
+      final seamServer = await BridgeServer.start(
+        port: 0,
+        presets: OrbPresetStore(
+          dir: seamDir,
+          pickSatisfiable: (pick) => pick != 'php',
+        ),
       );
+      try {
+        final (status, body) = await _postRaw(
+          seamServer.baseUri,
+          'api/orb/presets',
+          jsonEncode({
+            'name': 'dev',
+            'toolchains': ['php'],
+          }),
+        );
 
-      expect(status, 400);
-      final refused = jsonDecode(body) as Map<String, Object?>;
-      expect(refused['error'], 'preset_recipe_missing');
-      expect(refused['pick'], 'php');
-      final details = refused['details'] as String?;
-      expect(details, isNotNull);
-      expect(details, contains('php'));
-      expect(details, contains('recipe'));
-      expect(File('${dir.path}/presets/dev').existsSync(), isFalse);
+        expect(status, 400);
+        final refused = jsonDecode(body) as Map<String, Object?>;
+        expect(refused['error'], 'preset_recipe_missing');
+        expect(refused['pick'], 'php');
+        final details = refused['details'] as String?;
+        expect(details, isNotNull);
+        expect(details, contains('php'));
+        expect(details, contains('recipe'));
+        expect(File('${seamDir.path}/dev').existsSync(), isFalse);
+      } finally {
+        await seamServer.stop();
+      }
     });
 
     test('an edit whose pick carries no install recipe is refused, the '
         'stored descriptor untouched (issue #907, narrowed by #910)', () async {
       // Seed a satisfiable descriptor (node — recipe #851), then edit it
-      // onto an unsatisfiable pick: the refusal leaves the stored
-      // descriptor as it was — the edit never half-replaces.
-      await _postRaw(
-        server.baseUri,
-        'api/orb/presets',
-        jsonEncode({
+      // onto a pick the tightening seam refuses: the refusal leaves the
+      // stored descriptor as it was — the edit never half-replaces.
+      final seamDir = Directory('${dir.path}/presets-seam-edit');
+      final seamServer = await BridgeServer.start(
+        port: 0,
+        presets: OrbPresetStore(
+          dir: seamDir,
+          pickSatisfiable: (pick) => pick != 'php',
+        ),
+      );
+      try {
+        await _postRaw(
+          seamServer.baseUri,
+          'api/orb/presets',
+          jsonEncode({
+            'name': 'dev',
+            'toolchains': ['node'],
+          }),
+        );
+
+        final (status, body) = await _putRaw(
+          seamServer.baseUri,
+          'api/orb/presets',
+          jsonEncode({
+            'name': 'dev',
+            'toolchains': ['php'],
+          }),
+        );
+
+        expect(status, 400);
+        final refused = jsonDecode(body) as Map<String, Object?>;
+        expect(refused['error'], 'preset_recipe_missing');
+        expect(refused['pick'], 'php');
+        // The stored descriptor is untouched by the refused edit.
+        final file = File('${seamDir.path}/dev');
+        expect(file.existsSync(), isTrue);
+        expect(jsonDecode(file.readAsStringSync()), {
           'name': 'dev',
           'toolchains': ['node'],
-        }),
-      );
-
-      final (status, body) = await _putRaw(
-        server.baseUri,
-        'api/orb/presets',
-        jsonEncode({
-          'name': 'dev',
-          'toolchains': ['php'],
-        }),
-      );
-
-      expect(status, 400);
-      final refused = jsonDecode(body) as Map<String, Object?>;
-      expect(refused['error'], 'preset_recipe_missing');
-      expect(refused['pick'], 'php');
-      // The stored descriptor is untouched by the refused edit.
-      final file = File('${dir.path}/presets/dev');
-      expect(file.existsSync(), isTrue);
-      expect(jsonDecode(file.readAsStringSync()), {
-        'name': 'dev',
-        'toolchains': ['node'],
-        'services': <String>[],
-        'packages': <String>[],
-        'sources': <String>[],
-      });
+          'services': <String>[],
+          'packages': <String>[],
+          'sources': <String>[],
+        });
+      } finally {
+        await seamServer.stop();
+      }
     });
 
     test('a pick the app carries a recipe for is accepted — flutter (issue '
@@ -912,6 +940,71 @@ void main() {
       // The stored descriptor carries the edit.
       final file = File('${dir.path}/presets/dev');
       expect(jsonDecode(file.readAsStringSync()), jsonDecode(editBody));
+    });
+
+    test('the six remaining picks are accepted — create and edit (issue '
+        '#914)', () async {
+      // php, rust, postgres, redis, typesense, mailhog carry recipes now
+      // (#914, ADR-0017's lot after flutter): the real oracle answers
+      // every pick satisfiable — no seam needed. The create accepts each
+      // (the toolchains field for php/rust, the services field for the
+      // four services), and an edit onto each replaces the stored
+      // descriptor (the same surfaces the flutter twin runs through). The
+      // edit's companion pick rides the same tier as the pick (node is a
+      // toolchain, mysql a service — the store validates both fields
+      // against their kinds, #850).
+      for (final (pick, field, companion) in [
+        ('php', 'toolchains', 'node'),
+        ('rust', 'toolchains', 'node'),
+        ('postgres', 'services', 'mysql'),
+        ('redis', 'services', 'mysql'),
+        ('typesense', 'services', 'mysql'),
+        ('mailhog', 'services', 'mysql'),
+      ]) {
+        final preset = 'app-$pick';
+        final (createStatus, createBody) = await _postRaw(
+          server.baseUri,
+          'api/orb/presets',
+          jsonEncode({
+            'name': preset,
+            field: [pick],
+          }),
+        );
+
+        expect(createStatus, 201, reason: pick);
+        expect(jsonDecode(createBody), {
+          'name': preset,
+          'toolchains': field == 'toolchains' ? [pick] : <String>[],
+          'services': field == 'services' ? [pick] : <String>[],
+          'packages': <String>[],
+          'sources': <String>[],
+        }, reason: pick);
+
+        final (editStatus, editBody) = await _putRaw(
+          server.baseUri,
+          'api/orb/presets',
+          jsonEncode({
+            'name': preset,
+            field: [pick, companion],
+          }),
+        );
+
+        expect(editStatus, 200, reason: pick);
+        expect(jsonDecode(editBody), {
+          'name': preset,
+          'toolchains': field == 'toolchains' ? [pick, companion] : <String>[],
+          'services': field == 'services' ? [pick, companion] : <String>[],
+          'packages': <String>[],
+          'sources': <String>[],
+        }, reason: pick);
+        // The stored descriptor carries the edit.
+        final file = File('${dir.path}/presets/$preset');
+        expect(
+          jsonDecode(file.readAsStringSync()),
+          jsonDecode(editBody),
+          reason: pick,
+        );
+      }
     });
   });
 }

@@ -15,8 +15,9 @@
 ///
 /// Since ADR-0017 (issue #910) the base image carries **mechanism only** —
 /// no catalogue-entry install layers remain in it — so every entry installs
-/// through a preset-layer recipe ([OrbCatalogueRecipes]), and the recipes
-/// land entry by entry after the slim (flutter first). A pick resolves
+/// through a preset-layer recipe ([OrbCatalogueRecipes]): flutter landed
+/// first (#912), the six remaining — php, rust, postgres, redis, typesense,
+/// mailhog — with #914, so every entry is pickable now. A pick resolves
 /// through the recipe alone ([OrbCatalogue.isSatisfiable] answers it): a
 /// pick whose entry carries no install recipe yet is a named refusal
 /// ([OrbPresetRecipeMissingError]), never a silently dropped pick.
@@ -104,8 +105,9 @@ abstract class OrbCatalogue {
       pin: '22.14.0',
       companions: {'NPM_VERSION': '10.9.2'},
     ),
-    // php — the recipe lands entry by entry after the base slimming
-    // (ADR-0017): until it does, a php pick is the named refusal.
+    // php — recipe #914: the sury.org archive (noble's repos stop at 8.3 —
+    // the pin is not in them), the keyring + sources.list + the four php
+    // packages at the pin.
     OrbCatalogueEntry(
       name: 'php',
       kind: OrbCatalogueKind.toolchain,
@@ -121,7 +123,9 @@ abstract class OrbCatalogue {
       arg: 'FLUTTER_VERSION',
       pin: '3.50.1',
     ),
-    // rust — the recipe lands entry by entry after the slimming.
+    // rust — recipe #914: rustup at the pinned toolchain (minimal profile)
+    // under CARGO_HOME/RUSTUP_HOME, plus the Tauri 2 prerequisites and the
+    // C build deps re-installed in the recipe's own RUN.
     OrbCatalogueEntry(
       name: 'rust',
       kind: OrbCatalogueKind.toolchain,
@@ -151,28 +155,32 @@ abstract class OrbCatalogue {
             '174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91',
       },
     ),
-    // postgres — the recipe lands entry by entry after the slimming.
+    // postgres — recipe #914: the official pgdg repo (keyring +
+    // sources.list) at the pinned major.
     OrbCatalogueEntry(
       name: 'postgres',
       kind: OrbCatalogueKind.service,
       arg: 'POSTGRES_VERSION',
       pin: '16',
     ),
-    // redis — the recipe lands entry by entry after the slimming.
+    // redis — recipe #914: the source build at the pinned tag (make
+    // install), the build deps re-installed in the recipe's own RUN.
     OrbCatalogueEntry(
       name: 'redis',
       kind: OrbCatalogueKind.service,
       arg: 'REDIS_VERSION',
       pin: '7.4.0',
     ),
-    // typesense — the recipe lands entry by entry after the slimming.
+    // typesense — recipe #914: the official static-binary tarball with the
+    // pinned md5 verified before install.
     OrbCatalogueEntry(
       name: 'typesense',
       kind: OrbCatalogueKind.service,
       arg: 'TYPESENSE_VERSION',
       pin: '28.0',
     ),
-    // mailhog — the recipe lands entry by entry after the slimming.
+    // mailhog — recipe #914: the official release binary at the pinned
+    // version.
     OrbCatalogueEntry(
       name: 'mailhog',
       kind: OrbCatalogueKind.service,

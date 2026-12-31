@@ -146,42 +146,75 @@ void main() {
       expect(bare, isNot(first));
     });
 
-    test('a pick whose entry carries no install recipe is a named refusal '
-        '(issue #907, narrowed by #910 / ADR-0017)', () {
-      // The base image carries mechanism only — the recipe is the whole
-      // rule: every catalogue entry the app ships no recipe for (php, rust,
-      // postgres, redis, typesense, mailhog — their recipes land entry by
-      // entry after the slim; flutter's landed with #912) is refused at
-      // generation with the pick named, under the REAL oracle: never a
-      // silently dropped pick, and the same reason the store's
-      // create/bind validation refuses.
+    test('every catalogue entry carries an install recipe — the '
+        'data-driven refusal set is empty (issue #914)', () {
+      // ADR-0017's lot after flutter: php, rust, postgres, redis,
+      // typesense and mailhog landed with #914 — every catalogue entry the
+      // app ships installs through a recipe, so isSatisfiable answers true
+      // for all of them (data-driven through recipeFor — no other lib
+      // change) and the refusal set the generation loop covers is empty.
       for (final entry in OrbCatalogue.entries) {
-        if (OrbCatalogueRecipes.recipeFor(entry.name) != null) continue;
-        // The descriptor's pick field per kind — the wire's plural form
-        // (toolchains / services), not the catalogue row's kind word.
-        final field = entry.kind == OrbCatalogueKind.toolchain
-            ? 'toolchains'
-            : 'services';
         expect(
-          () => OrbPresetDockerfile.generate(
-            baseTag: 'orb:base-abc123def456',
-            descriptor: {
-              'name': 'app-${entry.name}',
-              field: [entry.name],
-            },
-          ),
-          throwsA(
-            isA<OrbPresetRecipeMissingError>()
-                .having((e) => e.pick, 'pick', entry.name)
-                .having(
-                  (e) => e.message,
-                  'message',
-                  allOf(contains(entry.name), contains('recipe')),
-                ),
-          ),
+          OrbCatalogueRecipes.recipeFor(entry.name),
+          isNotNull,
+          reason: entry.name,
+        );
+        expect(
+          OrbCatalogue.isSatisfiable(entry.name),
+          isTrue,
           reason: entry.name,
         );
       }
+    });
+
+    test('a pick the oracle says is unsatisfiable is a named refusal — the '
+        'seam routes it (issue #907, narrowed by #910 / ADR-0017)', () {
+      // The base image carries mechanism only — the recipe is the whole
+      // rule: a pick whose entry carries no recipe is refused at generation
+      // with the pick named, never a silently dropped pick, and the same
+      // reason the store's create/bind validation refuses. Every entry
+      // carries a recipe now (#914), so the data-driven refusal loop covers
+      // nothing real: the tests route the refusal through the generator's
+      // [satisfiable] seam — the tightening seam (a permissive seam can
+      // never bypass the recipe backstop).
+      expect(
+        () => OrbPresetDockerfile.generate(
+          baseTag: 'orb:base-abc123def456',
+          descriptor: nodeDescriptor,
+          satisfiable: (pick) => false,
+        ),
+        throwsA(
+          isA<OrbPresetRecipeMissingError>()
+              .having((e) => e.pick, 'pick', 'node')
+              .having(
+                (e) => e.message,
+                'message',
+                allOf(contains('node'), contains('recipe')),
+              ),
+        ),
+      );
+      // The service field refuses the same way — the descriptor's pick
+      // field per kind (the wire's plural form, services), not the
+      // catalogue row's kind word.
+      expect(
+        () => OrbPresetDockerfile.generate(
+          baseTag: 'orb:base-abc123def456',
+          descriptor: {
+            'name': 'app-mysql',
+            'services': ['mysql'],
+          },
+          satisfiable: (pick) => pick != 'mysql',
+        ),
+        throwsA(
+          isA<OrbPresetRecipeMissingError>()
+              .having((e) => e.pick, 'pick', 'mysql')
+              .having(
+                (e) => e.message,
+                'message',
+                allOf(contains('mysql'), contains('recipe')),
+              ),
+        ),
+      );
     });
 
     test('a pick outside the catalogue is a named refusal', () {
@@ -942,6 +975,650 @@ void main() {
             script: enforcement.single,
             env: args,
             fakes: {'flutter': 'Flutter 99.0.0 • channel stable'},
+          ),
+          isNot(0),
+        );
+      },
+    );
+  });
+
+  group('the php recipe (issue #914)', () {
+    // The php pick: a toolchain pick, nothing else — the recipe's layer in
+    // isolation.
+    const phpDescriptor = <String, Object?>{
+      'name': 'php-app',
+      'toolchains': ['php'],
+      'services': <String>[],
+      'packages': <String>[],
+      'sources': <String>[],
+    };
+
+    test('the php pick generates the sury.org archive layer — keyring + '
+        'sources.list + the four php packages at the pin', () {
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: phpDescriptor,
+      );
+
+      // The catalogue's resolved pin (the entry's Dart constant — the
+      // single source, ADR-0017 / issue #910): the generated ARG carries
+      // exactly the version the Catalogue resolves for the entry — 8.5 is
+      // not in noble's archive (its repos stop at 8.3), so the pin rides
+      // the sury.org archive, no rolling latest (spec §5.1).
+      final php = OrbCatalogue.resolved().firstWhere(
+        (row) => row['name'] == 'php',
+      );
+      expect(dockerfile, contains('FROM orb:base-abc123def456'));
+      expect(dockerfile, contains('ARG PHP_VERSION=${php['version']}'));
+      // The base's pre-slimming php layer, ported verbatim: the signed-by
+      // keyring + the sources.list entry, then the four packages at the
+      // pin (cli, common, mbstring, xml), the lists cleaned (the base
+      // image's apt idiom).
+      expect(dockerfile, contains('https://packages.sury.org/php/apt.gpg'));
+      expect(
+        dockerfile,
+        contains('deb [signed-by=/usr/share/keyrings/sury-php.gpg]'),
+      );
+      expect(dockerfile, contains('https://packages.sury.org/php/ noble main'));
+      expect(dockerfile, contains(r'php${PHP_VERSION}-cli'));
+      expect(dockerfile, contains(r'php${PHP_VERSION}-common'));
+      expect(dockerfile, contains(r'php${PHP_VERSION}-mbstring'));
+      expect(dockerfile, contains(r'php${PHP_VERSION}-xml'));
+      expect(dockerfile, contains('rm -rf /var/lib/apt/lists/*'));
+    });
+
+    test('the php pin enforcement fails the build on version drift', () async {
+      // The enforcement mirrors the other recipes' idiom (spec §5.1):
+      // `php --version` is grepped against the pin — a drift makes the grep
+      // miss and the RUN (set -e) fail the build. The real binary answers
+      // "PHP <the version> (cli) …" — the grep anchors the pin at the
+      // line's head. Verified without a build: under /bin/sh against a
+      // fake php answering what the real binary answers.
+      if (skipOnNonPosixHost()) return;
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: phpDescriptor,
+      );
+      // The enforcement RUN: the generated RUN carrying the pin-check
+      // idiom (the grep against the pin ARG) — exactly one.
+      final enforcement = dockerfileRunInstructions(dockerfile)
+          .where((run) => run.contains('grep -q'))
+          .toList();
+      expect(enforcement, hasLength(1));
+      // The ARG defaults the Dockerfile pins — the environment docker
+      // expands into the build (what the RUN sees).
+      final args = dockerfileArgDefaults(dockerfile);
+      final pin = args['PHP_VERSION']!;
+
+      // The produced version matches the pin: the enforcement passes.
+      expect(
+        await runInstructionUnderShWithFakes(
+          script: enforcement.single,
+          env: args,
+          fakes: {'php': 'PHP $pin.2 (cli)'},
+        ),
+        0,
+      );
+      // A drift: the produced version differs from the pin — the build
+      // fails.
+      expect(
+        await runInstructionUnderShWithFakes(
+          script: enforcement.single,
+          env: args,
+          fakes: {'php': 'PHP 99.0.0 (cli)'},
+        ),
+        isNot(0),
+      );
+    });
+  });
+
+  group('the rust recipe (issue #914)', () {
+    // The rust pick: a toolchain pick, nothing else — the recipe's layer in
+    // isolation.
+    const rustDescriptor = <String, Object?>{
+      'name': 'rust-app',
+      'toolchains': ['rust'],
+      'services': <String>[],
+      'packages': <String>[],
+      'sources': <String>[],
+    };
+
+    test('the rust pick generates the rustup layer — the pinned toolchain '
+        'under CARGO_HOME/RUSTUP_HOME, the Tauri 2 prerequisites and the C '
+        'build deps re-installed in the recipe\'s own RUN', () {
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: rustDescriptor,
+      );
+
+      // The catalogue's resolved pin (the entry's Dart constant — the
+      // single source, ADR-0017 / issue #910): the generated ARG carries
+      // exactly the version the Catalogue resolves for the entry — the
+      // default toolchain rustup installs, no rolling stable (spec §5.1).
+      final rust = OrbCatalogue.resolved().firstWhere(
+        (row) => row['name'] == 'rust',
+      );
+      expect(dockerfile, contains('FROM orb:base-abc123def456'));
+      expect(dockerfile, contains('ARG RUST_VERSION=${rust['version']}'));
+      // The Tauri 2 Linux prerequisites + the C build deps the base's
+      // system layer carried for the Rust crates — re-installed inside the
+      // recipe's own RUN (the mysql recipe's apt idiom; the base stays
+      // mechanism-only, nothing rides back into it).
+      expect(
+        dockerfile,
+        contains('apt-get install -y --no-install-recommends'),
+      );
+      for (final pkg in [
+        'libwebkit2gtk-4.1-dev',
+        'libxdo-dev',
+        'libayatana-appindicator3-dev',
+        'librsvg2-dev',
+        'pkg-config',
+        'libssl-dev',
+        'libudev-dev',
+      ]) {
+        expect(dockerfile, contains(pkg), reason: pkg);
+      }
+      expect(dockerfile, contains('rm -rf /var/lib/apt/lists/*'));
+      // The rustup install at the pinned toolchain (minimal profile), the
+      // env sourced, the tools exercised at build time (the base's layer).
+      expect(
+        dockerfile,
+        contains(r'--default-toolchain "${RUST_VERSION}" --profile minimal'),
+      );
+      expect(dockerfile, contains(r'. "$HOME/.cargo/env"'));
+      expect(dockerfile, contains('rustc --version'));
+      expect(dockerfile, contains('cargo --version'));
+      // The catalogue recipes' install idiom — no custom ENV: the toolchain
+      // lives under the installer's defaults (CARGO_HOME/RUSTUP_HOME) and
+      // the bin tree symlinks into /usr/local/bin (cargo/rustc/rustup on
+      // PATH for every shell, the shims resolving their location through
+      // the symlink target — the flutter recipe's shape).
+      expect(dockerfile, contains('ln -s /root/.cargo/bin/* /usr/local/bin/'));
+      expect(dockerfile, isNot(contains('ENV ')));
+    });
+
+    test('the rust pin enforcement fails the build on version drift', () async {
+      // The enforcement mirrors the other recipes' idiom (spec §5.1):
+      // `rustc --version` and `cargo --version` are grepped against the
+      // pin — a drift makes a grep miss and the RUN (set -e) fail the
+      // build. The real binaries answer "rustc/cargo <the version> …" —
+      // the same pinned toolchain answers both. Verified without a build:
+      // under /bin/sh against fake rustc/cargo answering what the real
+      // binaries answer.
+      if (skipOnNonPosixHost()) return;
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: rustDescriptor,
+      );
+      // The enforcement RUN: the generated RUN carrying the pin-check
+      // idiom (the grep against the pin ARG) — exactly one.
+      final enforcement = dockerfileRunInstructions(dockerfile)
+          .where((run) => run.contains('grep -q'))
+          .toList();
+      expect(enforcement, hasLength(1));
+      // The ARG defaults the Dockerfile pins — the environment docker
+      // expands into the build (what the RUN sees).
+      final args = dockerfileArgDefaults(dockerfile);
+      final pin = args['RUST_VERSION']!;
+
+      // The produced versions match the pin: the enforcement passes.
+      expect(
+        await runInstructionUnderShWithFakes(
+          script: enforcement.single,
+          env: args,
+          fakes: {
+            'rustc': 'rustc $pin (abc1234 2026-01-01)',
+            'cargo': 'cargo $pin (abc1234 2026-01-01)',
+          },
+        ),
+        0,
+      );
+      // A rustc drift: the produced version differs from the pin — the
+      // build fails.
+      expect(
+        await runInstructionUnderShWithFakes(
+          script: enforcement.single,
+          env: args,
+          fakes: {
+            'rustc': 'rustc 99.0.0 (abc1234 2026-01-01)',
+            'cargo': 'cargo $pin (abc1234 2026-01-01)',
+          },
+        ),
+        isNot(0),
+      );
+      // A cargo drift: the same verdict.
+      expect(
+        await runInstructionUnderShWithFakes(
+          script: enforcement.single,
+          env: args,
+          fakes: {
+            'rustc': 'rustc $pin (abc1234 2026-01-01)',
+            'cargo': 'cargo 99.0.0 (abc1234 2026-01-01)',
+          },
+        ),
+        isNot(0),
+      );
+    });
+  });
+
+  group('the postgres recipe (issue #914)', () {
+    // The postgres pick: a service pick, nothing else — the recipe's layer
+    // in isolation.
+    const postgresDescriptor = <String, Object?>{
+      'name': 'postgres-app',
+      'toolchains': <String>[],
+      'services': ['postgres'],
+      'packages': <String>[],
+      'sources': <String>[],
+    };
+
+    test('the postgres pick generates the pgdg repo layer — the keyring + '
+        'sources.list at the pinned major', () {
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: postgresDescriptor,
+      );
+
+      // The catalogue's resolved pin (the entry's Dart constant — the
+      // single source, ADR-0017 / issue #910): the generated ARG carries
+      // exactly the version the Catalogue resolves for the entry — the
+      // pinned major, no rolling latest (spec §5.1).
+      final postgres = OrbCatalogue.resolved().firstWhere(
+        (row) => row['name'] == 'postgres',
+      );
+      expect(dockerfile, contains('FROM orb:base-abc123def456'));
+      expect(
+        dockerfile,
+        contains('ARG POSTGRES_VERSION=${postgres['version']}'),
+      );
+      // The base's pre-slimming postgres layer, ported verbatim: the
+      // official pgdg repo at the pinned major — the keyring + the
+      // sources.list entry (the signed-by idiom), then postgresql-<major>
+      // (the server, the clients and the postgres service user the
+      // entrypoint probes — #862 unchanged), the lists cleaned.
+      expect(
+        dockerfile,
+        contains('https://www.postgresql.org/media/keys/ACCC4CF8.asc'),
+      );
+      expect(
+        dockerfile,
+        contains(
+          'deb [signed-by=/usr/share/postgresql-common/pgdg/'
+          'apt.postgresql.org.asc]',
+        ),
+      );
+      expect(
+        dockerfile,
+        contains('http://apt.postgresql.org/pub/repos/apt noble-pgdg main'),
+      );
+      expect(dockerfile, contains(r'"postgresql-${POSTGRES_VERSION}"'));
+      expect(dockerfile, contains('rm -rf /var/lib/apt/lists/*'));
+    });
+
+    test(
+      'the postgres pin enforcement fails the build on version drift',
+      () async {
+        // The enforcement mirrors the other recipes' idiom (spec §5.1):
+        // `pg_config --version` is grepped against the pin — a drift makes
+        // the grep miss and the RUN (set -e) fail the build. The real
+        // binary answers "PostgreSQL <the major>.<minor>" — the grep
+        // carries the major (the catalogue's pin). Verified without a
+        // build: under /bin/sh against a fake pg_config answering what the
+        // real binary answers.
+        if (skipOnNonPosixHost()) return;
+        final dockerfile = OrbPresetDockerfile.generate(
+          baseTag: 'orb:base-abc123def456',
+          descriptor: postgresDescriptor,
+        );
+        // The enforcement RUN: the generated RUN carrying the pin-check
+        // idiom (the grep against the pin ARG) — exactly one.
+        final enforcement = dockerfileRunInstructions(dockerfile)
+            .where((run) => run.contains('grep -q'))
+            .toList();
+        expect(enforcement, hasLength(1));
+        // The ARG defaults the Dockerfile pins — the environment docker
+        // expands into the build (what the RUN sees).
+        final args = dockerfileArgDefaults(dockerfile);
+        final pin = args['POSTGRES_VERSION']!;
+
+        // The produced version matches the pin: the enforcement passes —
+        // the minor rolls within the pinned major, the fake answers a
+        // minor beside the pin (the enforcement's form).
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {'pg_config': 'PostgreSQL $pin.11'},
+          ),
+          0,
+        );
+        // A drift: the produced version differs from the pin — the build
+        // fails.
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {'pg_config': 'PostgreSQL 99.0'},
+          ),
+          isNot(0),
+        );
+      },
+    );
+  });
+
+  group('the redis recipe (issue #914)', () {
+    // The redis pick: a service pick, nothing else — the recipe's layer in
+    // isolation.
+    const redisDescriptor = <String, Object?>{
+      'name': 'redis-app',
+      'toolchains': <String>[],
+      'services': ['redis'],
+      'packages': <String>[],
+      'sources': <String>[],
+    };
+
+    test(
+      'the redis pick generates the source-build layer — the tag clone + '
+      'make install, the build deps re-installed in the recipe\'s own RUN',
+      () {
+        final dockerfile = OrbPresetDockerfile.generate(
+          baseTag: 'orb:base-abc123def456',
+          descriptor: redisDescriptor,
+        );
+
+        // The catalogue's resolved pin (the entry's Dart constant — the
+        // single source, ADR-0017 / issue #910): the generated ARG carries
+        // exactly the version the Catalogue resolves for the entry — the
+        // git tag the clone answers, no rolling latest (spec §5.1).
+        final redis = OrbCatalogue.resolved().firstWhere(
+          (row) => row['name'] == 'redis',
+        );
+        expect(dockerfile, contains('FROM orb:base-abc123def456'));
+        expect(dockerfile, contains('ARG REDIS_VERSION=${redis['version']}'));
+        // The build deps the slimming moved out of the base (they back the
+        // source build) — re-installed inside the recipe's own RUN (the
+        // mysql recipe's apt idiom; the base stays mechanism-only, nothing
+        // rides back into it).
+        expect(
+          dockerfile,
+          contains(
+            'apt-get install -y --no-install-recommends build-essential make '
+            'libc6-dev',
+          ),
+        );
+        expect(dockerfile, contains('rm -rf /var/lib/apt/lists/*'));
+        // The base's pre-slimming redis layer, ported verbatim: the tag
+        // clone + make + make install (the server, the clients and the
+        // sentinel land in /usr/local/bin — the binaries the entrypoint
+        // probes, #862 unchanged), the source tree cleaned, the server
+        // exercised at build time.
+        expect(dockerfile, contains(r'--branch "${REDIS_VERSION}"'));
+        expect(
+          dockerfile,
+          contains('https://github.com/redis/redis /usr/src/redis'),
+        );
+        expect(dockerfile, contains('make -C /usr/src/redis'));
+        expect(dockerfile, contains('make -C /usr/src/redis install'));
+        expect(dockerfile, contains('rm -rf /usr/src/redis'));
+        expect(dockerfile, contains('redis-server --version'));
+      },
+    );
+
+    test(
+      'the redis pin enforcement fails the build on version drift',
+      () async {
+        // The enforcement mirrors the other recipes' idiom (spec §5.1):
+        // `redis-server --version` is grepped against the pin — a drift
+        // makes the grep miss and the RUN (set -e) fail the build. The
+        // real binary answers "Redis server v=<the version> …" — the grep
+        // carries the `v=`. Verified without a build: under /bin/sh
+        // against a fake redis-server answering what the real binary
+        // answers.
+        if (skipOnNonPosixHost()) return;
+        final dockerfile = OrbPresetDockerfile.generate(
+          baseTag: 'orb:base-abc123def456',
+          descriptor: redisDescriptor,
+        );
+        // The enforcement RUN: the generated RUN carrying the pin-check
+        // idiom (the grep against the pin ARG) — exactly one.
+        final enforcement = dockerfileRunInstructions(dockerfile)
+            .where((run) => run.contains('grep -q'))
+            .toList();
+        expect(enforcement, hasLength(1));
+        // The ARG defaults the Dockerfile pins — the environment docker
+        // expands into the build (what the RUN sees).
+        final args = dockerfileArgDefaults(dockerfile);
+        final pin = args['REDIS_VERSION']!;
+
+        // The produced version matches the pin: the enforcement passes.
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {
+              'redis-server':
+                  'Redis server v=$pin sha=0 malloc=jemalloc bits=64 '
+                  'build=abc123',
+            },
+          ),
+          0,
+        );
+        // A drift: the produced version differs from the pin — the build
+        // fails.
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {
+              'redis-server':
+                  'Redis server v=99.0.0 sha=0 malloc=jemalloc bits=64 '
+                  'build=abc123',
+            },
+          ),
+          isNot(0),
+        );
+      },
+    );
+  });
+
+  group('the typesense recipe (issue #914)', () {
+    // The typesense pick: a service pick, nothing else — the recipe's
+    // layer in isolation.
+    const typesenseDescriptor = <String, Object?>{
+      'name': 'typesense-app',
+      'toolchains': <String>[],
+      'services': ['typesense'],
+      'packages': <String>[],
+      'sources': <String>[],
+    };
+
+    test('the typesense pick generates the static-binary layer — the pinned '
+        'md5 verified before install', () {
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: typesenseDescriptor,
+      );
+
+      // The catalogue's resolved pin (the entry's Dart constant — the
+      // single source, ADR-0017 / issue #910): the generated ARG carries
+      // exactly the version the Catalogue resolves for the entry — no
+      // rolling latest (spec §5.1).
+      final typesense = OrbCatalogue.resolved().firstWhere(
+        (row) => row['name'] == 'typesense',
+      );
+      expect(dockerfile, contains('FROM orb:base-abc123def456'));
+      expect(
+        dockerfile,
+        contains('ARG TYPESENSE_VERSION=${typesense['version']}'),
+      );
+      // The official release tarball on dl.typesense.org at the exact pin.
+      expect(
+        dockerfile,
+        contains(
+          r'https://dl.typesense.org/releases/${TYPESENSE_VERSION}/'
+          r'typesense-server-${TYPESENSE_VERSION}-linux-amd64.tar.gz',
+        ),
+      );
+      // The pinned md5 verified BEFORE install: the tarball carries the
+      // binary + its md5 sidecar, the comparison fails the build on a
+      // mismatch (a tampered or wrong-version binary never lands) — and
+      // the verification runs ahead of the install.
+      expect(dockerfile, contains('typesense-server typesense-server.md5.txt'));
+      expect(dockerfile, contains('md5sum /tmp/typesense-server'));
+      expect(
+        dockerfile.indexOf('md5sum'),
+        lessThan(dockerfile.indexOf('install /tmp/typesense-server')),
+      );
+      // The server binary installs into /usr/local/bin (the binary the
+      // entrypoint probes, #862 unchanged), the temp tree cleaned.
+      expect(
+        dockerfile,
+        contains(
+          'install /tmp/typesense-server /usr/local/bin/typesense-server',
+        ),
+      );
+      expect(
+        dockerfile,
+        contains(
+          'rm -rf /tmp/typesense.tar.gz /tmp/typesense-server '
+          '/tmp/typesense-server.md5.txt',
+        ),
+      );
+    });
+
+    test(
+      'the typesense pin enforcement fails the build on version drift',
+      () async {
+        // The enforcement mirrors the other recipes' idiom (spec §5.1):
+        // the server's version output is grepped against the pin — a drift
+        // makes the grep miss and the RUN (set -e) fail the build. The
+        // real binary answers its version on stdout/stderr ("Typesense
+        // <the version> …" — the base's own check merged both streams).
+        // Verified without a build: under /bin/sh against a fake
+        // typesense-server answering what the real binary answers.
+        if (skipOnNonPosixHost()) return;
+        final dockerfile = OrbPresetDockerfile.generate(
+          baseTag: 'orb:base-abc123def456',
+          descriptor: typesenseDescriptor,
+        );
+        // The enforcement RUN: the generated RUN carrying the pin-check
+        // idiom (the grep against the pin ARG) — exactly one.
+        final enforcement = dockerfileRunInstructions(dockerfile)
+            .where((run) => run.contains('grep -q'))
+            .toList();
+        expect(enforcement, hasLength(1));
+        // The ARG defaults the Dockerfile pins — the environment docker
+        // expands into the build (what the RUN sees).
+        final args = dockerfileArgDefaults(dockerfile);
+        final pin = args['TYPESENSE_VERSION']!;
+
+        // The produced version matches the pin: the enforcement passes.
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {'typesense-server': 'Typesense $pin'},
+          ),
+          0,
+        );
+        // A drift: the produced version differs from the pin — the build
+        // fails.
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {'typesense-server': 'Typesense 99.0'},
+          ),
+          isNot(0),
+        );
+      },
+    );
+  });
+
+  group('the mailhog recipe (issue #914)', () {
+    // The mailhog pick: a service pick, nothing else — the recipe's layer
+    // in isolation.
+    const mailhogDescriptor = <String, Object?>{
+      'name': 'mailhog-app',
+      'toolchains': <String>[],
+      'services': ['mailhog'],
+      'packages': <String>[],
+      'sources': <String>[],
+    };
+
+    test('the mailhog pick generates the release-binary layer — the official '
+        'binary at the pinned version', () {
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: mailhogDescriptor,
+      );
+
+      // The catalogue's resolved pin (the entry's Dart constant — the
+      // single source, ADR-0017 / issue #910): the generated ARG carries
+      // exactly the version the Catalogue resolves for the entry — no
+      // rolling latest (spec §5.1).
+      final mailhog = OrbCatalogue.resolved().firstWhere(
+        (row) => row['name'] == 'mailhog',
+      );
+      expect(dockerfile, contains('FROM orb:base-abc123def456'));
+      expect(dockerfile, contains('ARG MAILHOG_VERSION=${mailhog['version']}'));
+      // The base's pre-slimming mailhog layer, ported verbatim: the
+      // official release binary at the exact version, straight into
+      // /usr/local/bin (the binary the entrypoint probes, #862
+      // unchanged), made executable, exercised at build time.
+      expect(
+        dockerfile,
+        contains(
+          r'https://github.com/mailhog/MailHog/releases/download/'
+          r'v${MAILHOG_VERSION}/MailHog_linux_amd64',
+        ),
+      );
+      expect(dockerfile, contains('chmod +x /usr/local/bin/mailhog'));
+      expect(dockerfile, contains('mailhog -version'));
+    });
+
+    test(
+      'the mailhog pin enforcement fails the build on version drift',
+      () async {
+        // The enforcement mirrors the other recipes' idiom (spec §5.1):
+        // `mailhog -version` is grepped against the pin — a drift makes the
+        // grep miss and the RUN (set -e) fail the build. The grep is
+        // case-insensitive (the base's own idiom). Verified without a
+        // build: under /bin/sh against a fake mailhog answering what the
+        // real binary answers.
+        if (skipOnNonPosixHost()) return;
+        final dockerfile = OrbPresetDockerfile.generate(
+          baseTag: 'orb:base-abc123def456',
+          descriptor: mailhogDescriptor,
+        );
+        // The enforcement RUN: the generated RUN carrying the pin-check
+        // idiom (the grep against the pin ARG) — exactly one.
+        final enforcement = dockerfileRunInstructions(dockerfile)
+            .where((run) => run.contains('grep -q'))
+            .toList();
+        expect(enforcement, hasLength(1));
+        // The ARG defaults the Dockerfile pins — the environment docker
+        // expands into the build (what the RUN sees).
+        final args = dockerfileArgDefaults(dockerfile);
+        final pin = args['MAILHOG_VERSION']!;
+
+        // The produced version matches the pin: the enforcement passes.
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {'mailhog': 'MailHog $pin'},
+          ),
+          0,
+        );
+        // A drift: the produced version differs from the pin — the build
+        // fails.
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {'mailhog': 'MailHog 99.0.0'},
           ),
           isNot(0),
         );

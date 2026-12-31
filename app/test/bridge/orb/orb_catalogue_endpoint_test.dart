@@ -75,13 +75,13 @@ void main() {
       // and flutter (issue #912), the toolchain whose recipe lands first
       // after the base slim: the SDK pinned to a git tag, shallow-cloned
       // under /opt/flutter with its bin tree symlinked onto PATH.
-      // The `satisfiable` field (issue #907, narrowed by #910): only the
-      // entries the app carries an install recipe for resolve today —
-      // node (#851), python (#857), go (#858), mysql (#859) and flutter
-      // (#912 — the first recipe to land after the base slim, ADR-0017's
-      // sequencing: flutter first, the repo is a Flutter app); the other
-      // six are unsatisfiable until their recipe tickets land (php, rust,
-      // postgres, redis, typesense, mailhog).
+      // The `satisfiable` field (issue #907, narrowed by #910): every
+      // entry carries an install recipe now — node (#851), python (#857),
+      // go (#858), mysql (#859), flutter (#912 — the first recipe to land
+      // after the base slim, ADR-0017's sequencing: flutter first, the repo
+      // is a Flutter app) and the six remaining — php, rust, postgres,
+      // redis, typesense, mailhog (#914, ADR-0017's lot after flutter):
+      // the rows all answer satisfiable, every entry pickable.
       const expected = [
         {
           'name': 'node',
@@ -93,7 +93,7 @@ void main() {
           'name': 'php',
           'kind': 'toolchain',
           'version': '8.5',
-          'satisfiable': false,
+          'satisfiable': true,
         },
         {
           'name': 'flutter',
@@ -105,7 +105,7 @@ void main() {
           'name': 'rust',
           'kind': 'toolchain',
           'version': '1.100.1',
-          'satisfiable': false,
+          'satisfiable': true,
         },
         {
           'name': 'python',
@@ -123,25 +123,25 @@ void main() {
           'name': 'postgres',
           'kind': 'service',
           'version': '16',
-          'satisfiable': false,
+          'satisfiable': true,
         },
         {
           'name': 'redis',
           'kind': 'service',
           'version': '7.4.0',
-          'satisfiable': false,
+          'satisfiable': true,
         },
         {
           'name': 'typesense',
           'kind': 'service',
           'version': '28.0',
-          'satisfiable': false,
+          'satisfiable': true,
         },
         {
           'name': 'mailhog',
           'kind': 'service',
           'version': '1.0.1',
-          'satisfiable': false,
+          'satisfiable': true,
         },
         {
           'name': 'mysql',

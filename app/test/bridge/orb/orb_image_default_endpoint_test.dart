@@ -176,6 +176,46 @@ void main() {
       expect(jsonDecode(body), {'project': 'prj_1', 'preset': 'dev'});
     });
 
+    test('a reference to a preset whose picks carry recipes is accepted — '
+        'the six remaining (issue #914)', () async {
+      // The six remaining entries land their recipes (#914, ADR-0017's lot
+      // after flutter): the set surface's validation accepts each pick — the
+      // reference binds (the acceptance twin of the recipe-less refusal in
+      // the seam group below). The two tiers alike: toolchains for php and
+      // rust, services for the rest.
+      for (final (pick, field) in [
+        ('php', 'toolchains'),
+        ('rust', 'toolchains'),
+        ('postgres', 'services'),
+        ('redis', 'services'),
+        ('typesense', 'services'),
+        ('mailhog', 'services'),
+      ]) {
+        final preset = 'six-$pick';
+        final (createStatus, _) = await _postRaw(
+          server.baseUri,
+          'api/orb/presets',
+          jsonEncode({
+            'name': preset,
+            field: [pick],
+          }),
+        );
+        expect(createStatus, 201, reason: pick);
+
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          'api/orb/image-defaults',
+          jsonEncode({'project': 'prj_$pick', 'preset': preset}),
+        );
+
+        expect(status, 200, reason: pick);
+        expect(jsonDecode(body), {
+          'project': 'prj_$pick',
+          'preset': preset,
+        }, reason: pick);
+      }
+    });
+
     test('an unknown preset name is 404 preset_not_found — and stores '
         'nothing', () async {
       final (status, body) = await _postRaw(
@@ -246,13 +286,13 @@ void main() {
     // reference binds (issue #907, narrowed to recipe-only by #910 /
     // ADR-0017): a pick the app carries no install recipe for is the
     // family's named 400 `preset_recipe_missing` — never a reference to a
-    // preset that could never build an image. php carries no recipe yet
-    // (its recipe lands entry by entry after the base slim), so the real
-    // oracle refuses it — no seam needed; the descriptor arrives
-    // out-of-band (the tier is API-mutated — a file that got there any
-    // other way still resolves through `require`, which answers the row as
-    // stored, so the endpoint's own validation is what refuses the
-    // reference).
+    // preset that could never build an image. Every catalogue entry carries
+    // a recipe now (issue #914), so the real oracle answers every pick
+    // satisfiable — the refusal routes through the store's `pickSatisfiable`
+    // seam: the out-of-band descriptor (a file that got there any other way
+    // still resolves through `require`, which answers the row as stored)
+    // carries php, the seam makes it unsatisfiable, and the endpoint's own
+    // validation is what refuses the reference.
     late Directory dir;
     late BridgeServer server;
 
@@ -262,15 +302,18 @@ void main() {
       );
       final presets = Directory('${dir.path}/presets');
       await presets.create(recursive: true);
-      // The out-of-band descriptor: a stored preset whose pick the app
-      // carries no install recipe for — `require` resolves it (the file is
+      // The out-of-band descriptor: a stored preset whose pick the store's
+      // oracle refuses through the seam — `require` resolves it (the file is
       // named after its name), the endpoint's validation refuses the
       // reference.
       File('${presets.path}/dev')
           .writeAsStringSync('{"name": "dev", "toolchains": ["php"]}');
       server = await BridgeServer.start(
         port: 0,
-        presets: OrbPresetStore(dir: presets),
+        presets: OrbPresetStore(
+          dir: presets,
+          pickSatisfiable: (pick) => pick != 'php',
+        ),
         imageDefaults: OrbImageDefaultStore(
           file: File('${dir.path}/image-defaults.json'),
         ),
@@ -282,8 +325,9 @@ void main() {
       await dir.delete(recursive: true);
     });
 
-    test('a reference to a preset whose pick carries no install recipe is '
-        'refused, nothing stored (issue #907, narrowed by #910)', () async {
+    test('an out-of-band pick the oracle refuses is refused, nothing stored '
+        '(issue #907, narrowed by #910 — every entry carries a recipe now, '
+        '#914, so the refusal routes through the oracle seam)', () async {
       final (status, body) = await _postRaw(
         server.baseUri,
         'api/orb/image-defaults',
