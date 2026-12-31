@@ -2,35 +2,34 @@
 /// entries an image preset picks — toolchains and services, each pinned to
 /// an explicit version by the app (GLOSSARY: Catalogue, Toolchain).
 ///
-/// The catalogue carries the eight entries whose install recipes ship in
-/// the orb image: node+npm, php, flutter, rust (+ Tauri deps), postgres,
-/// redis, typesense, mailhog — plus python, mysql and go, which joined with
-/// their own recipe tickets (issues #857/#859/#858 — the
-/// python-build-standalone install_only tarball, the 8.4 LTS minimal
+/// The catalogue carries the eleven entries: node+npm, php, flutter, rust,
+/// python, go, postgres, redis, typesense, mailhog, and mysql — the eight
+/// whose install recipes shipped in the orb image, plus python, mysql and
+/// go, which joined with their own recipe tickets (issues #857/#859/#858 —
+/// the python-build-standalone install_only tarball, the 8.4 LTS minimal
 /// generic tarball, and the official dl.google.com/go tarball with its
 /// pinned sha256 — the entries whose recipes land in a preset image rather
 /// than the shipped one; go's mechanism is the research #830 settled on
 /// `research/orb-catalog-recipes`); extending the catalogue is an app
 /// release, never a runtime edit.
 ///
-/// Eight of the entries are **base-carried** — the mechanism base image
-/// installs them ([OrbEmbedded]'s base Dockerfile layers: php, flutter,
-/// rust, postgres, redis, typesense, mailhog, and node, whose recipe also
-/// carries it); python, mysql and go are recipe-only — the base carries
-/// only their pins, for the catalogue's single source. A pick resolves
-/// through either carrier (issue #907): [OrbCatalogue.isSatisfiable]
-/// answers it, the generator emits no layer for a base-carried pick, and
-/// the create/bind validation refuses a pick neither carrier resolves.
+/// Since ADR-0017 (issue #910) the base image carries **mechanism only** —
+/// no catalogue-entry install layers remain in it — so every entry installs
+/// through a preset-layer recipe ([OrbCatalogueRecipes]), and the recipes
+/// land entry by entry after the slim (flutter first). A pick resolves
+/// through the recipe alone ([OrbCatalogue.isSatisfiable] answers it): a
+/// pick whose entry carries no install recipe yet is a named refusal
+/// ([OrbPresetRecipeMissingError]), never a silently dropped pick.
 ///
-/// The pins resolve from the embedded Dockerfile — the single source of
-/// truth, the same ARG parse [OrbEmbedded.toolchain] rides (issue #354) —
-/// so a pin that moves there (an ARG bump) moves the catalogue with it:
-/// there is no hand-maintained copy to drift. Every entry answers an
+/// The pins live as **Dart constants** here — the single source (spec
+/// §5.1/§5.2, ADR-0017): the base Dockerfile no longer carries the
+/// catalogue entries' ARG defaults, so #354's embedded-Dockerfile parse is
+/// deprecated for catalogue entries. The catalogue is app-release-controlled,
+/// and there is no hand-maintained copy to drift. Every entry answers an
 /// explicit version; no rolling `latest` anywhere (spec §5.1).
 library;
 
 import 'orb_catalogue_recipes.dart';
-import 'orb_embedded.dart';
 
 /// The kind a catalogue entry is (spec #846, GLOSSARY Catalogue/Toolchain):
 /// a **toolchain** — a language/runtime stack an orb image installs (node,
@@ -48,14 +47,16 @@ enum OrbCatalogueKind {
 }
 
 /// One Catalogue entry: the name a preset picks it by, its kind, the
-/// embedded Dockerfile `ARG` whose default is its pin, and the carrier the
-/// base image provides it through (issue #907).
+/// Dockerfile `ARG` name its install recipe pins it under, and the pins
+/// that recipe emits — the entry's own pin and the companions its mechanism
+/// pins beside it.
 class OrbCatalogueEntry {
   const OrbCatalogueEntry({
     required this.name,
     required this.kind,
     required this.arg,
-    required this.baseCarried,
+    required this.pin,
+    this.companions = const {},
   });
 
   /// The entry's name — the key a preset picks it by (the catalogue's
@@ -66,176 +67,159 @@ class OrbCatalogueEntry {
   /// The entry's kind: a toolchain or a service (GLOSSARY).
   final OrbCatalogueKind kind;
 
-  /// The embedded Dockerfile `ARG` whose default pins this entry
-  /// (`NODE_VERSION` for the node+npm recipe, …). The version resolves
-  /// from it at read time, never frozen beside it (issue #354's
-  /// single-source rule): a pin that moves in the image definition moves
-  /// the catalogue with it.
+  /// The entry's own pin `ARG` name — the vocabulary the generated
+  /// Dockerfile emits it under (`NODE_VERSION` for the node+npm recipe, …).
+  /// The version resolves from [pin] at read time, never frozen beside it.
   final String arg;
 
-  /// Whether the base image carries the entry's install itself
-  /// ([OrbEmbedded]'s base Dockerfile layers install it — issue #907): a
-  /// generated Dockerfile adds no layer for a pick of a base-carried
-  /// entry, the base resolves it. `false` for the entries the base image
-  /// carries only their pins and the install recipe lands with a ticket
-  /// ([OrbCatalogueRecipes]). The declaration is data, not a derivation:
-  /// an entry added here says which way it is carried.
-  final bool baseCarried;
+  /// The entry's pinned version — the app-release-controlled Dart constant,
+  /// the single source for the ARG the generated Dockerfile emits (ADR-0017:
+  /// the base Dockerfile carries no catalogue-entry ARGs, so #354's
+  /// embedded-Dockerfile parse is deprecated for catalogue entries).
+  final String pin;
+
+  /// The companion `ARG`s the entry's recipe pins beside [arg], arg → pin:
+  /// node pins `NPM_VERSION` beside `NODE_VERSION` (the npm the node
+  /// tarball's install pins), go pins `GO_SHA256` beside `GO_VERSION` (the
+  /// download's pinned checksum, the typesense checksum idiom). Every
+  /// emitted ARG has one source: the companion's pin lives here, beside the
+  /// entry's — not in the recipe, not in the base image.
+  final Map<String, String> companions;
 }
 
 /// The app's Catalogue (spec #846, issue #847).
 abstract class OrbCatalogue {
-  /// The catalogue's entries — the eight whose install recipes ship in the
-  /// image, then the entries whose recipes land in a preset: mysql (issue
-  /// #859, the first), python (issue #857, the second — a toolchain, among
-  /// the toolchains) and go (issue #858, the third — also a toolchain) —
-  /// in the catalogue's order: the toolchains first, then the services
-  /// (the issue #847 enumeration). Every entry declares how it is carried
-  /// (issue #907): the base image's layers install eight of them (node is
-  /// dual-carried — its recipe also ships, and still wins at generation);
-  /// python, go and mysql carry only their pins, their installs landing
-  /// with their recipe tickets.
+  /// The catalogue's entries — the eleven, in the catalogue's order: the
+  /// toolchains first, then the services (the issue #847 enumeration).
+  /// Since ADR-0017 (issue #910) every entry installs through a
+  /// preset-layer recipe ([OrbCatalogueRecipes]); the base image carries
+  /// mechanism only.
   static const List<OrbCatalogueEntry> entries = [
-    // node — dual-carried (issue #907): the base image installs it, and
-    // the node recipe also ships (#851's layer — it wins at generation).
+    // node — the first recipe (#851): the official tarball install, npm
+    // pinned beside it as the recipe's companion ARG.
     OrbCatalogueEntry(
       name: 'node',
       kind: OrbCatalogueKind.toolchain,
       arg: 'NODE_VERSION',
-      baseCarried: true,
+      pin: '22.14.0',
+      companions: {'NPM_VERSION': '10.9.2'},
     ),
-    // php — base-carried: the base image's sury repository install layer
-    // (#907), so a php-only preset resolves without an install recipe.
+    // php — the recipe lands entry by entry after the base slimming
+    // (ADR-0017): until it does, a php pick is the named refusal.
     OrbCatalogueEntry(
       name: 'php',
       kind: OrbCatalogueKind.toolchain,
       arg: 'PHP_VERSION',
-      baseCarried: true,
+      pin: '8.5',
     ),
-    // flutter — base-carried: the base image's git-clone layer (#907).
+    // flutter — the recipe lands first after the slimming (ADR-0017's
+    // sequencing): until it does, a flutter pick is the named refusal.
     OrbCatalogueEntry(
       name: 'flutter',
       kind: OrbCatalogueKind.toolchain,
       arg: 'FLUTTER_VERSION',
-      baseCarried: true,
+      pin: '3.50.1',
     ),
-    // rust — base-carried: the base image's rustup layer (#907).
+    // rust — the recipe lands entry by entry after the slimming.
     OrbCatalogueEntry(
       name: 'rust',
       kind: OrbCatalogueKind.toolchain,
       arg: 'RUST_VERSION',
-      baseCarried: true,
+      pin: '1.100.1',
     ),
-    // python — recipe-only (issue #857): the base image carries only the
-    // pin, the install lands with the recipe.
+    // python — recipe #857: the python-build-standalone install_only
+    // tarball. The pin is the immutable release's full identity: the
+    // version + the build date (`3.13.18+20261215` — the release tag is the
+    // build date), no rolling latest.
     OrbCatalogueEntry(
       name: 'python',
       kind: OrbCatalogueKind.toolchain,
       arg: 'PYTHON_VERSION',
-      baseCarried: false,
+      pin: '3.13.18+20261215',
     ),
-    // go — recipe-only (issue #858): the base image carries only the pin.
+    // go — recipe #858: the official dl.google.com/go tarball. The pin is
+    // the bare version the tarball's file name carries — no `v` prefix —
+    // and its published sha256 rides beside it as the pinned companion.
     OrbCatalogueEntry(
       name: 'go',
       kind: OrbCatalogueKind.toolchain,
       arg: 'GO_VERSION',
-      baseCarried: false,
+      pin: '1.27.5',
+      companions: {
+        'GO_SHA256':
+            '174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91',
+      },
     ),
-    // postgres — base-carried: the base image's pgdg layer (#907).
+    // postgres — the recipe lands entry by entry after the slimming.
     OrbCatalogueEntry(
       name: 'postgres',
       kind: OrbCatalogueKind.service,
       arg: 'POSTGRES_VERSION',
-      baseCarried: true,
+      pin: '16',
     ),
-    // redis — base-carried: the base image's source-build layer (#907).
+    // redis — the recipe lands entry by entry after the slimming.
     OrbCatalogueEntry(
       name: 'redis',
       kind: OrbCatalogueKind.service,
       arg: 'REDIS_VERSION',
-      baseCarried: true,
+      pin: '7.4.0',
     ),
-    // typesense — base-carried: the base image's static-binary layer (#907).
+    // typesense — the recipe lands entry by entry after the slimming.
     OrbCatalogueEntry(
       name: 'typesense',
       kind: OrbCatalogueKind.service,
       arg: 'TYPESENSE_VERSION',
-      baseCarried: true,
+      pin: '28.0',
     ),
-    // mailhog — base-carried: the base image's release-binary layer (#907).
+    // mailhog — the recipe lands entry by entry after the slimming.
     OrbCatalogueEntry(
       name: 'mailhog',
       kind: OrbCatalogueKind.service,
       arg: 'MAILHOG_VERSION',
-      baseCarried: true,
+      pin: '1.0.1',
     ),
-    // mysql — recipe-only (issue #859): the base image carries only the
-    // pin, the install lands with the recipe.
+    // mysql — recipe #859: the 8.4 LTS minimal generic tarball; the pin is
+    // the three-component version the binaries' --version answers.
     OrbCatalogueEntry(
       name: 'mysql',
       kind: OrbCatalogueKind.service,
       arg: 'MYSQL_VERSION',
-      baseCarried: false,
+      pin: '8.4.13',
     ),
   ];
 
   /// The resolved catalogue: every entry with its name, its kind and its
   /// resolved pinned version — the rows `GET /api/orb/catalogue` answers
   /// (issue #847), each row carrying the additive `satisfiable` field
-  /// (issue #907) the client surfaces. The versions are read from the
-  /// embedded Dockerfile's ARG defaults ([OrbEmbedded.toolchain]'s parse,
-  /// issue #354): one parse per read, one lookup per entry. An entry whose
-  /// ARG the definition no longer carries is an app bug — it throws (the
-  /// endpoint's error adapter answers a 500), never a silently
-  /// version-less row.
+  /// (issue #907, narrowed to recipe-only by #910) the client surfaces.
+  /// The versions read straight from the entries' Dart pins
+  /// ([OrbCatalogueEntry.pin]) — the single source (ADR-0017): one lookup
+  /// per entry, no Dockerfile parse, no throw path.
   static List<Map<String, Object?>> resolved() {
-    final pins = _pins();
     return [
       for (final entry in entries)
         {
           'name': entry.name,
           'kind': entry.kind.wire,
-          'version': _pinOf(pins, entry),
+          'version': entry.pin,
           'satisfiable': isSatisfiable(entry.name),
         },
     ];
   }
 
-  /// Whether a pick of [name] resolves: the base image carries the
-  /// install ([OrbCatalogueEntry.baseCarried], issue #907) or the app
-  /// ships an install recipe ([OrbCatalogueRecipes]) — either answers the
-  /// pick. A name outside the catalogue is unsatisfiable (the defensive
-  /// twin of the generator's catalogue validation).
+  /// Whether a pick of [name] resolves: the app ships an install recipe for
+  /// the entry ([OrbCatalogueRecipes]) — since ADR-0017 (issue #910) the
+  /// base image carries mechanism only, so the recipe is the whole rule. A
+  /// pick whose entry carries no recipe yet is a named refusal
+  /// ([OrbPresetRecipeMissingError]), never a silently dropped pick. A name
+  /// outside the catalogue is unsatisfiable (the defensive twin of the
+  /// generator's catalogue validation).
   static bool isSatisfiable(String name) {
     for (final entry in entries) {
       if (entry.name == name) {
-        return entry.baseCarried || OrbCatalogueRecipes.recipeFor(name) != null;
+        return OrbCatalogueRecipes.recipeFor(name) != null;
       }
     }
     return false;
-  }
-
-  /// The Dockerfile ARG defaults, parsed once (#354's single source: the
-  /// parse [OrbEmbedded.toolchain] rides).
-  static Map<String, String> _pins() {
-    final pins = <String, String>{};
-    for (final line in OrbEmbedded.toolchain) {
-      final split = line.indexOf('=');
-      pins[line.substring(0, split)] = line.substring(split + 1);
-    }
-    return pins;
-  }
-
-  /// The entry's pin from the parsed ARG defaults — the embedded Dockerfile
-  /// always carries every catalogue ARG (the v1 recipes ship in it).
-  static String _pinOf(Map<String, String> pins, OrbCatalogueEntry entry) {
-    final version = pins[entry.arg];
-    if (version == null) {
-      throw StateError(
-        'catalogue entry ${entry.name}: the embedded Dockerfile carries no '
-        '${entry.arg} default',
-      );
-    }
-    return version;
   }
 }

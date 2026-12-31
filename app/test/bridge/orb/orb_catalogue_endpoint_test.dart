@@ -3,16 +3,16 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
-import 'package:opencodebridge/bridge/orb/orb_embedded.dart';
 
 /// The catalogue endpoint (spec #846, issue #847): `GET /api/orb/catalogue`
-/// answers the app's Catalogue — the eight entries whose install recipes
-/// ship in the image plus mysql (issue #859), python (issue #857) and go
-/// (issue #858, the third entry whose recipe lands in a preset image), each
-/// with its name, its kind (toolchain or service), its resolved pinned
-/// version and the additive `satisfiable` statement (issue #907: whether a
-/// pick of the entry resolves — the base image carries its install or the
-/// app ships an install recipe). Tested at the bridge HTTP seam (the One
+/// answers the app's Catalogue — the eleven entries (the eight whose
+/// install recipes shipped in the image, plus mysql (issue #859), python
+/// (issue #857) and go (issue #858, the third entry whose recipe lands in a
+/// preset image)), each with its name, its kind (toolchain or service), its
+/// resolved pinned version and the additive `satisfiable` statement (issue
+/// #907, narrowed to recipe-only by #910 / ADR-0017: whether the app ships
+/// an install recipe for the entry — the base image carries mechanism
+/// only). Tested at the bridge HTTP seam (the One
 /// boundary), prior art:
 /// the orb endpoint test family (`orb_endpoint_test.dart`,
 /// `orb_rebuild_endpoint_test.dart`).
@@ -54,11 +54,12 @@ void main() {
 
     test('200 with the catalogue\'s entries — name, kind, resolved pinned '
         'version, satisfiable', () async {
-      // The pins are the image definition's ARG defaults, hardcoded here as
-      // the independent expectations (the issue #354 convention: the
-      // endpoint resolves them off the Dockerfile and a hand-maintained
+      // The pins are the Catalogue's Dart constants, hardcoded here as the
+      // independent expectations (the arbiter since ADR-0017 / issue #910:
+      // the endpoint resolves them off the catalogue — the base Dockerfile
+      // carries no catalogue-entry ARGs anymore — and a hand-maintained
       // list must agree on both sides). The eight entries whose install
-      // recipes ship in the image — node+npm, php, flutter, rust (+ Tauri
+      // recipes shipped in the image — node+npm, php, flutter, rust (+ Tauri
       // deps), postgres, redis, typesense, mailhog — toolchains first, then
       // the services — plus python (issue #857), the toolchain whose recipe
       // lands in a preset image: the python-build-standalone install_only
@@ -71,9 +72,11 @@ void main() {
       // #858), the toolchain whose recipe lands in a preset image: the
       // official dl.google.com/go tarball, pinned to the bare version (no
       // `v` prefix) with its published sha256 verified before install.
-      // The `satisfiable` field (issue #907): every entry resolves today —
-      // the base image installs the eight base-carried entries, the recipes
-      // carry python/go/mysql.
+      // The `satisfiable` field (issue #907, narrowed by #910): only the
+      // entries the app carries an install recipe for resolve today —
+      // node (#851), python (#857), go (#858), mysql (#859); the other
+      // seven are unsatisfiable until their recipe tickets land (the
+      // recipes land entry by entry after the base slim, flutter first).
       const expected = [
         {
           'name': 'node',
@@ -85,19 +88,19 @@ void main() {
           'name': 'php',
           'kind': 'toolchain',
           'version': '8.5',
-          'satisfiable': true,
+          'satisfiable': false,
         },
         {
           'name': 'flutter',
           'kind': 'toolchain',
           'version': '3.50.1',
-          'satisfiable': true,
+          'satisfiable': false,
         },
         {
           'name': 'rust',
           'kind': 'toolchain',
           'version': '1.100.1',
-          'satisfiable': true,
+          'satisfiable': false,
         },
         {
           'name': 'python',
@@ -115,25 +118,25 @@ void main() {
           'name': 'postgres',
           'kind': 'service',
           'version': '16',
-          'satisfiable': true,
+          'satisfiable': false,
         },
         {
           'name': 'redis',
           'kind': 'service',
           'version': '7.4.0',
-          'satisfiable': true,
+          'satisfiable': false,
         },
         {
           'name': 'typesense',
           'kind': 'service',
           'version': '28.0',
-          'satisfiable': true,
+          'satisfiable': false,
         },
         {
           'name': 'mailhog',
           'kind': 'service',
           'version': '1.0.1',
-          'satisfiable': true,
+          'satisfiable': false,
         },
         {
           'name': 'mysql',
@@ -165,51 +168,6 @@ void main() {
           final version = row['version']! as String;
           expect(version, isNotEmpty);
           expect(version, isNot(contains('latest')));
-        }
-      },
-    );
-
-    test(
-      'the resolved versions are the pins the shipped image carries',
-      () async {
-        // The drift check (issue #354's single source of truth): the
-        // catalogue resolves its versions from the embedded Dockerfile's ARG
-        // defaults, so the version the endpoint answers for an entry must be
-        // exactly the pin the image definition carries for it — never frozen
-        // beside it.
-        final pins = <String, String>{
-          for (final line in OrbEmbedded.toolchain)
-            line.substring(0, line.indexOf('=')): line.substring(
-              line.indexOf('=') + 1,
-            ),
-        };
-        const entryArgs = {
-          'node': 'NODE_VERSION',
-          'php': 'PHP_VERSION',
-          'flutter': 'FLUTTER_VERSION',
-          'rust': 'RUST_VERSION',
-          'python': 'PYTHON_VERSION',
-          'go': 'GO_VERSION',
-          'postgres': 'POSTGRES_VERSION',
-          'redis': 'REDIS_VERSION',
-          'typesense': 'TYPESENSE_VERSION',
-          'mailhog': 'MAILHOG_VERSION',
-          'mysql': 'MYSQL_VERSION',
-        };
-
-        final (status, body) = await _get(server.baseUri, 'api/orb/catalogue');
-        expect(status, 200);
-        final decoded = jsonDecode(body) as Map<String, Object?>;
-        final entries = decoded['entries']! as List<Object?>;
-        expect(entries, hasLength(entryArgs.length));
-        for (final entry in entries) {
-          final row = entry! as Map<String, Object?>;
-          final name = row['name']! as String;
-          expect(
-            pins[entryArgs[name]],
-            row['version'],
-            reason: 'the $name entry answers the image definition\'s pin',
-          );
         }
       },
     );

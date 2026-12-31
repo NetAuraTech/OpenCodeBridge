@@ -346,16 +346,17 @@ void main() {
 
       test('OrbPresetRecipeMissingError maps to 400 preset_recipe_missing '
           'naming the pick (spec #846 §5.1, issues #851/#907)', () async {
-        // A pick neither the base image nor an install recipe carries
-        // (every catalogue entry is satisfiable today — the base carries
-        // eight of them, the recipes carry the rest — so the seam-built
-        // error stands for the refusal the validation and the generator
-        // raise): the family's named refusal, never the generic 500.
+        // A pick no install recipe carries — since #910 the base is
+        // mechanism-only, so the seven recipe-less catalogue entries
+        // refuse until their recipe tickets land (the seam-built error
+        // stands for the refusal the validation and the generator raise,
+        // in its real wording): the family's named refusal, never the
+        // generic 500.
         orbs.createError = OrbPresetRecipeMissingError(
           'php',
-          'the catalogue entry "php" is carried by neither the base image '
-              'nor an install recipe — its recipe lands with the entry\'s '
-              'recipe ticket',
+          'the catalogue entry "php" carries no install recipe — its '
+              'recipe lands with the entry\'s recipe ticket (the base '
+              'carries mechanism only, ADR-0017)',
         );
         final (status, body) = await send('POST', '/api/orbs', {
           'project': 'p1',

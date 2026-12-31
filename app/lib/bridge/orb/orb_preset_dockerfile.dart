@@ -2,10 +2,12 @@
 /// Dockerfile is **generated** from its descriptor plus the Catalogue's
 /// recipes ([OrbCatalogueRecipes]) — `FROM` the shared mechanism base
 /// ([OrbBuildContext.baseTagPrefix], the `orb:base-<hash>` image every
-/// preset image builds on), one layer per Catalogue pick (the node recipe
-/// first), the pinned version as a build ARG, and build-time pin
-/// enforcement that fails the build when the produced version drifts from
-/// the pin.
+/// preset image builds on — mechanism only since ADR-0017, issue #910: no
+/// catalogue-entry install layers remain in the base), one layer per
+/// Catalogue pick (the node recipe first), the pinned version as a build
+/// ARG (the Catalogue's Dart constants — the single source), and
+/// build-time pin enforcement that fails the build when the produced
+/// version drifts from the pin.
 ///
 /// Generation is a **pure function** of the descriptor + the Catalogue
 /// recipe: no docker, no build, no ambient state beyond the app's own
@@ -41,21 +43,19 @@ import '../../core/host/host_path_join.dart';
 import 'orb_build_context.dart';
 import 'orb_catalogue.dart';
 import 'orb_catalogue_recipes.dart';
-import 'orb_embedded.dart';
 import 'orb_preset_store.dart';
 
-/// A Catalogue pick neither carrier resolves (issue #851, extended by
-/// #907): the descriptor picked an entry the Catalogue carries (#847)
-/// whose install is carried by neither the base image nor an install
-/// recipe ([OrbCatalogue.isSatisfiable]) — generation refuses with the
-/// pick named rather than silently dropping the layer (the image would
-/// carry a pick it does not install). The recipe lands with the entry's
-/// recipe ticket; the refusal lifts with it. Every catalogue entry is
-/// satisfiable today (the eight base-carried entries resolve through the
-/// base image, python/go/mysql through their recipes), so the refusal is
-/// the defensive twin of the create/bind validation —
+/// A Catalogue pick whose entry carries no install recipe (spec #846 §5.1,
+/// issue #851; narrowed to recipe-only by #910 / ADR-0017): the descriptor
+/// picked an entry the Catalogue carries (#847) whose install the app ships
+/// no recipe for yet ([OrbCatalogue.isSatisfiable]) — generation refuses
+/// with the pick named rather than silently dropping the pick (the image
+/// would carry a pick it does not install). The base image carries
+/// mechanism only, so there is no other carrier that could answer it. The
+/// recipe lands with the entry's recipe ticket (the seven land entry by
+/// entry after the slimming, flutter first); the refusal lifts with it.
 /// [OrbPresetStore] refuses the same pick with the same reason before an
-/// image is ever ensured.
+/// image is ever ensured — one rule, one code.
 class OrbPresetRecipeMissingError implements Exception {
   const OrbPresetRecipeMissingError(this.pick, this.message);
 
@@ -79,20 +79,20 @@ abstract class OrbPresetDockerfile {
   /// recipe generate the same bytes — the output is verifiable without a
   /// build. The layers follow the Catalogue's order (the toolchains
   /// first, then the services — the node recipe first), each pick's ARGs
-  /// carry the Catalogue's resolved pin (the embedded Dockerfile's ARG
-  /// defaults, issue #354's single source), and the enforcement RUN fails
-  /// the build when a produced version drifts from its pin (spec §5.1).
+  /// carry the Catalogue's Dart-constant pin (ADR-0017's single source —
+  /// the entry's own pin or its companion pins), and the enforcement RUN
+  /// fails the build when a produced version drifts from its pin (spec
+  /// §5.1).
   /// The descriptor's free apt additions ride after the Catalogue's layers
   /// (issue #891): the sources register into the preset's sources list,
   /// the packages install on top of them (spec §5.1).
   ///
   /// A pick the Catalogue does not carry is [OrbToolchainUnknownError]; a
-  /// pick whose entry carries no install recipe resolves through the base
-  /// image when the entry is base-carried (issue #907 — no layer, the
-  /// base's Dockerfile installs it), and a pick neither carrier resolves
-  /// is [OrbPresetRecipeMissingError]; a malformed pick/addition field, or
-  /// a free apt package/source outside its content rule (a bare Debian
-  /// token, the strict https `deb`/`deb-src` shape), is
+  /// pick whose entry carries no install recipe is
+  /// [OrbPresetRecipeMissingError] (since ADR-0017 the recipe is the whole
+  /// rule — the base carries mechanism only); a malformed pick/addition
+  /// field, or a free apt package/source outside its content rule (a bare
+  /// Debian token, the strict https `deb`/`deb-src` shape), is
   /// [OrbPresetInvalidError] — the descriptor store's family (issue
   /// #850), never a silently wrong Dockerfile.
   static String generate({
@@ -152,35 +152,28 @@ abstract class OrbPresetDockerfile {
 
     // One layer per Catalogue pick, in the Catalogue's order — the
     // toolchains first, then the services (the node recipe first, #851).
-    // A pick resolves through either carrier (issue #907): the install
-    // recipe ships when the app carries one (recipe-first — the recipe
-    // layer wins even when the base also carries the entry, node's #851
-    // behavior); a pick with no recipe resolves through the base image
-    // when the oracle answers it satisfiable — no layer, the base's
-    // Dockerfile already installs the entry. A pick neither carrier
-    // resolves is the named refusal ([OrbPresetRecipeMissingError]),
-    // never a silently version-less image. The [satisfiable] seam
-    // replaces the oracle — the tests' route to the refusal (every
-    // catalogue entry is satisfiable today, so the real predicate never
-    // refuses).
+    // Since ADR-0017 (issue #910) the base image carries mechanism only,
+    // so the recipe is the whole rule: a pick whose entry carries no
+    // install recipe yet is the named refusal ([OrbPresetRecipeMissingError]),
+    // never a silently dropped pick. The [satisfiable] seam replaces the
+    // oracle: a tightening seam is the tests' route to the refusal (the
+    // real oracle already refuses the recipe-less entries); a permissive
+    // seam can never bypass the recipe backstop below.
     final oracle = satisfiable ?? OrbCatalogue.isSatisfiable;
-    final recipes = <OrbCatalogueRecipe>[];
+    for (final pick in picks) {
+      if (!oracle(pick)) throw _recipeMissing(pick);
+    }
+    final layers = <(OrbCatalogueEntry, OrbCatalogueRecipe)>[];
     for (final entry in OrbCatalogue.entries) {
       if (!picks.contains(entry.name)) continue;
       final recipe = OrbCatalogueRecipes.recipeFor(entry.name);
-      if (recipe == null) {
-        if (oracle(entry.name)) continue;
-        throw OrbPresetRecipeMissingError(
-          entry.name,
-          'the catalogue entry "${entry.name}" is carried by neither the '
-          'base image nor an install recipe — its recipe lands with the '
-          'entry\'s recipe ticket',
-        );
-      }
-      recipes.add(recipe);
+      // The backstop: a permissive seam that answers a recipe-less pick
+      // satisfiable still cannot bypass the refusal — the entry's recipe
+      // is what its layer is generated from.
+      if (recipe == null) throw _recipeMissing(entry.name);
+      layers.add((entry, recipe));
     }
 
-    final pins = _pins();
     final buffer = StringBuffer();
     buffer.writeln(
       '# Generated from the image preset "$name" (spec #846, issue #851).',
@@ -195,7 +188,7 @@ abstract class OrbPresetDockerfile {
     );
     buffer.writeln('FROM $baseTag');
 
-    if (recipes.isNotEmpty) {
+    if (layers.isNotEmpty) {
       buffer.writeln();
       buffer.writeln(
         '# The pinned versions (the catalogue\'s current pins — the '
@@ -205,12 +198,12 @@ abstract class OrbPresetDockerfile {
         '# freezes a version; the build installs the catalogue\'s pin, '
         'spec #846).',
       );
-      for (final recipe in recipes) {
+      for (final (entry, recipe) in layers) {
         for (final arg in recipe.args) {
-          buffer.writeln('ARG $arg=${_pin(pins, arg)}');
+          buffer.writeln('ARG $arg=${_pinOf(entry, arg)}');
         }
       }
-      for (final recipe in recipes) {
+      for (final (_, recipe) in layers) {
         buffer.writeln();
         buffer.writeln('# --- ${recipe.comment} ---');
         buffer.writeln(recipe.install);
@@ -219,7 +212,7 @@ abstract class OrbPresetDockerfile {
       // Build-time pin enforcement (spec §5.1): the produced version is
       // grepped against its pin — a drift fails the build here rather than
       // shipping a drifted image (the shipped image's idiom).
-      final checks = [for (final recipe in recipes) ...recipe.enforce];
+      final checks = [for (final (_, recipe) in layers) ...recipe.enforce];
       buffer.writeln();
       buffer.writeln(
         '# Enforce the pins at build time (spec §5.1): if a produced '
@@ -306,33 +299,31 @@ abstract class OrbPresetDockerfile {
   /// #846): the same `ARG=version` wire shape [OrbEmbedded.toolchain]
   /// answers — one line per pinned ARG of every Catalogue pick the
   /// descriptor carries, in the Catalogue's order — so the spawn answer
-  /// stamps the preset's resolved pins instead of the embedded image's
-  /// when an image is used. The pins resolve from the embedded Dockerfile's
-  /// ARG defaults (issue #354's single source), the same parse [generate]
-  /// rides: a pin that moves in the image definition moves the stamp with
-  /// it (never a prose copy).
+  /// stamps the preset's resolved pins instead of the base image's
+  /// mechanism pins when an image is used. The pins resolve from the
+  /// Catalogue's Dart constants (ADR-0017's single source — the entry's own
+  /// pin or its companion pins), the same resolution [generate] rides: a
+  /// pin that moves in the Catalogue moves the stamp with it (never a
+  /// prose copy).
   static List<String> toolchainPins(Map<String, Object?> descriptor) {
     final picks = <String>{
       ..._pickList(descriptor, 'toolchains'),
       ..._pickList(descriptor, 'services'),
     };
-    final pins = _pins();
     final lines = <String>[];
     // The Catalogue's order — the same order [generate] emits the layers.
     for (final entry in OrbCatalogue.entries) {
       if (!picks.contains(entry.name)) continue;
       final recipe = OrbCatalogueRecipes.recipeFor(entry.name);
-      // A pick the app carries no recipe for stamps no line: a
-      // base-carried pick (issue #907) resolves through the base image —
-      // its install is the base's own, no generated ARG rides with it —
-      // and a pick neither carrier resolves cannot reach here (the
-      // descriptor's image is ensured (generated) before the create, and
-      // [generate] refuses it; the store's create/bind validation
-      // refuses it earlier still). The skip is the defensive twin of
-      // that refusal, never a silently version-less line.
+      // A pick the app carries no recipe for stamps no line: since #910
+      // every pick installs through its recipe, so a recipe-less pick
+      // cannot reach here (the descriptor's image is ensured (generated)
+      // before the create, and [generate] refuses it; the store's
+      // create/bind validation refuses it earlier still). The skip is the
+      // defensive twin of that refusal, never a silently version-less line.
       if (recipe == null) continue;
       for (final arg in recipe.args) {
-        lines.add('$arg=${_pin(pins, arg)}');
+        lines.add('$arg=${_pinOf(entry, arg)}');
       }
     }
     return lines;
@@ -422,30 +413,35 @@ abstract class OrbPresetDockerfile {
     return items;
   }
 
-  /// The Dockerfile ARG defaults, parsed once — the single source of truth
-  /// (issue #354), the same parse [OrbCatalogue.resolved] rides: a pin
-  /// that moves in the image definition moves the generated ARG with it.
-  static Map<String, String> _pins() {
-    final pins = <String, String>{};
-    for (final line in OrbEmbedded.toolchain) {
-      final split = line.indexOf('=');
-      pins[line.substring(0, split)] = line.substring(split + 1);
-    }
-    return pins;
-  }
-
-  /// The pin [arg] resolves to — the embedded Dockerfile always carries
-  /// every recipe ARG (the v1 recipes ship in it); a missing one is an app
-  /// bug, a [StateError], never a silently version-less ARG (the same rule
-  /// [OrbCatalogue.resolved] answers).
-  static String _pin(Map<String, String> pins, String arg) {
-    final version = pins[arg];
-    if (version == null) {
+  /// The pin [arg] resolves to for [entry] — the entry's own ARG
+  /// ([OrbCatalogueEntry.arg]) resolves to [OrbCatalogueEntry.pin], a
+  /// companion ARG to its companion pin: the Catalogue's Dart constants,
+  /// the single source (ADR-0017 — the base Dockerfile carries no
+  /// catalogue-entry ARGs). An ARG the entry's recipe pins that neither the
+  /// entry nor its companions carries is an app bug, a [StateError], never
+  /// a silently version-less ARG (the same rule [OrbCatalogue.resolved]
+  /// answers).
+  static String _pinOf(OrbCatalogueEntry entry, String arg) {
+    if (arg == entry.arg) return entry.pin;
+    final companion = entry.companions[arg];
+    if (companion == null) {
       throw StateError(
-        'the embedded Dockerfile carries no $arg default — the recipe pin '
-        'cannot resolve',
+        'catalogue entry ${entry.name}: the recipe pins "$arg" but the '
+        'catalogue carries no pin for it',
       );
     }
-    return version;
+    return companion;
   }
+
+  /// The named refusal for a pick whose entry carries no install recipe
+  /// (spec #846 §5.1): the recipe lands with the entry's recipe ticket —
+  /// the base image carries mechanism only (ADR-0017), so no other carrier
+  /// could answer the pick.
+  static OrbPresetRecipeMissingError _recipeMissing(String pick) =>
+      OrbPresetRecipeMissingError(
+        pick,
+        'the catalogue entry "$pick" carries no install recipe — its '
+        'recipe lands with the entry\'s recipe ticket (the base carries '
+        'mechanism only, ADR-0017)',
+      );
 }

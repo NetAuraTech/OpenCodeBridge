@@ -255,36 +255,17 @@ void main() {
   group('OrbEmbedded.toolchain (issue #354)', () {
     // The pins are the spec §5.1 values, hardcoded here as the independent
     // expectations: a parser that reads them off the Dockerfile and a list
-    // that is hand-maintained in prose must agree on both sides.
+    // that is hand-maintained in prose must agree on both sides. Since
+    // ADR-0017 (issue #910) the base image carries **mechanism only** — the
+    // surfaced pins are the mechanism's own implementation pins, in the
+    // Dockerfile's order; the catalogue entries' pins live as Dart constants
+    // in the Catalogue and never surface here.
     const expectedPins = [
       'NODE_VERSION=22.14.0',
       'NPM_VERSION=10.9.2',
-      'PHP_VERSION=8.5',
-      'FLUTTER_VERSION=3.50.1',
-      'REDIS_VERSION=7.4.0',
-      'POSTGRES_VERSION=16',
-      'TYPESENSE_VERSION=28.0',
-      'MAILHOG_VERSION=1.0.1',
-      // mysql's pin rides the same parse (issue #859 — the catalogue's
-      // single source, issue #354; the base image itself does not install
-      // mysql: its binaries ride a preset's recipe).
-      'MYSQL_VERSION=8.4.13',
-      // python's pin rides the same parse (issue #857 — the catalogue's
-      // single source, issue #354; the base image itself does not install
-      // python: its binaries ride a preset's recipe — the pin is the full
-      // version + build date of the immutable release).
-      'PYTHON_VERSION=3.13.18+20261215',
-      // go's pins ride the same parse (issue #858 — the catalogue's single
-      // source, issue #354; the base image itself does not install go: its
-      // binaries ride a preset's recipe — the bare version, no `v` prefix,
-      // and the published sha256 the recipe verifies before install).
-      'GO_VERSION=1.27.5',
-      'GO_SHA256='
-          '174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91',
-      'GIT_VERSION=2.43',
       'OPENCODE_VERSION=2.2.7',
+      'GIT_VERSION=2.43',
       'GH_VERSION=2.103.3',
-      'RUST_VERSION=1.100.1',
     ];
 
     test('the surfaced toolchain is the Dockerfile ARG defaults', () {
@@ -300,22 +281,21 @@ void main() {
       // it does not echo a second list.
       final dockerfile = OrbEmbedded.files['Dockerfile']!;
       final bumped = dockerfile
-          .replaceFirst('FLUTTER_VERSION=3.50.1', 'FLUTTER_VERSION=3.50.2')
+          .replaceFirst('NODE_VERSION=22.14.0', 'NODE_VERSION=22.15.0')
           .replaceFirst('GH_VERSION=2.103.3', 'GH_VERSION=2.104.0');
       expect(bumped, isNot(dockerfile));
       final parsed = OrbEmbedded.parseToolchain(bumped);
       expect(parsed, isNot(OrbEmbedded.toolchain));
-      expect(parsed, contains('FLUTTER_VERSION=3.50.2'));
+      expect(parsed, contains('NODE_VERSION=22.15.0'));
       expect(parsed, contains('GH_VERSION=2.104.0'));
-      expect(parsed, isNot(contains('FLUTTER_VERSION=3.50.1')));
+      expect(parsed, isNot(contains('NODE_VERSION=22.14.0')));
       expect(parsed, isNot(contains('GH_VERSION=2.103.3')));
       // Every other pin still reads off the definition.
       expect(
         parsed,
         containsAll(
           expectedPins.where(
-            (p) =>
-                !p.startsWith('FLUTTER_VERSION') && !p.startsWith('GH_VERSION'),
+            (p) => !p.startsWith('NODE_VERSION') && !p.startsWith('GH_VERSION'),
           ),
         ),
       );
@@ -323,29 +303,41 @@ void main() {
   });
 
   group('OrbEmbedded (issue #92)', () {
-    test('the Dockerfile pins every toolchain as an ARG with a default', () {
+    test('the Dockerfile pins the mechanism as ARGs with defaults — and '
+        'carries no catalogue-entry ARG (ADR-0017, issue #910)', () {
       final dockerfile = OrbEmbedded.files['Dockerfile']!;
       for (final arg in [
         'BASE_IMAGE=ubuntu:24.04',
         'NODE_VERSION=22.14.0',
         'NPM_VERSION=10.9.2',
-        'PHP_VERSION=8.5',
-        'FLUTTER_VERSION=3.50.1',
-        'REDIS_VERSION=7.4.0',
-        'POSTGRES_VERSION=16',
-        'TYPESENSE_VERSION=28.0',
-        'MAILHOG_VERSION=1.0.1',
-        'MYSQL_VERSION=8.4.13',
-        'PYTHON_VERSION=3.13.18+20261215',
-        'GO_VERSION=1.27.5',
-        'GO_SHA256='
-            '174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91',
-        'GIT_VERSION=2.43',
         'OPENCODE_VERSION=2.2.7',
+        'GIT_VERSION=2.43',
         'GH_VERSION=2.103.3',
-        'RUST_VERSION=1.100.1',
       ]) {
         expect(dockerfile, contains('ARG $arg'), reason: 'missing pin: $arg');
+      }
+      // The catalogue's pins live as Dart constants in the Catalogue — no
+      // catalogue-entry ARG rides the base image anymore: the parse (#354)
+      // is deprecated for catalogue entries, and a stray ARG would be a
+      // second source to drift.
+      for (final arg in [
+        'PHP_VERSION',
+        'FLUTTER_VERSION',
+        'RUST_VERSION',
+        'PYTHON_VERSION',
+        'GO_VERSION',
+        'GO_SHA256',
+        'POSTGRES_VERSION',
+        'REDIS_VERSION',
+        'TYPESENSE_VERSION',
+        'MAILHOG_VERSION',
+        'MYSQL_VERSION',
+      ]) {
+        expect(
+          dockerfile,
+          isNot(contains('ARG $arg')),
+          reason: 'the base carries no catalogue pin: $arg',
+        );
       }
     });
 
@@ -354,17 +346,35 @@ void main() {
       expect(dockerfile, contains(r'@opencode/cli@${OPENCODE_VERSION}'));
     });
 
-    test('the typesense source is the official dl.typesense.org release with '
-        'the pinned md5 verified (the former download.typesense.org domain '
-        'is dead — the image must still build)', () {
-      final dockerfile = OrbEmbedded.files['Dockerfile']!;
-      expect(
-        dockerfile,
-        contains(r'dl.typesense.org/releases/${TYPESENSE_VERSION}/'),
-      );
-      expect(dockerfile, isNot(contains('download.typesense.org')));
-      expect(dockerfile, contains('typesense-server.md5.txt'));
-      expect(dockerfile, contains('md5sum'));
+    test('the base image is mechanism only — no catalogue-entry install '
+        'layer remains (ADR-0017, issue #910)', () {
+      // Every catalogue entry installs through a preset-layer recipe; the
+      // base carries the mandatory mechanism and nothing pickable. The
+      // markers below are the removed layers' fingerprints — a regression
+      // reintroducing one fails here. Comment lines are stripped first:
+      // the Dockerfile's own comments name the moved deps to point readers
+      // at the recipes, and prose is not an install layer.
+      final instructions = OrbEmbedded.files['Dockerfile']!
+          .split('\n')
+          .where((line) => !line.trimLeft().startsWith('#'))
+          .join('\n');
+      for (final marker in [
+        'packages.sury.org', // the php layer's repository
+        'flutter/flutter', // the flutter layer's git clone
+        'sh.rustup.rs', // the rust layer's rustup install
+        'apt.postgresql.org', // the postgres layer's pgdg repository
+        '/usr/src/redis', // the redis layer's source build
+        'dl.typesense.org', // the typesense layer's static binary
+        'MailHog', // the mailhog layer's release binary
+        'libwebkit2gtk', // the Tauri 2 prerequisites layer
+        'build-essential', // the toolchain build deps
+      ]) {
+        expect(
+          instructions,
+          isNot(contains(marker)),
+          reason: 'the base carries mechanism only — no "$marker"',
+        );
+      }
     });
 
     test('the entrypoint does the full boot prep and then serves opencode '

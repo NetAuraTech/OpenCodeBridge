@@ -57,14 +57,15 @@ class OrbImageBuilder {
   /// drained.
   final EventPublisher? emit;
 
-  /// The satisfiability oracle (issue #907), threaded into the generated
-  /// Dockerfile ([OrbPresetDockerfile.materialize] →
-  /// [OrbPresetDockerfile.generate]): whether a pick resolves through a
-  /// carrier — the base image's install or an install recipe
-  /// ([OrbCatalogue.isSatisfiable]). The seam replaces it for the tests'
-  /// route to the refusal (every catalogue entry is satisfiable today, so
-  /// the real oracle never refuses): a pick the oracle says is
-  /// unsatisfiable makes the generation refuse, before any build spawns.
+  /// The satisfiability oracle (issue #907, narrowed to recipe-only by
+  /// #910 / ADR-0017), threaded into the generated Dockerfile
+  /// ([OrbPresetDockerfile.materialize] → [OrbPresetDockerfile.generate]):
+  /// whether a pick resolves — the app ships an install recipe for the
+  /// entry ([OrbCatalogue.isSatisfiable]); the base carries mechanism only.
+  /// The seam replaces it for the tests' route to the refusal (a tightening
+  /// seam — the real oracle already refuses the recipe-less entries): a
+  /// pick the oracle says is unsatisfiable makes the generation refuse,
+  /// before any build spawns.
   final bool Function(String pick) _pickSatisfiable;
 
   /// The expected image tag for what is on disk right now:
@@ -114,8 +115,8 @@ class OrbImageBuilder {
     // The generated context (issue #851): the descriptor + the catalogue
     // recipes materialize under `images/<slug>/` — the `docker build`
     // context the preset image builds from. The satisfiability oracle
-    // rides along (issue #907): the generation refuses a pick neither
-    // carrier resolves before any build spawns.
+    // rides along (issue #907, narrowed by #910): the generation refuses
+    // a pick the app carries no install recipe for before any build spawns.
     final dir = await OrbPresetDockerfile.materialize(
       context: context,
       descriptor: descriptor,
@@ -145,7 +146,7 @@ class OrbImageBuilder {
     await _ensureBase();
     // The generated context (issue #851): re-materialized at every rebuild,
     // so the sweep builds what the descriptor + the catalogue carry today —
-    // the satisfiability oracle rides along (issue #907).
+    // the satisfiability oracle rides along (issue #907, narrowed by #910).
     final dir = await OrbPresetDockerfile.materialize(
       context: context,
       descriptor: descriptor,

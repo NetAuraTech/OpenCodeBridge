@@ -24,11 +24,11 @@
 // bare pump of the widget. The repository is the scripted fake the other
 // orbs-tab tests use (no real bridge).
 //
-// Issue #907: an entry the Catalogue marks **unsatisfiable** — neither the
-// base image nor an install recipe carries it — renders as a **disabled
-// chip** carrying the reason as its tooltip: the tap selects nothing, so
-// the surface never proposes a pick the bridge would refuse
-// `preset_recipe_missing`.
+// Issue #907: an entry the Catalogue marks **unsatisfiable** — no install
+// recipe carries it (#910 / ADR-0017: the base is mechanism-only) — renders
+// as a **disabled chip** carrying the reason as its tooltip: the tap
+// selects nothing, so the surface never proposes a pick the bridge would
+// refuse `preset_recipe_missing`.
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -85,11 +85,11 @@ const _catalogueRows = [
   ),
 ];
 
-/// The unsatisfiable-chip hint copy (issue #907), pinned inline — the
-/// locale key's EN answer the disabled chip carries as its tooltip.
+/// The unsatisfiable-chip hint copy (issue #907, copy narrowed by #910),
+/// pinned inline — the locale key's EN answer the disabled chip carries as
+/// its tooltip.
 const _unsatisfiableHint =
-    'The app cannot install this entry yet — neither the base image nor '
-    'an install recipe carries it.';
+    'The app cannot install this entry yet — no install recipe carries it.';
 
 /// A scripted [OrbsRepository] for the form tests (no real bridge): the
 /// Catalogue rows the pick chips render from (issue #900 — the wizard's
@@ -624,10 +624,10 @@ void main() {
           ],
         );
 
-        // The entry the app cannot install yet — neither the base image nor
-        // an install recipe carries it — renders as a disabled chip: no tap
-        // callback (`onSelected` null), the reason as its tooltip, and the
-        // tap selects nothing (the surface never proposes a pick the bridge
+        // The entry the app cannot install yet — no install recipe carries
+        // it (#910) — renders as a disabled chip: no tap callback
+        // (`onSelected` null), the reason as its tooltip, and the tap
+        // selects nothing (the surface never proposes a pick the bridge
         // would refuse).
         final chip = find.byKey(const ValueKey('preset-form-chip-future-db'));
         expect(chip, findsOneWidget);

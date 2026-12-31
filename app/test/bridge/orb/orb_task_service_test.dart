@@ -1215,19 +1215,23 @@ void main() {
 
         // The driver sees the sandbox's toolchain in the spawn answer — no
         // probe orb needed: the list is the image's pinned toolchains, read
-        // from the image definition (the Dockerfile ARGs).
+        // from the image definition (the Dockerfile ARGs). Since ADR-0017
+        // (issue #910) the base image carries mechanism only — the wake
+        // stamp is the mechanism's own pins.
         expect(task.toolchain, isNotNull);
         expect(
           task.toolchain,
           containsAll(const [
-            'FLUTTER_VERSION=3.50.1',
+            'NODE_VERSION=22.14.0',
+            'NPM_VERSION=10.9.2',
+            'OPENCODE_VERSION=2.2.7',
             'GIT_VERSION=2.43',
             'GH_VERSION=2.103.3',
           ]),
         );
         expect(
           task.toJson()['toolchain'],
-          containsAll(const ['FLUTTER_VERSION=3.50.1', 'GH_VERSION=2.103.3']),
+          containsAll(const ['NODE_VERSION=22.14.0', 'GH_VERSION=2.103.3']),
         );
       },
     );

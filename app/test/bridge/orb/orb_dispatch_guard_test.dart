@@ -680,12 +680,15 @@ void main() {
         imageDefaults: imageDefaults,
       );
       try {
+        // The edit carries a satisfiable service pick — mysql (#859's
+        // recipe): the store validates picks at create/edit (#910), and
+        // the guard's pass-through is what this test pins, not the pick.
         final (status, body) = await _putRaw(
           server.baseUri,
           '/api/orb/presets',
           jsonEncode({
             'name': 'dev',
-            'services': ['redis'],
+            'services': ['mysql'],
             'session': 'ses_caller',
           }),
         );
@@ -693,7 +696,7 @@ void main() {
         expect(jsonDecode(body), {
           'name': 'dev',
           'toolchains': <String>[],
-          'services': ['redis'],
+          'services': ['mysql'],
           'packages': <String>[],
           'sources': <String>[],
         });
