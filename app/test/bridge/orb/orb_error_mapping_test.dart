@@ -8,7 +8,6 @@ import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/docker/docker_repository_contract.dart';
 import 'package:opencodebridge/bridge/orb/orb_preset_dockerfile.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
-import 'package:opencodebridge/bridge/orb/orb_task_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
 import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/bridge/sessions/sessions_repository_contract.dart';
@@ -377,51 +376,6 @@ void main() {
           expect(body, {'error': 'internal_error', 'type': 'StateError'});
         },
       );
-    },
-  );
-
-  group(
-    'orb error mapping — the task-side family through the real OrbTaskService',
-    () {
-      late _FakeOrbs orbs;
-      late BridgeServer server;
-      late Uri base;
-      late Directory tempDir;
-
-      setUp(() async {
-        orbs = _FakeOrbs();
-        tempDir = await Directory.systemTemp.createTemp(
-          'orb_error_mapping_tasks',
-        );
-        final tasks = OrbTaskService(
-          orbs: orbs,
-          sessions: _FakeSessions(_FakeOpencode()),
-          file: File('${tempDir.path}/tasks.json'),
-          modelService: (url, password) =>
-              throw StateError('modelService not needed'),
-        );
-        server = await BridgeServer.start(port: 0, orbs: orbs, tasks: tasks);
-        base = server.baseUri;
-      });
-
-      tearDown(() async {
-        await server.stop();
-        tempDir.deleteSync(recursive: true);
-      });
-
-      test('OrbTaskNotFoundError maps to 404 with the id', () async {
-        final client = HttpClient();
-        final request = await client.postUrl(
-          base.replace(path: '/api/orb/wait'),
-        );
-        request.headers.contentType = ContentType.json;
-        request.write(jsonEncode({'id': 'unknown-1'}));
-        final response = await request.close();
-        final text = await response.transform(utf8.decoder).join();
-        client.close();
-        expect(response.statusCode, 404);
-        expect(jsonDecode(text), {'error': 'not_found', 'id': 'unknown-1'});
-      });
     },
   );
 }

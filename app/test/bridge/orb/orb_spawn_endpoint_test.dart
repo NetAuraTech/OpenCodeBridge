@@ -1,7 +1,8 @@
 // The spawn surface's HTTP endpoints (issue #99, spec §8.2/§8.3): `POST
-// /api/orb/spawn` and `POST /api/orb/wait` behind the global
-// orb_spawn/orb_wait tools. The service seams are the same fakes as the
-// task-service tests, driving the real OrbTaskService.
+// /api/orb/spawn` behind the global orb_spawn tool (issue #887 removed the
+// synchronous wait endpoint — the spawn answers immediately, the completion
+// notification is the only wake path). The service seams are the same fakes
+// as the task-service tests, driving the real OrbTaskService.
 
 import 'dart:async';
 import 'dart:convert';
@@ -586,7 +587,7 @@ void main() {
       }
     });
 
-    test('wait: false answers 201 with the dispatched task', () async {
+    test('answers 201 with the dispatched task', () async {
       final tasks = OrbTaskService(
         orbs: orbs,
         sessions: backend,
@@ -604,7 +605,6 @@ void main() {
           '/api/orb/spawn',
           jsonEncode({
             'task': 'do the thing',
-            'wait': false,
             'session': 'ses_caller',
             'directory': '/home/dev/shop',
           }),
@@ -654,7 +654,6 @@ void main() {
             '/api/orb/spawn',
             jsonEncode({
               'task': 'do the thing',
-              'wait': false,
               'session': 'ses_caller',
               'branch': 't353-branch-contract',
             }),
@@ -671,7 +670,8 @@ void main() {
       },
     );
 
-    test('wait: true (the default) answers the structured result', () async {
+    test('the dispatched task settles through the service — the spawn answered '
+        'the dispatch immediately (issue #887)', () async {
       final tasks = OrbTaskService(
         orbs: orbs,
         sessions: backend,
@@ -682,32 +682,43 @@ void main() {
         presetImages: pipeline.builder,
         imageDefaults: pipeline.defaults,
       );
-      orbs.listResult = [
-        _runningOrb(
-          pr: const OrbPr(state: 'open', url: 'https://gh/pr/9'),
-        ),
-      ];
-      backend.opencode.detailOf = (id) => _detail(id, outcome: 'succeeded');
-      backend.opencode.messagesResult = const [
-        SessionMessage(id: 'm', role: 'assistant', text: 'Shipped it.'),
-      ];
+      backend.opencode.detailOf = (id) => _detail(id);
       final server = await serverWith(tasks: tasks);
       try {
-        final (status, body) = await _postRaw(
+        final (status, spawnBody) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
+          '{"task": "do the thing", "session": "ses_caller"}',
         );
-        expect(status, 200);
-        final row = jsonDecode(body);
-        expect(row['status'], 'succeeded');
-        expect(row['summary'], 'Shipped it.');
-        expect(row['results'], [
-          'branch: orb/a1b2c3 @ $_remoteTip',
-          'PR: https://gh/pr/9',
-        ]);
-        expect(row['pr'], 'https://gh/pr/9');
-        expect(row['completed'], isNotNull);
+        // Issue #887: the answer is the dispatched task, immediately —
+        // no wait endpoint holds the call for the settle.
+        expect(status, 201);
+        final id = jsonDecode(spawnBody)['id'] as String;
+
+        // The orb session's turn ends; the watcher settles the record and
+        // the completion notification wakes the caller.
+        backend.opencode.detailOf = (id2) => _detail(id2, outcome: 'succeeded');
+        backend.opencode.messagesResult = const [
+          SessionMessage(id: 'm', role: 'assistant', text: 'All done.'),
+        ];
+
+        // Observe the settle through the service (the read that remains —
+        // the synchronous wait surface is gone).
+        var settled = tasks.task(id);
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (settled == null || !settled.isDone) {
+          if (DateTime.now().isAfter(deadline)) {
+            fail('the task did not settle before the deadline');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          settled = tasks.task(id);
+        }
+        expect(settled.status, 'succeeded');
+        expect(settled.summary, 'All done.');
+        expect(settled.branch, 'orb/a1b2c3');
+        // Issue #352: the verified push's remote tip lands on the record —
+        // the coverage survives the wait surface's removal.
+        expect(settled.sha, _remoteTip);
       } finally {
         await server.stop();
       }
@@ -751,7 +762,7 @@ void main() {
         final (status, body) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          '{"task": "do it", "wait": false, "session": "ses_gone"}',
+          '{"task": "do it", "session": "ses_gone"}',
         );
         expect(status, 400);
         expect(jsonDecode(body), {'error': 'project_unknown'});
@@ -789,7 +800,7 @@ void main() {
         final (status, body) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          '{"task": "do it", "wait": false, "session": "ses_caller"}',
+          '{"task": "do it", "session": "ses_caller"}',
         );
         expect(status, 400);
         final refused = jsonDecode(body) as Map<String, Object?>;
@@ -825,7 +836,7 @@ void main() {
         final (firstStatus, firstBody) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          '{"task": "do the first thing", "wait": false, "session": "ses_caller"}',
+          '{"task": "do the first thing", "session": "ses_caller"}',
         );
         expect(firstStatus, 201);
         final first = jsonDecode(firstBody) as Map<String, Object?>;
@@ -834,7 +845,7 @@ void main() {
         final (status, body) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          '{"task": "do the second thing", "wait": false, "session": "ses_caller"}',
+          '{"task": "do the second thing", "session": "ses_caller"}',
         );
         expect(status, 400);
         final refused = jsonDecode(body) as Map<String, Object?>;
@@ -873,14 +884,14 @@ void main() {
         await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          '{"task": "do the first thing", "wait": false, "session": "ses_caller", "orb": "worker"}',
+          '{"task": "do the first thing", "session": "ses_caller", "orb": "worker"}',
         );
         // A distinct, unused orb name creates a fresh clone and dispatches
         // onto it: the other orb's running task is irrelevant (parallelism).
         final (status, body) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          '{"task": "do the second thing", "wait": false, "session": "ses_caller", "orb": "variant"}',
+          '{"task": "do the second thing", "session": "ses_caller", "orb": "variant"}',
         );
         expect(status, 201);
         final row = jsonDecode(body) as Map<String, Object?>;
@@ -911,7 +922,7 @@ void main() {
         final (status, body) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          '{"task": "do it", "wait": false, "session": "ses_caller"}',
+          '{"task": "do it", "session": "ses_caller"}',
         );
         expect(status, 409);
         expect(jsonDecode(body), {
@@ -980,7 +991,6 @@ void main() {
           '/api/orb/spawn',
           jsonEncode({
             'task': 'do the thing',
-            'wait': false,
             'session': 'ses_caller',
             'image': 'dev',
           }),
@@ -1044,7 +1054,6 @@ void main() {
           '/api/orb/spawn',
           jsonEncode({
             'task': 'do the thing',
-            'wait': false,
             'session': 'ses_caller',
             'image': 'dev',
           }),
@@ -1073,7 +1082,6 @@ void main() {
           '/api/orb/spawn',
           jsonEncode({
             'task': 'do the thing',
-            'wait': false,
             'session': 'ses_caller',
             'image': 'nope',
           }),
@@ -1090,7 +1098,6 @@ void main() {
           '/api/orb/spawn',
           jsonEncode({
             'task': 'do the thing',
-            'wait': false,
             'session': 'ses_caller',
             'image': 'nope',
           }),
@@ -1122,7 +1129,6 @@ void main() {
           '/api/orb/spawn',
           jsonEncode({
             'task': 'do the thing',
-            'wait': false,
             'session': 'ses_caller',
             'image': 'dev',
           }),
@@ -1158,7 +1164,6 @@ void main() {
           '/api/orb/spawn',
           jsonEncode({
             'task': 'do the thing',
-            'wait': false,
             'session': 'ses_caller',
             'image': 'dev',
           }),
@@ -1227,7 +1232,6 @@ void main() {
           '/api/orb/spawn',
           jsonEncode({
             'task': 'do the thing',
-            'wait': false,
             'session': 'ses_caller',
             'image': 'dev',
           }),
@@ -1280,7 +1284,6 @@ void main() {
           '/api/orb/spawn',
           jsonEncode({
             'task': 'do the thing',
-            'wait': false,
             'session': 'ses_caller',
             'image': 'dev',
           }),
@@ -1297,7 +1300,6 @@ void main() {
           '/api/orb/spawn',
           jsonEncode({
             'task': 'do the thing',
-            'wait': false,
             'session': 'ses_caller',
             'image': 'dev',
           }),
@@ -1347,7 +1349,6 @@ void main() {
           '/api/orb/spawn',
           jsonEncode({
             'task': 'do the thing',
-            'wait': false,
             'session': 'ses_caller',
             'image': 'dev',
           }),
@@ -1428,7 +1429,6 @@ void main() {
           '/api/orb/spawn',
           jsonEncode({
             'task': 'do the thing',
-            'wait': false,
             'session': 'ses_caller',
             'image': 'dev',
           }),
@@ -1525,11 +1525,7 @@ void main() {
         final (status, body) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          jsonEncode({
-            'task': 'do the thing',
-            'wait': false,
-            'session': 'ses_caller',
-          }),
+          jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
         );
         expect(status, 201);
         // The lazy build ran the ensure chain — the default's preset, exactly
@@ -1591,11 +1587,7 @@ void main() {
           final (status, body) = await _postRaw(
             server.baseUri,
             '/api/orb/spawn',
-            jsonEncode({
-              'task': 'do the thing',
-              'wait': false,
-              'session': 'ses_caller',
-            }),
+            jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
           );
           expect(status, 400);
           final refused = jsonDecode(body) as Map<String, Object?>;
@@ -1634,7 +1626,6 @@ void main() {
           '/api/orb/spawn',
           jsonEncode({
             'task': 'do the thing',
-            'wait': false,
             'session': 'ses_caller',
             'image': 'full',
           }),
@@ -1667,11 +1658,7 @@ void main() {
         final (wakeStatus, wakeBody) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          jsonEncode({
-            'task': 'do the thing',
-            'wait': false,
-            'session': 'ses_caller',
-          }),
+          jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
         );
         expect(wakeStatus, 404);
         expect(jsonDecode(wakeBody), {
@@ -1683,11 +1670,7 @@ void main() {
         final (createStatus, createBody) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          jsonEncode({
-            'task': 'do the thing',
-            'wait': false,
-            'session': 'ses_caller',
-          }),
+          jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
         );
         expect(createStatus, 404);
         expect(jsonDecode(createBody), {
@@ -1715,11 +1698,7 @@ void main() {
         final (status, body) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          jsonEncode({
-            'task': 'do the thing',
-            'wait': false,
-            'session': 'ses_caller',
-          }),
+          jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
         );
         expect(status, 201);
         // No create, no docker call: the default parameterizes a creation
@@ -1751,11 +1730,7 @@ void main() {
         final (status, body) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          jsonEncode({
-            'task': 'do the thing',
-            'wait': false,
-            'session': 'ses_caller',
-          }),
+          jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
         );
         expect(status, 400);
         final refused = jsonDecode(body) as Map<String, Object?>;
@@ -1782,11 +1757,7 @@ void main() {
         final (status, body) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          jsonEncode({
-            'task': 'do the thing',
-            'wait': false,
-            'session': 'ses_caller',
-          }),
+          jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
         );
         expect(status, 400);
         final refused = jsonDecode(body) as Map<String, Object?>;
@@ -1858,11 +1829,7 @@ void main() {
         final (wakeStatus, wakeBody) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          jsonEncode({
-            'task': 'do the thing',
-            'wait': false,
-            'session': 'ses_caller',
-          }),
+          jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
         );
         expect(wakeStatus, 400);
         final refused = jsonDecode(wakeBody) as Map<String, Object?>;
@@ -1874,11 +1841,7 @@ void main() {
         final (createStatus, createBody) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          jsonEncode({
-            'task': 'do the thing',
-            'wait': false,
-            'session': 'ses_caller',
-          }),
+          jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
         );
         expect(createStatus, 400);
         final created = jsonDecode(createBody) as Map<String, Object?>;
@@ -1907,11 +1870,7 @@ void main() {
         final (status, body) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          jsonEncode({
-            'task': 'do the thing',
-            'wait': false,
-            'session': 'ses_caller',
-          }),
+          jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
         );
         expect(status, 400);
         final refused = jsonDecode(body) as Map<String, Object?>;
@@ -1943,11 +1902,7 @@ void main() {
           final (status, body) = await _postRaw(
             server.baseUri,
             '/api/orb/spawn',
-            jsonEncode({
-              'task': 'do the thing',
-              'wait': false,
-              'session': 'ses_caller',
-            }),
+            jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
           );
           expect(status, 400);
           final refused = jsonDecode(body) as Map<String, Object?>;
@@ -1977,7 +1932,6 @@ void main() {
             '/api/orb/spawn',
             jsonEncode({
               'task': 'do the thing',
-              'wait': false,
               'session': 'ses_caller',
               'image': 'dev',
             }),
@@ -1992,235 +1946,11 @@ void main() {
           final (status, body) = await _postRaw(
             server.baseUri,
             '/api/orb/spawn',
-            jsonEncode({
-              'task': 'do the thing',
-              'wait': false,
-              'session': 'ses_caller',
-            }),
+            jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
           );
           expect(status, 201);
           expect(jsonDecode(body)['id'], first['id']);
           expect(tasks.tasks, hasLength(1));
-        } finally {
-          await server.stop();
-        }
-      },
-    );
-  });
-
-  group('POST /api/orb/wait', () {
-    // Issue #880 (contract A): the image pipeline is wired here so the
-    // spawns below proceed exactly as they did before the refusal flip (the
-    // flip's own tests are the #880 group above).
-    setUp(() async {
-      pipeline = await _ImagePipeline.create();
-    });
-
-    tearDown(() async {
-      await pipeline.dispose();
-    });
-
-    test('without a task service answers 503', () async {
-      final server = await serverWith(tasks: null);
-      try {
-        final (status, body) = await _postRaw(
-          server.baseUri,
-          '/api/orb/wait',
-          '{"id": "task_x"}',
-        );
-        expect(status, 503);
-        expect(jsonDecode(body), {'error': 'opencode_unavailable'});
-      } finally {
-        await server.stop();
-      }
-    });
-
-    test('an unknown task id is a 404', () async {
-      final tasks = OrbTaskService(
-        orbs: orbs,
-        sessions: backend,
-        file: tasksFile,
-        modelService: modelClient,
-      );
-      final server = await serverWith(tasks: tasks);
-      try {
-        final (status, _) = await _postRaw(
-          server.baseUri,
-          '/api/orb/wait',
-          '{"id": "task_nope"}',
-        );
-        expect(status, 404);
-      } finally {
-        await server.stop();
-      }
-    });
-
-    test('a missing id is a 400 invalid_body', () async {
-      final tasks = OrbTaskService(
-        orbs: orbs,
-        sessions: backend,
-        file: tasksFile,
-        modelService: modelClient,
-      );
-      final server = await serverWith(tasks: tasks);
-      try {
-        expect((await _postRaw(server.baseUri, '/api/orb/wait', '{}')).$1, 400);
-      } finally {
-        await server.stop();
-      }
-    });
-
-    test('a never-ending task answers running at the grace window, not a held '
-        'connection (issue #169)', () async {
-      final tasks = OrbTaskService(
-        orbs: orbs,
-        sessions: backend,
-        file: tasksFile,
-        modelService: modelClient,
-        pollInterval: const Duration(milliseconds: 5),
-        waitGrace: const Duration(milliseconds: 50),
-        presets: pipeline.store,
-        presetImages: pipeline.builder,
-        imageDefaults: pipeline.defaults,
-      );
-      backend.opencode.detailOf = (id) => _detail(id); // Never settles.
-      final server = await serverWith(tasks: tasks);
-      try {
-        final (_, spawnBody) = await _postRaw(
-          server.baseUri,
-          '/api/orb/spawn',
-          '{"task": "long work", "wait": false, "session": "ses_caller"}',
-        );
-        final id = jsonDecode(spawnBody)['id'] as String;
-
-        final stopwatch = Stopwatch()..start();
-        final (status, body) = await _postRaw(
-          server.baseUri,
-          '/api/orb/wait',
-          jsonEncode({'id': id}),
-        );
-        stopwatch.stop();
-
-        expect(status, 200); // An answer, not a timeout waiting for one.
-        final row = jsonDecode(body);
-        expect(row['status'], 'running');
-        expect(stopwatch.elapsed, lessThan(const Duration(seconds: 5)));
-      } finally {
-        await server.stop();
-      }
-    });
-
-    test(
-      'waits the dispatched task and answers the structured result',
-      () async {
-        final tasks = OrbTaskService(
-          orbs: orbs,
-          sessions: backend,
-          file: tasksFile,
-          modelService: modelClient,
-          pollInterval: const Duration(milliseconds: 5),
-          presets: pipeline.store,
-          presetImages: pipeline.builder,
-          imageDefaults: pipeline.defaults,
-        );
-        backend.opencode.detailOf = (id) => _detail(id);
-        final server = await serverWith(tasks: tasks);
-        try {
-          final (_, spawnBody) = await _postRaw(
-            server.baseUri,
-            '/api/orb/spawn',
-            '{"task": "do the thing", "wait": false, "session": "ses_caller"}',
-          );
-          final id = jsonDecode(spawnBody)['id'] as String;
-
-          // The orb session's turn ends; the wait completes.
-          backend.opencode.detailOf = (id2) =>
-              _detail(id2, outcome: 'succeeded');
-          backend.opencode.messagesResult = const [
-            SessionMessage(id: 'm', role: 'assistant', text: 'All done.'),
-          ];
-
-          final (status, body) = await _postRaw(
-            server.baseUri,
-            '/api/orb/wait',
-            jsonEncode({'id': id}),
-          );
-          expect(status, 200);
-          final row = jsonDecode(body);
-          expect(row['id'], id);
-          expect(row['status'], 'succeeded');
-          expect(row['summary'], 'All done.');
-          expect(row['branch'], 'orb/a1b2c3');
-        } finally {
-          await server.stop();
-        }
-      },
-    );
-
-    test('a task of another agent is a 403 (tree-scoped wait right)', () async {
-      final tasks = OrbTaskService(
-        orbs: orbs,
-        sessions: backend,
-        file: tasksFile,
-        modelService: modelClient,
-        presets: pipeline.store,
-        presetImages: pipeline.builder,
-        imageDefaults: pipeline.defaults,
-      );
-      backend.opencode.detailOf = (id) => _detail(id);
-      final server = await serverWith(tasks: tasks);
-      try {
-        // ses_caller dispatches the task (no orb existed → its tree).
-        final (_, spawnBody) = await _postRaw(
-          server.baseUri,
-          '/api/orb/spawn',
-          '{"task": "do the thing", "wait": false, "session": "ses_caller"}',
-        );
-        final id = jsonDecode(spawnBody)['id'] as String;
-        // Another agent (no relation to the tree) waits it: refused.
-        final (status, body) = await _postRaw(
-          server.baseUri,
-          '/api/orb/wait',
-          jsonEncode({'id': id, 'session': 'ses_other'}),
-        );
-        expect(status, 403);
-        expect(jsonDecode(body)['error'], 'permission_denied');
-      } finally {
-        await server.stop();
-      }
-    });
-
-    test(
-      'the task owner always waits their own task (spawned orb tree)',
-      () async {
-        final tasks = OrbTaskService(
-          orbs: orbs,
-          sessions: backend,
-          file: tasksFile,
-          modelService: modelClient,
-          pollInterval: const Duration(milliseconds: 5),
-          presets: pipeline.store,
-          presetImages: pipeline.builder,
-          imageDefaults: pipeline.defaults,
-        );
-        orbs.listResult = const [];
-        orbs.createResult = _runningOrb();
-        backend.opencode.detailOf = (id) => _detail(id, outcome: 'succeeded');
-        final server = await serverWith(tasks: tasks);
-        try {
-          final (_, spawnBody) = await _postRaw(
-            server.baseUri,
-            '/api/orb/spawn',
-            '{"task": "do it", "wait": false, "session": "ses_caller"}',
-          );
-          final id = jsonDecode(spawnBody)['id'] as String;
-          final (status, body) = await _postRaw(
-            server.baseUri,
-            '/api/orb/wait',
-            jsonEncode({'id': id, 'session': 'ses_caller'}),
-          );
-          expect(status, 200);
-          expect(jsonDecode(body)['status'], 'succeeded');
         } finally {
           await server.stop();
         }
@@ -2271,7 +2001,7 @@ void main() {
         final (_, spawnBody) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          '{"task": "do the thing", "wait": false, "session": "ses_caller"}',
+          '{"task": "do the thing", "session": "ses_caller"}',
         );
         final id = jsonDecode(spawnBody)['id'] as String;
         final (status, body) = await _postRaw(
@@ -2329,12 +2059,7 @@ void main() {
             final (status, body) = await _postRaw(
               server.baseUri,
               '/api/orb/spawn',
-              jsonEncode({
-                'task': task,
-                'wait': false,
-                'session': session,
-                'orb': orb,
-              }),
+              jsonEncode({'task': task, 'session': session, 'orb': orb}),
             );
             expect(status, 201);
             return body;
@@ -2470,7 +2195,7 @@ void main() {
         final (_, spawnBody) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          '{"task": "do the thing", "wait": false, "session": "ses_caller"}',
+          '{"task": "do the thing", "session": "ses_caller"}',
         );
         final id = jsonDecode(spawnBody)['id'] as String;
         orbs.containerStateResult = 'running';
@@ -2509,7 +2234,7 @@ void main() {
         final (_, spawnBody) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          '{"task": "do the thing", "wait": false, "session": "ses_caller"}',
+          '{"task": "do the thing", "session": "ses_caller"}',
         );
         final id = jsonDecode(spawnBody)['id'] as String;
         // The container crashes (exited) before the task settles: its session
@@ -2620,7 +2345,7 @@ void main() {
         await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          '{"task": "do it", "wait": false, "session": "ses_caller"}',
+          '{"task": "do it", "session": "ses_caller"}',
         );
         orbs.listResult = [_runningOrb()];
         orbs.stoppedId = null;
@@ -2668,7 +2393,7 @@ void main() {
           await _postRaw(
             server.baseUri,
             '/api/orb/spawn',
-            '{"task": "do it", "wait": false, "session": "ses_caller"}',
+            '{"task": "do it", "session": "ses_caller"}',
           );
           orbs.listResult = [_runningOrb()];
           final (status, _) = await _postRaw(
@@ -2695,7 +2420,7 @@ void main() {
         await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          '{"task": "do it", "wait": false, "session": "ses_caller"}',
+          '{"task": "do it", "session": "ses_caller"}',
         );
         orbs.listResult = [_runningOrb()];
         final (status, body) = await _postRaw(
@@ -2969,11 +2694,7 @@ void main() {
         final (_, spawnBody) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          jsonEncode({
-            'task': 'do the thing',
-            'wait': false,
-            'session': 'ses_caller',
-          }),
+          jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
         );
         final taskSession = jsonDecode(spawnBody)['session'] as String;
         backend.opencode.prompts.clear();
@@ -2996,13 +2717,12 @@ void main() {
             'Orb worker reports: the commit is done but the push failed',
           ),
         ]);
-        // The task keeps running (the notify does not end the run).
-        final wait = await _postRaw(
-          server.baseUri,
-          '/api/orb/wait',
-          jsonEncode({'id': jsonDecode(spawnBody)['id']}),
+        // The task keeps running (the notify does not end the run) — read
+        // through the service (issue #887: no wait endpoint remains).
+        expect(
+          tasks.task(jsonDecode(spawnBody)['id'] as String)!.status,
+          'running',
         );
-        expect(wait.$1, 200);
       } finally {
         await server.stop();
       }
@@ -3068,11 +2788,7 @@ void main() {
         final (_, spawnBody) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          jsonEncode({
-            'task': 'do the thing',
-            'wait': false,
-            'session': 'ses_caller',
-          }),
+          jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
         );
         final taskSession = jsonDecode(spawnBody)['session'] as String;
 

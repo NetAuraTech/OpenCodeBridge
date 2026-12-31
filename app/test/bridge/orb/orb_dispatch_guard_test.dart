@@ -1,5 +1,5 @@
 // The #819 host-only guard (runtime refusal — the authoritative layer):
-// the management endpoints (`POST /api/orb/spawn`, `/api/orb/wait`,
+// the management endpoints (`POST /api/orb/spawn`,
 // `/api/orb/stop|delete|export`, `/api/orb/message`, `/api/orb/sessions`,
 // and the image presets' `/api/orb/presets` — POST/GET in issue #863,
 // PUT/DELETE in issue #864) refuse a caller
@@ -477,22 +477,6 @@ void main() {
       },
     );
 
-    test('wait from an orb-hosted caller is refused', () async {
-      backend.rows = [_row('ses_orb_caller', orb: 'a1b2c3')];
-      final server = await serverWith(tasks: tasksWith(const []));
-      try {
-        final (status, body) = await _postRaw(
-          server.baseUri,
-          '/api/orb/wait',
-          jsonEncode({'id': 'task_x', 'session': 'ses_orb_caller'}),
-        );
-        expect(status, 403);
-        expectHostOnlyRefusal(body, 'orb_wait');
-      } finally {
-        await server.stop();
-      }
-    });
-
     test(
       'stop, delete and export from an orb-hosted caller are refused',
       () async {
@@ -781,7 +765,6 @@ void main() {
           '/api/orb/spawn',
           jsonEncode({
             'task': 'do the thing',
-            'wait': false,
             'session': 'ses_caller',
             'directory': '/home/dev/shop',
           }),
@@ -837,7 +820,6 @@ void main() {
             '/api/orb/spawn',
             jsonEncode({
               'task': 'do the thing',
-              'wait': false,
               'session': 'ses_caller',
               'directory': '/home/dev/shop',
             }),

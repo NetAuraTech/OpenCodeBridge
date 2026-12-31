@@ -1,7 +1,7 @@
 /// The orb domain's contract surface for the task-service seam (spec #617
 /// finding F1, issue #619, ADR-0010 "Inter-domain dependencies are sanitized
 /// into contracts"): the narrow type the **task module** (`orb_task_service.dart`
-/// — the `orb_spawn`/`orb_wait`/`orb_stop`/`orb_delete`/`orb_export` surface's
+/// — the `orb_spawn`/`orb_stop`/`orb_delete`/`orb_export` surface's
 /// service) depends on to reach the orb lifecycle, instead of the
 /// [OrbService] concrete behind its 27 verbs.
 ///
