@@ -33,6 +33,35 @@ enum OrbCatalogueKind {
   }
 }
 
+/// The **base-tier** services (spec #846 §5.2, issue #849): the Catalogue's
+/// service entries whose binaries ride the **mechanism base** image — the
+/// service layers the base Dockerfile installs (`OrbEmbedded`'s base tier:
+/// postgres, redis, typesense, mailhog) and the §6.4 coherence rule (#862)
+/// relies on. Every orb image carries them, whether or not a composition
+/// picks them: the generated preset Dockerfile is `FROM` the mechanism base
+/// and emits one layer per pick, so a base-tier service needs no pick to be
+/// carried.
+///
+/// mysql is **not** base-tier: its binaries ride a Catalogue **recipe**
+/// (#859/#860) into the preset image — the base Dockerfile carries only its
+/// pin, for the Catalogue's single source (#354) — so a preset built without
+/// the mysql pick carries none, and the entrypoint fails the boot on a `.env`
+/// that declares it. mysql is therefore the one service the wizard's
+/// coherence alert (#870) can legitimately name (issue #893).
+///
+/// The client half cannot read the bridge's catalogue classes (ADR-0010), so
+/// the set is named here as the mirror of the mechanism base's carried
+/// services: its four names are exactly the service layers the base Dockerfile
+/// installs, and the boot rule stays the arbiter — it checks the binaries in
+/// the image actually built, so an edited base tier that dropped one of them
+/// still fails the boot with the reason named (#862).
+const Set<String> baseTierServices = {
+  'postgres',
+  'redis',
+  'typesense',
+  'mailhog',
+};
+
 /// One Catalogue entry as the client reads it — the wire row
 /// `GET /api/orb/catalogue` answers (issue #847): the entry's name (the key
 /// a preset picks it by), its kind, and its resolved pinned version. The

@@ -41,10 +41,14 @@
 /// spec §5.1), the free apt packages and sources on top, in the
 /// descriptor's field order — and the `.env` **coherence alert**: a
 /// service the project's `.env` declares (issue #867's detection set —
-/// the entrypoint's exact keys with the local-host rule) that the
-/// composition does not carry fails the boot at the services stage (issue
-/// #862's coherence rule), so the alert surfaces it at creation time
-/// instead. The confirm (#871) acts on the previewed composition.
+/// the entrypoint's exact keys with the local-host rule) that the **image**
+/// does not carry fails the boot at the services stage (issue #862's
+/// coherence rule), so the alert surfaces it at creation time instead. What
+/// the image carries is the composition's picks **plus the base tier**
+/// (issue #893, spec §5.2): postgres, redis, typesense and mailhog ride the
+/// mechanism base (#849), so a `.env` declaring one is never named — the
+/// boot's own coherence rule judges against the same two sources. The
+/// confirm (#871) acts on the previewed composition.
 ///
 /// CONFIRM (issue #871) is the wizard's output — a named, reusable preset
 /// bound as the project's **image default** (GLOSSARY: Image default): the
@@ -567,9 +571,13 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
   /// line (the Image presets section's row idiom, #865). Below it, the
   /// `.env` **coherence alert**: a service the project's `.env` declares
   /// (issue #867's detection set — the entrypoint's exact keys with the
-  /// local-host rule) that the composition does not carry fails the boot
-  /// at the services stage (issue #862's coherence rule), so the alert
-  /// surfaces it at creation time instead. The confirm (#871) acts on the
+  /// local-host rule) that the image does not carry fails the boot at the
+  /// services stage (issue #862's coherence rule), so the alert surfaces it
+  /// at creation time instead. The image carries the composition's picks
+  /// **plus the base tier** (issue #893, spec §5.2 — the mechanism base
+  /// installs postgres, redis, typesense and mailhog, #849), which is the
+  /// entrypoint's own rule: a declared service's binaries ride "the base
+  /// image or the preset's Catalogue recipe". The confirm (#871) acts on the
   /// previewed composition.
   Widget _previewSection(AppLocalizations l10n) {
     final scheme = Theme.of(context).colorScheme;
@@ -677,16 +685,34 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
       if (part.trim().isNotEmpty) part.trim(),
   ];
 
-  /// The `.env`-declared services the composition does not carry (issue
-  /// #870's coherence alert): the detection's service-kind names — issue
-  /// #867's detection set, the entrypoint's exact `.env` keys with the
-  /// local-host rule (the set #862's boot check runs against) — minus the
-  /// composition's service picks. Empty when there is no detection (no
-  /// project, or the read failed) or every declared service is carried.
+  /// The `.env`-declared services the **image** does not carry (issue #870's
+  /// coherence alert, corrected by issue #893): the detection's service-kind
+  /// names — issue #867's detection set, the entrypoint's exact `.env` keys
+  /// with the local-host rule (the set #862's boot check runs against) —
+  /// minus **what the image carries**, which is two sources and no more:
+  ///
+  /// - the **base tier** ([baseTierServices], spec §5.2): postgres, redis,
+  ///   typesense and mailhog ride the mechanism base, so every orb image
+  ///   carries them whether or not the composition picks them — a `.env`
+  ///   declaring one is never incoherent with the image;
+  /// - the composition's **service picks**: the Catalogue rows of kind service
+  ///   the human picked, each one layer of the generated preset Dockerfile.
+  ///
+  /// Those are exactly the entrypoint's own coherence rule (#862): a declared
+  /// service's binaries "ride the base image or the preset's Catalogue
+  /// recipe" — so the alert and the boot judge against the same image and fail
+  /// on the same incoherence (a declared **mysql** the composition does not
+  /// pick: the alert names it here, the boot fails there). The boot rule stays
+  /// the arbiter: it checks the binaries in the image actually built.
+  ///
+  /// Empty when there is no detection (no project, or the read failed) or
+  /// every declared service is carried. The detection's order is kept: the
+  /// alert names the missing services deterministically.
   List<String> _missingDeclaredServices() {
     final declared = _declaredServices;
     if (declared == null || declared.isEmpty) return const [];
     final carried = <String>{
+      ...baseTierServices,
       for (final row in _catalogue ?? const <OrbCatalogueRow>[])
         if (row.kind == OrbCatalogueKind.service && _picked.contains(row.name))
           row.name,
