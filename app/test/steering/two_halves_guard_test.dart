@@ -17,7 +17,7 @@
 ///
 /// The boundary is HTTP routes + contracts (ADR-0010). No client-half file
 /// (anything under `app/lib` except `app/lib/bridge/**`) may import a
-/// bridge-half file, with exactly three documented exceptions:
+/// bridge-half file, with exactly two documented exceptions:
 ///
 /// 1. **The composition root** (`lib/core/app/app.dart`) is allowed to wire
 ///    the bridge. It is the documented gray zone — the one place the two
@@ -39,30 +39,25 @@
 ///    #737 runner left `cli_run_contract.dart`). Today that covers the
 ///    clean-base six edges to `bridge_event.dart` and the five client ->
 ///    contract edges.
-/// 3. **Named legacy debt** — one entry, carried (not hidden) so the debt is
-///    visible in this file:
-///    - `lib/afk/model/repo_identity.dart` ->
-///      `lib/bridge/core/opencode/opencode_service.dart` — the AFK model file
-///      takes only the `OpencodeProject` *model* class, but it still rides in
-///      the service's interface file, so the edge is a *service* import that
-///      the shared-model rule above does not cover. It is allowed only as this
-///      named pair until `OpencodeProject` moves to its own contract file.
-///      Refactoring it out is out of scope for this ticket (the guard must not
-///      change production code); the entry is the tracking point for that move.
 ///
 /// Any *other* client -> bridge import — a core service/HTTP file not in the
 /// named set, a domain implementation, or a *new* edge to any named file from
 /// any other client file — fails the test.
+///
+/// (Invariant 1 once carried a third exception — a named legacy-debt pair,
+/// the afk domain's `repo_identity.dart` reaching the opencode service for a
+/// model class. The afk domain was removed (#890) and the debt went with it:
+/// the named-debt mechanism itself survives under invariant 2, below.)
 ///
 /// ## Invariant 2 — bridge inter-domain: contracts or the shared layer, never
 /// a sibling's implementation
 ///
 /// An import from `lib/bridge/<domainA>/` into `lib/bridge/<domainB>/` must
 /// target the sibling's contract, the shared layer, or a root-level shared
-/// file — never its implementation. The actual cross-domain graph on the
-/// clean base (126 import edges, derived by walking `lib/bridge`):
+/// file — never its implementation. The actual cross-domain graph (derived by
+/// walking `lib/bridge`, counted after the afk domain's removal, #890):
 ///
-/// - 51 edges out of the bridge root composition (`bridge_server.dart` — the
+/// - 41 edges out of the bridge root composition (`bridge_server.dart` — the
 ///   only root-level importer into a domain; `bridge_child_entry.dart`, the
 ///   child's entry point (#512), imports only root-level files) into a domain
 ///   — exempt: the root is the one
@@ -70,16 +65,15 @@
 ///   composition root; the root's size is ticket #502's audit, not this
 ///   guard's). (The root also imports the other root-level shared file,
 ///   `health.dart` — intra-root, not a domain edge.)
-/// - 38 edges into the shared layer `lib/bridge/core/**` — legal by rule;
-/// - 13 edges into `*_contract.dart` files — legal by rule (the sanitized
+/// - 60 edges into the shared layer `lib/bridge/core/**` — legal by rule;
+/// - 45 edges into `*_contract.dart` files — legal by rule (the sanitized
 ///   inter-domain seam);
-/// - 22 edges into the four named shared type/contract files that do not use
+/// - 28 edges into the three named shared type/contract files that do not use
 ///   the `*_contract.dart` suffix: `lib/bridge/events/bridge_event.dart`
 ///   (the shared event model), `lib/bridge/events/event_publisher.dart`
-///   (the publisher contract), `lib/bridge/events/orb_upstream_source.dart`
-///   (the orb-upstream contract) and `lib/bridge/afk/afk_spawn_gate.dart`
-///   (the AFK spawn-gate contract) — legal by name;
-/// - 1 edge into the root-level shared wire file `lib/bridge/health.dart`
+///   (the publisher contract) and `lib/bridge/events/orb_upstream_source.dart`
+///   (the orb-upstream contract) — legal by name;
+/// - 3 edges into the root-level shared wire file `lib/bridge/health.dart`
 ///   (the `ComponentStatus` / `HealthReport` contract) — legal by name;
 /// - 2 **named legacy debt** edges — carried (not hidden) so the debt is
 ///   visible in this file:
@@ -147,14 +141,6 @@ class ImportEdge {
 /// path constant).
 const String _compositionRoot = 'lib/core/app/app.dart';
 
-/// Named legacy debt for invariant 1: `lib/afk/model/repo_identity.dart`
-/// imports the core shared layer's `opencode_service.dart` for the
-/// `OpencodeProject` *model* class, which still rides in the service's
-/// interface file. One-line reason, per the ticket's debt convention: the
-/// model has not been extracted to its own contract file yet.
-const String _debtRepoIdentity =
-    'lib/bridge/core/opencode/opencode_service.dart';
-
 /// Named legacy debt for invariant 2: `lib/bridge/sessions/session_row.dart`
 /// — `SessionRowComposer` is a behavior-bearing composer (it fetches per-row
 /// facts), not a type-only seam; the orb domain is allowed to depend on it
@@ -182,15 +168,13 @@ const Set<String> _namedContractFiles = {
   'lib/bridge/tunnel/tunnel_cli_contract.dart',
 };
 
-/// The four named shared type/contract files that do not use the
+/// The three named shared type/contract files that do not use the
 /// `*_contract.dart` suffix (invariant 2's named seam): the events domain's
-/// shared event model, the publisher contract, the orb-upstream contract, and
-/// the AFK spawn-gate contract.
+/// shared event model, the publisher contract, and the orb-upstream contract.
 const Set<String> _namedShared = {
   'lib/bridge/events/bridge_event.dart',
   'lib/bridge/events/event_publisher.dart',
   'lib/bridge/events/orb_upstream_source.dart',
-  'lib/bridge/afk/afk_spawn_gate.dart',
 };
 
 /// The bridge root-level shared wire file (invariant 2's named seam): the
@@ -232,7 +216,7 @@ String? _resolve(String importingRel, String uri) {
 }
 
 /// The bridge domain of a `lib/bridge/...` file: the first subdirectory
-/// (`afk`, `core`, `docker`, ...), or the bridge root itself for the two
+/// (`core`, `docker`, ...), or the bridge root itself for the two
 /// root-level bridge files (`bridge_server.dart`, `health.dart`). `null` for
 /// client-half files.
 String? _bridgeDomain(String libRel) {
@@ -288,12 +272,7 @@ List<ImportEdge> _clientBridgeViolations(List<ImportEdge> edges) {
             !(e.target == 'lib/bridge/events/bridge_event.dart' ||
                 e.target == 'lib/bridge/core/host_paths.dart' ||
                 e.target == _rootShared ||
-                _namedContractFiles.contains(e.target)) &&
-            // Named legacy debt (invariant 1): the one service import that
-            // exists only because a model has not been extracted yet —
-            // load-bearing: delete it and the clean base goes red.
-            !(e.file == 'lib/afk/model/repo_identity.dart' &&
-                e.target == _debtRepoIdentity),
+                _namedContractFiles.contains(e.target)),
       )
       .toList();
 }
@@ -357,8 +336,8 @@ void main() {
         _clientBridgeViolations(edges),
         isEmpty,
         reason:
-            'client -> bridge import(s) outside the composition root, '
-            'the shared model/contract files, and the named legacy debt:\n'
+            'client -> bridge import(s) outside the composition root '
+            'and the shared model/contract files:\n'
             '${_clientBridgeViolations(edges).map(_fmt).join('\n')}',
       );
     });
@@ -476,50 +455,38 @@ void main() {
       );
     });
 
-    test('the named legacy debt is load-bearing: scope-precise, not a core '
-        'blanket exemption', () {
-      // The named debt pair is allowed exactly as written — repo_identity ->
-      // opencode_service. This is what makes the debt a *named* entry rather
-      // than a core/** exemption.
-      final debt = ImportEdge(
-        'lib/afk/model/repo_identity.dart',
+    test('the core layer is not blanket-exempted: a core service file outside '
+        'the named shared set fails from any client file', () {
+      // Invariant 1's one named legacy-debt pair (the afk domain's
+      // repo_identity -> opencode_service edge) was retired with the afk
+      // domain (#890); the exemption stays list-based — nothing blanket-
+      // exempts `core/**`. The named-pair debt mechanism itself survives
+      // under invariant 2 (pinned by the two debt tests below).
+      final service = ImportEdge(
+        'lib/sessions/x.dart',
         1,
-        _debtRepoIdentity,
+        'lib/bridge/core/opencode/opencode_service.dart',
         '../../bridge/core/opencode/opencode_service.dart',
       );
       expect(
-        _clientBridgeViolations([debt]),
-        isEmpty,
-        reason: 'the named legacy-debt edge must stay legal',
-      );
-
-      // But the same core *service* file reached from any other client file is
-      // a violation — proving the exemption is not a blanket `core/` pass.
-      final other = ImportEdge(
-        'lib/sessions/y.dart',
-        1,
-        _debtRepoIdentity,
-        '../../bridge/core/opencode/opencode_service.dart',
-      );
-      expect(
-        _clientBridgeViolations([other]),
-        [other],
+        _clientBridgeViolations([service]),
+        [service],
         reason:
-            'core/** must not be blanket-exempted: a different client file '
-            'importing the same service is a violation',
+            'core/** must not be blanket-exempted: a client file importing '
+            'the service is a violation',
       );
 
       // And a core service/HTTP file with no named entry at all is a
       // violation from any client file.
-      final service = ImportEdge(
-        'lib/afk/model/repo_identity.dart',
+      final http = ImportEdge(
+        'lib/sessions/y.dart',
         1,
         'lib/bridge/core/http/router.dart',
         '../../bridge/core/http/router.dart',
       );
       expect(
-        _clientBridgeViolations([service]),
-        [service],
+        _clientBridgeViolations([http]),
+        [http],
         reason:
             'a core service/HTTP file outside the named shared-model set is '
             'a violation',

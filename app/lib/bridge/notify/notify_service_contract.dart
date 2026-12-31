@@ -51,7 +51,8 @@ abstract interface class NotifyServiceContract {
   /// one device's delivery going through its own non-durable single-primary
   /// plan (a delivery failure on one device does not stop the rest),
   /// returning how many devices' sends **landed**. [highPriority] marks a
-  /// "look now" push (spec #376, T5: the AFK run's two moments).
+  /// "look now" push — the sender raises the platform's delivery priority
+  /// so the notification is not deferred.
   ///
   /// The orb domain's task-service push fallback (issue #212) dispatches its
   /// "Orb X done" push through this seam, deep-linked to the calling

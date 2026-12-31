@@ -280,19 +280,21 @@ void main() {
         'the entry count and forces the table to be re-read', () {
       // The pinned count is the seam: a new route (or a rename that changes a
       // fixed path) changes it, so the table — not a chain — is what a route
-      // change touches. 70 with issue #887's removal of the synchronous wait
-      // route (`POST /api/orb/wait` — the spawn answers immediately, the
-      // completion notification is the only wake path), the 71 of issue #867's
-      // stack detection (`GET /api/orb/stacks`), itself the 70 of issue #864's
-      // preset edit/delete (`PUT` and `DELETE /api/orb/presets`), itself the
-      // 68 of issue #855's image-default set/get (`POST` and `GET
-      // /api/orb/image-defaults`), itself the 66 of issue #850's preset
+      // change touches. 69 with issue #890's afk-domain removal (the
+      // `POST /api/afk/settings` sync gone) and issue #887's removal of the
+      // synchronous wait route (`POST /api/orb/wait` — the spawn answers
+      // immediately, the completion notification is the only wake path),
+      // itself the 71 of issue #867's stack detection (`GET
+      // /api/orb/stacks`), the 70 of issue #864's preset edit/delete (`PUT`
+      // and `DELETE /api/orb/presets`), itself the 68 of issue #855's
+      // image-default set/get (`POST` and `GET /api/orb/image-defaults`),
+      // itself the 66 of issue #850's preset
       // create/list (`POST` and `GET /api/orb/presets`), itself the 64 of
       // issue #847's catalogue read (`GET /api/orb/catalogue`), itself the 63
       // (issue #772's compose resources listing, itself the 62 of issue #769's
       // container inspect snapshot) plus that one.
       final table = server.routes;
-      expect(table.entries.length, 70);
+      expect(table.entries.length, 69);
       // The order is load-bearing (a fixed path is matched before the
       // parameterised matchers that would read its bare path as an id, and the
       // per-session command catch-all reads the bare session subpath). The
@@ -361,7 +363,6 @@ void main() {
         ('GET', '/api/plugins'),
         ('POST', '/api/notify/device-token'),
         ('POST', '/api/notify/reload'),
-        ('POST', '/api/afk/settings'),
         ('GET', '/api/events'),
       ];
       for (final (method, path) in routes) {

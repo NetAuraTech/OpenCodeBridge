@@ -1,0 +1,27 @@
+# ADR-0016: Retirement of the bridge's AFK feature — the capability moves to an agent-side skill
+
+- **Status**: accepted (2026-12-31, ticket #890) — supersedes ADR-0009; amends ADR-0010 (the domain list: `afk` is no longer a domain) and ADR-0001 (the control-plane amendment's AFK settings hand-off is retired with the feature)
+
+## Context
+
+ADR-0009 (ticket #420) settled how the bridge's resident AFK session ran: the **default agent** — no custom `afk` agent file — with the standing operational rules riding every feed (versioned in the app source, `afk_rules.dart`) and the human-boundary denials applied as per-session permissions at creation. Around that session the bridge carried the whole resident subsystem: one resident session per armed repo, the per-issue run state machine, the ready-gate poller, the spawn gate and its seam in the orb task service, the settings-sync route (`POST /api/afk/settings`, issue #511), the persisted AFK settings and their Settings section, the `afkRun` push kind and its toggle, the bridge event types (`afk.ready_admitted`, `afk.pr_open`, `afk.failed`), and the wiring that joined them.
+
+The model put the watcher inside the app: the bridge polled the tracker's `ready-for-agent` label, kept the run state, and dispatched implementation into orbs — always-on, with per-repo arming state and a second copy of the operational rules living in bridge source. The agent-side **`afk` skill** replaces it: the skill is the human's own opencode session working the tracker unattended — it watches the `ready-for-agent` label in the background, dispatches each new issue into an orb, narrates the run on the issue, and ends at the PR (never merges, never force-pushes). The human invokes it; the app's job is reduced to keeping the skill file honest.
+
+## Decision
+
+- **The bridge's AFK feature is removed end to end** (#890): the resident-session subsystem and its run state machine, the ready-gate poller, the spawn gate and its orb-task-service seam (no AFK attribution or cap remains), the AFK route (`POST /api/afk/settings` — the route table 71 → 70), the persisted AFK settings (`afk.armedRepos`, `afk.model`, `afk.parallelOrbs`) and their Settings section, the `afkRun` push kind and its toggle, the bridge event types, and all their tests.
+- **The AFK capability moves to an agent-side skill.** `AfkSkill` (`app/lib/bridge/core/opencode/afk_skill.dart`, #888) embeds the skill's SKILL.md content — the watcher recipe and the human boundary — version-controlled in the app source. At server-mode startup the app materializes it into the host's global opencode config skills location (`~/.config/opencode/skills/afk/SKILL.md`), refreshing stale copies under the app-owned-files digest contract (#889, issue #141), best-effort (a materialization failure is swallowed; the app still starts). The placement is the bridge's `core/opencode` home (ADR-0010): host-opencode-config support that belongs to no single domain — the same home as the `OrbAgentTools` asset it mirrors.
+- **This supersedes ADR-0009 in full.** The resident default-agent session, the feed-ridden standing rules, and the per-session denials are gone with the feature. ADR-0009's general seam capability survives: the create-time `permissions` argument and the `sessionPermissions(id)` read-back stay in the opencode service (the AFK arming was their first caller; the seam is now caller-less but general).
+- **ADR-0010's domain list is amended here, not in place**: `afk` is no longer a domain in either half. The domains are sessions, orbs, docker, tunnel, notify, and filesystem (fs) in both halves — plus settings and sound (client) and events (bridge).
+- **ADR-0001's control-plane amendment loses one of its two named exceptions**: the AFK settings hand-off (`updateAfKSettings`) is retired with the feature; the notify reload remains.
+- The `ready-for-agent` **label vocabulary stays** (docs/agents/triage-labels.md): the skill works those issues; only the bridge-side system that consumed the label is retired.
+
+## Consequences
+
+- The app's only AFK-related code is the skill asset (`AfkSkill`) — cross-cutting host-opencode-config support in the bridge's core, reviewed like any app source and refreshed on the host at startup.
+- The GLOSSARY's AFK section (AFK agent, AFK run, Ready gate, Arm, AFK settings) is retired with the feature; the vocabulary is gone, not renamed.
+- Host state the app no longer owns: the bridge's AFK store (`afk.json`) and the persisted AFK settings keys are no longer written or read — pre-existing copies are left in place (the ADR-0009 treatment of `~/.config/opencode/agents/afk.md` applies here too). Resident AFK sessions the old bridge created on the shared opencode service remain on the service; the app no longer creates, reuses, or manages them.
+- The push fan-out loses the `afkRun` kind; the `highPriority` seam and the external deep-link mechanism survive (the AFK attribution is removed, the mechanisms stay).
+- The two-halves guard's one named legacy-debt pair (the afk domain's `repo_identity.dart` → opencode service edge) went with the domain; the guard's named-pair debt mechanism survives under its invariant 2.
+- If the bridge-resident AFK model is ever revived, it is a new decision with a new ADR; it does not come back implicitly.

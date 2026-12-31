@@ -170,8 +170,7 @@ class BridgeDownError {
 /// The root's imperative app actions (issue #469): the callbacks the root
 /// keeps for its imperative boot — re-pointing the connection at a committed
 /// tunnel URL, the push re-registration / project commit / service-account
-/// commit, the AFK settings hand to the bridge child over the #511 HTTP
-/// handoffs, and the live re-theme on a persisted choice change.
+/// commit, and the live re-theme on a persisted choice change.
 ///
 /// The bag is the kept-alive home of those callbacks: the root binds it once
 /// (its [AppActions.bind]) with closures that read its live fields at call
@@ -192,7 +191,6 @@ class AppActionsBag {
     this.onThemeModeChanged,
     this.onLocaleChanged,
     this.onRelaunchApp,
-    this.onAfkChanged,
     this.onTailscaleReconfigure,
     this.bridgeProfileHealthProbe,
     this.onBridgeProfileSwitched,
@@ -228,14 +226,6 @@ class AppActionsBag {
   /// persisted locale applies to the whole UI. The Settings tab's
   /// language-switch prompt calls it when the user chooses "Relaunch the app".
   final void Function()? onRelaunchApp;
-
-  /// Hands the AFK settings to the bridge child process over the #511
-  /// `POST api/afk/settings` handoff on every change (spec #376, T1, server
-  /// mode): the next orb spawn reads the new cap, the next AFK session
-  /// creation the new model. The Settings tab's AFK section and the Sessions
-  /// tab's per-project arm toggle call it; `null` in client mode (the bridge
-  /// runs on the host, not here).
-  final void Function()? onAfkChanged;
 
   /// Re-runs the whole install/configure flow (ADR-0014, ticket #656): the
   /// Settings' Re-configure control calls it. Ticket #657 binds it to the
@@ -382,10 +372,9 @@ class HomeNavigation extends _$HomeNavigation {
 }
 
 /// The app's external URL opener (issue #469): the [BrowserOpener] the shell
-/// uses for an external deep link's URL (an AFK run's PR push, spec #376 T5)
-/// — the device's browser on Android, the desktop's default opener
-/// elsewhere. Kept alive for the app's life; a test overrides it with a
-/// recording (or rejecting) fake:
+/// uses for an external deep link's URL — the device's browser on Android,
+/// the desktop's default opener elsewhere. Kept alive for the app's life; a
+/// test overrides it with a recording (or rejecting) fake:
 /// `externalOpenerProvider.overrideWith((ref) => (url) async {...})`.
 @Riverpod(keepAlive: true)
 BrowserOpener externalOpener(Ref ref) => defaultBrowserOpener();

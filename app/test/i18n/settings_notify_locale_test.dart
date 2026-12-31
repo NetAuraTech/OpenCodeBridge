@@ -87,7 +87,6 @@ void main() {
       expect(find.text('Permission demandée'), findsOneWidget);
       expect(find.text('Tour terminé'), findsOneWidget);
       expect(find.text('Conteneur Docker arrêté ou en échec'), findsOneWidget);
-      expect(find.text('AFK : PR ouverte ou échec'), findsOneWidget);
       expect(
         find.text('Heures de silence (supprimer les push)'),
         findsOneWidget,
@@ -104,7 +103,7 @@ void main() {
     },
   );
 
-  testWidgets('SettingsTab French server mode: AFK and service account', (
+  testWidgets('SettingsTab French server mode: service account', (
     tester,
   ) async {
     // Point at a nonexistent file so the test does not read the host's
@@ -116,22 +115,6 @@ void main() {
       localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
       serviceAccountPath: '${tmp.path}/service-account.json',
     );
-    await _openTab(tester, 'settings-tab-afk');
-    await _scroll(tester, find.byKey(const ValueKey('afk-parallel-orbs')));
-    expect(find.text('Orbs parallèles'), findsOneWidget);
-    expect(find.text('Modèle'), findsOneWidget);
-    expect(
-      find.text('provider/model[#variant] (vide = hériter)'),
-      findsOneWidget,
-    );
-
-    await tester.enterText(
-      find.byKey(const ValueKey('afk-parallel-orbs')),
-      '11',
-    );
-    await tester.testTextInput.receiveAction(TextInputAction.done);
-    await tester.pump();
-    expect(find.textContaining('entre 1 et 10'), findsOneWidget);
 
     await _openTab(tester, 'settings-tab-notifications');
     await _scroll(tester, find.byKey(const ValueKey('service-account-status')));

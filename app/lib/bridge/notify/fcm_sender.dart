@@ -12,10 +12,9 @@ import 'fcm_http_v1_sender.dart';
 /// payload.
 abstract class FcmSender {
   /// Sends one push to [token], titled [title] with body [body].
-  /// [highPriority] marks a "look now" push (spec #376, T5: the AFK run's
-  /// two moments) — the sender raises the platform's delivery priority so
-  /// the notification is not deferred. Implementations throw on a delivery
-  /// failure.
+  /// [highPriority] marks a "look now" push — the sender raises the
+  /// platform's delivery priority so the notification is not deferred.
+  /// Implementations throw on a delivery failure.
   Future<void> send({
     required String token,
     required String title,

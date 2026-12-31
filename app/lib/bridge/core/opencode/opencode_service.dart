@@ -149,8 +149,7 @@ abstract class OpencodeService {
   /// attached yet. [model] and [agent], when provided, are applied to the new
   /// session. [permissions], when provided, are the session's **per-session
   /// permission rules** applied at creation — the enforcement rides the
-  /// create call (the AFK resident session's human-boundary denials, spec
-  /// #420), and [sessionPermissions] reads them back.
+  /// create call (spec #420), and [sessionPermissions] reads them back.
   Future<OpencodeSession> createSessionInDirectory(
     String directory, {
     ModelRef? model,
@@ -162,9 +161,8 @@ abstract class OpencodeService {
   /// them (the `Session.Info.permissions` of the service's
   /// `GET /api/session/{id}` — the same `Permission.Ruleset` the create call
   /// accepts: an array of `{action, resource, effect}` rules), so the
-  /// enforcement fact is observable without a live service (the AFK resident
-  /// session's human-boundary denials, spec #420). An absent or `null`
-  /// field answers an empty list.
+  /// enforcement fact is observable without a live service (spec #420). An
+  /// absent or `null` field answers an empty list.
   ///
   /// The default throws [UnimplementedError] (mirroring how the seam gives
   /// its light reads defaults — an implementation without the read, such as

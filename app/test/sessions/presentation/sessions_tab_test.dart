@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -527,8 +526,6 @@ Future<_FakeSessionsRepository> _pumpTab(
   _FakeOrbsRepository? orbs,
   SettingsRepository? settings,
   AppMode? mode,
-  VoidCallback? onAfkChanged,
-  Future<String?> Function(Directory)? repoIdentity,
 }) async {
   final client = _FakeSessionsRepository(
     rows: List<Session>.of(rows),
@@ -539,9 +536,8 @@ Future<_FakeSessionsRepository> _pumpTab(
       // The tab reads its data layer from the app-level kept-alive providers
       // (issue #467); the constructor-injection fakes map one-to-one onto
       // overrides of those providers. The mode entry and the root's
-      // imperative actions (issue #469 — the old `mode` / `onAfkChanged`
-      // params) do the same; a `null` mode or callback is a no-op, as the
-      // bag's null tolerance matches the old null param.
+      // imperative actions (issue #469 — the old `mode` param) do the same;
+      // a `null` mode is a no-op.
       overrides: [
         sessionsProvider.overrideWithValue(client),
         eventsSourceProvider.overrideWithValue(events ?? _FakeEventsSource()),
@@ -549,13 +545,9 @@ Future<_FakeSessionsRepository> _pumpTab(
         orbsProvider.overrideWithValue(orbs ?? _FakeOrbsRepository()),
         appSettingsProvider.overrideWithValue(settings),
         appModeProvider.overrideWithValue(AppModeEntry(mode: mode)),
-        appActionsProvider.overrideWithValue(
-          AppActionsBag(onAfkChanged: onAfkChanged),
-        ),
+        appActionsProvider.overrideWithValue(AppActionsBag()),
       ],
-      child: MaterialApp(
-        home: Scaffold(body: SessionsTab(repoIdentity: repoIdentity)),
-      ),
+      child: MaterialApp(home: Scaffold(body: SessionsTab())),
     ),
   );
   await tester.pump();
@@ -4299,177 +4291,6 @@ void main() {
           // The row now wears its orb (the move landed): the host label is
           // gone for it and the orb chip is present.
           expect(find.byKey(const ValueKey('orb-chip-dev')), findsOneWidget);
-        },
-      );
-    });
-
-    // The per-project AFK arm toggle (spec #407, T6). The toggle lives in the
-    // project group's rows (next to the group's New session button), server
-    // mode only, and is visible only when the group's checkout resolves a repo
-    // identity (T1's `repoIdentityOf`). Its state is the repo identity's
-    // membership in the persisted `afk.armedRepos`; toggling persists the set
-    // and hands the fresh settings to the in-process bridge (onAfkChanged).
-    group('the per-project AFK arm toggle (spec #407, T6)', () {
-      // The arm toggle lives in the project group's rows (next to the group's
-      // New session button), server mode only, and is visible only when the
-      // group's checkout resolves a repo identity. The identity is resolved
-      // through the tab's injected [repoIdentity] collaborator (a test stands
-      // in for the real `repoIdentityOf` git read; the production default is
-      // the real `repoIdentityOf`). Its state is the repo identity's
-      // membership in the persisted `afk.armedRepos`; toggling persists the
-      // set and hands the fresh settings to the in-process bridge
-      // (onAfkChanged).
-
-      const projectA = Project(id: 'p1', name: 'app', canonical: '/code/app');
-      const projectA2 = Project(
-        id: 'p2',
-        name: 'app-alt',
-        canonical: '/code/app',
-      );
-      const projectB = Project(
-        id: 'p3',
-        name: 'infra',
-        canonical: '/code/infra',
-      );
-
-      Finder armToggle(String projectId) =>
-          find.byKey(ValueKey('afk-arm-$projectId'));
-
-      Future<SettingsRepository> freshSettings() async {
-        SharedPreferences.setMockInitialValues({});
-        return SettingsRepository.load();
-      }
-
-      // The fake identity read: `o/a` for the `app`/`app-alt` checkouts
-      // (the same repo, two checkouts) and `o/b` for the `infra` checkout.
-      // Anything else resolves no identity (not armable).
-      Future<String?> Function(Directory) identity(
-        Map<String, String> byDirectory,
-      ) =>
-          (dir) async => byDirectory[dir.path];
-
-      testWidgets(
-        'server mode shows the arm toggle for a project whose checkout '
-        'resolves a repo identity',
-        (tester) async {
-          final settings = await freshSettings();
-          await _pumpTab(
-            tester,
-            rows: [_one],
-            projects: [projectA],
-            settings: settings,
-            mode: AppMode.server,
-            repoIdentity: identity({'/code/app': 'o/a'}),
-          );
-          await tester.pumpAndSettle();
-          expect(armToggle('p1'), findsOneWidget);
-        },
-      );
-
-      testWidgets(
-        'a project whose checkout has no resolvable origin shows no arm '
-        'toggle (not armable)',
-        (tester) async {
-          final settings = await freshSettings();
-          await _pumpTab(
-            tester,
-            rows: [_one],
-            projects: [projectA],
-            settings: settings,
-            mode: AppMode.server,
-            // The checkout resolves no identity (no `origin`).
-            repoIdentity: (dir) async => null,
-          );
-          await tester.pumpAndSettle();
-          expect(armToggle('p1'), findsNothing);
-        },
-      );
-
-      testWidgets(
-        'client mode shows no arm toggle (the bridge runs on the host)',
-        (tester) async {
-          final settings = await freshSettings();
-          await _pumpTab(
-            tester,
-            rows: [_one],
-            projects: [projectA],
-            settings: settings,
-            mode: AppMode.client,
-            repoIdentity: identity({'/code/app': 'o/a'}),
-          );
-          await tester.pumpAndSettle();
-          expect(armToggle('p1'), findsNothing);
-        },
-      );
-
-      testWidgets(
-        'toggling persists the armed set (round-trip) and hands the fresh '
-        'settings to the in-process bridge',
-        (tester) async {
-          final settings = await freshSettings();
-          var afkChanged = 0;
-          await _pumpTab(
-            tester,
-            rows: [_one],
-            projects: [projectA],
-            settings: settings,
-            mode: AppMode.server,
-            onAfkChanged: () => afkChanged++,
-            repoIdentity: identity({'/code/app': 'o/a'}),
-          );
-          await tester.pumpAndSettle();
-          final toggle = armToggle('p1');
-          expect(toggle, findsOneWidget);
-
-          // Arm the project: the set gains the repo identity and the bridge
-          // is notified with the fresh settings.
-          await tester.tap(toggle);
-          await tester.pumpAndSettle();
-          expect(settings.afkArmedRepos, contains('o/a'));
-          expect(afkChanged, 1);
-
-          // Disarm it again: the set is back to empty, the bridge re-notified.
-          await tester.tap(toggle);
-          await tester.pumpAndSettle();
-          expect(settings.afkArmedRepos, isEmpty);
-          expect(afkChanged, 2);
-        },
-      );
-
-      testWidgets(
-        'two project rows of the same repo identity show the same armed '
-        'state (arming is per repo identity, not per project row)',
-        (tester) async {
-          final settings = await freshSettings();
-          // Both `app` and `app-alt` checkouts resolve to `o/a`; `infra` to
-          // `o/b`.
-          await _pumpTab(
-            tester,
-            rows: [_one, _three],
-            projects: [projectA, projectA2, projectB],
-            settings: settings,
-            mode: AppMode.server,
-            repoIdentity: identity({'/code/app': 'o/a', '/code/infra': 'o/b'}),
-          );
-          await tester.pumpAndSettle();
-          // Two toggles for the same identity (one per project row).
-          expect(armToggle('p1'), findsOneWidget);
-          expect(armToggle('p2'), findsOneWidget);
-
-          // Arm through one row; both rows reflect the armed state. Scroll
-          // the toggle into view first: the search/status controls push the
-          // second group's toggle below the fold.
-          await tester.ensureVisible(armToggle('p1'));
-          await tester.pumpAndSettle();
-          await tester.tap(armToggle('p1'));
-          await tester.pumpAndSettle();
-          final switchA = tester.widget<Switch>(armToggle('p1'));
-          final switchA2 = tester.widget<Switch>(armToggle('p2'));
-          expect(switchA.value, isTrue);
-          expect(switchA2.value, isTrue);
-          expect(settings.afkArmedRepos, contains('o/a'));
-          // The distinct repo (p3 / infra) is unaffected.
-          expect(settings.afkArmedRepos, isNot(contains('o/b')));
         },
       );
     });

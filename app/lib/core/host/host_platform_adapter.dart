@@ -70,8 +70,8 @@ enum HostArchitecture {
 /// opening, and PATH lookup.
 abstract interface class HostPlatformAdapter {
   /// The user's home directory — the root of every app-owned config/state
-  /// path (tunnel config, credentials dir, session order, AFK state, tasks
-  /// file, orb state root, orb build context) and of the config-copy sources
+  /// path (tunnel config, credentials dir, session order, tasks file, orb
+  /// state root, orb build context) and of the config-copy sources
   /// the orb service mounts.
   String get homeDirectory;
 

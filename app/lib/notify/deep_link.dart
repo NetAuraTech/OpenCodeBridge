@@ -7,8 +7,7 @@
 /// - `opencodebridge://session/<id>` — a session (its structured view,
 ///   which shows the pending-permission banner);
 /// - `opencodebridge://container/<name>` — a container's detail;
-/// - an external URL (`https://…`) — opened in the **external browser**
-///   (spec #376, T5: an AFK run's PR deep-links to the PR's GitHub URL).
+/// - an external URL (`https://…`) — opened in the **external browser**.
 class DeepLink {
   const DeepLink._(this.target, this.id);
 
@@ -37,8 +36,9 @@ class DeepLink {
   static Uri containerUri(String name) =>
       Uri(scheme: 'opencodebridge', host: 'container', path: name);
 
-  /// The URI form of an external link: the URL itself (an AFK run's PR is
-  /// deep-linked by its GitHub URL, opened in the external browser).
+  /// The URI form of an external link: the URL itself, opened in the
+  /// external browser (the app opens an external deep link on tap, beside
+  /// its in-app session/container links).
   static Uri externalUri(String url) => Uri.parse(url);
 
   /// True when the link targets a session.

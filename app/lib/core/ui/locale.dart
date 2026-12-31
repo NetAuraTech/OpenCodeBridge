@@ -55,7 +55,6 @@ enum AppStringKey {
   french,
   hostConnection,
   localBridge,
-  afkAgent,
   tunnel,
   about,
   noBridgeConfigured,
@@ -539,7 +538,6 @@ enum AppStringKey {
   notifyPermissionAsked,
   notifyTurnEnded,
   notifyDockerContainer,
-  notifyAfkRun,
   quietHoursEnabled,
   quietHoursFrom,
   quietHoursTo,
@@ -555,15 +553,6 @@ enum AppStringKey {
   serviceAccountInvalidProblem,
   serviceAccountWriteProblem,
   serviceAccountHelper,
-  // AFK domain (#787).
-  afkParallelOrbs,
-  afkCapRange,
-  afkModelLabel,
-  afkModelHint,
-  afkModelHelper,
-  afkCapNotWhole,
-  afkCapOutOfRange,
-  afkModelProblem,
   // Shell / root surfaces (#788).
   modeChoiceHeading,
   modeChoiceSubtitle,
@@ -589,7 +578,6 @@ enum AppStringKey {
   // Settings tabs and language-switch prompt (issue #804).
   settingsGeneral,
   settingsConnection,
-  settingsAfk,
   settingsNotifications,
   languageSwitchTitle,
   languageSwitchBody,
@@ -614,7 +602,6 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.french: 'French',
   AppStringKey.hostConnection: 'Host connection',
   AppStringKey.localBridge: 'Local bridge',
-  AppStringKey.afkAgent: 'AFK agent',
   AppStringKey.tunnel: 'Tunnel',
   AppStringKey.about: 'About',
   AppStringKey.noBridgeConfigured:
@@ -1222,7 +1209,6 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.notifyPermissionAsked: 'Permission requested',
   AppStringKey.notifyTurnEnded: 'Turn ended',
   AppStringKey.notifyDockerContainer: 'Docker container stopped or crashed',
-  AppStringKey.notifyAfkRun: 'AFK run: PR opened or failed',
   AppStringKey.quietHoursEnabled: 'Quiet hours (suppress push)',
   AppStringKey.quietHoursFrom: 'From (HH:mm)',
   AppStringKey.quietHoursTo: 'To (HH:mm)',
@@ -1247,16 +1233,6 @@ const Map<AppStringKey, String> _english = {
       'Paste the JSON from the Firebase Console (Project settings → '
       'Service accounts); it is saved on this host and lets the '
       'bridge send push.',
-  AppStringKey.afkParallelOrbs: 'Parallel orbs',
-  AppStringKey.afkCapRange: '1–10',
-  AppStringKey.afkModelLabel: 'Model',
-  AppStringKey.afkModelHint: 'provider/model[#variant] (empty = inherit)',
-  AppStringKey.afkModelHelper: 'Empty leaves the service default in place.',
-  AppStringKey.afkCapNotWhole: 'The cap is a whole number, 1 to 10.',
-  AppStringKey.afkCapOutOfRange: 'The cap is between {min} and {max}.',
-  AppStringKey.afkModelProblem:
-      'A model is "provider/model" (optionally with "#variant"), '
-      'or empty to inherit the default.',
   AppStringKey.modeChoiceHeading: 'How do you want to run?',
   AppStringKey.modeChoiceSubtitle:
       'Your choice is preselected at the next launch.',
@@ -1293,7 +1269,6 @@ const Map<AppStringKey, String> _english = {
       'install Tailscale (the tailscale system service)',
   AppStringKey.settingsGeneral: 'General',
   AppStringKey.settingsConnection: 'Connection',
-  AppStringKey.settingsAfk: 'AFK',
   AppStringKey.settingsNotifications: 'Notifications',
   AppStringKey.languageSwitchTitle: 'Language changed',
   AppStringKey.languageSwitchBody:
@@ -1320,7 +1295,6 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.french: 'Français',
   AppStringKey.hostConnection: 'Connexion à l’hôte',
   AppStringKey.localBridge: 'Pont local',
-  AppStringKey.afkAgent: 'Agent AFK',
   AppStringKey.tunnel: 'Tunnel',
   AppStringKey.about: 'À propos',
   AppStringKey.noBridgeConfigured:
@@ -1944,7 +1918,6 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.notifyPermissionAsked: 'Permission demandée',
   AppStringKey.notifyTurnEnded: 'Tour terminé',
   AppStringKey.notifyDockerContainer: 'Conteneur Docker arrêté ou en échec',
-  AppStringKey.notifyAfkRun: 'AFK : PR ouverte ou échec',
   AppStringKey.quietHoursEnabled: 'Heures de silence (supprimer les push)',
   AppStringKey.quietHoursFrom: 'De (HH:mm)',
   AppStringKey.quietHoursTo: 'À (HH:mm)',
@@ -1971,16 +1944,6 @@ const Map<AppStringKey, String> _french = {
       'Collez le JSON depuis la console Firebase (Paramètres du projet → '
       'Comptes de service) ; il est enregistré sur cet hôte et permet au '
       'pont d’envoyer les push.',
-  AppStringKey.afkParallelOrbs: 'Orbs parallèles',
-  AppStringKey.afkCapRange: '1–10',
-  AppStringKey.afkModelLabel: 'Modèle',
-  AppStringKey.afkModelHint: 'provider/model[#variant] (vide = hériter)',
-  AppStringKey.afkModelHelper: 'Vide laisse le défaut du service en place.',
-  AppStringKey.afkCapNotWhole: 'Le plafond est un nombre entier, de 1 à 10.',
-  AppStringKey.afkCapOutOfRange: 'Le plafond est entre {min} et {max}.',
-  AppStringKey.afkModelProblem:
-      'Un modèle est « provider/model » (avec éventuellement '
-      '« #variant »), ou vide pour hériter du défaut.',
   AppStringKey.modeChoiceHeading: 'Comment voulez-vous démarrer ?',
   AppStringKey.modeChoiceSubtitle:
       'Votre choix sera présélectionné au prochain lancement.',
@@ -2019,7 +1982,6 @@ const Map<AppStringKey, String> _french = {
       'installer Tailscale (le service système tailscale)',
   AppStringKey.settingsGeneral: 'Général',
   AppStringKey.settingsConnection: 'Connexion',
-  AppStringKey.settingsAfk: 'AFK',
   AppStringKey.settingsNotifications: 'Notifications',
   AppStringKey.languageSwitchTitle: 'Langue modifiée',
   AppStringKey.languageSwitchBody:

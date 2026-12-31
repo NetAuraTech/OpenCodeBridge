@@ -11,7 +11,7 @@
 /// slug, ≤64 chars, the `base` prefix reserved for the base tag) and the
 /// picks (an entry the catalogue does not carry is refused, an entry in the
 /// wrong catalogue-kind field with it) — and writes atomically: a sibling
-/// staging file renamed over the target (the AFK store's staging contract,
+/// staging file renamed over the target (the staging contract,
 /// issue #418), so a reader mid-write sees either no descriptor or the
 /// complete one, never a torn file. [OrbPresetStore.list] answers the stored
 /// presets by name; [OrbPresetStore.edit] (issue #864) replaces a stored
@@ -141,7 +141,7 @@ class OrbPresetStore {
 
   /// The per-instance sequence for the staging file names [_writeAtomic]
   /// creates (a crash mid-write never collides with a concurrent instance's
-  /// staging file — the AFK store's pattern, issue #418).
+  /// staging file — issue #418's contract).
   int _tempSequence = 0;
 
   /// Create the preset [name]: validates the whole descriptor (the slug,
@@ -361,7 +361,7 @@ class OrbPresetStore {
     return decoded;
   }
 
-  /// The atomic write (issue #850, the AFK store's staging contract, issue
+  /// The atomic write (issue #850, the staging contract of issue
   /// #418): the content is staged in a sibling temp file and moved over the
   /// target with a single rename, so a synchronous reader mid-write always
   /// sees either the previous state or the new descriptor — never a torn
@@ -382,8 +382,8 @@ class OrbPresetStore {
   }
 
   /// Best-effort removal of a staging file after a failed write: the delete
-  /// is swallowed so it can never mask the original error (the AFK store's
-  /// pattern, issue #418).
+  /// is swallowed so it can never mask the original error (issue #418's
+  /// contract).
   static Future<void> _deleteQuietly(File temp) async {
     try {
       if (temp.existsSync()) {

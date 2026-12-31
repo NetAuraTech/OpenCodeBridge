@@ -168,9 +168,9 @@ void main() {
           expect(launcher.stopCalls, 1);
 
           // Let the startup handoffs' timers drain before the tree is
-          // disposed: the AFK sync's probe and the connection monitor's
-          // health probe schedule real-async work the fake zone must see
-          // settle (the Linux server-launch test's quit ordering).
+          // disposed: the connection monitor's health probe schedules
+          // real-async work the fake zone must see settle (the Linux
+          // server-launch test's quit ordering).
           await _deliverToStandIn(tester);
           await tester.runAsync(() async {
             sharedClientPool.forBase(standIn.uri).close(force: true);
@@ -220,13 +220,10 @@ void main() {
           // Server is the first-launch preselection; press Start.
           await tester.tap(find.text('Start'));
           await tester.pump(); // the fake launcher's start resolves
-          // Deliver the startup AFK sync, the health probe, and the tabs'
-          // first loads to the stand-in on the real event loop, then drain the
-          // client continuations.
+          // Deliver the health probe and the tabs' first loads to the
+          // stand-in on the real event loop, then drain the client
+          // continuations.
           await _deliverToStandIn(tester);
-
-          // The startup AFK settings handoff rode the #511 HTTP endpoint.
-          expect(standIn.recorded, contains('POST /api/afk/settings'));
 
           // The shell is up and the mode entry is seeded with the child URI.
           expect(find.text('Sessions'), findsWidgets);
@@ -272,13 +269,13 @@ void main() {
         SharedPreferences.setMockInitialValues({});
 
         // No stand-in and no HttpOverrides tampering: the suite's stub answers
-        // the startup AFK POST with a 400 (swallowed by the handoff). The fake
-        // launcher's health URI is unreachable (port 1), and the connection
-        // monitor is faked with a scriptable probe so the child-die flip is
-        // driven without real I/O. The override value is not disposed by the
-        // container (the provider's `ref.onDispose` only wraps the real
-        // monitor), so the test owns the disposal — inline, at the end, before
-        // the pending-timer invariant check.
+        // the startup requests with a 400 (each swallowed by its degraded
+        // path). The fake launcher's health URI is unreachable (port 1), and
+        // the connection monitor is faked with a scriptable probe so the
+        // child-die flip is driven without real I/O. The override value is not
+        // disposed by the container (the provider's `ref.onDispose` only wraps
+        // the real monitor), so the test owns the disposal — inline, at the
+        // end, before the pending-timer invariant check.
         var alive = true;
         final monitor = ConnectionMonitor(
           interval: const Duration(milliseconds: 100),
@@ -618,77 +615,59 @@ void main() {
       },
     );
 
-    testWidgets(
-      'the AFK and service-account handoffs ride the #511 HTTP endpoints',
-      (tester) async {
-        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-        addTearDown(() => debugDefaultTargetPlatformOverride = null);
-        SharedPreferences.setMockInitialValues({});
+    testWidgets('the service-account handoff rides the #511 HTTP endpoint', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      SharedPreferences.setMockInitialValues({});
 
-        final previousOverrides = HttpOverrides.current;
-        HttpOverrides.global = null;
-        final standIn = await _bindStandIn(tester);
-        try {
-          final launcher = _FakeLauncher(healthUri: standIn.uri);
-          final eventsSource = _RecordingEventsSource();
+      final previousOverrides = HttpOverrides.current;
+      HttpOverrides.global = null;
+      final standIn = await _bindStandIn(tester);
+      try {
+        final launcher = _FakeLauncher(healthUri: standIn.uri);
+        final eventsSource = _RecordingEventsSource();
 
-          await tester.pumpWidget(
-            OpenCodeBridgeApp(
-              launcher: launcher,
-              overrides: [
-                eventsSourceProvider.overrideWith(() => eventsSource),
-              ],
-            ),
-          );
-          await tester.pump(); // settings load
+        await tester.pumpWidget(
+          OpenCodeBridgeApp(
+            launcher: launcher,
+            overrides: [eventsSourceProvider.overrideWith(() => eventsSource)],
+          ),
+        );
+        await tester.pump(); // settings load
 
-          // Server is the first-launch preselection; press Start.
-          await tester.tap(find.text('Start'));
-          await tester.pump(); // the start resolves
-          // Let the startup AFK sync land on the stand-in.
-          await _deliverToStandIn(tester);
+        // Server is the first-launch preselection; press Start.
+        await tester.tap(find.text('Start'));
+        await tester.pump(); // the start resolves
+        await _deliverToStandIn(tester);
 
-          final container = tester
-              .widget<UncontrolledProviderScope>(
-                find.byType(UncontrolledProviderScope),
-              )
-              .container;
-          final afkCount = standIn.recorded
-              .where((r) => r == 'POST /api/afk/settings')
-              .length;
-          expect(afkCount, 1, reason: 'the startup AFK sync');
+        final container = tester
+            .widget<UncontrolledProviderScope>(
+              find.byType(UncontrolledProviderScope),
+            )
+            .container;
 
-          // The Settings AFK change hands the fresh values to the child over
-          // the settings-sync endpoint — a second POST.
-          container.read(appActionsProvider).onAfkChanged?.call();
-          await _deliverToStandIn(tester);
-          expect(
-            standIn.recorded.where((r) => r == 'POST /api/afk/settings').length,
-            2,
-            reason: 'the onAfkChanged handoff',
-          );
+        // The service-account save asks the child to reload its notify
+        // configuration — the notify-reload endpoint.
+        container.read(appActionsProvider).onServiceAccountCommitted?.call();
+        await _deliverToStandIn(tester);
+        expect(
+          standIn.recorded,
+          contains('POST /api/notify/reload'),
+          reason: 'the onServiceAccountCommitted handoff',
+        );
 
-          // The service-account save asks the child to reload its notify
-          // configuration — the notify-reload endpoint.
-          container.read(appActionsProvider).onServiceAccountCommitted?.call();
-          await _deliverToStandIn(tester);
-          expect(
-            standIn.recorded,
-            contains('POST /api/notify/reload'),
-            reason: 'the onServiceAccountCommitted handoff',
-          );
+        await tester.runAsync(() async {
+          sharedClientPool.forBase(standIn.uri).close(force: true);
+          await standIn.close();
+        });
+      } finally {
+        HttpOverrides.global = previousOverrides;
+      }
 
-          await tester.runAsync(() async {
-            sharedClientPool.forBase(standIn.uri).close(force: true);
-            await standIn.close();
-          });
-        } finally {
-          HttpOverrides.global = previousOverrides;
-        }
-
-        debugDefaultTargetPlatformOverride = null;
-      },
-    );
+      debugDefaultTargetPlatformOverride = null;
+    });
 
     testWidgets(
       'the Settings Theme choice re-themes the app live and persists',
@@ -749,11 +728,11 @@ void main() {
         SharedPreferences.setMockInitialValues({});
 
         // No stand-in and no HttpOverrides tampering: the suite's stub
-        // answers the startup AFK POST with a 400 (swallowed by the handoff).
-        // The fake launcher's health URI is unreachable (port 1), the
-        // connection monitor is faked with a scriptable probe so the
-        // child-die flip is driven without real I/O, and the relaunch fails
-        // (the port is held / the binary is missing — [BridgeLaunchFailed]).
+        // answers the startup requests with a 400 (each swallowed by its
+        // degraded path). The fake launcher's health URI is unreachable
+        // (port 1), the connection monitor is faked with a scriptable probe
+        // so the child-die flip is driven without real I/O, and the relaunch
+        // fails (the port is held / the binary is missing — [BridgeLaunchFailed]).
         var alive = true;
         final monitor = ConnectionMonitor(
           interval: const Duration(milliseconds: 100),
@@ -892,11 +871,11 @@ void main() {
         // every window close (the relaunch then fails on the held port).
         //
         // No stand-in and no HttpOverrides tampering: the suite's stub answers
-        // the startup AFK POST with a 400 (swallowed by the handoff). The fake
-        // launcher's health URI is unreachable (port 1), and the connection
-        // monitor is faked with a scriptable probe so the test drives the exit
-        // without real I/O. The override value is not disposed by the
-        // container (the provider's `ref.onDispose` only wraps the real
+        // the startup requests with a 400 (each swallowed by its degraded
+        // path). The fake launcher's health URI is unreachable (port 1), and
+        // the connection monitor is faked with a scriptable probe so the test
+        // drives the exit without real I/O. The override value is not disposed
+        // by the container (the provider's `ref.onDispose` only wraps the real
         // monitor), so the test owns the disposal — inline, at the end, before
         // the pending-timer invariant check.
         final monitor = ConnectionMonitor(

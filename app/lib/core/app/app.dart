@@ -8,8 +8,6 @@ import 'package:material_ui/material_ui.dart';
 
 import 'app_mode.dart' as mode;
 import 'app_providers.dart';
-import '../../afk/afk_client.dart';
-import '../../afk/model/afk_settings.dart';
 import 'bridge_launcher.dart';
 import '../../settings/model/bridge_profile.dart';
 import '../../bridge/core/http/health_http.dart';
@@ -250,18 +248,6 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
               if (uri == null) return;
               unawaited(_reloadNotify(uri));
             },
-            onAfkChanged: () {
-              // The AFK setting already persisted in the Settings tab; hand the
-              // fresh values to the bridge child over the settings-sync HTTP
-              // endpoint (issue #511, spec #376 T1) — no restart. The next orb
-              // spawn reads the new cap, the next AFK session creation the new
-              // model, and a toggle-on (re-)ensures the session (create or
-              // reuse the one the service still has).
-              final settings = _settings;
-              final uri = _childHealthUri;
-              if (settings == null || uri == null) return;
-              unawaited(_syncAfkSettings(uri, settings.afk));
-            },
             onThemeModeChanged: () {
               // The choice is already persisted by whoever changed it (the
               // Settings tab or the structured view's /themes); the rebuild
@@ -375,12 +361,6 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
         // child still serves, with the tunnel and orbs unchanged).
         final healthUri = await _launcher.start();
         _childHealthUri = healthUri;
-        // The AFK settings (spec #376, T1): the child is handed the persisted
-        // values at startup over the settings-sync HTTP endpoint (issue
-        // #511). When the arm is on, this also ensures the AFK session
-        // (create or reuse the one the service still has — the bridge's
-        // startup re-arm) and stores its id.
-        unawaited(_syncAfkSettings(healthUri, settings.afk));
         // Seed the app-level mode entry (issue #469): a successful server
         // start — the presentation reads the mode and the local bridge URI
         // from the provider instead of the root's fields.
@@ -452,19 +432,6 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     // loopback, client mode at the tunnel URL (or stays unbound without one).
     _seedBridgeProviders();
     if (mounted) setState(() {});
-  }
-
-  /// Hands the AFK settings to the bridge child over the settings-sync HTTP
-  /// endpoint (issue #511, spec #376 T1): fire-and-forget — a failed sync
-  /// degrades (the child keeps its own persisted values) rather than blocking
-  /// the entry or the Settings save.
-  Future<void> _syncAfkSettings(Uri healthUri, AfkSettings afk) async {
-    try {
-      await AfkClient(healthUri.replace(path: '/')).syncSettings(afk);
-    } on AfkClientError {
-      // The child is unreachable (it died between its ready line and now) or
-      // answered an error: the settings stay at the child's own values.
-    }
   }
 
   /// Subscribes to the launcher's bounded auto-respawn events (issue #834)
@@ -555,14 +522,10 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
 
   /// Re-seeds the server-mode binding at a fresh child's [healthUri]
   /// (issue #834: extracted from the manual relaunch, reused by the bounded
-  /// auto-respawn on success): the AFK handoff, mode entry, monitor re-point,
-  /// and provider re-seed all follow the fresh child.
+  /// auto-respawn on success): the mode entry, monitor re-point, and provider
+  /// re-seed all follow the fresh child.
   void _recoverServerBridge(Uri healthUri) {
     _childHealthUri = healthUri;
-    final settings = _settings;
-    if (settings != null) {
-      unawaited(_syncAfkSettings(healthUri, settings.afk));
-    }
     _container
         .read(appModeProvider.notifier)
         .bind(
@@ -664,11 +627,10 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
     try {
       final healthUri = await _launcher.start();
       if (!mounted) return;
-      // The startup AFK handoff rides the fresh child too (#511), the mode
-      // entry re-seeds with its URI, the monitor re-points and re-probes,
-      // and the providers re-seed at the fresh base (sessions, events, orbs,
-      // docker, fs, tunnel): the durable SSE seqs make catch-up lossless
-      // (ADR-0013's preserved invariant).
+      // The mode entry re-seeds with the fresh child's URI, the monitor
+      // re-points and re-probes, and the providers re-seed at the fresh base
+      // (sessions, events, orbs, docker, fs, tunnel): the durable SSE seqs
+      // make catch-up lossless (ADR-0013's preserved invariant).
       _recoverServerBridge(healthUri);
     } catch (error) {
       // A failed relaunch (the port is held by another instance, the binary
@@ -691,8 +653,8 @@ class OpenCodeBridgeAppState extends State<OpenCodeBridgeApp>
 
   /// Asks the bridge child to reload its notify configuration (issue #511):
   /// the Settings save already wrote the service-account file, the child
-  /// re-reads it without a restart. Fire-and-forget, same degradation as
-  /// [_syncAfkSettings] (the next toggle change re-registers).
+  /// re-reads it without a restart. Fire-and-forget: a failed reload degrades
+  /// (the next toggle change re-registers).
   Future<void> _reloadNotify(Uri healthUri) async {
     try {
       await NotifyClient(healthUri.replace(path: '/')).reload();

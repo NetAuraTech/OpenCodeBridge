@@ -1,6 +1,6 @@
 # ADR-0009: The AFK resident session runs the default agent; the standing rules ride the feed
 
-- **Status**: accepted (2026-11-24, ticket #420)
+- **Status**: **superseded by ADR-0016** (2026-12-31, ticket #890) — was: accepted (2026-11-24, ticket #420). The agent-side-skill pivot retires the resident-session model this ADR serves: the resident AFK session, its feed-ridden standing rules, and its per-session permission denials are all removed with the bridge's AFK feature; the capability lives as the `afk` skill the app syncs into the host's opencode config (#888, #889). ADR-0009's general seam capability survives: the create-time `permissions` argument and the `sessionPermissions(id)` read-back remain in the opencode service.
 
 ## Context
 

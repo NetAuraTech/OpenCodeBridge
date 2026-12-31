@@ -1,12 +1,11 @@
 /// The Settings tab's notifications section (issue #24, the push toggles;
-/// the AFK run's own push toggle — spec #376, T5; the desktop session-sound
-/// toggle — issue #246; the Firebase project / service-account setup —
-/// issue #24), now the notify domain's presentation (issue #710, spec
-/// #698): the per-event push toggles, the session-sound toggle, and the
-/// push setup steps. The section owns every seam it touches — all inside
-/// this domain: the persisted settings through the app-level kept-alive
-/// [appSettingsProvider] (ADR-0011), the root's push re-registration /
-/// project commit / service-account commit hooks through
+/// the desktop session-sound toggle — issue #246; the Firebase project /
+/// service-account setup — issue #24), now the notify domain's presentation
+/// (issue #710, spec #698): the per-event push toggles, the session-sound
+/// toggle, and the push setup steps. The section owns every seam it touches
+/// — all inside this domain: the persisted settings through the app-level
+/// kept-alive [appSettingsProvider] (ADR-0011), the root's push
+/// re-registration / project commit / service-account commit hooks through
 /// [appActionsProvider], and the client/server branch on [appModeProvider].
 /// A change to the notify concern stays inside one domain (the demo this
 /// ticket exists for): the settings tab renders the section, and nothing
@@ -27,14 +26,12 @@ import '../model/firebase_service_account.dart';
 import '../quiet_hours.dart';
 
 /// The Settings tab's notifications section (issue #24, the push toggles;
-/// the AFK run's own push toggle — spec #376, T5; the desktop session-sound
-/// toggle — issue #246; the Firebase project / service-account setup —
-/// issue #24), now the notify domain's presentation: the per-event push
-/// toggles ("Permission requested", "Turn ended", "Docker container stopped
-/// or crashed", the AFK run's "PR opened or failed"), the desktop
-/// session-sound toggle, and the push setup steps — the Firebase project
-/// pasted once (client mode) or the service account pasted once (server
-/// mode).
+/// the desktop session-sound toggle — issue #246; the Firebase project /
+/// service-account setup — issue #24), now the notify domain's presentation:
+/// the per-event push toggles ("Permission requested", "Turn ended",
+/// "Docker container stopped or crashed"), the desktop session-sound toggle,
+/// and the push setup steps — the Firebase project pasted once (client mode)
+/// or the service account pasted once (server mode).
 ///
 /// The section reads its seams from the app-level kept-alive providers
 /// (ADR-0011, issue #469) instead of receiving them down the shell's
@@ -103,19 +100,6 @@ class _NotifySectionState extends ConsumerState<NotifySection> {
           value: settings.notifyDockerContainer,
           onChanged: (value) {
             setState(() => settings.notifyDockerContainer = value);
-            actions.onNotifyToggled?.call();
-          },
-        ),
-        // The AFK run's own push toggle (spec #376, T5): its two "look now"
-        // moments (PR opened, terminal failure), high priority. Distinct from
-        // the AFK arming toggle (the AFK agent section) — armed-but-silenced
-        // is a legitimate state.
-        SwitchListTile(
-          key: const ValueKey('notify-afk-run'),
-          title: Text(l10n.t(AppStringKey.notifyAfkRun)),
-          value: settings.notifyAfkRun,
-          onChanged: (value) {
-            setState(() => settings.notifyAfkRun = value);
             actions.onNotifyToggled?.call();
           },
         ),

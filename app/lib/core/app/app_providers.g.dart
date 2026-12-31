@@ -486,30 +486,27 @@ abstract class _$HomeNavigation extends $Notifier<HomeNavigationState> {
 }
 
 /// The app's external URL opener (issue #469): the [BrowserOpener] the shell
-/// uses for an external deep link's URL (an AFK run's PR push, spec #376 T5)
-/// — the device's browser on Android, the desktop's default opener
-/// elsewhere. Kept alive for the app's life; a test overrides it with a
-/// recording (or rejecting) fake:
+/// uses for an external deep link's URL — the device's browser on Android,
+/// the desktop's default opener elsewhere. Kept alive for the app's life; a
+/// test overrides it with a recording (or rejecting) fake:
 /// `externalOpenerProvider.overrideWith((ref) => (url) async {...})`.
 
 @ProviderFor(externalOpener)
 final externalOpenerProvider = ExternalOpenerProvider._();
 
 /// The app's external URL opener (issue #469): the [BrowserOpener] the shell
-/// uses for an external deep link's URL (an AFK run's PR push, spec #376 T5)
-/// — the device's browser on Android, the desktop's default opener
-/// elsewhere. Kept alive for the app's life; a test overrides it with a
-/// recording (or rejecting) fake:
+/// uses for an external deep link's URL — the device's browser on Android,
+/// the desktop's default opener elsewhere. Kept alive for the app's life; a
+/// test overrides it with a recording (or rejecting) fake:
 /// `externalOpenerProvider.overrideWith((ref) => (url) async {...})`.
 
 final class ExternalOpenerProvider
     extends $FunctionalProvider<BrowserOpener, BrowserOpener, BrowserOpener>
     with $Provider<BrowserOpener> {
   /// The app's external URL opener (issue #469): the [BrowserOpener] the shell
-  /// uses for an external deep link's URL (an AFK run's PR push, spec #376 T5)
-  /// — the device's browser on Android, the desktop's default opener
-  /// elsewhere. Kept alive for the app's life; a test overrides it with a
-  /// recording (or rejecting) fake:
+  /// uses for an external deep link's URL — the device's browser on Android,
+  /// the desktop's default opener elsewhere. Kept alive for the app's life; a
+  /// test overrides it with a recording (or rejecting) fake:
   /// `externalOpenerProvider.overrideWith((ref) => (url) async {...})`.
   ExternalOpenerProvider._()
     : super(

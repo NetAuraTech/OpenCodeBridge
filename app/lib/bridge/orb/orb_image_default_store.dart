@@ -7,7 +7,7 @@
 /// **Where it lives**: the app-owned state file
 /// `~/.config/opencodebridge/image-defaults.json` — the bridge's
 /// persisted-state convention: the same app-owned area and file pattern as
-/// `afk.json`, `tasks.json` and `session-order.json` (ADR-0002), a flat
+/// `tasks.json` and `session-order.json` (ADR-0002), a flat
 /// JSON object mapping the project id to the stored preset name. It is
 /// deliberately **not** part of the orb build-context root
 /// (`~/.config/opencodebridge/orb/`, issue #848's two-tier layout): that
@@ -24,7 +24,7 @@
 /// Reads are tolerant, the app-owned-file convention: a missing file reads
 /// empty (no project has a default — the invitation state), a corrupt or
 /// non-object file degrades to empty, never a throw. Writes are serialized
-/// and atomic (issue #418's contract, the AFK store's pattern): every
+/// and atomic (issue #418's contract): every
 /// mutator runs its whole read-modify-write under a single write lock — the
 /// map is loaded, mutated, and written only after the previous write has
 /// landed — and the write itself stages a sibling temp file renamed over
@@ -66,7 +66,7 @@ class OrbImageDefaultStore {
 
   /// The per-instance sequence for the staging file names [_write] creates
   /// (a crash mid-write must never collide with a concurrent instance's
-  /// staging file — the AFK store's pattern, issue #418).
+  /// staging file — issue #418's contract).
   int _tempSequence = 0;
 
   /// The host path: `<home>/.config/opencodebridge/image-defaults.json`,
@@ -167,8 +167,8 @@ class OrbImageDefaultStore {
   }
 
   /// Best-effort removal of a staging file after a failed write: the delete
-  /// is swallowed so it can never mask the original error (the AFK store's
-  /// pattern, issue #418). A leftover staging file is harmless: the original
+  /// is swallowed so it can never mask the original error (issue #418's
+  /// contract). A leftover staging file is harmless: the original
   /// error is rethrown.
   static Future<void> _deleteQuietly(File temp) async {
     try {

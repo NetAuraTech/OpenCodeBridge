@@ -7,11 +7,11 @@
 /// commits), through the `SettingsTab`'s rendering of the section.
 ///
 /// The section's behavior is pinned exactly as before the move: the per-event
-/// push toggles (persist, re-register), the AFK run's own push toggle
-/// (spec #376, T5), the desktop session-sound toggle (issue #246), and the
-/// push setup steps — the Firebase project (client) and the service account
-/// (server, the `serviceAccountPath` seam). A change to the notify concern now
-/// touches one domain's test file, not the settings tab's.
+/// push toggles (persist, re-register), the desktop session-sound toggle
+/// (issue #246), and the push setup steps — the Firebase project (client)
+/// and the service account (server, the `serviceAccountPath` seam). A change
+/// to the notify concern now touches one domain's test file, not the settings
+/// tab's.
 library;
 
 import 'dart:io';
@@ -109,8 +109,8 @@ void main() {
       );
 
       // Tap each switch by its key (not by position — the Notifications
-      // section's switch set grew with the AFK run's own push toggle,
-      // spec #376, T5, so positional indexing is no longer stable).
+      // section's switch set grows with every new push kind, so
+      // positional indexing is no longer stable).
       await scrollSettings(
         tester,
         find.byKey(const ValueKey('notify-permission-asked')),
@@ -163,49 +163,6 @@ void main() {
       expect(settings.notifyTurnEnded, isTrue);
       expect(toggles, 1);
     });
-
-    testWidgets(
-      'the AFK run push toggle defaults off, persists, and re-registers '
-      '(spec #376, T5), independent of the arming toggle',
-      (tester) async {
-        SharedPreferences.setMockInitialValues({});
-        var toggles = 0;
-        final settings = await pumpSettings(
-          tester,
-          onNotifyToggled: () => toggles++,
-        );
-        expect(settings.notifyAfkRun, isFalse); // Off by default.
-
-        // The AFK run's switch sits with the push toggles (above the sound
-        // one). The generic scroll helper stops as soon as the tile is *any*
-        // amount in view, which leaves its centre (the tap target) below the
-        // viewport: drag a few more steps until the centre is comfortably on
-        // screen (the sound-events test's pattern).
-        await scrollSettings(
-          tester,
-          find.byKey(const ValueKey('notify-afk-run')),
-        );
-        final switchFinder = find.byKey(const ValueKey('notify-afk-run'));
-        for (var i = 0; i < 10; i++) {
-          final center = tester.getCenter(switchFinder, warnIfMissed: false);
-          if (center.dy > 80 && center.dy < 520) break;
-          await tester.drag(find.byType(ListView), const Offset(0, -200));
-          await tester.pump();
-        }
-        await tester.tap(switchFinder);
-        await tester.pump();
-        expect(settings.notifyAfkRun, isTrue);
-        expect(toggles, 1); // Re-registers the device's push.
-        expect(
-          (await SettingsRepository.load()).notifyAfkRun,
-          isTrue,
-        ); // Persisted.
-
-        // Armed-but-silenced is legitimate: the AFK arming (the per-repo
-        // set) is a separate setting; toggling the push does not touch it.
-        expect(settings.afkArmedRepos, isEmpty);
-      },
-    );
 
     testWidgets('the desktop sound toggle (issue #246) defaults on and '
         'persists off', (tester) async {

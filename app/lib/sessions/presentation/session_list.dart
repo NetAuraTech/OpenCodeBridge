@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/centered_message.dart';
@@ -13,7 +11,7 @@ import 'session_row.dart';
 /// The Sessions tab's list pane (spec section 6, orbs section 9.2): the home
 /// list's rows, grouped by project (collapsible), newest first, with the
 /// global New project button, the Active / Archived surface filter, and the
-/// per-group New session / AFK arm controls.
+/// per-group New session control.
 ///
 /// One piece of the Sessions tab's presentation (issue #467's
 /// decomposition): a pure widget — it renders the tab's per-tab state
@@ -30,8 +28,6 @@ class SessionList extends StatelessWidget {
     required this.onCreateInProject,
     required this.onToggleSurface,
     required this.onSearchChanged,
-    required this.onAfkArmState,
-    required this.onAfkArmed,
     required this.onDelete,
     required this.onMoveToOrb,
     required this.onExportWorkspace,
@@ -73,15 +69,6 @@ class SessionList extends StatelessWidget {
   /// The search query (issue #766): a client-side filter over the loaded
   /// rows, matched against title, project, and model.
   final ValueChanged<String> onSearchChanged;
-
-  /// Resolves a project group's arm state (spec #407, T6): `null` when the
-  /// group is not armable (no resolvable `origin`, or not in server mode),
-  /// else the identity + armed flag.
-  final Future<AfkArmState?> Function(String projectId) onAfkArmState;
-
-  /// Flips a project group's arming (spec #407, T6): persists the set and
-  /// hands the fresh settings to the in-process bridge.
-  final Future<void> Function(String projectId, bool armed) onAfkArmed;
 
   /// Enters multi-selection mode (issue #789) with an empty pick.
   final VoidCallback? onEnterMultiSelection;
@@ -213,21 +200,6 @@ class SessionList extends StatelessWidget {
                     projectId: group.project.id,
                     busy: state.newSessionBusy,
                     onPressed: () => onCreateInProject(group.project.id),
-                  ),
-                // The per-project AFK arm toggle (spec #407, T6): server mode
-                // only, visible only when the group's checkout resolves a repo
-                // identity (the widget resolves its armability asynchronously
-                // and hides itself — rendering nothing — when it is not
-                // armable). It sits with the group's New session button — the
-                // natural home for a per-project action (and, like it, hidden
-                // on the Archived surface).
-                if (!showingArchived)
-                  _AfkArmToggle(
-                    l10n: l10n,
-                    key: ValueKey('afk-arm-toggle-${group.project.id}'),
-                    projectId: group.project.id,
-                    armState: onAfkArmState,
-                    onArmed: onAfkArmed,
                   ),
                 for (final s in group.sessions)
                   SessionRow(
@@ -646,114 +618,4 @@ class _GroupNewSessionButton extends StatelessWidget {
       ),
     ),
   );
-}
-
-/// The per-project AFK arm toggle (spec #407, T6): the row-level control that
-/// arms (or disarms) the AFK agent for the project's **repo identity**. Server
-/// mode only, and visible **only** when the project's checkout resolves a repo
-/// identity (T1's repo identity resolver non-null) — a project without a
-/// resolvable `origin` renders nothing (not armable).
-///
-/// The armability check is asynchronous (the identity is resolved from the
-/// checkout's `origin` remote), so the widget resolves it and hides itself when
-/// the answer is `null`. Its checked state is the repo identity's membership in
-/// the persisted `afk.armedRepos`; two project rows of the same repo identity
-/// resolve the same identity and thus show the same state (arming is per repo
-/// identity, not per project row). Toggling persists the set and hands the
-/// fresh settings to the in-process bridge ([onArmed] — the existing
-/// `onAfkChanged` path), which creates/reuses the repo's session on arm and
-/// holds everything on disarm (T3).
-class _AfkArmToggle extends StatefulWidget {
-  const _AfkArmToggle({
-    super.key,
-    required this.projectId,
-    required this.armState,
-    required this.onArmed,
-    this.l10n = const AppLocalizations(AppLocale.english),
-  });
-
-  /// The project group's id (the service's project id).
-  final String projectId;
-
-  /// Resolves the group's arm state: `null` when the group is not armable (no
-  /// resolvable `origin`, or not in server mode), else the identity + armed
-  /// flag.
-  final Future<AfkArmState?> Function(String projectId) armState;
-
-  /// Flips the group's arming to [armed]: persists the set and notifies the
-  /// in-process bridge.
-  final Future<void> Function(String projectId, bool armed) onArmed;
-
-  final AppLocalizations l10n;
-
-  @override
-  State<_AfkArmToggle> createState() => _AfkArmToggleState();
-}
-
-class _AfkArmToggleState extends State<_AfkArmToggle> {
-  /// The resolved arm state: `null` while resolving or when not armable (the
-  /// toggle is hidden); an [AfkArmState] once the group's identity is known
-  /// and armable.
-  AfkArmState? _state;
-
-  /// The resolution generation, so a superseded resolve (a re-resolve started
-  /// before a newer one completed) never clobbers the newer result.
-  int _resolve = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _reResolve();
-  }
-
-  @override
-  void didUpdateWidget(covariant _AfkArmToggle oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    // A fresh parent build re-asks for the state: the arming set may have
-    // changed (a toggle on this or a sibling row), or the project list / the
-    // identity may have resolved since the last build. The identity read is
-    // cached per checkout, so the re-check is a set-membership read, not a new
-    // git call.
-    _reResolve();
-  }
-
-  Future<void> _reResolve() async {
-    final generation = ++_resolve;
-    final state = await widget.armState(widget.projectId);
-    if (!mounted || generation != _resolve) return; // A newer resolve won.
-    // Set only when the answer changed: didUpdateWidget re-asks on every
-    // parent rebuild, and a no-op setState would rebuild the parent, which
-    // would re-ask again — a loop. Comparing keeps the fixpoint.
-    if (state == _state) return;
-    setState(() => _state = state);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final state = _state;
-    // Not armable (or still resolving): no toggle at all. The `Switch` is the
-    // keyed, findable element — a project whose checkout resolves no identity
-    // renders none (the "no toggle" tests find nothing).
-    if (state == null) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-      child: Row(
-        children: [
-          const Icon(Icons.auto_mode, size: 18),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              '${widget.l10n.t(AppStringKey.afkAgent)} · ${state.identity}',
-            ),
-          ),
-          Switch(
-            key: ValueKey('afk-arm-${widget.projectId}'),
-            value: state.armed,
-            onChanged: (value) =>
-                unawaited(widget.onArmed(widget.projectId, value)),
-          ),
-        ],
-      ),
-    );
-  }
 }
