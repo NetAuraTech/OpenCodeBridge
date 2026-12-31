@@ -256,7 +256,29 @@ void main() {
         final decoded = jsonDecode(body) as Map<String, Object?>;
         expect(decoded['error'], 'invalid_preset');
         expect(decoded['details'], isNotEmpty);
+        // Issue #915: the regex is the contract, never the message — no
+        // refusal in the family carries the raw slug pattern.
+        expect(decoded['details'], isNot(contains('[a-z0-9]')));
       }
+    });
+
+    test('the slug refusal states the rule in words — the raw regex is never '
+        'the message (issue #915)', () async {
+      // The reason is the human rule, not the pattern: a name outside the
+      // slug alphabet is told what the name must be (issue #915).
+      final (status, body) = await _postRaw(
+        server.baseUri,
+        'api/orb/presets',
+        jsonEncode({'name': 'Dev'}),
+      );
+
+      expect(status, 400);
+      final decoded = jsonDecode(body) as Map<String, Object?>;
+      expect(
+        decoded['details'],
+        contains('must start with a lowercase letter or a digit'),
+      );
+      expect(decoded['details'], contains('no capitals, no spaces'));
     });
 
     test(
