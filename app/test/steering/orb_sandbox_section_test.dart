@@ -56,17 +56,19 @@ void main() {
       );
     });
 
-    test('points at the orb_spawn/orb_wait tool answers as the toolchain '
-        'source', () {
+    test('points at the orb_spawn tool answer as the toolchain source '
+        '(issue #887: no wait surface)', () {
       expect(
         section,
         contains('orb_spawn'),
-        reason: 'the toolchain must point at the orb_spawn tool answers',
+        reason: 'the toolchain must point at the orb_spawn tool answer',
       );
       expect(
         section,
-        contains('orb_wait'),
-        reason: 'the toolchain must point at the orb_wait tool answers',
+        isNot(contains('orb_wait')),
+        reason:
+            'the synchronous wait surface is removed — no orb_wait '
+            'reference may remain in the section',
       );
     });
 

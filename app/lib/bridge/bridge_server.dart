@@ -176,8 +176,8 @@ class BridgeServer {
   final OrbImageDefaultStore _imageDefaults;
 
   /// The spawn surface's task service (issue #99, spec §8.2/§8.3): the
-  /// wake-or-create + dispatch + wait + completion injection behind the
-  /// global `orb_spawn`/`orb_wait` tools; `null` when this machine has no
+  /// wake-or-create + dispatch + completion injection behind the
+  /// global `orb_spawn` tool; `null` when this machine has no
   /// orbs service or the sessions repository has not resolved yet, in which
   /// case the spawn endpoints report `opencode_unavailable` (issue #211:
   /// the re-arm sets it the moment the backend resolves, so a persisted
@@ -434,7 +434,7 @@ class BridgeServer {
     // publishing is a no-op.
     void Function(String)? orbEmit;
     // The spawn surface's global agent tools (issue #99, spec §8.1): the
-    // opencode v2 plugin registering orb_spawn/orb_wait, materialized into
+    // opencode v2 plugin registering orb_spawn and the orb tools, materialized into
     // the global opencode plugins dir at startup (a stale untouched copy is
     // refreshed, a user-tuned copy wins — issue #141), so the host opencode
     // has the tools and every orb inherits them through the config copy
@@ -1234,7 +1234,7 @@ class BridgeServer {
   ///     paths, before the session matchers.
   ///  6. **orb** — the image rebuild, the orb create/list, the model-
   ///     availability probe (issue #495), the spawn surface (dispatch,
-  ///     wait, recent tasks, the fleet-health read), the agent-facing orb
+  ///     recent tasks, the fleet-health read), the agent-facing orb
   ///     controls, the protected deletion, and the lifecycle actions
   ///     (issues #92/#93/#99/#496): bare fixed paths, before the session
   ///     matchers.

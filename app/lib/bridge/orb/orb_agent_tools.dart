@@ -8,7 +8,7 @@ import '../../core/host/host_platform_adapter.dart';
 import '../../core/host/host_platform_adapter_selector.dart';
 
 /// The spawn surface's global opencode agent tools (issue #99, spec §8.1):
-/// the TypeScript file behind `orb_spawn` and `orb_wait`, embedded in the
+/// the TypeScript file behind `orb_spawn` and the orb agent tools, embedded in the
 /// binary and materialized into the global plugins dir
 /// `~/.config/opencode/plugins/` at bridge startup — the same "app-owned
 /// files" pattern as the orb build context (§5.2), with the plugin's own
@@ -166,6 +166,12 @@ abstract class OrbAgentTools {
       // version every install holds before the image_required refusal
       // renders.
       '85c655c0d68d9024faea4a388eba5d12f21e4ee798f0f09b969c37200c35577c',
+      // b006a27 (#887): the plugin as this change's base ships it — the
+      // #880-era surface (the ten tools, orb_wait included), the
+      // image_required rendering included, as the spec/846-orb-image-presets
+      // squash merge (b006a27) puts it on main. The version every install
+      // holds before the synchronous wait surface is removed.
+      'b66a5c3d33c0675848a82bcdb5136d28d8f161b36134d05cb6d44d700e685932',
     },
   };
 
@@ -215,8 +221,9 @@ abstract class OrbAgentTools {
   /// One plugin registering the spawn-surface tools (spec §8.2/§8.3/§8.4):
   /// `orb_spawn` wakes-or-creates the targeted orb and dispatches the task
   /// (project never an argument — the tool passes its session id and the
-  /// bridge resolves the project from the session row), `orb_wait` blocks
-  /// until a dispatched task completes and returns the structured result,
+  /// bridge resolves the project from the session row), answering
+  /// immediately — the completion notification is the only wake path
+  /// (issue #887) —
   /// `orb_stop`/`orb_delete`/`orb_export` are the spawn-tree-scoped orb
   /// controls (issue #100 — the bridge scopes every call to the caller's
   /// tree; the human is unrestricted), `orb_answer_question` answers a
@@ -294,7 +301,7 @@ function describe(row) {
     // and the recovery path; name the actionable next step, not a bare fail.
     lines.push("", "Model unavailable: the task was not dispatched. To recover, re-dispatch with a model the orb serves (or wake the orb first, if its service is down).")
   } else if (row.status === "running") {
-    lines.push("", `Still running — no need to poll: this session receives a message when the task completes. To check in the same turn, call orb_wait with task_id "${row.id}".`)
+    lines.push("", `Still running — no need to poll: end your turn and this session receives a message when the task completes (the completion will wake you).`)
   }
   return lines.join("\n")
 }
@@ -432,7 +439,7 @@ export default {
   id: "opencodebridge.spawn",
   async setup(ctx) {
     // Issue #819: an orb's agent must not manage orbs — the management
-    // surface (orb_spawn / orb_wait / orb_stop / orb_delete / orb_export /
+    // surface (orb_spawn / orb_stop / orb_delete / orb_export /
     // orb_sessions / orb_message / orb_presets) is host-only. Inside an orb
     // (the container's own env marker, ORB_ID — set at container create on
     // every orb, never carried by the host) the plugin registers the
@@ -456,8 +463,11 @@ export default {
           "when the given name is not taken yet. Sends the task to its agent and returns the " +
           "task as soon as the dispatch lands — the work runs in the background, and this " +
           "session receives a message when it completes (do not poll; end your turn and the " +
-          "completion will wake you). Pass wait: true to hold this call briefly for a quick " +
-          "task (the hold is bounded; a still-running task answers as running). The work lands " +
+          "completion will wake you). A retried spawn of the very same task (the identical " +
+          "text from the same session, e.g. after a timeout) returns the already-running " +
+          "task — it is not duplicated; a different task text on an orb that already runs a " +
+          "task is refused (it is never stacked behind it): spawn with a distinct \"orb\" " +
+          "name for parallel work, or wait for the task to finish. The work lands " +
            "on the branch the task names (issue #353, the one branch contract): pass branch for " +
            "a named branch (e.g. a ticket branch) and the orb's git state lives there, its agent " +
            "commits, and the post-commit hook pushes it after every commit — the completion " +
@@ -473,16 +483,6 @@ export default {
             model: {
               type: "string",
               description: 'Model as "provider/model" (e.g. "zhipu/glm-4.7"); default = this session\'s model',
-            },
-            wait: {
-              type: "boolean",
-              description:
-                "Hold the call briefly for a quick task (bounded); default false — the dispatch " +
-                "answers immediately and the completion message wakes this session later. A " +
-                "retried spawn of the very same task (the identical text from the same session, e.g. after " +
-                "a timeout) returns the already-running task — it is not duplicated. A different task " +
-                "text on an orb that already runs a task is refused (it is never stacked behind it): " +
-                "spawn with a distinct \"orb\" name for parallel work, or wait for the task to finish.",
             },
             orb: {
               type: "string",
@@ -539,7 +539,6 @@ export default {
             result = await post("/api/orb/spawn", {
               task: fullySpecified(args.task),
               model,
-              wait: args.wait ?? false,
               orb: args.orb,
               seed: args.seed,
                branch: args.branch,
@@ -547,13 +546,12 @@ export default {
               session: context?.sessionID,
             })
           } catch (e) {
-            // The fetch failed (issue #143): a blocking spawn holds the
-            // response for the task, which commonly outlives the caller's
-            // timeout while the bridge dispatches on. Ask for the project's
-            // recent tasks before declaring the bridge unreachable: the
-            // dispatch usually landed, and a blind error invites a duplicate
-            // retry (the bridge dedups identical running tasks, but the
-            // caller should not rely on it).
+            // The fetch failed (issue #143): the transport can fail before
+            // an answer arrives while the bridge dispatched on. Ask for the
+            // project's recent tasks before declaring the bridge unreachable:
+            // the dispatch usually landed, and a blind error invites a
+            // duplicate retry (the bridge dedups identical running tasks, but
+            // the caller should not rely on it).
             const recent = await recentTasks(context?.directory, context?.sessionID)
             if (recent.length > 0) {
               return {
@@ -562,7 +560,7 @@ export default {
                   e +
                   "), but the bridge took the dispatch. Its recent tasks:\n\n" +
                   recent.map((row) => `${row.id} — ${row.orbName} — ${row.status} — ${row.task}`).join("\n") +
-                  "\n\nDo not call orb_spawn again for the same task. Use orb_wait with the matching task_id.",
+                  "\n\nDo not call orb_spawn again for the same task: end your turn and this session receives a message when the task completes — the completion will wake you.",
               }
             }
             return { output: "Orb spawn failed: the OpenCodeBridge is unreachable at " + bridgeUrl() + " (" + e + ")." }
@@ -643,70 +641,6 @@ export default {
             return {
               output:
                 "Orb spawn failed: the bridge answered HTTP " +
-                result.status +
-                " without a task record (the body carried no task row)." +
-                detail,
-            }
-          }
-          return { output: describe(result.row) }
-        },
-      })
-      add({
-        name: "orb_wait",
-        description:
-          "Ask once whether an orb task dispatched by orb_spawn has completed, holding " +
-          "briefly for it (the hold is bounded): returns the structured result — status, " +
-          "summary, the artifacts (branch, PR URL once the work has a PR) — or the task as " +
-          "running. Prefer finishing your turn without waiting: the completion message wakes " +
-          "this session by itself; call this only when you must answer in the same turn, and " +
-          "a running answer means call it again later, not that the bridge is down.",
-        input: {
-          type: "object",
-          properties: {
-            task_id: { type: "string", description: 'The task id orb_spawn returned ("task_…")' },
-          },
-          required: ["task_id"],
-        },
-        output,
-        // Issue #141: opencode v2's registry defaults every registered tool
-        // into Code Mode; without this opt-out the plain name the model sees
-        // is a decoy whose first direct call always fails ("No tool named").
-        options: { codemode: false },
-        async execute(args, context) {
-          let result
-          try {
-            result = await post("/api/orb/wait", { id: args.task_id, session: context?.sessionID })
-          } catch (e) {
-            return { output: "Orb wait failed: the OpenCodeBridge is unreachable at " + bridgeUrl() + " (" + e + ")." }
-          }
-          if (!result.ok) {
-            const row = result.row
-            const code = row && row.error ? row.error : "http_" + result.status
-            if (code === "orb_host_only") {
-              // Issue #819: the caller lives on an orb — refused; it monitors
-              // no tasks of its own (the completion notification still
-              // arrives at the settle).
-              return { output: hostOnlyRefusal(row) }
-            }
-            if (code === "not_found") {
-              return { output: 'No orb task "' + args.task_id + '". The bridge persists its tasks — check the id orb_spawn returned.' }
-            }
-            if (code === "permission_denied") {
-              return { output: "Orb wait refused: that task's orb is outside this session's spawn tree." }
-            }
-            return { output: "Orb wait failed: " + code }
-          }
-          // Issue #588: same null-row guard as orb_spawn — a 2xx answer with
-          // no task record is an error answer, never a describe() crash. The
-          // raw body (when it carried text) is surfaced as the diagnostic.
-          if (!result.row) {
-            const detail =
-              result.raw && result.raw.trim()
-                ? " — body: " + result.raw.trim().slice(0, 200)
-                : ""
-            return {
-              output:
-                "Orb wait failed: the bridge answered HTTP " +
                 result.status +
                 " without a task record (the body carried no task row)." +
                 detail,

@@ -36,7 +36,7 @@ abstract class OrbEmbedded {
   ///
   /// Where it is visible: stamped on the task answer at spawn
   /// (`OrbTaskService` puts it on the `OrbTask`) and rendered in the
-  /// `orb_spawn`/`orb_wait` output, so the driver sees it without a probe
+  /// `orb_spawn` output, so the driver sees it without a probe
   /// orb.
   static List<String> get toolchain => parseToolchain(_dockerfile);
 

@@ -53,16 +53,6 @@ class OrbAmbiguousError implements Exception {
   String toString() => 'OrbAmbiguousError($project: $names)';
 }
 
-/// No task with this id (the persisted tasks.json is the single source).
-class OrbTaskNotFoundError implements Exception {
-  const OrbTaskNotFoundError(this.id);
-
-  final String id;
-
-  @override
-  String toString() => 'OrbTaskNotFoundError($id)';
-}
-
 /// The caller is an agent and the orb is outside its spawn tree (issue
 /// #100, spec §8.4): the agent may only control the orbs it spawned itself
 /// or had its subagents spawn — never another agent's orb, never the orb it
@@ -77,8 +67,8 @@ class OrbPermissionError implements Exception {
 }
 
 /// The caller lives on an orb (issue #819): the whole management surface
-/// (`orb_spawn`, `orb_wait`, `orb_stop`, `orb_delete`, `orb_export`,
-/// `orb_sessions`, `orb_message`) is **host-only** — an orb's agent does not
+/// (`orb_spawn`, `orb_stop`, `orb_delete`, `orb_export`, `orb_sessions`,
+/// `orb_message`) is **host-only** — an orb's agent does not
 /// manage orbs (it would delegate its own task instead of doing it); it
 /// keeps contacting its host through `orb_notify` and the question flow
 /// (the orb raises a question, the bridge relays it, the host answers with
@@ -194,8 +184,8 @@ class OrbTaskFleetRow {
 }
 
 /// The spawn surface's task service (issue #99 + #100, spec §8): what the
-/// bridge does behind the global `orb_spawn`/`orb_wait`/`orb_stop`/
-/// `orb_delete`/`orb_export` tools.
+/// bridge does behind the global `orb_spawn`/`orb_stop`/`orb_delete`/
+/// `orb_export` tools.
 ///
 /// - **Targeting + wake-or-create** (spec §8.2): an explicit orb name wakes
 ///   or uses that orb, an unused name creates the additional orb (optionally
@@ -277,7 +267,6 @@ class OrbTaskService {
     required this.file,
     required this.modelService,
     this.pollInterval = const Duration(seconds: 2),
-    this.waitGrace = defaultWaitGrace,
     this.settleIdleWindow = defaultSettleIdleWindow,
     this.settleMissingWindow = defaultSettleMissingWindow,
     this.settleStalledWindow = defaultSettleStalledWindow,
@@ -416,29 +405,14 @@ class OrbTaskService {
   /// with a scripted session detail rather than wall time).
   final Duration pollInterval;
 
-  /// How long a blocking `orb_spawn` (`wait: true`) or an `orb_wait` holds its
-  /// response before answering the task as running (issue #143, bounded wait
-  /// extended to `orb_wait` by issue #169): the caller's transport (the agent
-  /// tool's fetch through Code Mode hop) has its own timeout, and a call that
-  /// outlives it looks *unreachable* — the agent retries, and the retry must
-  /// not (and now cannot) duplicate the task. The grace window sits under
-  /// those timeouts; the caller then polls again, or simply ends its turn and
-  /// lets the completion injection wake it (spec §8.3's async path).
-  final Duration waitGrace;
-
-  /// [waitGrace]'s default: a long task is normal (a blocking spawn commonly
-  /// runs for many minutes), but the agent tool's fetch gives up well before
-  /// that, so a bounded answer must come first.
-  static const Duration defaultWaitGrace = Duration(seconds: 20);
-
   /// How long an **idle session without an outcome** must stay that way, on
   /// the completion reads, before the task settles (issue #169): opencode
   /// persists no `outcome` for a turn whose session was migrated to the host
   /// when its orb stopped, so such a session answers 200 without one forever
   /// — without this, the task would run (and the watcher poll) for the life
-  /// of the bridge. Time-based, not read-count-based: the watcher and a
-  /// concurrent waiter poll the same task, so only wall time distinguishes a
-  /// settled turn from a dispatch whose agent has not started its first step.
+  /// of the bridge. Time-based, not read-count-based: only wall time
+  /// distinguishes a settled turn from a dispatch whose agent has not started
+  /// its first step.
   final Duration settleIdleWindow;
 
   /// [settleIdleWindow]'s default: comfortably past any prompt-to-execution
@@ -637,10 +611,10 @@ class OrbTaskService {
   /// orbs → [OrbAmbiguousError]). [seed] names the orb whose pushed branch
   /// tip the new clone starts from (spec §3.3); it parameterizes a creation
   /// only — with an existing target or no seed orb it is refused.
-  /// [model] defaults to the calling session's model. [wait] true (the
-  /// tool-facing default) blocks until the task completes; false returns the
-  /// dispatched record immediately — the completion watcher then persists
-  /// the result and injects the completion message.
+  /// [model] defaults to the calling session's model. The answer is the
+  /// dispatched record, always immediately (issue #887: the dispatch surface
+  /// is async-only) — the completion watcher then persists the result and the
+  /// completion notification injects it: the only wake path.
   ///
   /// [branch] (issue #353, the one branch contract) is the named branch the
   /// task's work lands on: threaded to [OrbTaskContract.create] when this call
@@ -668,7 +642,6 @@ class OrbTaskService {
   Future<OrbTask> spawn({
     required String task,
     ModelRef? model,
-    bool wait = true,
     String? orb,
     String? seed,
     String? branch,
@@ -708,9 +681,7 @@ class OrbTaskService {
       }
     });
     _spawningByProject[projectId] = done.future;
-    final dispatched = await result;
-    if (!wait) return dispatched;
-    return _awaitCompletion(dispatched, grace: waitGrace);
+    return result;
   }
 
   Future<OrbTask> _spawnLocked({
@@ -919,7 +890,7 @@ class OrbTaskService {
       // an existing orb's refusal already fired in the targeting, and an orb
       // this spawn just created can boot straight into `broken:shell`. The
       // surface's answer is a settled `refused` record — nothing is dispatched
-      // onto it, and `orb_wait`/the card carry the boot's own reason.
+      // onto it, and the record and the card carry the boot's own reason.
       if (OrbState.parse(record.state).isBrokenShell) {
         final refused = OrbTask(
           id: 'task_${_token()}',
@@ -1176,61 +1147,6 @@ class OrbTaskService {
     );
     _tasks.insert(0, failed);
     _persist();
-  }
-
-  /// Block until the task completes; returns the settled record (an
-  /// already-completed task returns immediately). Used by `wait: true` and
-  /// by the tool-facing `orb_wait`.
-  ///
-  /// [grace] (the bounded blocking wait, issue #143) caps how long the call
-  /// holds: when set and the task is still running at the deadline, the task
-  /// is returned **as it stands** (`status: running`) — the watcher keeps
-  /// polling, so a later call still sees the task through, and the
-  /// completion injection (spec §8.3) wakes the caller when it settles.
-  ///
-  /// Every caller passes [waitGrace] (issue #169): an unbounded wait holds the
-  /// HTTP response past the agent tool's own fetch timeout, and the caller
-  /// reads the killed connection as "the bridge is unreachable" — the bridge
-  /// is up, only its answer came too late. A long task is the norm; the wait
-  /// is bounded to match.
-  ///
-  /// [dispatchId] (issue #147) is the caller's own id for this dispatch, when
-  /// it sends one: a retry carries the same id and returns the running task
-  /// whatever its text, and a dispatch under a new id is always a new task.
-  ///
-  /// [callerSession] (issue #100, spec §8.4) scopes the wait right to the
-  /// caller's spawn tree: an agent waits for the tasks of its own tree —
-  /// and always for a task it dispatched itself (the `wait: false` →
-  /// `orb_wait` flow); `null` is the human, unrestricted.
-  Future<OrbTask> wait(String taskId, {String? callerSession}) async {
-    final found = task(taskId);
-    if (found == null) throw OrbTaskNotFoundError(taskId);
-    if (callerSession != null &&
-        callerSession.isNotEmpty &&
-        found.callerSession != callerSession &&
-        !await canControl(callerSession: callerSession, orbId: found.orb)) {
-      throw OrbPermissionError(found.orb);
-    }
-    return _awaitCompletion(found, grace: waitGrace);
-  }
-
-  Future<OrbTask> _awaitCompletion(OrbTask target, {Duration? grace}) async {
-    if (target.isDone) return target;
-    // Poll the shared record — any path that completes the task (this call,
-    // the watcher, a concurrent waiter) settles this one too. A closed
-    // service ends the wait with the record as it stands.
-    final deadline = grace == null ? null : DateTime.now().add(grace);
-    while (!target.isDone && !_closed) {
-      try {
-        await _check(target);
-      } catch (_) {
-        // A transient service failure: the next pass retries.
-      }
-      if (target.isDone) break;
-      if (deadline != null && !DateTime.now().isBefore(deadline)) break;
-      await Future<void>.delayed(pollInterval);
-    }
-    return target;
   }
 
   /// The running task of orb [orbId] that this dispatch retries, or `null`
@@ -2239,11 +2155,11 @@ class OrbTaskService {
   ///
   /// A detail read that fails with a non-[OpencodeServiceError] (a
   /// programming error, a torn fake) **propagates**, exactly as the original
-  /// did: the watcher's and the bounded wait's `catch (_)` treat it as a
-  /// transient failure and retry on the next pass. The service failures the
+  /// did: the watcher's `catch (_)` treats it as a transient failure and
+  /// retries on the next pass. The service failures the
   /// table *models* (the 404, the transient transport error) are facts
   /// handed to it, never escapes — the original's rethrow was only ever
-  /// caught by those same `catch (_)` arms.
+  /// caught by that same `catch (_)` arm.
   Future<void> _check(OrbTask target) async {
     if (target.isDone) return;
     final now = DateTime.now();

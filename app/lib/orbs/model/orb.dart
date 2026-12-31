@@ -83,7 +83,7 @@ class OrbRecord {
 
   /// Why the orb is broken, when its boot said so on the container log
   /// (issue #149): the boot's fatal line, verbatim — the refusal reason the
-  /// `orb_wait` result and the card carry ("spawned, works nowhere" is said
+  /// `orb_spawn` result and the card carry ("spawned, works nowhere" is said
   /// with the cause). `null` for a healthy row and for a broken row whose
   /// boot never logged a reason (a missing volume/dir says itself).
   final String? bootReason;

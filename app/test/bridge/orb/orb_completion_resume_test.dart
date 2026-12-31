@@ -39,7 +39,7 @@
 // faithfully in-process. Instead the bare `BridgeServer.start` path — on a
 // host with **no** descriptor (skipped where the host publishes one, since a
 // bare start then has a backend and the gate is satisfied) — is locked: the
-// spawn/wait endpoints answer `503 opencode_unavailable` because the task
+// spawn endpoint answers `503 opencode_unavailable` because the task
 // service was never built. This pins the gate #211 changes (always build and
 // re-arm): after #211 a host-less boot must re-arm the watcher as soon as the
 // descriptor appears and the 503 window closes.
@@ -382,15 +382,18 @@ void main() {
           return;
         }
         // No host opencode descriptor at startup: the sessions repository does
-        // not resolve, so the task service is not built and the spawn/wait
-        // surface has no watcher for the persisted running task.
+        // not resolve, so the task service is not built and the spawn surface
+        // has no watcher for the persisted running task.
         final server = await BridgeServer.start(port: 0);
         addTearDown(server.stop);
 
+        // Issue #887: the spawn endpoint is the surface that remains — its
+        // handler checks the task service first, so the 503 gate answers
+        // regardless of the body.
         final (status, body) = await _postRaw(
           server.baseUri,
-          '/api/orb/wait',
-          '{"id": "task_resume"}',
+          '/api/orb/spawn',
+          '{"task": "do it", "session": "ses_caller"}',
         );
         expect(status, 503);
         expect(jsonDecode(body), {'error': 'opencode_unavailable'});

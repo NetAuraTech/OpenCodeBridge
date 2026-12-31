@@ -631,11 +631,7 @@ void main() {
           final (spawnStatus, _) = await _postRaw(
             server.baseUri,
             '/api/orb/spawn',
-            jsonEncode({
-              'task': 'do the thing',
-              'wait': false,
-              'session': 'ses_caller',
-            }),
+            jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
           );
           expect(spawnStatus, 201, reason: 'the spawn-tree edge must land');
           // The orb now exists (created by ses_caller).
@@ -725,11 +721,7 @@ void main() {
           final (spawnStatus, _) = await _postRaw(
             server.baseUri,
             '/api/orb/spawn',
-            jsonEncode({
-              'task': 'do the thing',
-              'wait': false,
-              'session': 'ses_caller',
-            }),
+            jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
           );
           expect(spawnStatus, 201);
 
@@ -948,11 +940,7 @@ void main() {
           final (spawnStatus, _) = await _postRaw(
             server.baseUri,
             '/api/orb/spawn',
-            jsonEncode({
-              'task': 'do the thing',
-              'wait': false,
-              'session': 'ses_caller',
-            }),
+            jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
           );
           expect(spawnStatus, 201, reason: 'the spawn-tree edge must land');
           // The orb now exists (created by ses_caller). The spawn's own
@@ -1032,11 +1020,7 @@ void main() {
         final (spawnStatus, _) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          jsonEncode({
-            'task': 'do the thing',
-            'wait': false,
-            'session': 'ses_caller',
-          }),
+          jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
         );
         expect(spawnStatus, 201);
         orb.prompts.clear();
@@ -1196,11 +1180,7 @@ void main() {
         final (spawnStatus, _) = await _postRaw(
           server.baseUri,
           '/api/orb/spawn',
-          jsonEncode({
-            'task': 'do the thing',
-            'wait': false,
-            'session': 'ses_caller',
-          }),
+          jsonEncode({'task': 'do the thing', 'session': 'ses_caller'}),
         );
         expect(spawnStatus, 201, reason: 'the spawn-tree edge must land');
         orbs.listResult = [_runningOrb()];

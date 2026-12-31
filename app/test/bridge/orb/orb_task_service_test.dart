@@ -340,7 +340,6 @@ void main() {
   late _FakeOrbs orbs;
   late _FakeBackend backend;
   late OrbTaskService service;
-  late Duration waitGrace;
   late Duration settleIdleWindow;
   late Duration settleMissingWindow;
   late Duration settleStalledWindow;
@@ -402,7 +401,6 @@ void main() {
       sessions: backend,
       file: tasksFile,
       pollInterval: const Duration(milliseconds: 5),
-      waitGrace: waitGrace,
       settleIdleWindow: settleIdleWindow,
       settleMissingWindow: settleMissingWindow,
       settleStalledWindow: settleStalledWindow,
@@ -438,7 +436,6 @@ void main() {
     orbs = _FakeOrbs();
     backend = _FakeBackend(_FakeOpencode());
     pushSender = _FakePushSender();
-    waitGrace = const Duration(seconds: 1);
     settleIdleWindow = const Duration(seconds: 30);
     settleMissingWindow = const Duration(seconds: 30);
     settleStalledWindow = const Duration(seconds: 30);
@@ -567,7 +564,6 @@ void main() {
 
       final task = await service.spawn(
         task: 'Fix login',
-        wait: false,
         callerSession: 'ses_caller',
       );
 
@@ -593,11 +589,7 @@ void main() {
         final projects = backend.opencode;
         final before = projects.projectsCalls;
 
-        await service.spawn(
-          task: 'Fix login',
-          wait: false,
-          callerSession: 'ses_caller',
-        );
+        await service.spawn(task: 'Fix login', callerSession: 'ses_caller');
 
         expect(
           projects.projectsCalls - before,
@@ -615,7 +607,6 @@ void main() {
 
       final derived = await service.spawn(
         task: 'fix the login!!',
-        wait: false,
         callerDirectory: '/home/dev/shop',
       );
       // Three words max, lowercased, non-alphanumerics dashed.
@@ -642,7 +633,6 @@ void main() {
 
       final task = await service.spawn(
         task: 'Fix login',
-        wait: false,
         branch: 't353-branch-contract',
         callerSession: 'ses_caller',
       );
@@ -661,7 +651,6 @@ void main() {
 
       final task = await service.spawn(
         task: 'Fix login',
-        wait: false,
         callerSession: 'ses_caller',
       );
 
@@ -678,7 +667,6 @@ void main() {
 
       final task = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
 
@@ -694,7 +682,6 @@ void main() {
 
       final task = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
 
@@ -710,7 +697,7 @@ void main() {
       ];
 
       await expectLater(
-        service.spawn(task: 'do it', wait: false, callerSession: 'ses_caller'),
+        service.spawn(task: 'do it', callerSession: 'ses_caller'),
         throwsA(
           isA<OrbAmbiguousError>().having((e) => e.names, 'names', [
             'alpha',
@@ -733,18 +720,18 @@ void main() {
       ];
 
       await expectLater(
-        service.spawn(task: 'do it', wait: false, callerSession: 'ses_caller'),
+        service.spawn(task: 'do it', callerSession: 'ses_caller'),
         throwsA(isA<OrbRefusalError>()),
       );
     });
 
     test('an unknown caller session and directory refuse the spawn', () async {
       await expectLater(
-        service.spawn(task: 'do it', wait: false, callerSession: 'ses_gone'),
+        service.spawn(task: 'do it', callerSession: 'ses_gone'),
         throwsA(isA<OrbSpawnProjectError>()),
       );
       await expectLater(
-        service.spawn(task: 'do it', wait: false),
+        service.spawn(task: 'do it'),
         throwsA(isA<OrbSpawnProjectError>()),
       );
     });
@@ -758,7 +745,6 @@ void main() {
 
         final task = await service.spawn(
           task: 'do the thing',
-          wait: false,
           callerDirectory: '/home/dev/shop',
         );
         expect(task.orb, 'a1b2c3');
@@ -787,7 +773,6 @@ void main() {
 
         final task = await service.spawn(
           task: 'do the thing',
-          wait: false,
           callerSession: 'ses_in_orb',
         );
         expect(task.orb, 'a1b2c3');
@@ -817,7 +802,6 @@ void main() {
       final task = await service.spawn(
         task: 'do it',
         orb: 'beta',
-        wait: false,
         callerSession: 'ses_caller',
       );
 
@@ -835,7 +819,6 @@ void main() {
       final task = await service.spawn(
         task: 'do it',
         orb: 'variant',
-        wait: false,
         callerSession: 'ses_caller',
       );
 
@@ -856,7 +839,6 @@ void main() {
 
       final task = await service.spawn(
         task: 'do it',
-        wait: false,
         callerSession: 'ses_caller',
       );
       expect(task.createdOrb, isTrue);
@@ -885,7 +867,6 @@ void main() {
 
       final task = await service.spawn(
         task: 'do it',
-        wait: false,
         callerSession: 'ses_caller',
       );
       expect(task.createdOrb, isTrue);
@@ -928,7 +909,6 @@ void main() {
           task: 'variant work',
           orb: 'variant',
           seed: 'parent',
-          wait: false,
           callerSession: 'ses_caller',
         );
 
@@ -953,7 +933,6 @@ void main() {
           task: 'do it',
           orb: 'variant',
           seed: 'ghost',
-          wait: false,
           callerSession: 'ses_caller',
         ),
         throwsA(isA<OrbRefusalError>()),
@@ -972,7 +951,6 @@ void main() {
           task: 'do it',
           orb: 'variant',
           seed: 'parent',
-          wait: false,
           callerSession: 'ses_caller',
         ),
         throwsA(
@@ -993,7 +971,6 @@ void main() {
           task: 'do it',
           orb: 'parent',
           seed: 'parent',
-          wait: false,
           callerSession: 'ses_caller',
         ),
         throwsA(
@@ -1013,7 +990,6 @@ void main() {
         service.spawn(
           task: 'do it',
           seed: 'parent',
-          wait: false,
           callerSession: 'ses_caller',
         ),
         throwsA(
@@ -1046,22 +1022,13 @@ void main() {
         orbs.listResult = const [];
         orbs.createResult = _runningOrb(id: 'orbB', name: 'b');
         scriptDispatch();
-        await service.spawn(
-          task: 'b work',
-          wait: false,
-          callerSession: 'ses_caller',
-        );
+        await service.spawn(task: 'b work', callerSession: 'ses_caller');
 
         // B's agent (ses_b, a session on orbB) spawns C.
         backend.rows = [_callerRow, inOrbSession('ses_b', 'orbB')];
         orbs.listResult = [_runningOrb(id: 'orbB', name: 'b')];
         orbs.createResult = _runningOrb(id: 'orbC', name: 'c');
-        await service.spawn(
-          task: 'c work',
-          orb: 'c',
-          wait: false,
-          callerSession: 'ses_b',
-        );
+        await service.spawn(task: 'c work', orb: 'c', callerSession: 'ses_b');
 
         // C is in B's tree and (transitively) in A's.
         expect(
@@ -1093,7 +1060,6 @@ void main() {
         scriptDispatch();
         final task = await service.spawn(
           task: 'do it',
-          wait: false,
           callerSession: 'ses_caller',
         );
 
@@ -1133,37 +1099,6 @@ void main() {
         isTrue,
       );
     });
-
-    test(
-      'wait rights are tree-scoped, the dispatch owner always passes',
-      () async {
-        orbs.listResult = const [];
-        orbs.createResult = _runningOrb();
-        scriptDispatch();
-        final task = await service.spawn(
-          task: 'do it',
-          wait: false,
-          callerSession: 'ses_caller',
-        );
-
-        // The dispatch owner always waits its own task.
-        final settled = service.wait(task.id, callerSession: 'ses_caller');
-        // (The task never completes here; just the check passing to the poll.)
-        expect(
-          await service.canControl(
-            callerSession: 'ses_caller',
-            orbId: task.orb,
-          ),
-          isTrue,
-        );
-        settled.ignore();
-
-        await expectLater(
-          service.wait(task.id, callerSession: 'ses_intruder'),
-          throwsA(isA<OrbPermissionError>()),
-        );
-      },
-    );
   });
 
   group('the shell refusal (issue #149)', () {
@@ -1189,7 +1124,6 @@ void main() {
         service.spawn(
           task: 'do the thing',
           orb: 'worker',
-          wait: false,
           callerSession: 'ses_caller',
         ),
         throwsA(
@@ -1220,7 +1154,6 @@ void main() {
 
       final task = await service.spawn(
         task: 'Fix login',
-        wait: false,
         callerSession: 'ses_caller',
       );
       expect(task.status, 'refused');
@@ -1229,7 +1162,7 @@ void main() {
       expect(task.session, isEmpty, reason: 'no session to attach to');
       expect(orbs.createSessionCalls, 0);
       expect(backend.opencode.prompts, isEmpty);
-      // It is the persisted record a later `orb_wait` reads back.
+      // It is the persisted record the task read returns.
       expect(service.task(task.id)!.status, 'refused');
       expect(service.task(task.id)!.summary, contains('no usable shell'));
     });
@@ -1250,11 +1183,7 @@ void main() {
         ];
 
         await expectLater(
-          service.spawn(
-            task: 'do the thing',
-            wait: false,
-            callerSession: 'ses_caller',
-          ),
+          service.spawn(task: 'do the thing', callerSession: 'ses_caller'),
           throwsA(
             isA<OrbRefusalError>().having(
               (e) => e.code,
@@ -1281,7 +1210,6 @@ void main() {
 
         final task = await service.spawn(
           task: 'do the thing',
-          wait: false,
           callerSession: 'ses_caller',
         );
 
@@ -1311,7 +1239,6 @@ void main() {
 
         final task = await service.spawn(
           task: 'do the thing',
-          wait: false,
           callerSession: 'ses_caller',
         );
 
@@ -1343,11 +1270,7 @@ void main() {
         // The spawn refuses before the dispatch (issue #149): the task text is
         // never handed to an agent that cannot run a command in it.
         await expectLater(
-          service.spawn(
-            task: 'do the thing',
-            wait: false,
-            callerSession: 'ses_caller',
-          ),
+          service.spawn(task: 'do the thing', callerSession: 'ses_caller'),
           throwsA(isA<OrbRefusalError>()),
         );
         expect(backend.opencode.prompts, isEmpty);
@@ -1361,11 +1284,7 @@ void main() {
         providerId: 'zhipu',
       );
 
-      await service.spawn(
-        task: 'do it',
-        wait: false,
-        callerSession: 'ses_caller',
-      );
+      await service.spawn(task: 'do it', callerSession: 'ses_caller');
       expect(
         backend.opencode.setModelCall,
         const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
@@ -1381,7 +1300,6 @@ void main() {
 
       await service.spawn(
         task: 'do it',
-        wait: false,
         callerSession: 'ses_caller',
         model: const ModelRef(id: 'gpt-5.2', providerId: 'openai'),
       );
@@ -1397,11 +1315,7 @@ void main() {
       backend.opencode.failingPrompts.add('ses_task');
 
       await expectLater(
-        service.spawn(
-          task: 'do the thing',
-          wait: false,
-          callerSession: 'ses_caller',
-        ),
+        service.spawn(task: 'do the thing', callerSession: 'ses_caller'),
         throwsA(isA<OpencodeServiceError>()),
       );
       final persisted = jsonDecode(tasksFile.readAsStringSync());
@@ -1411,29 +1325,36 @@ void main() {
   });
 
   group('completion', () {
-    test('wait: true blocks and returns the structured result', () async {
-      scriptCompletedTask();
+    test(
+      'the settled task carries the structured result (issue #887)',
+      () async {
+        scriptCompletedTask();
 
-      final task = await service.spawn(
-        task: 'do the thing',
-        callerSession: 'ses_caller',
-      );
+        // The spawn answers as soon as the dispatch lands; the watcher settles
+        // the record and the completion notification is the only wake path
+        // (issue #887 — no blocking wait remains).
+        final task = await service.spawn(
+          task: 'do the thing',
+          callerSession: 'ses_caller',
+        );
+        await until(() => task.isDone);
 
-      expect(task.status, 'succeeded');
-      expect(task.summary, 'All done.');
-      expect(task.branch, 'orb/a1b2c3');
-      expect(task.pr, 'https://gh/pr/1');
-      // The artifact carries the remote-verified sha (issue #352, acceptance
-      // #2): the sha the harness read from the remote, not the agent's claim.
-      expect(task.sha, _remoteTip);
-      expect(task.results, [
-        'branch: orb/a1b2c3 @ $_remoteTip',
-        'PR: https://gh/pr/1',
-      ]);
-      expect(task.isDone, isTrue);
-    });
+        expect(task.status, 'succeeded');
+        expect(task.summary, 'All done.');
+        expect(task.branch, 'orb/a1b2c3');
+        expect(task.pr, 'https://gh/pr/1');
+        // The artifact carries the remote-verified sha (issue #352, acceptance
+        // #2): the sha the harness read from the remote, not the agent's claim.
+        expect(task.sha, _remoteTip);
+        expect(task.results, [
+          'branch: orb/a1b2c3 @ $_remoteTip',
+          'PR: https://gh/pr/1',
+        ]);
+        expect(task.isDone, isTrue);
+      },
+    );
 
-    test('wait: true with no PR yields the branch only', () async {
+    test('the settle with no PR yields the branch only', () async {
       scriptCompletedTask();
       orbs.listResult = [_runningOrb()]; // No PR on the branch.
 
@@ -1441,6 +1362,7 @@ void main() {
         task: 'do the thing',
         callerSession: 'ses_caller',
       );
+      await until(() => task.isDone);
       expect(task.pr, isNull);
       expect(task.results, ['branch: orb/a1b2c3 @ $_remoteTip']);
     });
@@ -1452,33 +1374,8 @@ void main() {
         task: 'do the thing',
         callerSession: 'ses_caller',
       );
+      await until(() => task.isDone);
       expect(task.status, 'failed');
-    });
-
-    test(
-      'wait: false returns immediately; orb_wait yields the same result',
-      () async {
-        scriptCompletedTask();
-
-        final dispatched = await service.spawn(
-          task: 'do the thing',
-          wait: false,
-          callerSession: 'ses_caller',
-        );
-        expect(dispatched.isDone, isFalse);
-
-        final settled = await service.wait(dispatched.id);
-        expect(settled.status, 'succeeded');
-        expect(settled.summary, 'All done.');
-        expect(settled.pr, 'https://gh/pr/1');
-      },
-    );
-
-    test('waiting an unknown task id is not found', () async {
-      await expectLater(
-        service.wait('task_nope'),
-        throwsA(isA<OrbTaskNotFoundError>()),
-      );
     });
 
     test(
@@ -1514,7 +1411,6 @@ void main() {
 
         final task = await service.spawn(
           task: 'do the thing',
-          wait: false,
           callerSession: 'ses_caller',
         );
         await until(() => task.isDone);
@@ -1566,7 +1462,6 @@ void main() {
 
         final task = await service.spawn(
           task: 'do the thing',
-          wait: false,
           callerSession: 'ses_caller',
         );
         await until(() => task.isDone);
@@ -1607,7 +1502,6 @@ void main() {
 
       final task = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
       await until(() => task.isDone);
@@ -1637,7 +1531,6 @@ void main() {
 
         final task = await service.spawn(
           task: 'do the thing',
-          wait: false,
           callerSession: 'ses_caller',
         );
         await until(() => task.isDone);
@@ -1675,7 +1568,6 @@ void main() {
 
       final task = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
       await until(() => task.isDone);
@@ -1699,7 +1591,6 @@ void main() {
 
       final task = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
       await until(() => task.isDone);
@@ -1737,7 +1628,6 @@ void main() {
       scriptDispatch();
       final task = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
 
@@ -1761,7 +1651,6 @@ void main() {
         scriptDispatch();
         final task = await service.spawn(
           task: 'do the thing',
-          wait: false,
           callerSession: 'ses_caller',
         );
 
@@ -1789,12 +1678,10 @@ void main() {
 
       final first = await service.spawn(
         task: 'Fix the login form',
-        wait: false,
         callerSession: 'ses_caller',
       );
       final second = await service.spawn(
         task: 'Fix the login form',
-        wait: false,
         callerSession: 'ses_caller',
       );
 
@@ -1808,16 +1695,8 @@ void main() {
       scriptDispatch();
 
       final answers = await Future.wait([
-        service.spawn(
-          task: 'Fix the login form',
-          wait: false,
-          callerSession: 'ses_caller',
-        ),
-        service.spawn(
-          task: 'Fix the login form',
-          wait: false,
-          callerSession: 'ses_caller',
-        ),
+        service.spawn(task: 'Fix the login form', callerSession: 'ses_caller'),
+        service.spawn(task: 'Fix the login form', callerSession: 'ses_caller'),
       ]);
 
       expect(answers[0], same(answers[1]));
@@ -1833,12 +1712,10 @@ void main() {
 
       final first = await service.spawn(
         task: 'Fix the login form!',
-        wait: false,
         callerSession: 'ses_caller',
       );
       final trimmed = await service.spawn(
         task: '  Fix the login form!  ',
-        wait: false,
         callerSession: 'ses_caller',
       );
 
@@ -1851,7 +1728,6 @@ void main() {
       await expectLater(
         service.spawn(
           task: '  fix   THE login form  ',
-          wait: false,
           callerSession: 'ses_caller',
         ),
         throwsA(
@@ -1865,7 +1741,6 @@ void main() {
       await expectLater(
         service.spawn(
           task: 'Fix the\nlogin\tform.',
-          wait: false,
           callerSession: 'ses_caller',
         ),
         throwsA(
@@ -1884,18 +1759,13 @@ void main() {
 
       final first = await service.spawn(
         task: 'Fix the login form',
-        wait: false,
         callerSession: 'ses_caller',
       );
       // The orb's single running task is not deduped away (a different text):
       // the second dispatch is refused up front — never silently stacked, and
       // never answered as a plain "running".
       await expectLater(
-        service.spawn(
-          task: 'Fix the signup form',
-          wait: false,
-          callerSession: 'ses_caller',
-        ),
+        service.spawn(task: 'Fix the signup form', callerSession: 'ses_caller'),
         throwsA(
           isA<OrbRefusalError>()
               .having((e) => e.code, 'code', OrbRefusalError.orbBusy)
@@ -1923,7 +1793,6 @@ void main() {
 
       final first = await service.spawn(
         task: 'Fix the login form',
-        wait: false,
         callerSession: 'ses_caller',
       );
       // The orb session turn ends: the first task is no longer running.
@@ -1932,7 +1801,6 @@ void main() {
 
       final second = await service.spawn(
         task: 'Fix the login form',
-        wait: false,
         callerSession: 'ses_caller',
       );
 
@@ -1954,7 +1822,6 @@ void main() {
       const task = 'Fix the login form';
       final dispatched = await service.spawn(
         task: task,
-        wait: false,
         callerSession: 'ses_caller',
       );
 
@@ -1973,15 +1840,10 @@ void main() {
 
       await service.spawn(
         task: 'Fix the login form validation',
-        wait: false,
         callerSession: 'ses_caller',
       );
       await expectLater(
-        service.spawn(
-          task: 'Fix the login form',
-          wait: false,
-          callerSession: 'ses_caller',
-        ),
+        service.spawn(task: 'Fix the login form', callerSession: 'ses_caller'),
         throwsA(
           isA<OrbRefusalError>().having(
             (e) => e.code,
@@ -1997,7 +1859,6 @@ void main() {
 
       await service.spawn(
         task: 'Fix the login form',
-        wait: false,
         callerSession: 'ses_caller',
       );
       // The superset is a different raw text: refused (busy), not deduped into
@@ -2005,7 +1866,6 @@ void main() {
       await expectLater(
         service.spawn(
           task: 'Fix the login form and then the signup form',
-          wait: false,
           callerSession: 'ses_caller',
         ),
         throwsA(
@@ -2026,18 +1886,13 @@ void main() {
 
         await service.spawn(
           task: 'Fix the login form!',
-          wait: false,
           callerSession: 'ses_caller',
         );
         // Punctuation is part of the raw identity: each variant is a distinct
         // task, refused on the busy orb rather than deduped or stacked.
         for (final variant in ['Fix the login form', 'Fix the login form!!']) {
           await expectLater(
-            service.spawn(
-              task: variant,
-              wait: false,
-              callerSession: 'ses_caller',
-            ),
+            service.spawn(task: variant, callerSession: 'ses_caller'),
             throwsA(
               isA<OrbRefusalError>().having(
                 (e) => e.code,
@@ -2065,13 +1920,11 @@ void main() {
 
         final first = await service.spawn(
           task: 'Fix the login form',
-          wait: false,
           orb: 'worker',
           callerSession: 'ses_caller',
         );
         final second = await service.spawn(
           task: 'Fix the login form validation',
-          wait: false,
           orb: 'other',
           callerSession: 'ses_b',
         );
@@ -2101,12 +1954,10 @@ void main() {
 
         final first = await service.spawn(
           task: 'Fix the login form',
-          wait: false,
           callerSession: 'ses_caller',
         );
         final retried = await service.spawn(
           task: 'Fix the login form',
-          wait: false,
           callerSession: 'ses_caller',
         );
 
@@ -2119,7 +1970,6 @@ void main() {
         await expectLater(
           service.spawn(
             task: 'Fix  the  login form',
-            wait: false,
             callerSession: 'ses_caller',
           ),
           throwsA(
@@ -2133,11 +1983,7 @@ void main() {
         // A different caller is a different task (even with identical text):
         // it is refused on the busy orb, never collapsed into the running one.
         await expectLater(
-          service.spawn(
-            task: 'Fix the login form',
-            wait: false,
-            callerSession: 'ses_b',
-          ),
+          service.spawn(task: 'Fix the login form', callerSession: 'ses_b'),
           throwsA(
             isA<OrbRefusalError>().having(
               (e) => e.code,
@@ -2156,13 +2002,11 @@ void main() {
 
       final first = await service.spawn(
         task: 'Fix the login form',
-        wait: false,
         callerSession: 'ses_caller',
         dispatchId: 'd_1',
       );
       final retried = await service.spawn(
         task: 'Fix the login form',
-        wait: false,
         callerSession: 'ses_caller',
         dispatchId: 'd_1',
       );
@@ -2172,7 +2016,6 @@ void main() {
       await expectLater(
         service.spawn(
           task: 'Fix the login form',
-          wait: false,
           callerSession: 'ses_caller',
           dispatchId: 'd_2',
         ),
@@ -2191,96 +2034,6 @@ void main() {
     });
   });
 
-  group('bounded blocking wait (issue #143)', () {
-    test('a retried wait attribute still answers the running task', () async {
-      orbs.listResult = [_runningOrb()];
-      scriptDispatch(); // The turn never ends.
-      waitGrace = const Duration(milliseconds: 30);
-
-      final tasks = newService();
-      final first = await tasks.spawn(
-        task: 'long work',
-        callerSession: 'ses_caller',
-      );
-      final retried = await tasks.spawn(
-        task: 'long work',
-        callerSession: 'ses_caller',
-      );
-
-      expect(first.status, 'running');
-      expect(retried, same(first));
-      expect(orbs.createSessionCalls, 1);
-    });
-    test(
-      'wait: true answers the running task after the grace window',
-      () async {
-        orbs.listResult = [_runningOrb()];
-        scriptDispatch(); // The turn never ends.
-        waitGrace = const Duration(milliseconds: 30);
-
-        final stopwatch = Stopwatch()..start();
-        final answer = await newService().spawn(
-          task: 'long work',
-          callerSession: 'ses_caller',
-        );
-        stopwatch.stop();
-
-        expect(answer.status, 'running');
-        expect(answer.isDone, isFalse);
-        expect(answer.orbName, 'worker');
-        expect(stopwatch.elapsed, lessThan(const Duration(seconds: 2)));
-      },
-    );
-  });
-
-  group('the bounded orb_wait (issue #169)', () {
-    test(
-      'an explicit wait answers the running task at the grace window',
-      () async {
-        orbs.listResult = [_runningOrb()];
-        scriptDispatch(); // The turn never ends.
-        waitGrace = const Duration(milliseconds: 30);
-
-        final tasks = newService();
-        final dispatched = await tasks.spawn(
-          task: 'long work',
-          wait: false,
-          callerSession: 'ses_caller',
-        );
-
-        // The held wait ends bounded with the record as it stands — the call
-        // that used to hang past the agent tool's own timeout.
-        final stopwatch = Stopwatch()..start();
-        final answer = await tasks.wait(dispatched.id);
-        stopwatch.stop();
-
-        expect(answer, same(dispatched));
-        expect(answer.status, 'running');
-        expect(answer.isDone, isFalse);
-        expect(stopwatch.elapsed, lessThan(const Duration(seconds: 2)));
-      },
-    );
-
-    test(
-      'a wait that sees the completion still answers the settled result',
-      () async {
-        scriptCompletedTask();
-        waitGrace = const Duration(seconds: 5);
-
-        final tasks = newService();
-        final dispatched = await tasks.spawn(
-          task: 'do the thing',
-          wait: false,
-          callerSession: 'ses_caller',
-        );
-        final settled = await tasks.wait(dispatched.id);
-
-        expect(settled.status, 'succeeded');
-        expect(settled.summary, 'All done.');
-      },
-    );
-  });
-
   group('the settle windows (issue #169)', () {
     test('an idle outcome-less session settles the task ended_prematurely '
         'after the window (issue #673: never a fake succeeded)', () async {
@@ -2291,7 +2044,6 @@ void main() {
       final tasks = newService();
       final task = await tasks.spawn(
         task: 'orphaned work',
-        wait: false,
         callerSession: 'ses_caller',
       );
       await until(() => task.isDone);
@@ -2316,7 +2068,6 @@ void main() {
       final tasks = newService();
       final task = await tasks.spawn(
         task: 'working',
-        wait: false,
         callerSession: 'ses_caller',
       );
       // The agent is mid-turn the whole time: idle-without-outcome is simply
@@ -2344,7 +2095,6 @@ void main() {
       final tasks = newService();
       final task = await tasks.spawn(
         task: 'awaiting approval',
-        wait: false,
         callerSession: 'ses_caller',
       );
       await Future<void>.delayed(const Duration(milliseconds: 150));
@@ -2371,7 +2121,6 @@ void main() {
         final tasks = newService();
         final task = await tasks.spawn(
           task: 'gone work',
-          wait: false,
           callerSession: 'ses_caller',
         );
         // The session is deleted (the orb died and the session went with it).
@@ -2395,7 +2144,6 @@ void main() {
       final tasks = newService();
       final task = await tasks.spawn(
         task: 'docker-down work',
-        wait: false,
         callerSession: 'ses_caller',
       );
       // The session read 404s (in flight), and docker is down: the orb list
@@ -2439,7 +2187,6 @@ void main() {
       final tasks = newService();
       final task = await tasks.spawn(
         task: 'blip work',
-        wait: false,
         callerSession: 'ses_caller',
       );
       // A transport failure (status 0) is not a missing session: no settle,
@@ -2468,7 +2215,6 @@ void main() {
         final tasks = newService();
         final task = await tasks.spawn(
           task: 'zombie work',
-          wait: false,
           callerSession: 'ses_caller',
         );
         await until(() => task.isDone);
@@ -2519,7 +2265,6 @@ void main() {
       final tasks = newService();
       final task = await tasks.spawn(
         task: 'mid-turn work',
-        wait: false,
         callerSession: 'ses_caller',
       );
       // Several polls well past the idle window: the old code settled
@@ -2569,7 +2314,6 @@ void main() {
       final tasks = newService();
       final task = await tasks.spawn(
         task: 'aborted work',
-        wait: false,
         callerSession: 'ses_caller',
       );
       await until(() => task.isDone);
@@ -2608,7 +2352,6 @@ void main() {
       final tasks = newService();
       final task = await tasks.spawn(
         task: 'orphaned stream',
-        wait: false,
         callerSession: 'ses_caller',
       );
       await until(() => task.isDone);
@@ -2641,7 +2384,6 @@ void main() {
       final tasks = newService();
       final task = await tasks.spawn(
         task: 'slow generation',
-        wait: false,
         callerSession: 'ses_caller',
       );
       // Several polls past the idle window, well inside the stalled one.
@@ -2683,7 +2425,6 @@ void main() {
       final tasks = newService();
       final task = await tasks.spawn(
         task: 'retried step',
-        wait: false,
         callerSession: 'ses_caller',
       );
       // Several polls past both windows: the retry is scheduled, the step
@@ -2710,7 +2451,6 @@ void main() {
         final tasks = newService();
         final task = await tasks.spawn(
           task: 'resumed work',
-          wait: false,
           callerSession: 'ses_caller',
         );
         await until(() => task.isDone);
@@ -2763,7 +2503,6 @@ void main() {
       final tasks = newService();
       final task = await tasks.spawn(
         task: 'quiet work',
-        wait: false,
         callerSession: 'ses_caller',
       );
       await until(() => task.isDone);
@@ -2790,7 +2529,6 @@ void main() {
       final tasks = newService();
       final task = await tasks.spawn(
         task: 'crash-proof watch',
-        wait: false,
         callerSession: 'ses_caller',
       );
       await until(() => task.isDone);
@@ -2961,7 +2699,6 @@ void main() {
         final fresh = newService();
         await fresh.spawn(
           task: 'the persistence trigger',
-          wait: false,
           callerSession: 'ses_caller',
         );
         return fresh;
@@ -3070,7 +2807,6 @@ void main() {
           final service = newService();
           await service.spawn(
             task: 'the persistence trigger',
-            wait: false,
             callerSession: 'ses_caller',
           );
           final kept = {for (final task in service.tasks) task.id};
@@ -3124,7 +2860,6 @@ void main() {
           final service = newService();
           await service.spawn(
             task: 'the persistence trigger',
-            wait: false,
             callerSession: 'ses_caller',
           );
           final kept = {for (final task in service.tasks) task.id};
@@ -3178,7 +2913,6 @@ void main() {
       scriptDispatch();
       final task = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
       // The container dies: its session read now 404s.
@@ -3287,7 +3021,6 @@ void main() {
       scriptDispatch();
       final task = await service.spawn(
         task: 'healthy work',
-        wait: false,
         callerSession: 'ses_caller',
       );
       // The container is up the whole time; the task is never `died` by the
@@ -3328,7 +3061,6 @@ void main() {
       scriptDispatch();
       final task = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
       orbs.containerStateResult = 'running';
@@ -3348,7 +3080,6 @@ void main() {
         scriptDispatch();
         final task = await service.spawn(
           task: 'do the thing',
-          wait: false,
           callerSession: 'ses_caller',
         );
         // The container crashes before the task settles.
@@ -3380,7 +3111,6 @@ void main() {
         scriptDispatch();
         final task = await service.spawn(
           task: 'do the thing',
-          wait: false,
           callerSession: 'ses_caller',
         );
         // A deliberate stop: the container is exited and the marker is set.
@@ -3403,11 +3133,7 @@ void main() {
     test('reports unknown when the container state cannot be read', () async {
       orbs.listResult = [_runningOrb()];
       scriptDispatch();
-      await service.spawn(
-        task: 'do the thing',
-        wait: false,
-        callerSession: 'ses_caller',
-      );
+      await service.spawn(task: 'do the thing', callerSession: 'ses_caller');
       // Docker down: the state read fails; the row says `unknown` (no
       // conclusion), and the task stays running.
       orbs.containerStateError = const DockerUnavailableError('daemon down');
@@ -3423,10 +3149,9 @@ void main() {
       scriptCompletedTask(outcome: 'succeeded');
       final task = await service.spawn(
         task: 'done work',
-        wait: true,
         callerSession: 'ses_caller',
       );
-      expect(task.isDone, isTrue);
+      await until(() => task.isDone);
 
       final rows = await service.fleet();
 
@@ -3574,7 +3299,6 @@ void main() {
       final settled = await service.spawn(
         task: 'do the thing',
         model: const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
-        wait: false,
         callerSession: 'ses_caller',
       );
 
@@ -3623,7 +3347,6 @@ void main() {
       final settled = await service.spawn(
         task: 'do the thing',
         model: const ModelRef(id: 'glm-4.7', providerId: 'zhipu'),
-        wait: false,
         callerSession: 'ses_caller',
       );
 
@@ -3649,7 +3372,6 @@ void main() {
 
         final task = await service.spawn(
           task: 'do the thing',
-          wait: false,
           callerSession: 'ses_caller',
         );
         expect(task.status, 'running');
@@ -3695,7 +3417,6 @@ void main() {
 
       final task = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
       expect(task.status, 'running');
@@ -3738,7 +3459,6 @@ void main() {
 
       final task = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
 
@@ -3779,7 +3499,6 @@ void main() {
 
       final task = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
       await until(() => task.isDone);
@@ -3807,7 +3526,6 @@ void main() {
 
       final task = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
       expect(task.status, 'running');
@@ -3840,11 +3558,7 @@ void main() {
         notifyHolders[service]!.service = pushNotify(
           kinds: {NotifyKind.permissionAsked},
         );
-        await service.spawn(
-          task: 'do the thing',
-          wait: false,
-          callerSession: 'ses_caller',
-        );
+        await service.spawn(task: 'do the thing', callerSession: 'ses_caller');
 
         // The hub fans the frame out to the route (the composition root
         // wires it on the hub at start): the write is the whole path. The
@@ -3896,11 +3610,7 @@ void main() {
         notifyHolders[service]!.service = pushNotify(
           kinds: {NotifyKind.permissionAsked},
         );
-        await service.spawn(
-          task: 'do the thing',
-          wait: false,
-          callerSession: 'ses_caller',
-        );
+        await service.spawn(task: 'do the thing', callerSession: 'ses_caller');
 
         // The fixture-style frame: no `fields` and no `title` (the existing
         // fixtures carry `{'form': {'sessionID': ...}}` only) — the
@@ -3933,11 +3643,7 @@ void main() {
         notifyHolders[service]!.service = pushNotify(
           kinds: {NotifyKind.permissionAsked},
         );
-        await service.spawn(
-          task: 'do the thing',
-          wait: false,
-          callerSession: 'ses_caller',
-        );
+        await service.spawn(task: 'do the thing', callerSession: 'ses_caller');
         // The dispatch's own prompt (onto the orb session) is not the test's
         // subject: the fake records it — clear it.
         backend.opencode.landed.clear();
@@ -3976,11 +3682,7 @@ void main() {
       notifyHolders[service]!.service = pushNotify(
         kinds: {NotifyKind.permissionAsked},
       );
-      await service.spawn(
-        task: 'do the thing',
-        wait: false,
-        callerSession: 'ses_caller',
-      );
+      await service.spawn(task: 'do the thing', callerSession: 'ses_caller');
 
       backend.opencode.landed.clear();
       backend.opencode.prompts.clear();
@@ -4010,11 +3712,7 @@ void main() {
       notifyHolders[service]!.service = pushNotify(
         kinds: {NotifyKind.permissionAsked},
       );
-      await service.spawn(
-        task: 'do the thing',
-        wait: false,
-        callerSession: 'ses_caller',
-      );
+      await service.spawn(task: 'do the thing', callerSession: 'ses_caller');
 
       backend.opencode.landed.clear();
       backend.opencode.prompts.clear();
@@ -4069,11 +3767,7 @@ void main() {
         kinds: {NotifyKind.permissionAsked},
       );
       armed = service;
-      await service.spawn(
-        task: 'do the thing',
-        wait: false,
-        callerSession: 'ses_caller',
-      );
+      await service.spawn(task: 'do the thing', callerSession: 'ses_caller');
       await route.write(_formCreatedFrame());
 
       expect(pushSender.sent, hasLength(1));
@@ -4101,7 +3795,6 @@ void main() {
 
       final task = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
       expect(task.status, 'running');
@@ -4148,7 +3841,6 @@ void main() {
 
         final task = await service.spawn(
           task: 'do the thing',
-          wait: false,
           callerSession: 'ses_caller',
         );
         await until(() => task.isDone);
@@ -4175,7 +3867,6 @@ void main() {
 
       final task = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
       expect(task.status, 'running');
@@ -4242,7 +3933,6 @@ void main() {
       orbs.createResult = _runningOrb();
       final task = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
       expect(task.status, 'running');
@@ -4313,11 +4003,7 @@ void main() {
       scriptDispatch();
 
       await expectLater(
-        service.spawn(
-          task: 'do the thing',
-          wait: false,
-          callerSession: 'ses_caller',
-        ),
+        service.spawn(task: 'do the thing', callerSession: 'ses_caller'),
         throwsA(isA<OrbBootError>()),
       );
 
@@ -4343,11 +4029,7 @@ void main() {
       scriptDispatch();
 
       await expectLater(
-        service.spawn(
-          task: 'do the thing',
-          wait: false,
-          callerSession: 'ses_caller',
-        ),
+        service.spawn(task: 'do the thing', callerSession: 'ses_caller'),
         throwsA(isA<OpencodeServiceError>()),
       );
 
@@ -4375,7 +4057,6 @@ void main() {
         service.spawn(
           task: 'do the thing',
           orb: 'do-it',
-          wait: false,
           callerSession: 'ses_caller',
         ),
         throwsA(isA<OpencodeServiceError>()),
@@ -4414,7 +4095,6 @@ void main() {
         final task = await service.spawn(
           task: 'do the thing',
           orb: 'do-it',
-          wait: false,
           callerSession: 'ses_caller',
         );
 
@@ -4446,7 +4126,6 @@ void main() {
         await service.spawn(
           task: 'do the thing',
           orb: 'do-it',
-          wait: false,
           callerSession: 'ses_caller',
         );
         // The adopting record exists; a second spawn (a different task, after
@@ -4458,7 +4137,6 @@ void main() {
         await service.spawn(
           task: 'another thing',
           orb: 'do-it',
-          wait: false,
           callerSession: 'ses_caller',
         );
 
@@ -4486,7 +4164,6 @@ void main() {
         scriptDispatch();
         final first = await service.spawn(
           task: 'do the thing',
-          wait: false,
           callerSession: 'ses_caller',
         );
         expect(first.createdOrb, isTrue);
@@ -4497,7 +4174,6 @@ void main() {
         final second = await service.spawn(
           task: 'another thing',
           orb: 'do-it',
-          wait: false,
           callerSession: 'ses_caller',
         );
         expect(second.createdOrb, isFalse);
@@ -4553,7 +4229,6 @@ void main() {
         scriptDispatch();
         final spawned = await service.spawn(
           task: 'do the thing',
-          wait: false,
           callerSession: 'ses_caller',
         );
 
@@ -4574,7 +4249,6 @@ void main() {
       scriptCompletedTask();
       final spawned = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
       await until(() => spawned.isDone);
@@ -4612,7 +4286,6 @@ void main() {
       scriptDispatch();
       final task = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
       expect(task.status, 'running');
@@ -4639,7 +4312,6 @@ void main() {
         scriptDispatch();
         final task = await service.spawn(
           task: 'do the thing',
-          wait: false,
           callerSession: 'ses_caller',
         );
 
@@ -4680,7 +4352,6 @@ void main() {
       scriptDispatch();
       final task = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
 
@@ -4701,7 +4372,6 @@ void main() {
       scriptDispatch();
       final task = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
 
@@ -4727,7 +4397,6 @@ void main() {
       orbs.createResult = _runningOrb();
       final task = await service.spawn(
         task: 'do the thing',
-        wait: false,
         callerSession: 'ses_caller',
       );
       expect(task.status, 'running');
@@ -4744,7 +4413,6 @@ void main() {
         orbs.createResult = _runningOrb();
         final task = await service.spawn(
           task: 'do the thing',
-          wait: false,
           callerSession: 'ses_caller',
         );
         // Settle it (the #726 symptom arrives right after a settle).
@@ -4786,7 +4454,7 @@ void main() {
       orbs.listError = StateError('the orb list read failed: EMFILE');
 
       await expectLater(
-        service.spawn(task: 'do it', wait: false, callerSession: 'ses_caller'),
+        service.spawn(task: 'do it', callerSession: 'ses_caller'),
         throwsA(isA<StateError>()),
       );
 
@@ -4817,7 +4485,7 @@ void main() {
       ];
 
       await expectLater(
-        service.spawn(task: 'do it', wait: false, callerSession: 'ses_caller'),
+        service.spawn(task: 'do it', callerSession: 'ses_caller'),
         throwsA(isA<OrbAmbiguousError>()),
       );
 
