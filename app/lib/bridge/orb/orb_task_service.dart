@@ -888,9 +888,10 @@ class OrbTaskService {
     } catch (e) {
       // The typed answers are the caller's, never recorded (issue #841): a
       // refusal, an ambiguity, a project refusal, an unknown preset name
-      // (issue #853's `preset_not_found`), a missing image (issue #880's
-      // `image_required`), or a failed image build (issue #854's
-      // `docker_build_failed`) is the answer the caller acts on;
+      // (issue #853's `preset_not_found`), a recipe-less pick (spec #846
+      // §5.1's named `preset_recipe_missing`, issue #851), a missing image
+      // (issue #880's `image_required`), or a failed image build (issue
+      // #854's `docker_build_failed`) is the answer the caller acts on;
       // only a real failure (the spawn could not proceed — a boot failure,
       // the entrypoint's verdict, spec §6.4/§6.5) settles the pre-window
       // record. The build refusal names its cause and settles nothing: the
@@ -901,6 +902,7 @@ class OrbTaskService {
           e is! OrbAmbiguousError &&
           e is! OrbSpawnProjectError &&
           e is! OrbPresetNotFoundError &&
+          e is! OrbPresetRecipeMissingError &&
           e is! OrbImageRequiredError &&
           e is! OrbImageBuildError) {
         await _settleSpawnPreFailure(
@@ -1582,11 +1584,14 @@ class OrbTaskService {
   /// named image preset: its image is ensured lazily here — the two-tier
   /// ensure chain ([OrbImageBuilder.ensurePresetImage], issues #849/#852) —
   /// and the resolved tag is handed to the create. A failing ensure
-  /// propagates as [OrbImageBuildError]: the spawn's typed refusal naming
-  /// the cause, settling no record, the build retried at the next spawn
-  /// (issue #854). `null` is defensive-only — every spawn resolves a
-  /// descriptor up front since #880 — and the create resolves the
-  /// project's image default bridge-side (issue #881, contract B).
+  /// propagates as the ensure chain's named refusal — [OrbImageBuildError]
+  /// (issue #854, the build retried at the next spawn) or
+  /// [OrbPresetRecipeMissingError] (spec #846 §5.1, issue #851: a pick
+  /// whose catalogue entry carries no recipe yet, the refusal lifting with
+  /// the entry's recipe ticket) — the spawn's typed refusal naming the
+  /// cause, settling no record. `null` is defensive-only — every spawn
+  /// resolves a descriptor up front since #880 — and the create resolves
+  /// the project's image default bridge-side (issue #881, contract B).
   Future<OrbRecord> _createOrb(
     String projectId,
     String name, {

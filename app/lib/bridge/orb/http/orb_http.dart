@@ -32,6 +32,7 @@ import '../../sessions/sessions_repository_contract.dart';
 import '../orb_catalogue.dart';
 import '../orb_image_builder.dart';
 import '../orb_image_default_store.dart';
+import '../orb_preset_dockerfile.dart';
 import '../orb_preset_store.dart';
 import '../orb_project_resolver.dart';
 import '../orb_session_resolver.dart';
@@ -618,6 +619,20 @@ Future<void> _withOrbErrorMapping(
     // pick, so the caller can fix the composition deterministically.
     _writeOrbError(response, HttpStatus.badRequest, {
       'error': 'toolchain_unknown',
+      'pick': e.pick,
+      'details': e.message,
+    });
+  } on OrbPresetRecipeMissingError catch (e) {
+    // Spec #846 §5.1 / issue #851: a pick whose catalogue entry carries no
+    // install recipe yet is the family's named refusal — 400 naming the
+    // pick and the reason (the recipe lands with the entry's recipe
+    // ticket), never a silently dropped layer and never the generic 500.
+    // The generator's refusal trio beside `invalid_preset` /
+    // `toolchain_unknown` — the code is the family-consistent
+    // `preset_recipe_missing` (no code is promised for this edge in the
+    // spec, the glossary, or the ticket).
+    _writeOrbError(response, HttpStatus.badRequest, {
+      'error': 'preset_recipe_missing',
       'pick': e.pick,
       'details': e.message,
     });
