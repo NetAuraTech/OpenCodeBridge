@@ -1080,6 +1080,66 @@ void main() {
       }
     });
 
+    test('the create stamps the six remaining picks\' pins — each recipe\'s '
+        'ARG at the catalogue\'s Dart pin (issue #914)', () async {
+      // The six remaining entries land their recipes (#914): the store
+      // accepts each pick, the generation emits its layer under the real
+      // oracle, and the create's stamp carries the recipe's single ARG at
+      // the catalogue's Dart constant (#853's toolchainPins — the same wire
+      // shape the node and flutter stamps answer). Each pick rides its own
+      // descriptor, the two tiers alike: toolchains for php and rust,
+      // services for the rest.
+      for (final (pick, tier, stamp) in [
+        ('php', 'toolchains', 'PHP_VERSION=8.5'),
+        ('rust', 'toolchains', 'RUST_VERSION=1.100.1'),
+        ('postgres', 'services', 'POSTGRES_VERSION=16'),
+        ('redis', 'services', 'REDIS_VERSION=7.4.0'),
+        ('typesense', 'services', 'TYPESENSE_VERSION=28.0'),
+        ('mailhog', 'services', 'MAILHOG_VERSION=1.0.1'),
+      ]) {
+        await store.create(
+          name: 'dev-$pick',
+          toolchains: tier == 'toolchains' ? [pick] : const [],
+          services: tier == 'services' ? [pick] : const [],
+        );
+        // No orb yet: the spawn creates one on the preset's image. Each
+        // iteration's created orb carries its own id — the fake's create
+        // answers the same record shape, and the busy rule (issue #351)
+        // keys the running task by orb id, so a shared id would collide.
+        orbs.listResult = const [];
+        orbs.createResult = _runningOrb(id: 'orb-$pick');
+        backend.opencode.detailOf = (id) => _detail(id);
+        // Both images are missing: the ensure chain builds the base tier,
+        // then the generated preset context (issues #849/#852).
+        docker.runResult = _imageMissing;
+        docker.processes
+          ..add(_FakeProcess()..exit(0))
+          ..add(_FakeProcess()..exit(0));
+        final server = await serverWith(tasks: taskService());
+        try {
+          final (status, body) = await _postRaw(
+            server.baseUri,
+            '/api/orb/spawn',
+            jsonEncode({
+              'task': 'do the thing',
+              'session': 'ses_caller',
+              'orb': 'worker-$pick',
+              'image': 'dev-$pick',
+            }),
+          );
+          expect(status, 201, reason: pick);
+          // The answer stamps the pick's pin: the recipe's single ARG at the
+          // catalogue's Dart constant (the single source — ADR-0017; the pin
+          // hardcoded here as the independent expectation, the catalogue
+          // endpoint test's arbiter role).
+          final row = jsonDecode(body);
+          expect(row['toolchain'], [stamp]);
+        } finally {
+          await server.stop();
+        }
+      }
+    });
+
     test('the preset image is reused when it is present — no build, the '
         'create still carries the tag (issue #853)', () async {
       await store.create(name: 'dev', toolchains: ['node']);
@@ -1416,22 +1476,21 @@ void main() {
   group('POST /api/orb/spawn — the recipe-only rule (spec #846 §5.1, '
       'issues #851/#907/#910)', () {
     // Since ADR-0017 (issue #910) the base image carries mechanism only: a
-    // pick resolves through the install recipe alone, and a pick whose
-    // entry carries no recipe yet is the family's NAMED refusal at the
+    // pick resolves through the install recipe alone. Since issue #914 every
+    // catalogue entry carries a recipe, so the family's NAMED refusal at the
     // boundary — the generation refuses with the pick named, never a
-    // silently dropped pick, never the generic 500 — and the refusal is the
-    // caller's typed answer: no record settles (issue #841's window rule),
-    // and nothing spawns: the refusal strikes at generation, before any
-    // docker build. The store's create/bind validation refuses a
-    // recipe-less pick too (#850/#907 — the real oracle), so a recipe-less
-    // pick reaches the generator only out-of-band: a descriptor file
-    // written into the tier any other way (the spawn resolves it through
-    // `require`, which answers the stored row as-is), and the generation
-    // is where it is refused.
+    // silently dropped pick, never the generic 500 — only reaches a
+    // recipe-less pick out-of-band (a descriptor file written into the tier
+    // any other way; the spawn resolves it through `require`, which answers
+    // the stored row as-is) or through an oracle seam, and the generation is
+    // where it is refused. The refusal is the caller's typed answer: no
+    // record settles (issue #841's window rule), and nothing spawns: the
+    // refusal strikes at generation, before any docker build. The store's
+    // create/bind validation still refuses an unsatisfiable pick (#850 —
+    // the real oracle).
     late Directory dir;
     late OrbBuildContext context;
     late OrbPresetStore store;
-    late OrbImageBuilder builder;
     late _FakeDocker docker;
 
     setUp(() async {
@@ -1440,22 +1499,23 @@ void main() {
       await context.materialize();
       store = OrbPresetStore(dir: context.presetsDir);
       docker = _FakeDocker();
-      final (run, spawn) = docker.bind();
-      builder = OrbImageBuilder(context: context, run: run, spawn: spawn);
     });
 
     tearDown(() async {
       await dir.delete(recursive: true);
     });
 
-    test('an out-of-band recipe-less pick refuses the spawn with the named '
-        'refusal, settling no record (issue #907, narrowed by #910)', () async {
-      // php carries no install recipe yet (its recipe lands entry by
-      // entry after the base slim — ADR-0017): a descriptor file written
-      // into the preset tier out-of-band (the store's create would refuse
-      // the pick under the real oracle) resolves through `require` at the
-      // spawn — no pick validation on that path — and the generation
-      // refuses it with the pick named, under the REAL oracle: no seam.
+    test('an out-of-band pick the generation oracle refuses settles no '
+        'record (issue #907, narrowed by #910; every entry now carries a '
+        'recipe — #914 — so the route runs through the oracle seam)', () async {
+      // Every catalogue entry carries an install recipe now (issue #914):
+      // the store's real oracle accepts php, so a recipe-less pick can only
+      // reach the generation through an oracle seam. A descriptor file
+      // written into the preset tier out-of-band (the store's create is not
+      // on that path) resolves through `require` at the spawn — no pick
+      // validation there — and the generation refuses it with the pick
+      // named: the builder's seam replaces the predicate, so php is
+      // unsatisfiable through it.
       await File(joinUnderHome(context.presetsDir.path, 'dev')).writeAsString(
         jsonEncode({
           'name': 'dev',
@@ -1471,13 +1531,20 @@ void main() {
       // generated context's refusal strikes before any preset build
       // spawns.
       docker.runResults.add(_presentImage);
+      final (run, spawn) = docker.bind();
+      final refusing = OrbImageBuilder(
+        context: context,
+        run: run,
+        spawn: spawn,
+        pickSatisfiable: (name) => name != 'php',
+      );
       final tasks = OrbTaskService(
         orbs: orbs,
         sessions: backend,
         file: tasksFile,
         modelService: modelClient,
         presets: store,
-        presetImages: builder,
+        presetImages: refusing,
       );
       final server = await serverWith(tasks: tasks);
       try {

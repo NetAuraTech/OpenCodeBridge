@@ -347,11 +347,11 @@ void main() {
       test('OrbPresetRecipeMissingError maps to 400 preset_recipe_missing '
           'naming the pick (spec #846 §5.1, issues #851/#907)', () async {
         // A pick no install recipe carries — since #910 the base is
-        // mechanism-only, so the six recipe-less catalogue entries
-        // refuse until their recipe tickets land (flutter's landed with
-        // #912 — the seam-built error stands for the refusal the
-        // validation and the generator raise, in its real wording): the
-        // family's named refusal, never the generic 500.
+        // mechanism-only, and since #914 every catalogue entry carries a
+        // recipe, so the pick is a synthetic fixture here: the mapper
+        // answers the family's named refusal with the pick and the reason
+        // as they arrive, never the generic 500 (the seam-built error
+        // stands for the refusal the validation and the generator raise).
         orbs.createError = OrbPresetRecipeMissingError(
           'php',
           'the catalogue entry "php" carries no install recipe — its '
