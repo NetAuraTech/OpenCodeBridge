@@ -17,11 +17,16 @@ import 'container_detail.dart';
 import 'container_list.dart';
 import 'compose_section.dart';
 
-/// The Docker tab (issue #21): the host's container list, each row opening
+/// The Docker tab (issue #21): the host's container list, each card opening
 /// the detail (state, the start/stop/restart actions, the live log stream
 /// with a client-side keyword filter). The list and the detail refresh from
 /// the bridge's native `docker.container.*` events (spec §8), so neither
 /// polls.
+///
+/// The tab follows the mockup's redesign language (issue #918, the same
+/// pattern as the Orbs tab's header, issue #917): the tab title atop the tab,
+/// then the **Containers** section (the cards in the tab's responsive grid)
+/// and the **Compose projects** section ([DockerComposeSection]).
 ///
 /// Now the Docker domain's presentation, decomposed (issue #465) into the
 /// container list ([container_list.dart]), the container detail
@@ -221,28 +226,62 @@ class DockerTabState extends ConsumerState<DockerTab>
     return RefreshIndicator(
       onRefresh: () =>
           ref.read(dockerTabControllerProvider.notifier).refreshAll(),
-      child: ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.only(top: 8),
-        children: [
-          if (rows.isEmpty)
-            CenteredMessage(text: _l10n.t(AppStringKey.dockerNoContainers)),
-          for (final row in rows)
-            DockerContainerRow(
-              container: row,
-              onTap: () => _openDetail(row),
-              l10n: _l10n,
+      // The card grid's column count follows the surface width (issue #918,
+      // the Orbs tab's responsive idiom): two columns on a wide surface, one
+      // when narrow.
+      child: LayoutBuilder(
+        builder: (context, constraints) => ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.only(top: 8),
+          children: [
+            // The tab header (issue #918, the #917 pattern): the tab title
+            // atop the tab, so the Docker and Orbs tabs read consistently.
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: Text(
+                _l10n.t(AppStringKey.docker),
+                style: const TextStyle(
+                  fontSize: 28,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             ),
-          const SizedBox(height: 12),
-          DockerComposeSection(
-            projects: state.composeProjects,
-            loading: state.composeLoading,
-            error: state.composeError,
-            reload: () =>
-                ref.read(dockerTabControllerProvider.notifier).refreshAll(),
-          ),
-        ],
+            _sectionTitle(_l10n.t(AppStringKey.dockerSectionContainers)),
+            if (rows.isEmpty)
+              CenteredMessage(text: _l10n.t(AppStringKey.dockerNoContainers))
+            else
+              dockerCardGrid(
+                maxWidth: constraints.maxWidth,
+                cards: [
+                  for (final row in rows)
+                    DockerContainerCard(
+                      container: row,
+                      onTap: () => _openDetail(row),
+                      l10n: _l10n,
+                    ),
+                ],
+              ),
+            _sectionTitle(_l10n.t(AppStringKey.dockerSectionCompose)),
+            DockerComposeSection(
+              projects: state.composeProjects,
+              loading: state.composeLoading,
+              error: state.composeError,
+              reload: () =>
+                  ref.read(dockerTabControllerProvider.notifier).refreshAll(),
+            ),
+          ],
+        ),
       ),
     );
   }
+
+  /// One section title of the tab (issue #918): the section name above its
+  /// cards, aligned with the card grid's edges.
+  Widget _sectionTitle(String title) => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+    child: Text(
+      title,
+      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+    ),
+  );
 }
