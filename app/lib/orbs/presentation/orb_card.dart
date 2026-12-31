@@ -20,19 +20,29 @@ const double cardHeight = 224;
 /// it changed the card's state word.
 const String orbStagePrefix = '[orb] stage: ';
 
-/// One workspace card (spec §9.1): the state dot + word, `project · branch`,
-/// the image-provenance line (issue #875, spec #846 — the preset name the
-/// orb's recorded image tag carries, or `legacy image`), the session count,
-/// the PR badge when the PR is open, and the lifecycle actions on the card
-/// itself. The card is the view of the orb — there is no detail screen.
+/// One workspace card (spec §9.1, the mockup of issue #917): the name with
+/// its **status pill** on the right (the state word on a rounded chip —
+/// the background a low-opacity tint of the state color, the text the state
+/// color; the state dot and the separate state-word row are replaced by this
+/// single pill), the **session id** when a session is known (the mockup's
+/// `ses_…` line under the name), the **image provenance merged with the
+/// session count** (`orb-dev · 1 session` — one outline line, issue #875's
+/// provenance and the count), the state detail line (the boot stage, the
+/// missing part, the push/gh causes), the PR badge when the PR is open, and
+/// the lifecycle actions in their hierarchy: the **filled primary** (New
+/// session while running, Wake while stopped), the **outlined secondaries**
+/// (Stop, Update, …), and **Force delete** as the danger action bottom-right.
+/// The card is the view of the orb — there is no detail screen.
 ///
 /// One piece of the Orbs tab's presentation (issue #466's decomposition): a
 /// [ConsumerStatefulWidget] that reads its in-flight action flags, its session
-/// count, and the highlight from the tab-scoped [orbsTabControllerProvider],
-/// and drives the card's actions (the confirm dialogs, the controller's action
-/// calls, and the snackbars) itself. The only thing it hands back to the tab
-/// is [onNewSession] — opening the created session's structured view, which
-/// needs the tab's sessions client and event stream.
+/// count, its session ids, and the highlight from the tab-scoped
+/// [orbsTabControllerProvider], and drives the card's actions (the confirm
+/// dialogs, the controller's action calls, and the snackbars) itself. The only
+/// thing it hands back to the tab is [onNewSession] — opening the created
+/// session's structured view, which needs the tab's sessions client and event
+/// stream. The redesign (#917) is presentational: the state gating, the
+/// dialogs, and the snackbars are the ones the tickets before it pinned.
 class OrbCard extends ConsumerStatefulWidget {
   const OrbCard({super.key, required this.orb, required this.onNewSession});
 
@@ -66,6 +76,8 @@ class OrbCardState extends ConsumerState<OrbCard> {
       bootReason: orb.bootReason,
       l10n: _l10n,
     );
+    final sessionId = state.sessionIds[orb.id];
+    final actions = _actions(orb, state);
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -78,25 +90,19 @@ class OrbCardState extends ConsumerState<OrbCard> {
           decoration: BoxDecoration(
             color: scheme.surfaceContainerLow,
             borderRadius: BorderRadius.circular(12),
+            // The bordered card (issue #917): the outline border at rest, the
+            // amber border while highlighted (the session → orb navigation).
             border: state.highlight == orb.id
                 ? Border.all(color: Colors.amber, width: 2)
-                : null,
+                : Border.all(color: scheme.outlineVariant),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              // Row 1 (issue #917): the name + the status pill — the PR badge
+              // stays when a PR is open.
               Row(
                 children: [
-                  Container(
-                    key: ValueKey('orb-state-${orb.id}'),
-                    width: 10,
-                    height: 10,
-                    decoration: BoxDecoration(
-                      color: stateColor(orb.state),
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       orb.name,
@@ -109,62 +115,59 @@ class OrbCardState extends ConsumerState<OrbCard> {
                     const SizedBox(width: 4),
                     _PrBadge(orb: orb, onTap: () => _openPr(orb.pr!.url)),
                   ],
+                  const SizedBox(width: 6),
+                  _StatusPill(
+                    key: ValueKey('orb-state-${orb.id}'),
+                    state: orb.state,
+                    l10n: _l10n,
+                  ),
                 ],
               ),
+              // Row 2 (issue #917): the session id when a session is known —
+              // mono where the app renders session ids (the detail panel's
+              // idiom), outline like the card's other meta lines.
+              if (sessionId != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  sessionId,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontFamily: 'monospace',
+                    color: scheme.outline,
+                  ),
+                ),
+              ],
+              // Row 3 (issue #917): the image provenance merged with the
+              // session count — one outline line (issue #875's provenance,
+              // the count the card always carried).
               const SizedBox(height: 4),
               Text(
-                '${orb.project} · ${orb.branch}',
+                '${imageProvenance(orb, _l10n)}'
+                ' · ${_l10n.sessionCount(_sessionCount(state))}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 12, color: scheme.outline),
               ),
-              const SizedBox(height: 4),
-              Text(
-                imageProvenance(orb, _l10n),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12, color: scheme.outline),
-              ),
-              const SizedBox(height: 4),
-              Row(
-                children: [
-                  Text(
-                    stateWord(orb.state, _l10n),
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                      color: stateColor(orb.state),
-                    ),
-                  ),
-                  if (detail != null) ...[
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        detail,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12, color: scheme.outline),
-                      ),
-                    ),
-                  ],
-                  const Spacer(),
-                  Text(
-                    _l10n.sessionCount(_sessionCount(state)),
-                    style: TextStyle(fontSize: 12, color: scheme.outline),
-                  ),
-                ],
-              ),
+              // The state detail stays its own line: the pill replaced the
+              // state WORD, never the detail (the boot stage while preparing,
+              // the missing part when broken, the push/gh causes).
+              if (detail != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  detail,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: scheme.outline),
+                ),
+              ],
               const Spacer(),
-              // The actions wrap: on a narrow card (one column) the buttons
-              // flow to a second line instead of overflowing.
-              Wrap(
-                spacing: 4,
-                runSpacing: 2,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: _actions(orb, state)
-                    .map((action) => _ActionButton(action: action, orb: orb))
-                    .toList(),
-              ),
+              // The action hierarchy (issue #917): the filled primary and the
+              // outlined secondaries wrap on top, the danger action sits
+              // bottom-right on its own line. The gating is untouched —
+              // `_actions` decides, this only styles.
+              if (actions.isNotEmpty) _ActionsRow(actions: actions, orb: orb),
             ],
           ),
         ),
@@ -360,6 +363,11 @@ class OrbCardState extends ConsumerState<OrbCard> {
   /// human's force-delete is the documented exit for a leaked variant
   /// (§2.10.4). A re-issued action in the same state is a safe no-op (the
   /// controller guards on the in-flight set).
+  ///
+  /// The gating is the tickets' — issue #917's redesign only adds each action's
+  /// place in the hierarchy ([_ActionStyle]): the filled primary (New session
+  /// while running, Wake while stopped), the outlined secondaries, and Force
+  /// delete as the danger action.
   List<_CardAction> _actions(OrbRecord orb, OrbsTabState state) {
     final stopping = state.stopping.contains(orb.id);
     final waking = state.waking.contains(orb.id);
@@ -371,6 +379,7 @@ class OrbCardState extends ConsumerState<OrbCard> {
       label: updating
           ? _l10n.t(AppStringKey.updating)
           : _l10n.t(AppStringKey.update),
+      style: _ActionStyle.outlined,
       enabled: true,
       onPressed: () => _update(orb),
     );
@@ -378,6 +387,7 @@ class OrbCardState extends ConsumerState<OrbCard> {
       label: deleting
           ? _l10n.t(AppStringKey.deleting)
           : _l10n.t(AppStringKey.forceDelete),
+      style: _ActionStyle.danger,
       enabled: true,
       onPressed: () => _confirmForceDelete(orb),
     );
@@ -385,6 +395,7 @@ class OrbCardState extends ConsumerState<OrbCard> {
       label: freshStating
           ? _l10n.t(AppStringKey.starting)
           : _l10n.t(AppStringKey.freshState),
+      style: _ActionStyle.outlined,
       enabled: !freshStating,
       onPressed: () => _confirmFreshState(orb),
     );
@@ -398,6 +409,7 @@ class OrbCardState extends ConsumerState<OrbCard> {
           label: waking
               ? _l10n.t(AppStringKey.waking)
               : _l10n.t(AppStringKey.wake),
+          style: _ActionStyle.filled,
           enabled: true,
           onPressed: () => _wake(orb),
         ),
@@ -411,6 +423,7 @@ class OrbCardState extends ConsumerState<OrbCard> {
           label: stopping
               ? _l10n.t(AppStringKey.stopping)
               : _l10n.t(AppStringKey.stop),
+          style: _ActionStyle.outlined,
           enabled: true,
           onPressed: () => _confirmStop(orb),
         ),
@@ -418,6 +431,7 @@ class OrbCardState extends ConsumerState<OrbCard> {
           label: creatingSession
               ? _l10n.t(AppStringKey.creating)
               : _l10n.t(AppStringKey.newSession),
+          style: _ActionStyle.filled,
           enabled: true,
           onPressed: () => _newSession(orb),
         ),
@@ -439,6 +453,7 @@ class OrbCardState extends ConsumerState<OrbCard> {
       return [
         _CardAction(
           label: _l10n.t(AppStringKey.cleanup),
+          style: _ActionStyle.outlined,
           enabled: true,
           onPressed: () => _confirmCleanOrphan(orb),
         ),
@@ -448,22 +463,122 @@ class OrbCardState extends ConsumerState<OrbCard> {
   }
 }
 
-/// One card action: the label, whether it is wired, and its handler.
+/// Where an action sits in the card's hierarchy (issue #917): the **filled
+/// primary** — the one action the state makes meaningful (New session while
+/// running, Wake while stopped) — the **outlined secondaries** (Stop, Update,
+/// Fresh state, Clean up), and the **danger** action (Force delete) alone at
+/// the bottom right, in the error color.
+enum _ActionStyle { filled, outlined, danger }
+
+/// One card action: the label, its place in the hierarchy ([_ActionStyle]),
+/// whether it is wired, and its handler.
 class _CardAction {
   const _CardAction({
     required this.label,
+    required this.style,
     this.enabled = false,
     this.onPressed,
   });
 
   final String label;
+  final _ActionStyle style;
   final bool enabled;
   final VoidCallback? onPressed;
 }
 
-/// The card's action button: a small text button.
+/// The card's action row (issue #917): the filled primary and the outlined
+/// secondaries wrap on top (the filled first), the danger action sits on its
+/// own line bottom-right. The danger sits alone below rather than beside the
+/// Wrap: a Row's non-flex child gets no width bound, and the longest danger
+/// label (FR `Suppression forcée`, 232px at the test font) would starve the
+/// Wrap to a few pixels and wrap every glyph onto its own line. The gating
+/// and the order are [OrbCardState._actions]' — this row only partitions the
+/// actions by style and renders them.
+class _ActionsRow extends StatelessWidget {
+  const _ActionsRow({required this.actions, required this.orb});
+
+  final List<_CardAction> actions;
+  final OrbRecord orb;
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = <_CardAction>[
+      ...actions.where((a) => a.style == _ActionStyle.filled),
+      ...actions.where((a) => a.style == _ActionStyle.outlined),
+    ];
+    final danger = actions
+        .where((a) => a.style == _ActionStyle.danger)
+        .toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            for (final action in primary)
+              _ActionButton(action: action, orb: orb),
+          ],
+        ),
+        // `_actions` carries at most one danger action (Force delete), so the
+        // bottom-right line renders it alone.
+        if (danger.isNotEmpty) ...[
+          const SizedBox(height: 4),
+          Align(
+            alignment: Alignment.centerRight,
+            child: _DangerButton(action: danger.first, orb: orb),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// The card's filled or outlined action (issue #917): a small button — the
+/// label wraps inside the button rather than overflowing the card — the
+/// primary filled, the secondaries outlined.
 class _ActionButton extends StatelessWidget {
   const _ActionButton({required this.action, required this.orb});
+
+  final _CardAction action;
+  final OrbRecord orb;
+
+  @override
+  Widget build(BuildContext context) {
+    const textStyle = TextStyle(fontSize: 12);
+    const minimumSize = Size(0, 30);
+    const padding = EdgeInsets.symmetric(horizontal: 10);
+    if (action.style == _ActionStyle.filled) {
+      return FilledButton(
+        key: ValueKey('orb-action-${orb.id}-${action.label}'),
+        style: FilledButton.styleFrom(
+          textStyle: textStyle,
+          minimumSize: minimumSize,
+          padding: padding,
+        ),
+        onPressed: action.enabled ? action.onPressed : null,
+        child: Text(action.label),
+      );
+    }
+    return OutlinedButton(
+      key: ValueKey('orb-action-${orb.id}-${action.label}'),
+      style: OutlinedButton.styleFrom(
+        textStyle: textStyle,
+        minimumSize: minimumSize,
+        padding: padding,
+      ),
+      onPressed: action.enabled ? action.onPressed : null,
+      child: Text(action.label),
+    );
+  }
+}
+
+/// The danger action (issue #917): Force delete — the one destructive
+/// action, always the last button, bottom-right, in the error color (a plain
+/// text button, so the danger reads as a risk and not as a routine action).
+class _DangerButton extends StatelessWidget {
+  const _DangerButton({required this.action, required this.orb});
 
   final _CardAction action;
   final OrbRecord orb;
@@ -473,12 +588,44 @@ class _ActionButton extends StatelessWidget {
     return TextButton(
       key: ValueKey('orb-action-${orb.id}-${action.label}'),
       style: TextButton.styleFrom(
+        foregroundColor: Theme.of(context).colorScheme.error,
         textStyle: const TextStyle(fontSize: 12),
-        minimumSize: const Size(0, 28),
-        padding: const EdgeInsets.symmetric(horizontal: 4),
+        minimumSize: const Size(0, 30),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
       ),
       onPressed: action.enabled ? action.onPressed : null,
       child: Text(action.label),
+    );
+  }
+}
+
+/// The status pill (issue #917): the state word on a rounded chip — the
+/// background a low-opacity tint of the state color, the text the state
+/// color ([stateColor]). It replaces the state dot and the separate
+/// state-word row; the state detail stays its own line below.
+class _StatusPill extends StatelessWidget {
+  const _StatusPill({super.key, required this.state, required this.l10n});
+
+  final String state;
+  final AppLocalizations l10n;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = stateColor(state);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        stateWord(state, l10n),
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
+          color: color,
+        ),
+      ),
     );
   }
 }
@@ -599,7 +746,7 @@ final RegExp _presetTagPattern = RegExp(
   r'^orb:([a-z0-9][a-z0-9-]*)-[0-9a-f]{12}$',
 );
 
-/// The card's image-provenance line (spec #846, issue #875): the preset
+/// The card's image-provenance segment (spec #846, issue #875): the preset
 /// name resolved from the orb's recorded `ocb.image` tag — the tag's slug
 /// IS the preset's immutable name, so the tag resolves to the name with no
 /// preset-store lookup. No tag (a legacy orb on the retired all-in-one
@@ -607,15 +754,20 @@ final RegExp _presetTagPattern = RegExp(
 /// was recorded) names it the localized `legacy image`; a tag that matches
 /// no scheme shows verbatim — the recorded tag is data, and the card says
 /// what was recorded.
+///
+/// The card merges this segment with the session count on one outline line
+/// (issue #917: `orb-dev · 1 session`), so this function returns the
+/// provenance half alone.
 String imageProvenance(OrbRecord orb, AppLocalizations l10n) {
   final tag = orb.image;
   if (tag == null || tag.isEmpty) return l10n.t(AppStringKey.legacyImage);
   return _presetTagPattern.firstMatch(tag)?.group(1) ?? tag;
 }
 
-/// The card's state dot (spec §9.4): amber preparing / cleanup pending, green
-/// running, red broken (the shell-less orb included — it boots, but its agent
-/// cannot execute, issue #149), grey stopped / orphan.
+/// The state's color on the card (spec §9.4): the status pill's tint and
+/// text (issue #917) — amber preparing / cleanup pending, green running, red
+/// broken (the shell-less orb included — it boots, but its agent cannot
+/// execute, issue #149), grey stopped / orphan.
 Color stateColor(String state) {
   switch (OrbState.parse(state).kind) {
     case OrbStateKind.running:
