@@ -12,19 +12,24 @@ import 'orb_preset_dockerfile.dart';
 export 'orb_move_contract.dart';
 
 /// The bridge-side builder of the orb images (spec §5.3, issue #92; the
-/// two-tier structure, issues #849/#852, spec #846): the **mechanism base**
-/// — the mandatory set every orb image carries (git, gh, the opencode CLI,
-/// openssh-client, curl/ca-certificates, the entrypoint and the boot
-/// stages) — builds once as its own image `orb:base-<hash>` from the base
-/// tier's context, and every **preset image** — `FROM` the base plus the
-/// catalogue layers of its generated Dockerfile (`images/<slug>/`, issue
-/// #851) — builds as `orb:<slug>-<hash>` from its own generated context,
-/// lazily at need ([ensurePresetImage], issue #852). The ensure chain
-/// builds the base before any image on top of it: the preset images build
-/// `FROM` the base, and their ensure goes through this builder's base step
-/// first. The docker CLI invocations go through the same
-/// [DockerRunner]/[DockerSpawner] seams as the Docker backend, and the
-/// build logs stream onto the unified event stream as
+/// two-tier structure, issues #849/#852, spec #846; the all-in-one
+/// retirement, issue #881 — contract B of spec #846): every orb image is a
+/// **preset image** — `orb:<slug>-<hash>`, `FROM` the **mechanism base**
+/// `orb:base-<hash>` plus the catalogue layers of its generated Dockerfile
+/// (`images/<slug>/`, issue #851) — ensured lazily at need
+/// ([ensurePresetImage], issue #852) and rebuilt on demand
+/// ([rebuildPresetImage], issue #879). The mechanism base — the mandatory
+/// set every orb image carries (git, gh, the opencode CLI, openssh-client,
+/// curl/ca-certificates, the entrypoint and the boot stages) — builds from
+/// the base tier's context as its own image and is the ensure chain's head:
+/// it builds once, only when missing, before any preset image builds `FROM`
+/// it (issue #849). The retired all-in-one image — the base tier as an
+/// orb's image (`orb:<hash>`, issue #103) — is never built again (#881):
+/// the base tier survives only as the preset chain's `FROM` tier, and no
+/// orb is created on a non-preset image again (GLOSSARY: Orb image — "no
+/// implicit all-in-one image exists"). The docker CLI invocations go
+/// through the same [DockerRunner]/[DockerSpawner] seams as the Docker
+/// backend, and the build logs stream onto the unified event stream as
 /// [BridgeEventType.orbImageBuild] events, like container logs.
 class OrbImageBuilder {
   OrbImageBuilder({
@@ -52,7 +57,9 @@ class OrbImageBuilder {
 
   /// The expected image tag for what is on disk right now:
   /// `orb:base-<hash>` — the mechanism base image's tag (issue #849;
-  /// [OrbBuildContext.expectedTag]).
+  /// [OrbBuildContext.expectedTag]). Since #881 the base is never an orb's
+  /// image: the tag names the preset chain's `FROM` tier, and the
+  /// throwaway-container substrate resolves against it (resolve-only).
   String get expectedTag => context.expectedTag();
 
   /// The per-tag build lock (issue #849): the in-flight `docker build` per
@@ -62,29 +69,23 @@ class OrbImageBuilder {
   /// per tag: a build of another tag is never serialized behind it.
   final Map<String, Future<String>> _inFlightBuilds = {};
 
-  /// Ensure the mechanism base image exists — the ensure chain's head
-  /// (issue #849; the auto path, spec §5.3, the first step of orb
-  /// creation): when the image for [expectedTag] (`orb:base-<hash>`) is
-  /// missing, build it (the logs stream as events); when it is present,
-  /// reuse it without touching it. Every image build goes through this step
-  /// first: the preset images (#851/#852) build `FROM` the base, so their
-  /// ensure builds the base before the preset. Returns the tag.
-  Future<String> ensureImage() async {
+  /// The ensure chain's head (issue #849) — private since #881 (contract B
+  /// of spec #846): the mechanism base `orb:base-<hash>` is ensured when
+  /// missing and reused when present, before any preset image builds `FROM`
+  /// it. The base is never an orb's image again — the all-in-one build path
+  /// is retired (GLOSSARY: Legacy image — "the app never builds it again")
+  /// — so it survives only as the preset chain's tier, ensured by the two
+  /// preset entry points ([ensurePresetImage], [rebuildPresetImage]).
+  /// Returns the tag.
+  Future<String> _ensureBase() async {
     final tag = expectedTag;
     if (await imageExists(tag)) return tag;
     return _build(tag, context.baseDir.path);
   }
 
-  /// Always rebuild the base image (the explicit path, spec §5.3: the
-  /// "rebuild" action for when the user bumped the pins and wants the image
-  /// without creating an orb). A rebuild never deletes the previous image —
-  /// it tags the freshly built one under the current expected tag. Returns
-  /// the tag.
-  Future<String> rebuild() => _build(expectedTag, context.baseDir.path);
-
   /// Ensure the preset image for [descriptor] exists — the lazy build at
   /// need (spec #846, issue #852, the first preset image's tracer bullet):
-  /// the ensure chain builds the mechanism base first ([ensureImage], issue
+  /// the ensure chain builds the mechanism base first ([_ensureBase], issue
   /// #849 — every preset image builds `FROM` the base), then materializes
   /// the generated context ([OrbPresetDockerfile.materialize]: the preset's
   /// Dockerfile under `images/<slug>/`, issue #851) and builds the preset
@@ -97,7 +98,7 @@ class OrbImageBuilder {
   Future<String> ensurePresetImage(Map<String, Object?> descriptor) async {
     // The ensure chain's head: the base builds before any image on top of
     // it (issue #849) — the preset image builds `FROM` it.
-    await ensureImage();
+    await _ensureBase();
     // The generated context (issue #851): the descriptor + the catalogue
     // recipes materialize under `images/<slug>/` — the `docker build`
     // context the preset image builds from.
@@ -119,14 +120,14 @@ class OrbImageBuilder {
   /// rebuilt under its expected tag, never reused — the ensure chain's
   /// [ensurePresetImage] reuses a present image, while a rebuild answers
   /// the human's on-demand sweep (a catalogue bump reaches all projects),
-  /// one call per preset. The ensure chain's head runs first ([ensureImage]):
+  /// one call per preset. The ensure chain's head runs first ([_ensureBase]):
   /// the mechanism base builds once, only when missing — never per preset
   /// (issue #849). A failing build propagates as [OrbImageBuildError] with
   /// its tag and exit code. Returns the tag.
   Future<String> rebuildPresetImage(Map<String, Object?> descriptor) async {
     // The ensure chain's head: the base exists before any image on top of
     // it (issue #849) — built once, only when missing, never per preset.
-    await ensureImage();
+    await _ensureBase();
     // The generated context (issue #851): re-materialized at every rebuild,
     // so the sweep builds what the descriptor + the catalogue carry today.
     final dir = await OrbPresetDockerfile.materialize(

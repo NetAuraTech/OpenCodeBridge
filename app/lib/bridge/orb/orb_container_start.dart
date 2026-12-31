@@ -198,8 +198,9 @@ class OrbContainerStart {
   ///   entrypoint's first-start clone and commit need) and [base] (the
   ///   seed branch, issue #100 — an `ORB_BASE_BRANCH` env and an `ocb.base`
   ///   label); [image] (issue #853, spec #846) is the resolved image tag,
-  ///   recorded as the `ocb.image` label when given — the `ocb.base`
-  ///   pattern, written only when the parameter is;
+  ///   recorded as the `ocb.image` label when given — since #881 every
+  ///   create names one (the resolved preset tag), so every orb is born
+  ///   labeled (no new legacy orb);
   /// - the **update variant** (issue #98, spec §2.8) passes no repo env —
   ///   the recreated container carries the old one's `ORB_*` entries
   ///   forward through [env] (the repo and the commit identity it committed
@@ -273,8 +274,9 @@ class OrbContainerStart {
     '-l',
     'ocb.branch=$branch',
     if (base != null) ...['-l', 'ocb.base=$base'],
-    // Issue #853: the orb's image tag — written only when the create named
-    // an image (the `ocb.base` pattern: the default path writes no label).
+    // Issues #853/#881: the orb's image tag — every create names one (the
+    // resolved preset tag), so every orb is born labeled; the legacy
+    // update's recreate passes nothing and writes no label.
     if (image != null) ...['-l', 'ocb.image=$image'],
     '-l',
     'ocb.created=$created',

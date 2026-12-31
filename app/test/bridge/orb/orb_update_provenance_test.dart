@@ -4,14 +4,16 @@
 // #853/#856) — never the project's image default (a creation-only fact,
 // #856), over the same volumes (the workspace preserved), and carries the
 // label forward so the provenance survives the recreate. A legacy orb (no
-// label — kept on the retired all-in-one image) updates on the base image
-// ensured here, as before, when the project carries no image default. The
-// migration onto a configured default (issue #877, spec #846 §2.8
-// reconciliation, decision 6) is tested here too: a legacy update migrates
-// onto the project's configured image default — the preset's image built
-// lazily through the two-tier ensure chain, and the `ocb.image` label
-// stamped on the recreated container (the orb is no longer legacy) — while
-// the no-default legacy update keeps the base-image behavior. The delete
+// label — kept on the retired all-in-one image) updates on its OWN image,
+// read from the container as-is, when the project carries no image default
+// (issue #881: the all-in-one image is never rebuilt — the build path is
+// retired — and never replaced, spec story 29). The migration onto a
+// configured default (issue #877, spec #846 §2.8 reconciliation, decision
+// 6) is tested here too: a legacy update migrates onto the project's
+// configured image default — the preset's image built lazily through the
+// two-tier ensure chain, and the `ocb.image` label stamped on the recreated
+// container (the orb is no longer legacy) — while the no-default legacy
+// update keeps its own image. The delete
 // fallout (issue #878, spec #846 §2.8) is tested here too: an orb whose
 // OWN referenced preset was deleted (#864) keeps its image, and its update
 // refuses with the family's named `OrbPresetNotFoundError` — the
@@ -119,9 +121,15 @@ class _FakeDocker {
   final List<_FakeProcess> processes = [];
 
   /// The image tags `docker image inspect` answers as missing — the
-  /// legacy-orb case where the base image is gone and the ensure chain
-  /// builds it lazily.
+  /// migration's lazy-build case (issue #877) where a tier is gone and the
+  /// two-tier ensure chain builds it.
   final Set<String> missingImages = {};
+
+  /// The container's own image reference (`{{.Config.Image}}`) — the legacy
+  /// orb's recreate tag (issue #881: read as-is, never ensured, never
+  /// built); `null` answers the exit-1 `no such container` (the unreadable
+  /// reference the named `orb_image_unreadable` refusal triggers on).
+  String? containerImage;
 
   /// The container env the `inspect --format '{{json .Config.Env}}'`
   /// answers (the update's recreate re-applies it); `null` answers an
@@ -300,6 +308,24 @@ class _FakeDocker {
               stdout: containerEnv ?? '[]',
               stderr: '',
             );
+          case '{{.Config.Image}}':
+            // The container's own image reference (issue #881: the legacy
+            // update's recreate tag, read as-is); unset answers the exit-1.
+            {
+              final imgRow = _row(names.single);
+              if (imgRow == null || containerImage == null) {
+                return const DockerCliResult(
+                  exitCode: 1,
+                  stdout: '',
+                  stderr: 'no such container',
+                );
+              }
+              return DockerCliResult(
+                exitCode: 0,
+                stdout: containerImage!,
+                stderr: '',
+              );
+            }
           case '{{.Id}}':
             final row = _row(names.single);
             if (row == null) {
@@ -722,21 +748,23 @@ void main() {
       expect(docker.rows.single.labels['ocb.image'], ownTag);
     });
 
-    test('a legacy orb with no image default updates on the base image — '
-        'built lazily if missing — and stays legacy (issue #876)', () async {
+    test('a legacy orb with no image default updates on its own image — '
+        'never rebuilt, never replaced — and stays legacy (issue #876, '
+        '#881)', () async {
       // The retired all-in-one orb: no `ocb.image` label, and the project
       // carries NO image default (issue #877's no-default branch): the
-      // legacy update keeps the base-image behavior — the recreate stays
-      // legacy (no label), the base image builds lazily if missing.
+      // recreate lands on the container's OWN image, read as-is — the
+      // retired all-in-one image is never rebuilt (issue #881: the build
+      // path is gone) and never replaced (spec story 29), and the recreate
+      // stays legacy (no stamp).
       addOrb(state: 'exited');
       stateDir();
       setMarker();
       hostConfig();
       orbEnv();
-      // The base image is gone: the legacy ensure chain builds it
-      // lazily (the behavior preserved from issue #849).
-      docker.missingImages.add(context.expectedTag());
-      docker.processes.add(_FakeProcess()..exit(0));
+      // The container's own image reference — the retired all-in-one image
+      // the orb sits on.
+      docker.containerImage = 'orb:abc123';
 
       final record = await service(
         presets: presets(),
@@ -746,15 +774,61 @@ void main() {
       expect(record.state, 'stopped');
       // The stopped orb stays stopped: the marker is untouched.
       expect(markerPresent(), isTrue);
-      // The ensure chain ran: the base image inspected, then built.
-      expect(docker.spawnArgs, [
-        ['build', '-t', context.expectedTag(), context.baseDir.path],
-      ]);
-      expect(createArgv().last, context.expectedTag());
+      // Nothing is built and nothing is ensured: the all-in-one build path
+      // is retired, and the orb's own image rides as-is.
+      expect(
+        docker.spawnArgs.every((a) => a.first != 'build'),
+        isTrue,
+        reason: 'the retired all-in-one image is never rebuilt',
+      );
+      expect(
+        docker.runArgs.where((a) => a.first == 'image'),
+        isEmpty,
+        reason: 'no image is ensured — the orb\'s own image rides as-is',
+      );
+      expect(createArgv().last, 'orb:abc123');
       // The recreated container stays legacy: no `ocb.image` label is
       // written (the create's pattern — only a named image labels).
       expect(docker.rows.single.labels.containsKey('ocb.image'), isFalse);
     });
+
+    test(
+      'a legacy orb with no image default and an unreadable image '
+      'reference refuses — the recreation settles nothing (issue #881)',
+      () async {
+        // The retired all-in-one orb, no image default, and the container's
+        // own image reference cannot be read (`Config.Image` exits 1): the
+        // named `orb_image_unreadable` refusal — the orb keeps its image
+        // until the fact reads again, and nothing is removed or recreated.
+        addOrb(state: 'exited');
+        stateDir();
+        setMarker();
+        hostConfig();
+        orbEnv();
+        // containerImage unset: the inspect answers the exit-1.
+
+        await expectLater(
+          service(
+            presets: presets(),
+            imageDefaults: imageDefaults(),
+          ).update(orbId),
+          throwsA(
+            isA<OrbRefusalError>().having(
+              (e) => e.code,
+              'code',
+              OrbRefusalError.orbImageUnreadable,
+            ),
+          ),
+        );
+        // Nothing settled: the container stays, the marker stays, no stop,
+        // no rm, no create, no build.
+        expect(docker.rows.single.state, 'exited');
+        expect(markerPresent(), isTrue);
+        expect(docker.runArgs.any((a) => a.first == 'create'), isFalse);
+        expect(docker.runArgs.any((a) => a.first == 'rm'), isFalse);
+        expect(docker.spawnArgs, isEmpty);
+      },
+    );
 
     test('a legacy orb with a configured image default migrates onto it — '
         'the preset image built lazily, the `ocb.image` label stamped '

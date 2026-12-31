@@ -54,25 +54,6 @@ class OrbAmbiguousError implements Exception {
   String toString() => 'OrbAmbiguousError($project: $names)';
 }
 
-/// The spawn names no image and the project carries no image default (issue
-/// #880, contract A of spec #846): the expand phase's all-in-one fallback is
-/// retired — the refusal is the caller's typed answer (issue #841's window
-/// rule: it settles no record), carrying the preset tier's available names so
-/// the caller answers it: name one via the spawn's `image` parameter, or bind
-/// one as the project's image default (the app's Orbs tab wizard). There is
-/// no implicit fallback image.
-class OrbImageRequiredError implements Exception {
-  const OrbImageRequiredError(this.presets);
-
-  /// The available preset names — the store's list order (sorted by name);
-  /// empty when the tier holds none, and the refusal then names the create
-  /// path instead of the list.
-  final List<String> presets;
-
-  @override
-  String toString() => 'OrbImageRequiredError($presets)';
-}
-
 /// No task with this id (the persisted tasks.json is the single source).
 class OrbTaskNotFoundError implements Exception {
   const OrbTaskNotFoundError(this.id);
@@ -1603,8 +1584,9 @@ class OrbTaskService {
   /// and the resolved tag is handed to the create. A failing ensure
   /// propagates as [OrbImageBuildError]: the spawn's typed refusal naming
   /// the cause, settling no record, the build retried at the next spawn
-  /// (issue #854). `null` is the default path (the orb service ensures the
-  /// base image itself — the same build-failure refusal rides it).
+  /// (issue #854). `null` is defensive-only — every spawn resolves a
+  /// descriptor up front since #880 — and the create resolves the
+  /// project's image default bridge-side (issue #881, contract B).
   Future<OrbRecord> _createOrb(
     String projectId,
     String name, {
@@ -1635,7 +1617,8 @@ class OrbTaskService {
   /// keeps the internal `orb/<id>` default.
   /// [preset] (issue #853, spec #846) is the resolved descriptor of the
   /// named image preset — the same lazy ensure and resolved tag as
-  /// [_createOrb]; `null` is the default path.
+  /// [_createOrb]; `null` is defensive-only (the create resolves the
+  /// project's image default bridge-side — issue #881, contract B).
   Future<OrbRecord> _createSeeded(
     String projectId,
     String name,

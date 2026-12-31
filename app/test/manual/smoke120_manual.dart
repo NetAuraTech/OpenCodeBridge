@@ -19,6 +19,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
+import 'package:opencodebridge/bridge/orb/orb_image_default_store.dart';
+import 'package:opencodebridge/bridge/orb/orb_preset_store.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 
 const _remote = 'https://github.com/NetAuraTech/OpenCodeBridge.git';
@@ -78,8 +80,8 @@ void main() {
 
     final root = await Directory.systemTemp.createTemp('oc-smoke120');
     // The build context materialized from THIS branch's embedded files:
-    // the fix's entrypoint rides the new tag's image (ensureImage builds
-    // it; Docker's layer cache keeps every toolchain layer).
+    // the fix's entrypoint rides the preset image (the two-tier chain
+    // builds it lazily; Docker's layer cache keeps the base layers).
     final context = OrbBuildContext(dir: Directory('${root.path}/ctx'));
     await context.materialize();
     expect(
@@ -94,6 +96,15 @@ void main() {
       run: docker.run,
       spawn: docker.spawn,
     );
+    // Issue #881: the create resolves the project's image default
+    // bridge-side — the smoke's own tier + defaults file (under its temp
+    // root, never the host's config): the 'dev' preset the default names.
+    final presets = OrbPresetStore(dir: context.presetsDir);
+    await presets.create(name: 'dev', toolchains: const ['node']);
+    final imageDefaults = OrbImageDefaultStore(
+      file: File('${root.path}/image-defaults.json')
+        ..writeAsStringSync('{"smoke120": "dev"}'),
+    );
     final service = OrbService(
       imageBuilder: builder,
       run: docker.run,
@@ -103,6 +114,8 @@ void main() {
       stateRoot: stateRoot,
       bridgePort: 48201,
       gh: hostGhRunner(ghBinary),
+      presets: presets,
+      imageDefaults: imageDefaults,
       bootTimeout: const Duration(minutes: 8),
       pollInterval: const Duration(milliseconds: 500),
     );
@@ -120,8 +133,9 @@ void main() {
 
     String? orbId;
     try {
-      // 1. The real creation: image ensure/build, clone, hook, boot,
-      // descriptor verify — with the gh probe + credential staging.
+      // 1. The real creation: the preset image ensured (the two-tier
+      // chain builds it lazily), clone, hook, boot, descriptor verify —
+      // with the gh probe + credential staging.
       final record = await service.create(
         project: 'smoke120',
         name: 'smoke',

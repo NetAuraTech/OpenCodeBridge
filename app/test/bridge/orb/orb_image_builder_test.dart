@@ -100,6 +100,20 @@ const DockerCliResult _presentImage = DockerCliResult(
   stderr: '',
 );
 
+/// The tracer bullet's descriptor (spec #846): the node pick, nothing
+/// else — the catalogue's v1 recipe, the first preset image, built
+/// end-to-end from the generated Dockerfile. Shared by the machinery
+/// group and the preset group: since #881 the builder's machinery
+/// (the per-tag lock, the log stream, the error taxonomy) is exercised
+/// through the preset tier — the base tier is the chain's private head.
+const nodeDescriptor = <String, Object?>{
+  'name': 'node-dev',
+  'toolchains': ['node'],
+  'services': <String>[],
+  'packages': <String>[],
+  'sources': <String>[],
+};
+
 Future<void> _until(
   bool Function() condition, {
   Duration timeout = const Duration(seconds: 2),
@@ -115,10 +129,15 @@ Future<void> _until(
 
 void main() {
   group('OrbImageBuilder (issue #92)', () {
+    // The builder's machinery — retargeted to the preset tier by #881
+    // (contract B of spec #846): the all-in-one build path is retired, so
+    // the base tier builds only as the ensure chain's private head (the
+    // preset group's chain tests pin it), and every machinery fact — the
+    // per-tag lock, the log stream, the error taxonomy — rides the preset
+    // entry points ([ensurePresetImage], [rebuildPresetImage]).
     late Directory dir;
     late OrbBuildContext context;
     late _FakeDocker docker;
-    late String tag;
 
     setUp(() async {
       dir = await Directory.systemTemp.createTemp('oc-orb-build');
@@ -154,146 +173,117 @@ void main() {
       },
     );
 
-    test('ensureImage builds when the image is missing', () async {
+    test('rebuildPresetImage always builds, even when the image is present '
+        '(issue #879)', () async {
       final builder = await builderFor(null);
-      tag = builder.expectedTag;
-      // `docker image inspect` of a missing image exits non-zero.
-      docker.runResult = const DockerCliResult(
-        exitCode: 1,
-        stdout: '',
-        stderr: 'Error response from daemon: No such image',
-      );
+      // Both inspects would answer "present": the chain head reuses the
+      // base, and the rebuild never probes the preset tag.
+      docker.runResults.addAll([_presentImage, _presentImage]);
       final child = _FakeProcess();
       docker.processes.add(child);
 
-      final pending = builder.ensureImage();
+      final pending = builder.rebuildPresetImage(nodeDescriptor);
       await _until(() => docker.spawnArgs.isNotEmpty);
       child.exit(0);
 
-      expect(await pending, tag);
+      expect(await pending, context.expectedPresetTag('node-dev'));
+      // One inspect: the chain head's base probe — the rebuild itself
+      // never probes the preset tag (issue #879), it always builds.
       expect(docker.runArgs, [
-        ['image', 'inspect', tag],
+        ['image', 'inspect', context.expectedTag()],
       ]);
-      // The build context is the base tier (issue #848), not the root.
       expect(docker.spawnArgs, [
-        ['build', '-t', tag, joinUnderHome(dir.path, 'base')],
+        [
+          'build',
+          '-t',
+          context.expectedPresetTag('node-dev'),
+          joinUnderHome(dir.path, 'images/node-dev'),
+        ],
       ]);
     });
 
-    test('ensureImage reuses the image when it is present', () async {
+    test('concurrent ensurePresetImage calls build each tag once — the '
+        'per-tag build lock (issue #849)', () async {
       final builder = await builderFor(null);
-      tag = builder.expectedTag;
-      docker.runResult = const DockerCliResult(
-        exitCode: 0,
-        stdout: '[]',
-        stderr: '',
-      );
-
-      expect(await builder.ensureImage(), tag);
-      expect(docker.runArgs, [
-        ['image', 'inspect', tag],
-      ]);
-      expect(docker.spawnArgs, isEmpty);
-    });
-
-    test('rebuild always builds, even when the image is present', () async {
-      final builder = await builderFor(null);
-      tag = builder.expectedTag;
-      docker.runResult = const DockerCliResult(
-        exitCode: 0,
-        stdout: '[]',
-        stderr: '',
-      );
-      final child = _FakeProcess();
-      docker.processes.add(child);
-
-      final pending = builder.rebuild();
-      await _until(() => docker.spawnArgs.isNotEmpty);
-      child.exit(0);
-
-      expect(await pending, tag);
-      expect(docker.runArgs, isEmpty); // No inspect: a rebuild never probes.
-      expect(docker.spawnArgs, [
-        ['build', '-t', tag, joinUnderHome(dir.path, 'base')],
-      ]);
-    });
-
-    test('concurrent ensureImage calls build the tag once — the per-tag build '
-        'lock (issue #849)', () async {
-      final builder = await builderFor(null);
-      tag = builder.expectedTag;
-      docker.runResult = const DockerCliResult(
-        exitCode: 1,
-        stdout: '',
-        stderr: 'Error response from daemon: No such image',
-      );
-      final first = _FakeProcess();
-      final second = _FakeProcess();
+      // Every inspect answers "missing": the base builds, then the preset.
+      docker.runResult = _missingImage;
+      final base = _FakeProcess();
+      final preset = _FakeProcess();
       docker.processes
-        ..add(first)
-        ..add(second);
+        ..add(base)
+        ..add(preset);
 
-      final a = builder.ensureImage();
+      final a = builder.ensurePresetImage(nodeDescriptor);
       await _until(() => docker.spawnArgs.isNotEmpty);
-      // The second caller arrives while the first build is in flight: its
+      // The second caller arrives while the base build is in flight: its
       // inspect answers "missing" too, and its build joins the in-flight
       // one instead of spawning a duplicate.
-      final b = builder.ensureImage();
+      final b = builder.ensurePresetImage(nodeDescriptor);
       await _until(() => docker.runArgs.length == 2);
-      first.exit(0);
-      second.exit(0);
+      base.exit(0);
+      // Both callers race through the preset tier's materialize: the first
+      // to register spawns, the second joins — a bounded window lets both
+      // chains land (and both preset inspects be recorded) before the
+      // preset build exits.
+      await _until(() => docker.runArgs.length == 4);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      preset.exit(0);
 
-      expect(await a, tag);
-      expect(await b, tag);
-      // One `docker build` for the tag: the lock serialized the two
-      // callers (a duplicate spawn would answer 2).
-      expect(docker.spawnArgs, hasLength(1));
+      expect(await a, context.expectedPresetTag('node-dev'));
+      expect(await b, context.expectedPresetTag('node-dev'));
+      // One `docker build` per tag: the lock serialized the two callers
+      // (a duplicate spawn would answer more).
+      expect(docker.spawnArgs, hasLength(2));
     });
 
-    test(
-      'rebuild joins the in-flight build of the same tag (issue #849)',
-      () async {
-        final builder = await builderFor(null);
-        tag = builder.expectedTag;
-        docker.runResult = const DockerCliResult(
-          exitCode: 1,
-          stdout: '',
-          stderr: 'Error response from daemon: No such image',
-        );
-        final first = _FakeProcess();
-        final second = _FakeProcess();
-        docker.processes
-          ..add(first)
-          ..add(second);
-
-        final a = builder.ensureImage();
-        await _until(() => docker.spawnArgs.isNotEmpty);
-        // A rebuild racing the in-flight build joins it: no second spawn,
-        // and no inspect (a rebuild never probes).
-        final b = builder.rebuild();
-        first.exit(0);
-        second.exit(0);
-
-        expect(await a, tag);
-        expect(await b, tag);
-        expect(docker.runArgs, hasLength(1)); // Only the ensure's inspect.
-        expect(docker.spawnArgs, hasLength(1));
-      },
-    );
-
-    test('a failed build releases the lock — the next caller builds again '
-        '(issue #849)', () async {
+    test('rebuildPresetImage joins the in-flight preset build instead of '
+        'duplicating it (issue #849)', () async {
       final builder = await builderFor(null);
-      tag = builder.expectedTag;
-      docker.runResult = const DockerCliResult(
-        exitCode: 1,
-        stdout: '',
-        stderr: 'Error response from daemon: No such image',
-      );
+      // The base is present (the chain head reuses it), the preset is
+      // missing: the ensure's preset build goes in flight. The rebuild's
+      // chain-head probe answers present too.
+      docker.runResults.addAll([_presentImage, _missingImage, _presentImage]);
+      final preset = _FakeProcess();
+      docker.processes.add(preset);
+
+      final a = builder.ensurePresetImage(nodeDescriptor);
+      await _until(() => docker.spawnArgs.isNotEmpty);
+      // A rebuild racing the in-flight preset build: its chain-head
+      // probe answers present, and its build joins the in-flight one.
+      final b = builder.rebuildPresetImage(nodeDescriptor);
+      await _until(() => docker.runArgs.length == 3);
+      // A bounded window for the join to land: a rebuild that missed the
+      // lock spawns a duplicate (spawnArgs 2) — it never does.
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      preset.exit(0);
+
+      expect(await a, context.expectedPresetTag('node-dev'));
+      expect(await b, context.expectedPresetTag('node-dev'));
+      expect(docker.spawnArgs, hasLength(1));
+      // The rebuild's only inspect is the chain head's base probe — it
+      // never probes the preset tag (issue #879).
+      expect(docker.runArgs, [
+        ['image', 'inspect', context.expectedTag()],
+        ['image', 'inspect', context.expectedPresetTag('node-dev')],
+        ['image', 'inspect', context.expectedTag()],
+      ]);
+    });
+
+    test('a failed preset build releases the lock — the next caller builds '
+        'again (issue #849)', () async {
+      final builder = await builderFor(null);
+      // The base is present for both callers; the preset is missing for
+      // both — the first build fails, the second one builds again.
+      docker.runResults.addAll([
+        _presentImage,
+        _missingImage,
+        _presentImage,
+        _missingImage,
+      ]);
       final first = _FakeProcess();
       docker.processes.add(first);
 
-      final a = builder.ensureImage();
+      final a = builder.ensurePresetImage(nodeDescriptor);
       await _until(() => docker.spawnArgs.isNotEmpty);
       first.exit(1);
       await expectLater(a, throwsA(isA<OrbImageBuildError>()));
@@ -302,11 +292,11 @@ void main() {
       // settled, so the next caller builds the tag again.
       final second = _FakeProcess();
       docker.processes.add(second);
-      final b = builder.ensureImage();
+      final b = builder.ensurePresetImage(nodeDescriptor);
       await _until(() => docker.spawnArgs.length == 2);
       second.exit(0);
 
-      expect(await b, tag);
+      expect(await b, context.expectedPresetTag('node-dev'));
       expect(docker.spawnArgs, hasLength(2));
     });
 
@@ -315,62 +305,34 @@ void main() {
       final builder = await builderFor(
         (payload) => events.add(jsonDecode(payload) as Map<String, Object?>),
       );
-      tag = builder.expectedTag;
-      docker.runResult = const DockerCliResult(
-        exitCode: 1,
-        stdout: '',
-        stderr: 'Error response from daemon: No such image',
-      );
+      // The base is present: the only build — and the only stream — is the
+      // preset's.
+      docker.runResults.addAll([_presentImage, _missingImage]);
       final child = _FakeProcess();
       docker.processes.add(child);
 
-      final pending = builder.ensureImage();
+      final pending = builder.ensurePresetImage(nodeDescriptor);
       await _until(() => docker.spawnArgs.isNotEmpty);
-      child.stdout.add('Step 1/14 : RUN apt-get update');
+      child.stdout.add('Step 1/2 : FROM orb:base-abc123def456');
       await _until(() => events.length == 1);
       child.stderr.add('warning: something noisy');
       child.exit(0);
       await pending;
 
+      final tag = context.expectedPresetTag('node-dev');
       expect(events, hasLength(2));
       for (final event in events) {
         expect(event['type'], 'orb.image.build');
+        expect((event['data'] as Map<String, Object?>)['tag'], tag);
       }
       expect(events[0]['data'], {
         'tag': tag,
-        'line': 'Step 1/14 : RUN apt-get update',
+        'line': 'Step 1/2 : FROM orb:base-abc123def456',
       });
       expect(events[1]['data'], {
         'tag': tag,
         'line': 'warning: something noisy',
       });
-    });
-
-    test('a non-zero build exit is an OrbImageBuildError', () async {
-      final builder = await builderFor(null);
-      tag = builder.expectedTag;
-      docker.runResult = const DockerCliResult(
-        exitCode: 1,
-        stdout: '',
-        stderr: 'Error response from daemon: No such image',
-      );
-      final child = _FakeProcess();
-      docker.processes.add(child);
-
-      final pending = builder.ensureImage();
-      await _until(() => docker.spawnArgs.isNotEmpty);
-      child.stdout.add('step 3/14: some output');
-      child.stderr.add('step 3/14: ERROR');
-      child.exit(1);
-
-      await expectLater(
-        pending,
-        throwsA(
-          isA<OrbImageBuildError>()
-              .having((e) => e.tag, 'tag', tag)
-              .having((e) => e.exitCode, 'exitCode', 1),
-        ),
-      );
     });
 
     test('a daemon failure on inspect is a DockerUnavailableError', () async {
@@ -382,7 +344,7 @@ void main() {
       );
 
       await expectLater(
-        builder.ensureImage(),
+        builder.ensurePresetImage(nodeDescriptor),
         throwsA(isA<DockerUnavailableError>()),
       );
       expect(docker.spawnArgs, isEmpty);
@@ -390,52 +352,39 @@ void main() {
 
     test('a daemon failure on spawn is a DockerUnavailableError', () async {
       final builder = await builderFor(null);
-      tag = builder.expectedTag;
+      // The chain head's base build is the first spawn — the failure rides
+      // it, before any preset build.
+      docker.runResult = _missingImage;
       docker.spawnError = const DockerUnavailableError(
         'Cannot connect to the Docker daemon',
       );
 
       await expectLater(
-        builder.rebuild(),
+        builder.rebuildPresetImage(nodeDescriptor),
         throwsA(isA<DockerUnavailableError>()),
       );
       expect(docker.spawnArgs, [
-        ['build', '-t', tag, joinUnderHome(dir.path, 'base')],
+        ['build', '-t', context.expectedTag(), joinUnderHome(dir.path, 'base')],
       ]);
     });
 
     test('without an emit the build output is still drained', () async {
       final builder = await builderFor(null);
-      docker.runResult = const DockerCliResult(
-        exitCode: 1,
-        stdout: '',
-        stderr: 'Error response from daemon: No such image',
-      );
+      docker.runResults.addAll([_presentImage, _missingImage]);
       final child = _FakeProcess();
       docker.processes.add(child);
 
-      final pending = builder.ensureImage();
+      final pending = builder.ensurePresetImage(nodeDescriptor);
       await _until(() => docker.spawnArgs.isNotEmpty);
       child.stdout.add('a lot of build output');
       child.stderr.add('more output');
       child.exit(0);
 
-      expect(await pending, builder.expectedTag);
+      expect(await pending, context.expectedPresetTag('node-dev'));
     });
   });
 
   group('OrbImageBuilder preset images (issue #852)', () {
-    // The tracer bullet's descriptor (spec #846): the node pick, nothing
-    // else — the catalogue's v1 recipe, the first preset image, built
-    // end-to-end from the generated Dockerfile.
-    const nodeDescriptor = <String, Object?>{
-      'name': 'node-dev',
-      'toolchains': ['node'],
-      'services': <String>[],
-      'packages': <String>[],
-      'sources': <String>[],
-    };
-
     late Directory dir;
     late OrbBuildContext context;
     late _FakeDocker docker;
