@@ -243,6 +243,33 @@ const _referencedPreset = OrbPresetRecord(
   usedBy: ['p1', 'p2'],
 );
 
+/// The Catalogue rows the form's pick chips render from (issue #900): the
+/// names the CRUD tests pick (node, flutter, python, postgres) at the
+/// catalogue's pins (the #869 fixture's idiom) — toolchains first, then
+/// services, the catalogue's order.
+const _formCatalogueRows = [
+  OrbCatalogueRow(
+    name: 'node',
+    kind: OrbCatalogueKind.toolchain,
+    version: '22.14.0',
+  ),
+  OrbCatalogueRow(
+    name: 'flutter',
+    kind: OrbCatalogueKind.toolchain,
+    version: '3.50.1',
+  ),
+  OrbCatalogueRow(
+    name: 'python',
+    kind: OrbCatalogueKind.toolchain,
+    version: '3.13.18+20261215',
+  ),
+  OrbCatalogueRow(
+    name: 'postgres',
+    kind: OrbCatalogueKind.service,
+    version: '16',
+  ),
+];
+
 /// A scripted [OrbsRepository] for the tab tests (no real bridge).
 class _FakeOrbsRepository extends OrbsRepository {
   _FakeOrbsRepository({this.orbs = const []})
@@ -329,10 +356,10 @@ class _FakeOrbsRepository extends OrbsRepository {
   /// configured default, exactly as the bridge's store does.
   final List<(String, String)> binds = [];
 
-  /// The (issue #874) wizard's composition reads: the catalogue rows and
-  /// the detected stacks the preset wizard answers — empty by default (the
-  /// wizard degrades to an empty composition), scripted per test so no
-  /// test reaches a real bridge.
+  /// The (issue #874) wizard's composition reads and the (issue #900)
+  /// preset form's pick chips: the catalogue rows and the detected stacks
+  /// they answer — empty by default (both degrade to an empty composition /
+  /// chip area), scripted per test so no test reaches a real bridge.
   List<OrbCatalogueRow> catalogue = const [];
   List<OrbStackRow> stacks = const [];
 
@@ -694,6 +721,7 @@ _pumpTab(
   List<Session> sessionRows = const [],
   List<Project> projects = const [],
   List<OrbPresetRecord> presets = const [],
+  List<OrbCatalogueRow> catalogue = const [],
   Map<String, String> imageDefaults = const {},
   Object? imageDefaultError,
   _FakeEventsSource? events,
@@ -706,6 +734,9 @@ _pumpTab(
   orbsClient.listError = listError;
   orbsClient.presets = List<OrbPresetRecord>.of(presets);
   orbsClient.presetsError = presetsError;
+  // The (issue #900) form's pick chips read the Catalogue through the same
+  // fake tier: seeded per test, empty by default (the chip area degrades).
+  orbsClient.catalogue = List<OrbCatalogueRow>.of(catalogue);
   // The (issue #872) image-default script: the stored defaults the
   // invitation section reads (a project absent from the map has none).
   orbsClient.imageDefaults = Map<String, String>.of(imageDefaults);
@@ -736,6 +767,13 @@ _pumpTab(
   await tester.pump();
   return (orbs: orbsClient, sessions: sessionsClient, events: eventsSource);
 }
+
+/// Whether a form pick chip renders selected (issue #900): the FilterChip's
+/// selected state — the edit pre-check and the human's picks both assert
+/// through it (the wizard tests' `_chipSelected` idiom).
+bool _chipSelected(WidgetTester tester, String name) => tester
+    .widget<FilterChip>(find.byKey(ValueKey('preset-form-chip-$name')))
+    .selected;
 
 /// The FAB opens the wizard's sheet: the sheet slides in over the default
 /// 250 ms bottom-sheet animation, so the clock has to advance past it
@@ -1658,7 +1696,11 @@ void main() {
       testWidgets(
         'New preset opens the creation flow and creates over the API',
         (tester) async {
-          final tab = await _pumpTab(tester, orbs: [_running]);
+          final tab = await _pumpTab(
+            tester,
+            orbs: [_running],
+            catalogue: _formCatalogueRows,
+          );
 
           await tester.tap(find.byKey(const ValueKey('new-preset')));
           await tester.pumpAndSettle();
@@ -1667,18 +1709,35 @@ void main() {
             find.byKey(const ValueKey('preset-name-field')),
             findsOneWidget,
           );
+          // The toolchains pick from the Catalogue as checkable chips
+          // (issue #900): the free-text field is gone — the chips are the
+          // affordance, and typing can no longer produce a
+          // `toolchain_unknown`.
+          expect(
+            find.byKey(const ValueKey('preset-toolchains-field')),
+            findsNothing,
+          );
 
           await tester.enterText(
             find.byKey(const ValueKey('preset-name-field')),
             'mobile',
           );
-          await tester.enterText(
-            find.byKey(const ValueKey('preset-toolchains-field')),
-            'flutter',
-          );
+          // Settle the deferred show-caret scroll before the chip tap (the
+          // form test's idiom): a pending show-on-screen animation from the
+          // text edit flips the dialog Scrollable's IgnorePointer to
+          // ignoring, which would make the chip tap miss.
+          await tester.pumpAndSettle();
+          // The pick: the flutter chip toggles on.
+          final chip = find.byKey(const ValueKey('preset-form-chip-flutter'));
+          await tester.ensureVisible(chip);
+          await tester.tap(chip);
+          await tester.pump();
+          expect(_chipSelected(tester, 'flutter'), isTrue);
           await tester.tap(find.byKey(const ValueKey('preset-form-submit')));
           await tester.pumpAndSettle();
 
+          // The submitted descriptor carries the picked name — the typed
+          // list, the wire shape unchanged (issue #900).
           expect(tab.orbs.createdPresets, [
             const OrbPresetRecord(name: 'mobile', toolchains: ['flutter']),
           ]);
@@ -1696,6 +1755,7 @@ void main() {
           tester,
           orbs: [_running],
           presets: [_webStackPreset],
+          catalogue: _formCatalogueRows,
         );
 
         await tester.tap(
@@ -1728,34 +1788,26 @@ void main() {
               ?.text,
           'web-stack',
         );
-        expect(
-          tester
-              .widget<TextFormField>(
-                find.byKey(const ValueKey('preset-toolchains-field')),
-              )
-              .controller
-              ?.text,
-          'node, flutter',
-        );
-        expect(
-          tester
-              .widget<TextFormField>(
-                find.byKey(const ValueKey('preset-services-field')),
-              )
-              .controller
-              ?.text,
-          'postgres',
-        );
+        // The Catalogue picks pre-check (issue #900): the descriptor's
+        // toolchains and services light up their chips — the two fields
+        // are checkable chips from the Catalogue, not free text.
+        expect(_chipSelected(tester, 'node'), isTrue);
+        expect(_chipSelected(tester, 'flutter'), isTrue);
+        expect(_chipSelected(tester, 'postgres'), isTrue);
+        expect(_chipSelected(tester, 'python'), isFalse);
 
-        // A full replacement: the toolchains change, the services go.
-        await tester.enterText(
-          find.byKey(const ValueKey('preset-toolchains-field')),
-          'python',
-        );
-        await tester.enterText(
-          find.byKey(const ValueKey('preset-services-field')),
-          '',
-        );
+        // A full replacement: the toolchains change, the services go — by
+        // picking chips (the Catalogue's known set, issue #900).
+        for (final name in ['node', 'flutter', 'postgres']) {
+          final chip = find.byKey(ValueKey('preset-form-chip-$name'));
+          await tester.ensureVisible(chip);
+          await tester.tap(chip);
+          await tester.pump();
+        }
+        final python = find.byKey(const ValueKey('preset-form-chip-python'));
+        await tester.ensureVisible(python);
+        await tester.tap(python);
+        await tester.pump();
         await tester.tap(find.byKey(const ValueKey('preset-form-submit')));
         await tester.pumpAndSettle();
 

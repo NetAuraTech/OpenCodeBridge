@@ -1,29 +1,56 @@
-/// The image preset create/edit form dialog (spec #846, issue #866): the
-/// composition fields over the same wire shape the agent's `orb_presets`
-/// tool writes — the name (the globally-unique reference key, read-only in
-/// edit: the edit is a full replacement with no rename) and the four pick
-/// lists as comma-separated tokens (the Catalogue toolchains and services
-/// the image picks, the free apt packages and sources on top; GLOSSARY:
-/// Image preset, Catalogue, Toolchain).
+/// The image preset create/edit form dialog (spec #846, issue #866; the
+/// Catalogue pick chips, issue #900): the composition fields over the same
+/// wire shape the agent's `orb_presets` tool writes — the name (the
+/// globally-unique reference key, read-only in edit: the edit is a full
+/// replacement with no rename), the **Catalogue picks as checkable chips**,
+/// and the **free apt lists as comma-separated tokens** (GLOSSARY: Image
+/// preset, Catalogue, Toolchain).
+///
+/// The toolchains and services are **not free text** (issue #900): the
+/// Catalogue (#847) is a fixed, known set and a name it does not carry is
+/// refused `toolchain_unknown` at the bridge (spec §5.2), so the form picks
+/// from it — the wizard's chip idiom (#869): the Catalogue read
+/// (`GET /api/orb/catalogue`, issue #847 — the same read the wizard's
+/// COMPOSITION uses, fresh at open) renders one checkable chip per entry,
+/// **grouped by kind** (toolchains, then services — the Catalogue's order),
+/// each chip labelled with the entry's **name and its pinned version** (the
+/// Catalogue row's `version`); tapping toggles the entry's name in the
+/// descriptor's list. The read failing degrades gracefully — the chip area
+/// stays empty, like the wizard's — never a crash. **Packages** and
+/// **sources** stay free text: they are the user's apt additions *outside*
+/// the Catalogue (spec §5.1), with the existing content rules (#850's
+/// contract, consumed by the build per #891).
+///
+/// The section is host-global: no project context, no stack detection, no
+/// pre-fill beyond the chips — the chips showing the whole Catalogue **are**
+/// the affordance. The edit flow pre-checks the existing descriptor's picks
+/// (its toolchains/services names light up their chips). The submitted
+/// descriptor still carries the typed lists (the picked names) — the wire
+/// shape is unchanged (`createPreset` / `editPreset` signatures untouched),
+/// and typing can no longer produce a `toolchain_unknown`.
 ///
 /// The dialog submits through the tab-scoped [orbPresetsProvider]'s
 /// notifier — the repository behind it is the app-level [orbsProvider], the
 /// same bridge API the tool writes from — and pops with the action's
 /// snackbar message (the success names the preset, a refusal its named
 /// cause); the section shows it. The bridge half stays plain Dart and
-/// validates the descriptor authoritatively: the refusals (`preset_name_taken`,
-/// `invalid_preset`, `toolchain_unknown`, `preset_not_found`) arrive as the
-/// notifier's message.
+/// validates the descriptor authoritatively: the refusals
+/// (`preset_name_taken`, `invalid_preset`, `toolchain_unknown`,
+/// `preset_not_found`) arrive as the notifier's message.
 ///
 /// Riverpod (ADR-0011): the client half's form — the locale comes from the
-/// app settings, the mutation from the tab-scoped notifier.
+/// app settings, the mutation from the tab-scoped notifier, the Catalogue
+/// read from the app-level repository.
 library;
+
+import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/locale.dart';
 import '../../settings/settings_providers.dart';
+import '../model/orb_catalogue.dart';
 import '../model/orb_preset.dart';
 import '../orbs_providers.dart';
 
@@ -42,10 +69,22 @@ class PresetFormDialog extends ConsumerStatefulWidget {
 class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
   final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
   late final TextEditingController _name;
-  late final TextEditingController _toolchains;
-  late final TextEditingController _services;
   late final TextEditingController _packages;
   late final TextEditingController _sources;
+
+  /// The Catalogue picks by kind (issue #900): the checked chips toggle the
+  /// entry's name in the descriptor's typed list — the wire's flat lists,
+  /// carried unchanged at submit. The edit pre-check seeds them from the
+  /// existing descriptor; the create flow starts empty (the chips showing
+  /// the whole Catalogue are the affordance).
+  final Set<String> _pickedToolchains = <String>{};
+  final Set<String> _pickedServices = <String>{};
+
+  /// The Catalogue rows the chips render from (issue #900): the wizard's
+  /// read (issue #847's `GET /api/orb/catalogue`, fresh at open) — `null`
+  /// until the first successful load; a failed read leaves the chip area
+  /// empty (the wizard's graceful degradation — never a crash).
+  List<OrbCatalogueRow>? _catalogue;
 
   /// True while the write is in flight: submit and close are disabled and
   /// the submit carries the busy label.
@@ -56,24 +95,52 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
     super.initState();
     final existing = widget.existing;
     _name = TextEditingController(text: existing?.name ?? '');
-    _toolchains = TextEditingController(text: _csv(existing?.toolchains));
-    _services = TextEditingController(text: _csv(existing?.services));
     _packages = TextEditingController(text: _csv(existing?.packages));
     _sources = TextEditingController(text: _csv(existing?.sources));
+    // The edit pre-check (issue #900): the existing descriptor's picks
+    // light up their chips. The create flow pre-fills nothing beyond the
+    // chips — the section is host-global (no project, no detection).
+    if (existing != null) {
+      _pickedToolchains.addAll(existing.toolchains);
+      _pickedServices.addAll(existing.services);
+    }
+    // The Catalogue read is deferred out of the widget lifecycle like the
+    // wizard's composition reads (preset_wizard_sheet's initState): fresh
+    // at open, and a failure leaves the chip area empty.
+    scheduleMicrotask(() {
+      if (!mounted) return;
+      _loadCatalogue();
+    });
   }
 
   @override
   void dispose() {
     _name.dispose();
-    _toolchains.dispose();
-    _services.dispose();
     _packages.dispose();
     _sources.dispose();
     super.dispose();
   }
 
-  /// The pick lists pre-fill as comma-separated tokens (the wire shape's
-  /// flat lists, edited inline).
+  /// The Catalogue read (issue #900): the wizard's read — issue #847's
+  /// `GET /api/orb/catalogue` through the app-level repository. A failed
+  /// read leaves the chip area empty (the wizard's graceful degradation);
+  /// the submit stands without the two Catalogue lists, and the bridge's
+  /// validation stays the arbiter.
+  Future<void> _loadCatalogue() async {
+    final repository = ref.read(orbsProvider);
+    if (repository == null) return;
+    try {
+      final catalogue = await repository.listCatalogue();
+      if (!mounted) return;
+      setState(() => _catalogue = catalogue);
+    } catch (_) {
+      // The chip area stays empty — the read failed (see above).
+    }
+  }
+
+  /// The free lists pre-fill as comma-separated tokens (the wire shape's
+  /// flat lists, edited inline — packages and sources stay free text,
+  /// issue #900: they are the user's apt additions outside the Catalogue).
   static String _csv(List<String>? values) =>
       values == null || values.isEmpty ? '' : values.join(', ');
 
@@ -90,8 +157,10 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
     setState(() => _busy = true);
     final existing = widget.existing;
     final name = _name.text.trim();
-    final toolchains = _parseCsv(_toolchains.text);
-    final services = _parseCsv(_services.text);
+    // The picked Catalogue names (issue #900) in the pick's order — the
+    // descriptor's typed lists: the wire shape is unchanged.
+    final toolchains = _pickedToolchains.toList();
+    final services = _pickedServices.toList();
     final packages = _parseCsv(_packages.text);
     final sources = _parseCsv(_sources.text);
     final notifier = ref.read(orbPresetsProvider.notifier);
@@ -120,6 +189,7 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
       ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
     );
     final editing = widget.existing != null;
+    final catalogue = _catalogue;
     return Dialog(
       child: ConstrainedBox(
         constraints: BoxConstraints(
@@ -157,18 +227,30 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
                         : null,
                   ),
                   const SizedBox(height: 12),
-                  _pickField(
-                    l10n,
-                    key: 'preset-toolchains-field',
-                    controller: _toolchains,
-                    label: l10n.t(AppStringKey.presetToolchains),
-                  ),
-                  _pickField(
-                    l10n,
-                    key: 'preset-services-field',
-                    controller: _services,
-                    label: l10n.t(AppStringKey.presetServices),
-                  ),
+                  // The Catalogue picks as checkable chips (issue #900):
+                  // grouped by kind — toolchains, then services, the
+                  // Catalogue's order — the chip area empty until the read
+                  // answers (a failed read degrades like the wizard's).
+                  if (catalogue != null) ...[
+                    _chipGroup(
+                      key: 'preset-form-toolchains-group',
+                      label: l10n.t(AppStringKey.presetToolchains),
+                      entries: [
+                        for (final entry in catalogue)
+                          if (entry.kind == OrbCatalogueKind.toolchain) entry,
+                      ],
+                      picked: _pickedToolchains,
+                    ),
+                    _chipGroup(
+                      key: 'preset-form-services-group',
+                      label: l10n.t(AppStringKey.presetServices),
+                      entries: [
+                        for (final entry in catalogue)
+                          if (entry.kind == OrbCatalogueKind.service) entry,
+                      ],
+                      picked: _pickedServices,
+                    ),
+                  ],
                   _pickField(
                     l10n,
                     key: 'preset-packages-field',
@@ -221,8 +303,75 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
     );
   }
 
-  /// One composition field: the wire's flat pick list, edited as
-  /// comma-separated tokens.
+  /// One Catalogue chip group (issue #900): the wizard's chip idiom
+  /// (preset_wizard_sheet's `_chipGroup`, #869) — a GLOSSARY kind, labelled
+  /// with its word (the existing `presetToolchains` / `presetServices` keys
+  /// stay as the group headings), carrying the Catalogue entries of that
+  /// kind as checkable chips: each chip the entry's **name and its pinned
+  /// version** (the Catalogue row's `version` — the descriptor never
+  /// freezes one; the build installs the Catalogue's current pin, spec
+  /// §5.1), and tapping toggles the entry's name in the descriptor's typed
+  /// list. No free typing for these two fields: the `toolchain_unknown`
+  /// refusal is unreachable by typing here. The idiom is mirrored, not
+  /// extracted: the wizard's chips label by name alone and carry one shared
+  /// pick set (the detection pre-fill, #869), the form's by name + version
+  /// over two typed sets — the surfaces stay visually consistent without
+  /// refactoring the wizard.
+  Widget _chipGroup({
+    required String key,
+    required String label,
+    required List<OrbCatalogueRow> entries,
+    required Set<String> picked,
+  }) {
+    return Padding(
+      key: ValueKey(key),
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              color: Theme.of(context).colorScheme.outline,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final entry in entries)
+                FilterChip(
+                  key: ValueKey('preset-form-chip-${entry.name}'),
+                  label: Text(_chipLabel(entry)),
+                  selected: picked.contains(entry.name),
+                  onSelected: (selected) => setState(() {
+                    if (selected) {
+                      picked.add(entry.name);
+                    } else {
+                      picked.remove(entry.name);
+                    }
+                  }),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// The chip's label (issue #900): the entry's name and its **pinned
+  /// version** — the Catalogue row's `version` (the wizard's resolved-label
+  /// idiom, #870: a row whose version degraded to empty renders by name
+  /// alone).
+  static String _chipLabel(OrbCatalogueRow entry) =>
+      entry.version.isEmpty ? entry.name : '${entry.name} ${entry.version}';
+
+  /// One free-text composition field (issue #900 keeps these for the apt
+  /// lists only): the wire's flat list, edited as comma-separated tokens.
   Widget _pickField(
     AppLocalizations l10n, {
     required String key,
