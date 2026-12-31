@@ -165,12 +165,12 @@ void main() {
         quietHours: quiet(),
       );
 
-      // highPriority (the AFK "look now" pushes) is suppressed too.
+      // highPriority (the "look now" pushes) is suppressed too.
       final sent = await quietService.send(
-        NotifyKind.afkRun,
-        title: 'AFK run : PR ouverte',
+        NotifyKind.turnEnded,
+        title: 'Turn finished',
         body: 'issue',
-        link: 'https://github.com/x/y/pull/1',
+        link: 'opencodebridge://session/ses_1',
         highPriority: true,
       );
       expect(sent, 0);

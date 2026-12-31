@@ -236,9 +236,9 @@ void main() {
     });
 
     testWidgets('an external deep link opens the URL in the browser and '
-        'clears the one-shot (spec #376, T5)', (tester) async {
-      // The AFK run's PR push deep-links to the PR's GitHub URL — an external
-      // link opened in the browser, not a tab. The shell (the deep-link
+        'clears the one-shot', (tester) async {
+      // An external deep link carries a URL to open in the browser, not a
+      // tab (the shape a PR push's link rode). The shell (the deep-link
       // target's tab-switching owner) hands the URL to the opener — the
       // kept-alive [externalOpenerProvider], overridden here with a
       // recording fake — and clears the one-shot so a later identical link
@@ -272,7 +272,7 @@ void main() {
       // No target yet: nothing opened.
       expect(opened, isEmpty);
 
-      // A tapped PR push: an external link (the PR's GitHub URL).
+      // An external link (a GitHub URL).
       const pr = 'https://github.com/o/r/pull/41';
       target.apply(DeepLink.external(pr));
       await tester.pump();

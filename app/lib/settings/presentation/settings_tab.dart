@@ -1,7 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../afk/presentation/afk_section.dart';
 import '../../core/app/app_info.dart';
 import '../../core/app/app_mode.dart';
 import '../../core/ui/locale.dart';
@@ -16,9 +15,7 @@ import 'bridge_profiles_section.dart';
 /// The Settings tab (spec: section 13, reshaped for the Tailscale pivot —
 /// ADR-0014, issue #656), now the settings domain's presentation: the theme
 /// choice (issue #49: Light, Dark, or System), host connection (client mode:
-/// the named bridge profiles, issue #774), the AFK agent section — the afk domain's own
-/// presentation ([AfkSection], issue #711: the parallel-orbs cap and the
-/// model, server mode only), the tunnel section — the tunnel domain's own
+/// the named bridge profiles, issue #774), the tunnel section — the tunnel domain's own
 /// presentation ([TunnelSection], issue #709: the Tailscale lifecycle state,
 /// the `tailscale serve` state, the daemon lifecycle controls, the
 /// re-configure control), the notifications section — the notify domain's
@@ -144,20 +141,6 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
       ],
     );
 
-    // The AFK agent (spec #376, T1): server mode only — the AFK system runs
-    // on the host that owns the bridge; client mode has no bridge to arm it
-    // on, and the tab itself is absent there (issue #804). It holds the
-    // parallel-orbs cap (1–10, default 5) and the model (free text; empty =
-    // inherit the service's default) — the afk domain's own presentation
-    // ([AfkSection], issue #711); this page is the tab's render seam.
-    final afkPage = _SettingsPage(
-      key: const PageStorageKey<String>('settings-afk'),
-      children: [
-        _SectionLabel(l10n.t(AppStringKey.afkAgent)),
-        const AfkSection(),
-      ],
-    );
-
     final notificationsPage = _SettingsPage(
       key: const PageStorageKey<String>('settings-notifications'),
       children: [
@@ -177,12 +160,6 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
         label: l10n.t(AppStringKey.settingsConnection),
         page: connectionPage,
       ),
-      if (mode == AppMode.server)
-        _SettingsTabSpec(
-          key: const ValueKey<String>('settings-tab-afk'),
-          label: l10n.t(AppStringKey.settingsAfk),
-          page: afkPage,
-        ),
       _SettingsTabSpec(
         key: const ValueKey<String>('settings-tab-notifications'),
         label: l10n.t(AppStringKey.settingsNotifications),

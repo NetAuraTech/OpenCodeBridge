@@ -1,7 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:opencodebridge/afk/presentation/afk_section.dart';
 import 'package:opencodebridge/core/app/app_info.dart';
 import 'package:opencodebridge/core/app/app_mode.dart';
 // `hide AppMode`: the providers file carries a notifier class with the enum's
@@ -148,12 +147,11 @@ void main() {
   ///
   /// [dragUntilVisible] settles with [target] pinned to the viewport's
   /// leading edge (its final `Scrollable.ensureVisible` uses the default
-  /// `alignment: 0.0`). The tab's height shifts with the AFK section — the
-  /// global arming toggle left it in spec #407, the per-repo arming arrives
-  /// per-project later — so a following tap on [target] or a sibling in its
-  /// row can end up below the fold and miss the hit-test. Re-center [target]
-  /// (`alignment: 0.5`) and settle so every scroll-then-interact call lands
-  /// comfortably.
+  /// `alignment: 0.0`). The tab's height shifts with the section it
+  /// renders, so a following tap on [target] or a sibling in its row can
+  /// end up below the fold and miss the hit-test. Re-center [target]
+  /// (`alignment: 0.5`) and settle so every scroll-then-interact call
+  /// lands comfortably.
   Future<void> scrollSettings(WidgetTester tester, Finder target) async {
     await tester.dragUntilVisible(
       target,
@@ -467,8 +465,8 @@ void main() {
       );
 
       // Tap each switch by its key (not by position — the Notifications
-      // section's switch set grew with the AFK run's own push toggle,
-      // spec #376, T5, so positional indexing is no longer stable).
+      // section's switch set grows with every new push kind, so
+      // positional indexing is no longer stable).
       await scrollSettings(
         tester,
         find.byKey(const ValueKey('notify-permission-asked')),
@@ -665,30 +663,6 @@ void main() {
       expect(find.text('No bridge configured.'), findsOneWidget);
     });
 
-    testWidgets('renders the afk section owned by the afk domain '
-        '(issue #711) on the AFK tab', (tester) async {
-      // The AFK agent section is the afk domain's presentation
-      // (lib/afk/presentation/afk_section.dart): the settings tab renders
-      // the owning domain's widget under the 'AFK agent' label (server mode
-      // only — the tab's render seam). Its behavior is pinned by the afk
-      // domain's own tests (test/afk/presentation/afk_section_test.dart) —
-      // this test pins the render seam only.
-      SharedPreferences.setMockInitialValues({});
-      await pumpSettings(
-        tester,
-        mode: AppMode.server,
-        settingsTab: 'settings-tab-afk',
-      );
-
-      await scrollSettings(tester, find.text('AFK agent'));
-      expect(find.text('AFK agent'), findsOneWidget);
-      expect(find.byType(AfkSection), findsOneWidget);
-      // The section answers for itself: the moved cap and model fields
-      // render from the app-level settings provider the test seeded.
-      expect(find.byKey(const ValueKey('afk-parallel-orbs')), findsOneWidget);
-      expect(find.byKey(const ValueKey('afk-model')), findsOneWidget);
-    });
-
     testWidgets('renders the notify section owned by the notify domain '
         '(issue #710) on the Notifications tab', (tester) async {
       // The notifications section is the notify domain's presentation
@@ -719,7 +693,7 @@ void main() {
       expect(find.byKey(const ValueKey('notify-turn-ended')), findsOneWidget);
     });
 
-    testWidgets('client mode shows three tabs (no AFK tab)', (tester) async {
+    testWidgets('client mode shows three tabs', (tester) async {
       SharedPreferences.setMockInitialValues({});
       await pumpSettings(tester, mode: AppMode.client);
 
@@ -736,14 +710,14 @@ void main() {
         find.byKey(const ValueKey('settings-tab-notifications')),
         findsOneWidget,
       );
-      expect(find.byKey(const ValueKey('settings-tab-afk')), findsNothing);
     });
 
-    testWidgets('server mode shows four tabs including AFK', (tester) async {
+    testWidgets('server mode shows the same three tabs (the mode no longer '
+        'changes the tab set)', (tester) async {
       SharedPreferences.setMockInitialValues({});
       await pumpSettings(tester, mode: AppMode.server);
 
-      expect(find.byKey(const ValueKey('settings-tabs-4')), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings-tabs-3')), findsOneWidget);
       expect(
         find.byKey(const ValueKey('settings-tab-general')),
         findsOneWidget,
@@ -752,7 +726,6 @@ void main() {
         find.byKey(const ValueKey('settings-tab-connection')),
         findsOneWidget,
       );
-      expect(find.byKey(const ValueKey('settings-tab-afk')), findsOneWidget);
       expect(
         find.byKey(const ValueKey('settings-tab-notifications')),
         findsOneWidget,

@@ -1,16 +1,10 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
-import '../../afk/model/repo_identity.dart';
-import '../../core/app/app_mode.dart';
-// Hide the `AppMode` notifier class: this file only wants the enum.
-import '../../core/app/app_providers.dart' hide AppMode;
 import '../../core/net/bridge_base_providers.dart';
 import '../../core/ui/locale.dart';
 import '../../orbs/model/orb.dart';
-import '../../orbs/model/project.dart';
 import '../../orbs/orbs_providers.dart';
 import '../../orbs/orbs_repository.dart';
 import '../../settings/settings_providers.dart';
@@ -87,28 +81,6 @@ class EventsSource extends _$EventsSource {
   }
 }
 
-/// A project group's resolved arm state (spec #407, T6): the repo identity the
-/// group's checkout resolves to, and whether that identity is armed. [identity]
-/// doubles as the armability fact (non-null = armable) and the toggle's label.
-/// Two groups of the same repo identity resolve the same identity and thus
-/// share one answer.
-class AfkArmState {
-  const AfkArmState({required this.identity, required this.armed});
-
-  final String identity;
-
-  final bool armed;
-
-  @override
-  bool operator ==(Object other) =>
-      other is AfkArmState &&
-      other.identity == identity &&
-      other.armed == armed;
-
-  @override
-  int get hashCode => Object.hash(identity, armed);
-}
-
 /// The outcome of a Sessions tab row action (issue #467): the user-facing
 /// snackbar message, and — for the create flows only — the created session the
 /// tab opens in the structured view. `changed` marks an action that patched
@@ -133,18 +105,17 @@ class SessionActionResult {
 /// The Sessions tab's per-tab state (ADR-0011, tab scope): the list's load
 /// lifecycle (the rows themselves live in the tab's [HomeListState] module,
 /// not here), each load's / action's in-flight flags and last error, and the
-/// decorative side-facts the rows read against (the orb records for the chips,
-/// the AFK project list). It is **tab-scoped** (auto-disposed when the tab's
+/// decorative side-facts the rows read against (the orb records for the
+/// chips). It is **tab-scoped** (auto-disposed when the tab's
 /// provider scope goes away), so the tab's state lives at the scope that owns
 /// it instead of on a `State` object that the `IndexedStack`'s keep-alive
 /// behaviour would never dispose.
 ///
 /// The bridge's sessions repository is read through the app-level
 /// [sessionsProvider]; this notifier owns the tab's data state and the
-/// loads/actions that populate and mutate it. The app root binds the app-level
-/// AFK context (mode, change callback, git-identity reader) once through
-/// [bindAfk]; the tab's presentation reads everything else through
-/// `ref.watch(sessionsTabControllerProvider)` and the controller's [list].
+/// loads/actions that populate and mutate it. The tab's presentation reads
+/// through `ref.watch(sessionsTabControllerProvider)` and the controller's
+/// [list].
 @Riverpod()
 class SessionsTabController extends _$SessionsTabController {
   /// The home list's merged state (issue #266): the fetched rows, the pin
@@ -157,20 +128,6 @@ class SessionsTabController extends _$SessionsTabController {
   /// The home list module: the tab's presentation reads the rows, the surface,
   /// the selection, and the row dots through it.
   HomeListState get list => _list;
-
-  /// The resolved repo identity per canonical directory (spec #407, T1):
-  /// `null` marks a checkout that resolves no `origin` identity (not armable).
-  /// Keyed by canonical so two checkouts of the same repo share one resolution,
-  /// and a given directory is git-read once (the read shells out, so it is
-  /// cached for the controller's lifetime rather than re-run on every list
-  /// refresh).
-  final Map<String, String?> _afkIdentitiesByDir = {};
-
-  /// Resolves a checkout directory's repo identity (spec #407, T1):
-  /// `owner/repo` from the checkout's `origin` remote, `null` on any failure =
-  /// not armable. Bound by the tab ([bindAfk]); `null` uses the default git
-  /// reader.
-  Future<String?> Function(Directory)? _repoIdentity;
 
   /// Set once the provider disposes, so an in-flight load or action never
   /// writes to a disposed provider (which would throw).
@@ -207,7 +164,6 @@ class SessionsTabController extends _$SessionsTabController {
       archivingId: null,
       newSessionBusy: false,
       orbRecords: null,
-      afkProjects: const [],
     );
   }
 
@@ -220,17 +176,6 @@ class SessionsTabController extends _$SessionsTabController {
   void _update(SessionsTabState Function(SessionsTabState) update) {
     if (!_alive) return;
     state = update(state);
-  }
-
-  /// Binds the git-identity resolver the arm toggle's identity resolution
-  /// reads (spec #407, T1; the production default when absent). The app's
-  /// mode (the arm toggle is **server mode only**) and the change callback
-  /// (the in-process bridge re-hand) are the app-level providers (issue
-  /// #469): [appModeProvider] and [appActionsProvider]. Field only — legal
-  /// mid-build, so the tab calls it from its [initState] and on every build,
-  /// and a re-armed shell (a new resolver) re-points without a rebuild race.
-  void bindAfk({Future<String?> Function(Directory)? repoIdentity}) {
-    _repoIdentity = repoIdentity;
   }
 
   /// Loads the rows (spec section 5, endpoint 1). [quiet]: an event-driven
@@ -260,7 +205,7 @@ class SessionsTabController extends _$SessionsTabController {
       // against the rows inside [HomeListState.applyRead].
       _list.applyRead(rows);
       _update((s) => s.copyWith(loading: false, loadCount: s.loadCount + 1));
-      unawaited(_loadRowSideFacts());
+      unawaited(_loadOrbs());
       return true;
     } on SessionsRepositoryError catch (e) {
       if (!_alive || generation != _loadGeneration) return false;
@@ -728,59 +673,6 @@ class SessionsTabController extends _$SessionsTabController {
     return SessionActionResult(message: firstError);
   }
 
-  /// A project group's arm state (spec #407, T6): its resolved repo identity
-  /// plus whether that identity is in the persisted `afk.armedRepos`. `null`
-  /// when the group is not armable (no resolvable `origin`, or not in server
-  /// mode) — the row then shows no toggle at all.
-  Future<AfkArmState?> afkArmState(String projectId) async {
-    // Server mode only (issue #469: the mode is the app-level provider, not a
-    // bound field): the bridge (and the AFK system it runs) is local to this
-    // machine; in client mode there is nothing here to arm.
-    if (ref.read(appModeProvider).mode != AppMode.server) return null;
-    final settings = ref.read(appSettingsProvider);
-    if (settings == null) return null;
-    final identity = await _afkIdentityOfProject(projectId);
-    if (identity == null) return null; // Not armable.
-    return AfkArmState(
-      identity: identity,
-      armed: settings.afkArmedRepos.contains(identity),
-    );
-  }
-
-  /// Flips a project group's arming (spec #407, T6): adds or removes the
-  /// group's resolved repo identity from the persisted `afk.armedRepos`, then
-  /// hands the fresh settings to the in-process bridge (the bound
-  /// [onAfkChanged] path). The bridge creates/reuses the repo's session on arm
-  /// and holds everything on disarm (T3) — the UI only persists the set and
-  /// re-hands the settings. No-op when the group is not armable; the tab's
-  /// wrapper re-renders after the call (the persistence's flip is not state
-  /// the controller owns).
-  Future<void> toggleAfkArmed(String projectId, bool armed) async {
-    final settings = ref.read(appSettingsProvider);
-    if (settings == null) return;
-    final identity = await _afkIdentityOfProject(projectId);
-    if (identity == null) return; // Not armable.
-    final next = <String>{...settings.afkArmedRepos};
-    if (armed) {
-      next.add(identity);
-    } else {
-      next.remove(identity);
-    }
-    // Persist (a fresh install / disarm lands on the empty set, which the
-    // store stores as the absent key).
-    settings.afkArmedRepos = next;
-    // Hand the fresh settings to the in-process bridge through the app-level
-    // actions (issue #469): `null` in client mode, a no-op then.
-    ref.read(appActionsProvider).onAfkChanged?.call();
-  }
-
-  /// The reads that follow a successful list load (spec §9.2's orb chips and
-  /// spec #407, T6's AFK project list): both are decorative side-facts the
-  /// rows read against, fetched in parallel after the rows are on screen.
-  Future<void> _loadRowSideFacts() async {
-    await Future.wait([_loadOrbs(), _loadAfkProjects()]);
-  }
-
   /// The orb list for the rows' chips (spec §9.2): the orb names and state
   /// dots, fetched without the PR enrichment (that is the Orbs tab's badge).
   /// Decorative — a failure leaves the chips on the raw orb id.
@@ -795,68 +687,13 @@ class SessionsTabController extends _$SessionsTabController {
       // The chips degrade to the raw orb id.
     }
   }
-
-  /// The project list (spec #407, T6): the rows' canonical directories the
-  /// per-project AFK arm toggle resolves repo identities against. Decorative —
-  /// a failure (or no sessions client) leaves the list empty, so no toggle
-  /// shows (the safe default). Fetched once per list load.
-  Future<void> _loadAfkProjects() async {
-    final client = ref.read(sessionsProvider);
-    if (client == null) return;
-    try {
-      final projects = await client.projects();
-      if (!_alive) return;
-      _update((s) => s.copyWith(afkProjects: projects));
-    } catch (_) {
-      // No project list: the arm toggle stays absent (not armable).
-    }
-  }
-
-  /// The checkout directory a project group's rows live in (spec #407, T6):
-  /// the group's [SessionProject.id] is the service's project id (the same id
-  /// space [Project.id] carries), so the group's canonical directory is its
-  /// matching project-list row's [Project.canonical]. `null` when the group
-  /// has no matching row (the project list has not loaded, or the project is
-  /// not one the service lists) — then the group is not armable (no toggle).
-  String? _canonicalOfProject(String projectId) {
-    for (final project in state.afkProjects) {
-      if (project.id == projectId) return project.canonical;
-    }
-    return null;
-  }
-
-  /// The repo identity a project group's checkout resolves to (spec #407,
-  /// T1): the resolver's answer for the canonical directory, `null` when the
-  /// checkout has no resolvable `origin` (not armable) or has not been
-  /// resolved yet. Cached per canonical directory, and resolved **lazily** —
-  /// the git read is spawned on demand (when a group needs its toggle state)
-  /// rather than up front, so the tab never blocks a list load on a `git`
-  /// call. The resolver is the bound [repoIdentity] (production: the default
-  /// git reader).
-  Future<String?> _afkIdentityOfProject(String projectId) async {
-    final canonical = _canonicalOfProject(projectId);
-    if (canonical == null || canonical.isEmpty) return null;
-    final cached = _afkIdentitiesByDir[canonical];
-    if (cached != null || _afkIdentitiesByDir.containsKey(canonical)) {
-      return cached; // Resolved before (possibly to `null`: not armable).
-    }
-    final resolver = _repoIdentity ?? repoIdentityOf;
-    String? identity;
-    try {
-      identity = await resolver(Directory(canonical));
-    } catch (_) {
-      identity = null; // A failed read degrades to not armable.
-    }
-    _afkIdentitiesByDir[canonical] = identity;
-    return identity;
-  }
 }
 
 /// The Sessions tab's per-tab data state (see [SessionsTabController]): the
 /// list's load lifecycle (the rows live in the controller's [HomeListState]
 /// module), each load's / action's in-flight flags and last error, and the
-/// decorative side-facts the rows render from (the orb records for the chips,
-/// the AFK project list). Immutable, with [copyWith], so the notifier's
+/// decorative side-facts the rows render from (the orb records for the
+/// chips). Immutable, with [copyWith], so the notifier's
 /// updates are plain `state = state.copyWith(...)` and the tab re-renders
 /// from `ref.watch`.
 class SessionsTabState {
@@ -872,7 +709,6 @@ class SessionsTabState {
     required this.archivingId,
     required this.newSessionBusy,
     required this.orbRecords,
-    required this.afkProjects,
   });
 
   /// The last load failure, if any.
@@ -921,11 +757,6 @@ class SessionsTabState {
   /// the meantime) falls back to the raw orb id.
   final List<OrbRecord>? orbRecords;
 
-  /// The project list (id + display name + canonical directory) the per-
-  /// project AFK arm toggle resolves identities against (spec #407, T6);
-  /// empty until it has loaded.
-  final List<Project> afkProjects;
-
   SessionsTabState copyWith({
     Object? error,
     bool? loading,
@@ -938,7 +769,6 @@ class SessionsTabState {
     Object? archivingId,
     bool? newSessionBusy,
     Object? orbRecords,
-    List<Project>? afkProjects,
   }) => SessionsTabState(
     // An absent field is left as it was; an explicit [_clearSentinel] clears
     // the field to `null` (the last error at a load's start, the action
@@ -968,7 +798,6 @@ class SessionsTabState {
     orbRecords: orbRecords == _clearSentinel
         ? null
         : (orbRecords as List<OrbRecord>?) ?? this.orbRecords,
-    afkProjects: afkProjects ?? this.afkProjects,
   );
 }
 

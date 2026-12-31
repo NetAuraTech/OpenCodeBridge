@@ -12,7 +12,6 @@ import '../../sessions/model/session.dart';
 import '../../sessions/model/session_detail.dart';
 import '../../notify/deep_link.dart';
 import '../../notify/notify_kind.dart';
-import '../afk/afk_spawn_gate.dart';
 import '../notify/delivery_policy.dart';
 import '../notify/notify_service_contract.dart';
 import '../sessions/sessions_repository_contract.dart';
@@ -267,7 +266,6 @@ class OrbTaskFleetRow {
 ///   docs). `delivery_policy.dart` stays a shared value-type module (no
 ///   notify implementation types, no behavior — pure plan/channel/outcome
 ///   values the policy's own contract defines the semantics of).
-/// - **AFK** → the [AfkSpawnGate] value type only (see [afkGate]).
 ///
 /// The route/handler/path surface (`orbSpawnPath` et al. and their handlers)
 /// is intentionally NOT part of this ticket: it moves to the orb domain's own
@@ -285,7 +283,6 @@ class OrbTaskService {
     this.settleStalledWindow = defaultSettleStalledWindow,
     this.settleResumeIdleWindow = defaultSettleResumeIdleWindow,
     this.notifyProvider = _noNotify,
-    this.afkGate = _noAfkGate,
     this.presets,
     this.presetImages,
     this.imageDefaults,
@@ -389,32 +386,6 @@ class OrbTaskService {
   /// The default [notifyProvider]: push is not configured, so the closure
   /// returns `null` and the in-app retry owns the delivery alone.
   static NotifyServiceContract? _noNotify() => null;
-
-  /// The AFK spawn-boundary gate (issue #379, reshaped to the set by spec
-  /// #407 T5): a closure the bridge wires to the AFK subsystem. It is read
-  /// **live** at each spawn — returning the current [AfkSpawnGate] (the set
-  /// of AFK session ids — the attribution anchor, the store's
-  /// disarming-stable one — and the global cap from the current settings) or
-  /// `null` (no repo armed, or no stored AFK session — the cap never
-  /// applies, so a library consumer that does not wire the AFK subsystem,
-  /// or a disarmed bridge, caps nothing). The default [_noAfkGate] leaves
-  /// the cap disengaged.
-  ///
-  /// The seam is on the AFK domain's **exposed spawn-gate contract**
-  /// (v1.0.0, ticket #461, ADR-0010): the orb domain imports ONLY that
-  /// file — the [AfkSpawnGate] value type (session ids + cap +
-  /// [AfkSpawnGate.isAfk]), a pure data class with no AFK-implementation
-  /// dependency — and no AFK implementation (component, run service,
-  /// store) ever crosses into it. The closure the composition root wires
-  /// (`() => afkComponent.spawnGate()`) is the AFK domain's own read over
-  /// the concrete; the edge is typed on the contract, not the concrete, so
-  /// no AFK implementation crosses the boundary (the seam was already a
-  /// data-type seam in #460; #461 formalizes it as the exposed contract).
-  final AfkSpawnGate? Function() afkGate;
-
-  /// The default [afkGate]: the AFK subsystem is not wired, so the cap never
-  /// applies (no AFK orbs to count).
-  static AfkSpawnGate? _noAfkGate() => null;
 
   /// The image-preset descriptor store (spec #846, issue #853): the spawn's
   /// `image` parameter resolves through it — the descriptor feeds the create
@@ -577,10 +548,10 @@ class OrbTaskService {
   /// running/owed records and the live orbs' creating-task edges — those are
   /// kept regardless of age). Public so the bound can be observed (and the
   /// retention's tests can size their fixtures against it): it is a policy
-  /// fact, fixed in #449 — 50, because the AFK `recentTasks` tool reads only
-  /// `tasks.slice(0, 5)` per project/caller and the `recentProject` fallback
-  /// walks only not-done records, so a settled record past the window is
-  /// read by no one.
+  /// fact, fixed in #449 — 50, because the `recentTasks` orb agent tool
+  /// reads only `tasks.slice(0, 5)` per project/caller and the
+  /// `recentProject` fallback walks only not-done records, so a settled
+  /// record past the window is read by no one.
   static const int recentSettledPerProject = 50;
 
   /// The live task records, newest first — **bounded by the retention
@@ -600,15 +571,12 @@ class OrbTaskService {
   /// - the **spawn tree** ([_creatingTask] / [canControl]) walks the
   ///   `createdOrb` edges — every edge of a still-alive orb is kept by the
   ///   live-orb-edge bucket, so a pruned record can never break a tree walk;
-  /// - the **AFK agent tool** (`recentTasks`) slices the five most recent
+  /// - the **`recentTasks` orb agent tool** slices the five most recent
   ///   per project/caller from the HTTP read — five is far under
   ///   [recentSettledPerProject];
-  /// - the **`/api/orb/tasks` read** serves at most 50 per request, the
+  /// - the **`/api/orb/tasks` read** serves at most 50 per request, and the
   ///   `recentProject` fallback walks only not-done records (the
-  ///   running/owed bucket), and the AFK liveness read
-  ///   ([_afkOrbsInFlight]) needs only the creating-task edges (the
-  ///   live-orb-edge bucket) and their running tasks (the running/owed
-  ///   bucket).
+  ///   running/owed bucket).
   final List<OrbTask> _tasks = [];
 
   /// The shared injection module method (ticket #735, spec #732 candidate 3):
@@ -757,14 +725,10 @@ class OrbTaskService {
     String? callerDirectory,
     String? dispatchId,
   }) async {
-    // The AFK parallel-orbs cap (issue #379, spec #376 T4) is admitted
-    // **before** any orb is created — a refusal must not leak a container.
-    // The idempotent retry (issue #143, tightened by #147) is answered first,
-    // so a re-send of a running task returns that task, never a cap refusal:
-    // the retry needs the target orb, resolved here **without creating it**
-    // (a fresh clone has no running task, so a new-orb spawn is never a
-    // retry).
-    final gate = afkGate();
+    // The idempotent retry (issue #143, tightened by #147) is answered
+    // first, so a re-send of a running task returns that task: the retry
+    // needs the target orb, resolved here **without creating it** (a fresh
+    // clone has no running task, so a new-orb spawn is never a retry).
     // The pre-record window (issue #841, closing #757's gap): the targeting
     // runs before any record exists — a throw here used to escape to the
     // #798 catch-all 500 with no durable fact of the attempt (the EMFILE
@@ -793,30 +757,6 @@ class OrbTaskService {
           dispatchId,
         );
         if (retried != null) return retried;
-      }
-
-      // The AFK cap itself (spec #376 T4, reshaped by #407 T5): an
-      // AFK-attributed spawn (its caller session is **any** AFK session in the
-      // gate's set — the bridge's own persisted facts) that would put AFK orbs
-      // in flight above the cap is refused, the answer carrying the counter (in
-      // flight vs cap) and the positive path (wait for a slot, then
-      // re-dispatch). The refusal does not end the agent's turn: it has
-      // already read the issue and composed the orb prompt; it waits for a
-      // slot and re-dispatches. The counter is the **host total** — all
-      // AFK-attributed orbs in flight across all repos (arming two repos never
-      // doubles orbs in flight) — and a developer spawn (a caller session in
-      // no AFK session) is never capped; with no AFK session there are no AFK
-      // orbs to count.
-      if (gate != null && gate.isAfk(callerSession)) {
-        final inFlight = _afkOrbsInFlight(gate.sessionIds);
-        if (inFlight >= gate.cap) {
-          throw OrbRefusalError(
-            OrbRefusalError.afkCap,
-            'the AFK parallel-orbs cap is reached: $inFlight in flight of '
-            '${gate.cap}. Wait for a slot to free up, then re-dispatch this '
-            'task.',
-          );
-        }
       }
 
       // Issue #853: the `image` parameter resolves up front — the preset's
@@ -1361,8 +1301,8 @@ class OrbTaskService {
   }
 
   /// The id of the target orb **if it already exists** (issue #379, spec
-  /// #376 T4): the idempotent-retry check runs before the AFK cap and before
-  /// any orb is created, so it resolves the target without creating it.
+  /// #376 T4): the idempotent-retry check runs before any orb is created,
+  /// so it resolves the target without creating it.
   /// `null` when the spawn would create a new orb — a fresh clone has no
   /// running task, so there is nothing to retry against. The resolution
   /// mirrors [_targetOrCreateOrb]'s targeting (an explicit name, else the
@@ -1386,58 +1326,6 @@ class OrbTaskService {
     if (inProject.length == 1) return inProject.single.id;
     return null; // None (would create) or several (let it throw).
   }
-
-  /// The number of **AFK-attributed orbs in flight** (issue #379, spec
-  /// #376 T4; reshaped to the host total by spec #407 T5): the counter the
-  /// parallel-orbs cap is enforced against.
-  ///
-  /// An orb is AFK-attributed when the task that **created** it was
-  /// dispatched by **any** AFK session (the bridge's own persisted facts —
-  /// the creating task record's caller session, held against the passed
-  /// [afkSessionIds], the store's disarming-stable set); it is
-  /// **in flight** while it runs a task (a settled orb is free again — the
-  /// cap counts orbs in flight, not cumulative spawns). Developer orbs (a
-  /// different creating caller) never count. One counter across all repos:
-  /// the cap is the host total by decision, so arming two repos never
-  /// doubles orbs in flight. The attribution is the creating task's caller
-  /// — a persisted fact, not the current arming: a repo disarmed while its
-  /// orb is in flight keeps counting that orb until it settles (the
-  /// disarming-stable set never drops the repo's id on a disarm).
-  int _afkOrbsInFlight(Set<String> afkSessionIds) {
-    final afkOrbs = <String>{
-      for (final task in _tasks)
-        if (task.createdOrb &&
-            task.callerSession != null &&
-            afkSessionIds.contains(task.callerSession))
-          task.orb,
-    };
-    var inFlight = 0;
-    for (final orb in afkOrbs) {
-      for (final task in _tasks) {
-        if (task.orb == orb && !task.isDone) {
-          inFlight++;
-          break;
-        }
-      }
-    }
-    return inFlight;
-  }
-
-  /// The number of **AFK-attributed orbs in flight** (issue #379, spec
-  /// #376 T6; reshaped by #407 T5): the liveness fact the startup
-  /// reconciliation reads (a `dispatched` run is live while an
-  /// AFK-attributed orb it can attribute is running a task) — and the same
-  /// counter the parallel-orbs cap is enforced against (T4).
-  ///
-  /// [afkSessionIds] is the set of AFK session ids the attribution is held
-  /// against — the armed repos' stored ids, read live from the AFK store
-  /// (the bridge's composition root reads this at reconciliation time).
-  /// The orb's attribution itself is the **persisted** fact: the creating
-  /// task's caller session — so an orb whose repo was disarmed while in
-  /// flight still counts against any set that carried its AFK session. An
-  /// empty set attributes nothing, so the answer is `0`.
-  int afkOrbsInFlight(Set<String> afkSessionIds) =>
-      _afkOrbsInFlight(afkSessionIds);
 
   /// The dispatch text's identity in the tasks file: a SHA-256 of the raw
   /// caller text (exactly what was delivered, issue #147), so the file
@@ -2120,9 +2008,10 @@ class OrbTaskService {
   ///
   /// The verified consumer facts that make the prune safe (fixed in #449,
   /// cited here rather than re-verified against the app): no consumer reads
-  /// the unbounded tail — the AFK agent tool slices the five most recent per
-  /// project/caller, the completion watcher operates only on running/owed,
-  /// and the `recentProject` fallback walks only not-done records.
+  /// the unbounded tail — the `recentTasks` agent tool slices the five most
+  /// recent per project/caller, the completion watcher operates only on
+  /// running/owed, and the `recentProject` fallback walks only not-done
+  /// records.
   ///
   /// The liveness fact the creating-task-edge bucket reads is
   /// [_knownAliveOrbs], refreshed by [_listOrbs] (every orb-list read this

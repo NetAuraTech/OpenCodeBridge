@@ -76,33 +76,31 @@ void main() {
       ).then((_) => sub.cancel());
     });
 
-    test('the enabled kinds follow the push toggles (the afkRun toggle is its '
-        'own, distinct from the arming toggle — spec #376, T5)', () {
+    test('the enabled kinds follow the push toggles (one toggle per kind)', () {
       final service = makeService();
       // Off by default: nothing enabled.
       expect(service.enabledKindsForTest(), isEmpty);
 
-      // A fresh install with the afkRun toggle on registers only that kind.
-      settings.notifyAfkRun = true;
-      expect(service.enabledKindsForTest(), {NotifyKind.afkRun});
-
-      // Every push toggle on: all four kinds, afkRun alongside the others.
+      // Each toggle on registers its kind.
       settings.notifyPermissionAsked = true;
+      expect(service.enabledKindsForTest(), {NotifyKind.permissionAsked});
+
       settings.notifyTurnEnded = true;
+      expect(service.enabledKindsForTest(), {
+        NotifyKind.permissionAsked,
+        NotifyKind.turnEnded,
+      });
+
       settings.notifyDockerContainer = true;
       expect(service.enabledKindsForTest(), {
         NotifyKind.permissionAsked,
         NotifyKind.turnEnded,
         NotifyKind.dockerContainer,
-        NotifyKind.afkRun,
       });
 
-      // Armed-but-silenced: arming a repo is not a push toggle, so the AFK
-      // push kind is gone when its own toggle is off.
-      settings.afkArmedRepos = {'a/r'};
-      settings.notifyAfkRun = false;
+      // A toggle off removes its kind again.
+      settings.notifyPermissionAsked = false;
       expect(service.enabledKindsForTest(), {
-        NotifyKind.permissionAsked,
         NotifyKind.turnEnded,
         NotifyKind.dockerContainer,
       });

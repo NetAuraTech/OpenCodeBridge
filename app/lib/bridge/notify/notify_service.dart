@@ -163,7 +163,8 @@ class NotifyService implements NotifyServiceContract {
   /// delivery going through its own non-durable single-primary [DeliveryPlan];
   /// a delivery failure on one device does not stop the rest. Returns how
   /// many devices' sends **landed**. [highPriority] marks a "look now" push
-  /// (spec #376, T5: the AFK run's two moments).
+  /// — the sender raises the platform's delivery priority so the
+  /// notification is not deferred.
   @override
   Future<int> send(
     NotifyKind kind, {

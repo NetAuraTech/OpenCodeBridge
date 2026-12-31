@@ -146,10 +146,6 @@ class NotificationService {
     if (_settings.notifyDockerContainer) {
       kinds.add(NotifyKind.dockerContainer);
     }
-    // The AFK run's own push toggle (spec #376, T5) — distinct from the AFK
-    // arming toggle: a device arms the agent (no registration change) and
-    // independently silences its two "look now" pushes.
-    if (_settings.notifyAfkRun) kinds.add(NotifyKind.afkRun);
     return kinds;
   }
 

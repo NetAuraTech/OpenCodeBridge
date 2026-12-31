@@ -352,7 +352,7 @@ final class OrbInvitationProvider
   }
 }
 
-String _$orbInvitationHash() => r'0850c72c4b561dce710075a75b2301be0f148bd2';
+String _$orbInvitationHash() => r'17dbda3cb57087caf31d2a3f6859b58036433e39';
 
 /// The Orbs tab's **invitation section** state (spec #846, issue #872): the
 /// projects **without** an image default — the invitation names exactly
@@ -486,7 +486,7 @@ final class OrbsTabControllerProvider
   }
 }
 
-String _$orbsTabControllerHash() => r'92f35d17580ae6a476110a276231cccc86458462';
+String _$orbsTabControllerHash() => r'bd2af66985a660514fbb477de3e6a53347b0cc69';
 
 /// The Orbs tab's per-tab state (ADR-0011, tab scope): the fetched orb cards
 /// and the per-orb session counts — the data the grid renders — plus each

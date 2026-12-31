@@ -65,14 +65,14 @@
 //    field's focus back unconditionally — it now requests only when the
 //    element is still `mounted` (a deferred focus request that only fires
 //    when the node is attached and in the tree).
-// 2. The app-owned focus nodes (`_fieldFocus`, `_selectionFocus`, the AFK
-//    settings' commit-on-blur nodes) were released by `FocusNode.dispose`
-//    inside the unmount sweep, where `FocusAttachment.detach` fires its own
-//    `unfocus` when the node held the primary focus — a focus change deep
-//    in the teardown. Each owner now releases the node in
-//    `State.deactivate` (the element is still active; `unfocus` only
-//    *marks* the change, which lands in the post-frame microtask), so the
-//    dispose-driven detach has nothing to fire.
+// 2. The app-owned focus nodes (`_fieldFocus`, `_selectionFocus`) were
+//    released by `FocusNode.dispose` inside the unmount sweep, where
+//    `FocusAttachment.detach` fires its own `unfocus` when the node held
+//    the primary focus — a focus change deep in the teardown. Each owner
+//    now releases the node in `State.deactivate` (the element is still
+//    active; `unfocus` only *marks* the change, which lands in the
+//    post-frame microtask), so the dispose-driven detach has nothing to
+//    fire.
 //
 // The first group is the frame-precise campaign (all pass — the repro is
 // not deterministic); the last group pins the post-fix behavior.
@@ -451,8 +451,8 @@ void main() {
     });
 
     // R5 — a `FocusNode` disposed while its scope is still active with
-    // registered dependents (the settings `_AfkSectionState` shape): the
-    // scope element's listener fires during dispose.
+    // registered dependents: the scope element's listener fires during
+    // dispose.
     testWidgets('focus node disposed while its scope still has dependents', (
       tester,
     ) async {

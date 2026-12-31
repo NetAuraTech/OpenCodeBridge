@@ -9,9 +9,8 @@
 /// The contract is the data-access surface the sibling domains actually use:
 /// the home-list rows, the detail read folded with its live Active fact, and
 /// the underlying opencode service seam ([service]) they reach the per-session
-/// operations through (the prompt the orb task and the AFK run feed, the
-/// idle-wait, the project list the orb create and the AFK checkout
-/// resolution read, …).
+/// operations through (the prompt the orb task feed, the
+/// idle-wait, the project list the orb create reads, …).
 ///
 /// The sessions-repository methods that are **not** part of this contract —
 /// the session create ([SessionsRepository.create] /
@@ -35,7 +34,7 @@ import '../core/opencode/opencode_service.dart';
 import 'sessions_repository.dart';
 
 /// The sessions domain's repository contract (v1.0.0, ticket #458, ADR-0010):
-/// the type sibling domains (the orb task service, the AFK subsystem, the
+/// the type sibling domains (the orb task service, the
 /// docker routes' project read) depend on, not the [SessionsRepository]
 /// implementation. Implemented by [SessionsRepository]; the composition root
 /// injects the concrete.

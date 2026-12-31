@@ -1,6 +1,6 @@
 /// The host-path join of the app-owned files (issues #545/#546, spec #536):
-/// one separator decision — the home's own shape — shared by the tunnel
-/// domain and the AFK store, so the app-owned state files keep the same
+/// one separator decision — the home's own shape — shared by the domains
+/// that write the app-owned state files, so those files keep the same
 /// relative shape on both hosts (a Windows profile joins with `\`, a POSIX
 /// home with `/`).
 library;

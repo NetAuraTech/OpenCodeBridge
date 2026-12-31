@@ -6,7 +6,7 @@
 /// implementation — and the inter-domain dependency graph stays acyclic.
 ///
 /// This is the same seam shape the rearchitecture already established
-/// (`OrbUpstreamSource`, `AfkSpawnGate`, `OrbMoveContract`): a sibling domain
+/// (`OrbUpstreamSource`, `OrbMoveContract`): a sibling domain
 /// that reads a fact another domain owns reads it through a contract that
 /// lives beside the implementation, and the composition root wires the
 /// concrete. The producer — the [TurnTracker], which re-derives the running

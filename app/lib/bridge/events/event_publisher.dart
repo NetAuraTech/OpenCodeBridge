@@ -14,7 +14,7 @@
 library;
 
 /// The events domain's event-publisher contract (v1.0.0, ticket #456,
-/// ADR-0010): the type every emitting domain (the orb, the afk, the docker
+/// ADR-0010): the type every emitting domain (the orb, the docker
 /// host watch, the speed feed, the session lifecycle, the opencode booter)
 /// depends on, not the [EventHub] implementation. The composition root
 /// injects the concrete (the hub's `emit`).

@@ -309,7 +309,7 @@ void main() {
         'dir', () async {
       // No injected stores: the bridge builds the defaults over the host's
       // app-owned state file (~/.config/opencodebridge/image-defaults.json,
-      // the afk.json / tasks.json / session-order.json area) — driven here
+      // the tasks.json / session-order.json area) — driven here
       // through a fake home.
       final home = await Directory.systemTemp.createTemp('oc-orb-home');
       final adapter = FakeHostPlatformAdapter(home: home.path);

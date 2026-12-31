@@ -168,7 +168,8 @@ class CompositeOpencodeService implements OpencodeService {
 
   /// The session's per-session permission rules (spec #420): routed through
   /// the `sessionID -> orb` table exactly as the other per-session ops — the
-  /// AFK session is host-only, so it resolves to the host.
+  /// rules apply wherever the session lives, and a session no orb claims
+  /// resolves to the host.
   @override
   Future<List<Map<String, Object?>>> sessionPermissions(String id) async =>
       (await _route(id)).sessionPermissions(id);

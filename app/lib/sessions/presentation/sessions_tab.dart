@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -81,13 +80,7 @@ const Duration kDrawerSlideDuration = Duration(milliseconds: 200);
 /// to it and the tab's own UI side-effects. The constructor-injection fakes
 /// the tests used map one-to-one onto overrides of those providers.
 class SessionsTab extends ConsumerStatefulWidget {
-  const SessionsTab({super.key, this.repoIdentity});
-
-  /// Resolves a checkout directory's repo identity (spec #407, T1:
-  /// `owner/repo` from the checkout's `origin` remote, `null` on any failure =
-  /// not armable). Injectable so a test stands in for the git read; the
-  /// production default is the built-in git reader.
-  final Future<String?> Function(Directory directory)? repoIdentity;
+  const SessionsTab({super.key});
 
   @override
   ConsumerState<SessionsTab> createState() => _SessionsTabState();
@@ -151,7 +144,6 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     _sidebarCollapsed = _settings?.sessionsSidebarCollapsed ?? false;
     WidgetsBinding.instance.addObserver(this);
     _attachEvents(ref.read(eventsSourceProvider));
-    _bindAfk();
     if (ref.read(sessionsProvider) != null) {
       // The initial load is deferred out of the widget lifecycle: the
       // controller's [load] writes to its provider state, which Riverpod
@@ -237,17 +229,6 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   void _onReconnected(void _) {
     if (!mounted || _client == null) return;
     unawaited(_controller.resyncOnReconnect());
-  }
-
-  /// Hands the git-identity resolver to the tab's controller (spec #407, T6).
-  /// The app's mode (the arm toggle is server mode only) and the change
-  /// callback (the in-process bridge re-hand) are the controller's to read
-  /// from the app-level providers (issue #469): [appModeProvider] and
-  /// [appActionsProvider]. Fields only — legal mid-build, so it runs in
-  /// [initState] and on every build, and a re-armed shell (a new resolver)
-  /// re-points without a rebuild race.
-  void _bindAfk() {
-    _controller.bindAfk(repoIdentity: widget.repoIdentity);
   }
 
   /// The list's own reaction to the unified event stream (spec §8): the
@@ -439,10 +420,6 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
 
   @override
   Widget build(BuildContext context) {
-    // The shell may have been re-armed (a mode change, a new resolver): the
-    // bind is fields only, so re-running it on every build keeps the
-    // controller pointed at the current context.
-    _bindAfk();
     // The app root rebinds the providers when the bridge is (re)seeded
     // (issue #41): once a repository appears, fetch the list — deferred out
     // of the build, because the controller's load starts with a state write;
@@ -666,8 +643,6 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
       onCreateInProject: _createInProject,
       onToggleSurface: _toggleArchivedSurface,
       onSearchChanged: _onSearchChanged,
-      onAfkArmState: _controller.afkArmState,
-      onAfkArmed: _onAfkArmed,
       onEnterMultiSelection: _enterMultiSelection,
       onEnterMultiSelectionWith: _enterMultiSelectionWith,
       onToggleMultiSelection: _toggleMultiSelection,
@@ -886,15 +861,6 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
       // The in-place patch moved the row: re-render from the module's state.
       setState(() {});
     }
-  }
-
-  /// Flips a project group's arming (spec #407, T6): the controller persists
-  /// the set and hands the fresh settings to the in-process bridge; the tab
-  /// re-renders afterwards (the persistence's flip is not state the
-  /// controller owns).
-  Future<void> _onAfkArmed(String projectId, bool armed) async {
-    await _controller.toggleAfkArmed(projectId, armed);
-    if (mounted) setState(() {});
   }
 }
 

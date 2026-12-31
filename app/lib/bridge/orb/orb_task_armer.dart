@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import '../../core/host/host_platform_adapter.dart';
-import '../afk/afk_spawn_gate.dart';
 import '../core/opencode/opencode_http_service.dart';
 import '../events/orb_upstream_source.dart';
 import '../notify/notify_service_contract.dart';
@@ -49,7 +48,6 @@ class OrbTaskArmer {
     required this.orbsOf,
     required this.tasksOf,
     required this.notify,
-    required this.afkGate,
     required this.host,
     required this.resolveBackend,
     this.presets,
@@ -80,10 +78,6 @@ class OrbTaskArmer {
   /// (issue #212, #260): the root supplies `() => _notify`, so a settle
   /// after a `reloadNotify` pushes through the current sender.
   final NotifyServiceContract? Function() notify;
-
-  /// The AFK parallel-orbs cap, read live at each spawn (issue #379,
-  /// reshaped by spec #407 T5): the root supplies `() => _afk?.spawnGate()`.
-  final AfkSpawnGate? Function() afkGate;
 
   /// The host-platform adapter (issue #537): the home the tasks file
   /// resolves through — never a raw `$HOME` read (issue #596/#605).
@@ -171,7 +165,6 @@ class OrbTaskArmer {
           orbs: orbsOf()!,
           sessions: resolved,
           notify: notify,
-          afkGate: afkGate,
           upstreams: upstreams,
           host: host,
           presets: presets,
@@ -194,15 +187,12 @@ class OrbTaskArmer {
   ///   use, pointed at the orb's own ephemeral url with its derived password
   ///   (spec §7.1) — the probe reads the orb's registry, never the host-only
   ///   one.
-  /// - [afkGate] (issue #379, reshaped by spec #407 T5) — the AFK
-  ///   parallel-orbs cap, read live at each spawn from the AFK subsystem.
   /// - [file] — the app-owned tasks file
   ///   (`~/.config/opencodebridge/tasks.json`), resolved through the host
   ///   adapter's home (issue #596/#605: never a raw `$HOME` read).
   ///
-  /// [notify] and [afkGate] are the root's live-read closures (typed on the
-  /// notify domain's [NotifyServiceContract] and the AFK domain's
-  /// [AfkSpawnGate] value type); [upstreams] is the shared module (issue
+  /// [notify] is the root's live-read closure (typed on the notify domain's
+  /// [NotifyServiceContract]); [upstreams] is the shared module (issue
   /// #278). [sessions] is typed on the sessions domain's contract — the
   /// orb domain never names the sessions implementation (the structural
   /// guard, #501). [presets]/[presetImages] (issue #853) are the preset
@@ -215,7 +205,6 @@ class OrbTaskArmer {
     required OrbTaskContract orbs,
     required SessionsRepositoryContract sessions,
     required NotifyServiceContract? Function() notify,
-    required AfkSpawnGate? Function() afkGate,
     required OrbUpstreamSource upstreams,
     required HostPlatformAdapter host,
     OrbPresetStore? presets,
@@ -229,7 +218,6 @@ class OrbTaskArmer {
     upstreams: upstreams,
     modelService: (url, password) =>
         OpencodeHttpService(baseUrl: url, password: password),
-    afkGate: afkGate,
     presets: presets,
     presetImages: presetImages,
     imageDefaults: imageDefaults,

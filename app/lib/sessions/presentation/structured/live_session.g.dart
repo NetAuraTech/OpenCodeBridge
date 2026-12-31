@@ -57,7 +57,7 @@ final class LiveSessionProvider extends $NotifierProvider<LiveSession, int> {
   }
 }
 
-String _$liveSessionHash() => r'b630dc5d4f8faa6e12dfe92b2094e62e7813e507';
+String _$liveSessionHash() => r'a484a152ec35279a7bb076a6af264b74aa88256b';
 
 final class LiveSessionFamily extends $Family
     with $ClassFamilyOverride<LiveSession, int, int, int, String> {

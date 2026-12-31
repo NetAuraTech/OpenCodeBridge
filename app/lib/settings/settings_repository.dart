@@ -5,7 +5,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/app/app_mode.dart';
 import '../core/ui/locale.dart';
-import '../afk/model/afk_settings.dart';
 import '../sessions/model/pending_prompt.dart';
 import '../notify/quiet_hours.dart';
 import 'model/bridge_profile.dart';
@@ -17,9 +16,7 @@ import 'model/bridge_profile.dart';
 /// persisted list of named profiles plus a last-used marker, replacing the
 /// single tunnel URL), the theme choice
 /// (issue #49), the sessions sidebar's collapsed choice (issue #132), the
-/// push-event toggles (which become live with the push ticket), and the
-/// AFK agent's settings (spec #407, T1: the per-repo arming set, the
-/// parallel-orbs cap, and the model).
+/// push-event toggles (which become live with the push ticket).
 class SettingsRepository {
   SettingsRepository._(this._prefs);
 
@@ -49,16 +46,12 @@ class SettingsRepository {
   static const String _keyNotifyPermission = 'notify.permissionAsked';
   static const String _keyNotifyTurnEnded = 'notify.turnEnded';
   static const String _keyNotifyDocker = 'notify.dockerContainer';
-  static const String _keyNotifyAfkRun = 'notify.afkRun';
 
   /// The persisted quiet-hours schedule (issue #783), as a JSON object
   /// under `notify.quietHours`. Exposed so tests can seed it.
   static const String keyQuietHours = 'notify.quietHours';
   static const String _keyFirebaseProject = 'notify.firebaseProject';
   static const String _keySoundEvents = 'sound.events';
-  static const String _keyAfkArmedRepos = 'afk.armedRepos';
-  static const String _keyAfkParallelOrbs = 'afk.parallelOrbs';
-  static const String _keyAfkModel = 'afk.model';
   static const String _keyTailscaleExplainerDismissed =
       'client.tailscaleExplainerDismissed';
 
@@ -340,15 +333,6 @@ class SettingsRepository {
   set notifyDockerContainer(bool value) =>
       _prefs.setBool(_keyNotifyDocker, value);
 
-  /// Push toggle: an AFK run reached one of its two "look now" moments (its
-  /// PR opened, or it failed terminally — spec #376, T5). Off by default,
-  /// like the other push kinds, and **distinct from the AFK arming toggle**:
-  /// an armed-but-silenced system is a legitimate state (you can arm the
-  /// agent and still switch off its pings while you watch the Orbs tab).
-  bool get notifyAfkRun => _prefs.getBool(_keyNotifyAfkRun) ?? false;
-
-  set notifyAfkRun(bool value) => _prefs.setBool(_keyNotifyAfkRun, value);
-
   /// The quiet-hours schedule (issue #783): an explicit interval and
   /// timezone, sent to the bridge on device registration so its fan-out
   /// suppresses push per device. Disabled by default; a corrupt or
@@ -375,77 +359,6 @@ class SettingsRepository {
   bool get soundEvents => _prefs.getBool(_keySoundEvents) ?? true;
 
   set soundEvents(bool value) => _prefs.setBool(_keySoundEvents, value);
-
-  // --- The AFK agent (spec #407, T1: per-repo arming) ----------------------
-  //
-  // The server-mode "AFK agent" section: the per-repo arming (the set of
-  // armed `owner/repo` identities — arming itself arrives per-project in a
-  // later ticket, the app persists the set here under `afk.armedRepos`), the
-  // parallel-orbs cap (1–10, default 5), and the model (free text
-  // `provider/model[#variant]`, empty = no pin = the service's default). All
-  // persisted in this store under the `afk.` namespace and restored at
-  // launch; the in-process bridge is handed them at startup and on change.
-  // An empty armed set is the inert state.
-
-  /// The AFK arming: the set of armed repo identities (`owner/repo`),
-  /// persisted as a JSON list under `afk.armedRepos`. A fresh install is the
-  /// empty set (inert — no polling, no feed, no admission); a corrupt or
-  /// non-list value degrades to the empty set (tolerant read, never a throw).
-  Set<String> get afkArmedRepos {
-    final raw = _prefs.getString(_keyAfkArmedRepos);
-    if (raw == null) return const {};
-    final Object? decoded;
-    try {
-      decoded = jsonDecode(raw);
-    } catch (_) {
-      return const {};
-    }
-    if (decoded is! List) return const {};
-    return decoded.whereType<String>().toSet();
-  }
-
-  set afkArmedRepos(Set<String> value) {
-    if (value.isEmpty) {
-      _prefs.remove(_keyAfkArmedRepos);
-    } else {
-      _prefs.setString(_keyAfkArmedRepos, jsonEncode(value.toList()));
-    }
-  }
-
-  /// The AFK parallel-orbs cap (1–10, default 5). Validated at the bounds; a
-  /// stored value outside the range degrades to the default.
-  int get afkParallelOrbs {
-    final value =
-        _prefs.getInt(_keyAfkParallelOrbs) ?? AfkSettings.defaultParallelOrbs;
-    if (value < AfkSettings.minParallelOrbs ||
-        value > AfkSettings.maxParallelOrbs) {
-      return AfkSettings.defaultParallelOrbs;
-    }
-    return value;
-  }
-
-  set afkParallelOrbs(int value) => _prefs.setInt(_keyAfkParallelOrbs, value);
-
-  /// The AFK model: free text `provider/model[#variant]`, empty = no pin =
-  /// the service's default. A blank value is stored as empty.
-  String get afkModel => _prefs.getString(_keyAfkModel) ?? '';
-
-  set afkModel(String value) {
-    final trimmed = value.trim();
-    if (trimmed.isEmpty) {
-      _prefs.remove(_keyAfkModel);
-    } else {
-      _prefs.setString(_keyAfkModel, trimmed);
-    }
-  }
-
-  /// The AFK settings composed for the bridge (the value handed in-process at
-  /// startup and on change): the per-repo arming, the cap, and the model.
-  AfkSettings get afk => AfkSettings(
-    armedRepos: afkArmedRepos,
-    parallelOrbs: afkParallelOrbs,
-    model: afkModel,
-  );
 
   /// The mobile first-launch Tailscale explanation (issue #656, spec
   /// #652): dismissed once, in client mode, the explanation never shows

@@ -208,7 +208,7 @@ final class DockerTabControllerProvider
 }
 
 String _$dockerTabControllerHash() =>
-    r'1965846305bbbd533510152d9c533e062b7c5096';
+    r'5d70790fab2ef422a866175217e5b25b1a134f7a';
 
 /// The Docker tab's per-tab state (ADR-0011, tab scope): the fetched container
 /// rows and the compose projects — the data the list and the compose section

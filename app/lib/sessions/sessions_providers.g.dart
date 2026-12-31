@@ -283,18 +283,17 @@ abstract class _$EventsSource extends $Notifier<EventSource?> {
 /// The Sessions tab's per-tab state (ADR-0011, tab scope): the list's load
 /// lifecycle (the rows themselves live in the tab's [HomeListState] module,
 /// not here), each load's / action's in-flight flags and last error, and the
-/// decorative side-facts the rows read against (the orb records for the chips,
-/// the AFK project list). It is **tab-scoped** (auto-disposed when the tab's
+/// decorative side-facts the rows read against (the orb records for the
+/// chips). It is **tab-scoped** (auto-disposed when the tab's
 /// provider scope goes away), so the tab's state lives at the scope that owns
 /// it instead of on a `State` object that the `IndexedStack`'s keep-alive
 /// behaviour would never dispose.
 ///
 /// The bridge's sessions repository is read through the app-level
 /// [sessionsProvider]; this notifier owns the tab's data state and the
-/// loads/actions that populate and mutate it. The app root binds the app-level
-/// AFK context (mode, change callback, git-identity reader) once through
-/// [bindAfk]; the tab's presentation reads everything else through
-/// `ref.watch(sessionsTabControllerProvider)` and the controller's [list].
+/// loads/actions that populate and mutate it. The tab's presentation reads
+/// through `ref.watch(sessionsTabControllerProvider)` and the controller's
+/// [list].
 
 @ProviderFor(SessionsTabController)
 final sessionsTabControllerProvider = SessionsTabControllerProvider._();
@@ -302,35 +301,33 @@ final sessionsTabControllerProvider = SessionsTabControllerProvider._();
 /// The Sessions tab's per-tab state (ADR-0011, tab scope): the list's load
 /// lifecycle (the rows themselves live in the tab's [HomeListState] module,
 /// not here), each load's / action's in-flight flags and last error, and the
-/// decorative side-facts the rows read against (the orb records for the chips,
-/// the AFK project list). It is **tab-scoped** (auto-disposed when the tab's
+/// decorative side-facts the rows read against (the orb records for the
+/// chips). It is **tab-scoped** (auto-disposed when the tab's
 /// provider scope goes away), so the tab's state lives at the scope that owns
 /// it instead of on a `State` object that the `IndexedStack`'s keep-alive
 /// behaviour would never dispose.
 ///
 /// The bridge's sessions repository is read through the app-level
 /// [sessionsProvider]; this notifier owns the tab's data state and the
-/// loads/actions that populate and mutate it. The app root binds the app-level
-/// AFK context (mode, change callback, git-identity reader) once through
-/// [bindAfk]; the tab's presentation reads everything else through
-/// `ref.watch(sessionsTabControllerProvider)` and the controller's [list].
+/// loads/actions that populate and mutate it. The tab's presentation reads
+/// through `ref.watch(sessionsTabControllerProvider)` and the controller's
+/// [list].
 final class SessionsTabControllerProvider
     extends $NotifierProvider<SessionsTabController, SessionsTabState> {
   /// The Sessions tab's per-tab state (ADR-0011, tab scope): the list's load
   /// lifecycle (the rows themselves live in the tab's [HomeListState] module,
   /// not here), each load's / action's in-flight flags and last error, and the
-  /// decorative side-facts the rows read against (the orb records for the chips,
-  /// the AFK project list). It is **tab-scoped** (auto-disposed when the tab's
+  /// decorative side-facts the rows read against (the orb records for the
+  /// chips). It is **tab-scoped** (auto-disposed when the tab's
   /// provider scope goes away), so the tab's state lives at the scope that owns
   /// it instead of on a `State` object that the `IndexedStack`'s keep-alive
   /// behaviour would never dispose.
   ///
   /// The bridge's sessions repository is read through the app-level
   /// [sessionsProvider]; this notifier owns the tab's data state and the
-  /// loads/actions that populate and mutate it. The app root binds the app-level
-  /// AFK context (mode, change callback, git-identity reader) once through
-  /// [bindAfk]; the tab's presentation reads everything else through
-  /// `ref.watch(sessionsTabControllerProvider)` and the controller's [list].
+  /// loads/actions that populate and mutate it. The tab's presentation reads
+  /// through `ref.watch(sessionsTabControllerProvider)` and the controller's
+  /// [list].
   SessionsTabControllerProvider._()
     : super(
         from: null,
@@ -359,23 +356,22 @@ final class SessionsTabControllerProvider
 }
 
 String _$sessionsTabControllerHash() =>
-    r'3ef681571b5be8675d8a10d90bb4bbaf635effe6';
+    r'220629b1c6f04bc97ecb8573780f01715bdcd1d8';
 
 /// The Sessions tab's per-tab state (ADR-0011, tab scope): the list's load
 /// lifecycle (the rows themselves live in the tab's [HomeListState] module,
 /// not here), each load's / action's in-flight flags and last error, and the
-/// decorative side-facts the rows read against (the orb records for the chips,
-/// the AFK project list). It is **tab-scoped** (auto-disposed when the tab's
+/// decorative side-facts the rows read against (the orb records for the
+/// chips). It is **tab-scoped** (auto-disposed when the tab's
 /// provider scope goes away), so the tab's state lives at the scope that owns
 /// it instead of on a `State` object that the `IndexedStack`'s keep-alive
 /// behaviour would never dispose.
 ///
 /// The bridge's sessions repository is read through the app-level
 /// [sessionsProvider]; this notifier owns the tab's data state and the
-/// loads/actions that populate and mutate it. The app root binds the app-level
-/// AFK context (mode, change callback, git-identity reader) once through
-/// [bindAfk]; the tab's presentation reads everything else through
-/// `ref.watch(sessionsTabControllerProvider)` and the controller's [list].
+/// loads/actions that populate and mutate it. The tab's presentation reads
+/// through `ref.watch(sessionsTabControllerProvider)` and the controller's
+/// [list].
 
 abstract class _$SessionsTabController extends $Notifier<SessionsTabState> {
   SessionsTabState build();
