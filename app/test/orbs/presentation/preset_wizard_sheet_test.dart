@@ -21,11 +21,17 @@
 // bound outcome's **Change** re-opening the wizard at the picker (there is
 // no clear-default action, spec #846 story 11).
 //
-// The sheet is pumped through the `showModalBottomSheet` route it will be
-// opened in (the orb_detail_sheet_test idiom): the entry points are separate
+// Issue #901 gates the COMPOSITION and the PREVIEW on the SOURCE pick:
+// they configure the **new** preset only — an existing pick binds as-is
+// (#871), so the picked flow hides them — and opens the surface as a
+// centered dialog (the PresetFormDialog's idiom) instead of a
+// bottom-anchored sheet.
+//
+// The surface is pumped through the `showDialog` route it will be opened
+// in (#901, the orb_detail_sheet_test idiom): the entry points are separate
 // tickets (#874's create-orb gate, the invitation's action, a later
-// Change-default re-open), so this suite opens the sheet itself — the
-// route's modal barrier and the sheet inside it are part of what the tests
+// Change-default re-open), so this suite opens the surface itself — the
+// route's modal barrier and the dialog inside it are part of what the tests
 // pin, not a bare pump of the widget.
 
 import 'dart:async';
@@ -247,11 +253,11 @@ class _FakeOrbsRepository extends OrbsRepository {
   }
 }
 
-/// Pumps the wizard through the bottom-sheet route over [orbsProvider]
-/// (and the settings locale, when seeded). The sheet slides in over the
-/// default 250 ms bottom-sheet animation — the clock has to advance past it
-/// (the orbs-tab tests' `_openWizard` idiom) — then the sheet's deferred
-/// loads land on one more frame (the fake's fetches are microtasks).
+/// Pumps the wizard through the centered-dialog route (#901) over
+/// [orbsProvider] (and the settings locale, when seeded). The dialog opens
+/// over the route's default 150 ms animation — the clock has to advance
+/// past it — then the surface's deferred loads land on one more frame (the
+/// fake's fetches are microtasks).
 /// [projectId] is the sheet's detection subject (issue #869): `null` reads
 /// no detection.
 Future<_FakeOrbsRepository> _pumpWizard(
@@ -292,9 +298,8 @@ Future<_FakeOrbsRepository> _pumpWizard(
           body: Builder(
             builder: (context) => TextButton(
               key: const ValueKey('open-wizard'),
-              onPressed: () => showModalBottomSheet<void>(
+              onPressed: () => showDialog<void>(
                 context: context,
-                isScrollControlled: true,
                 builder: (_) => PresetWizardSheet(projectId: projectId),
               ),
               child: const Text('open'),
@@ -326,28 +331,46 @@ bool _chipSelected(WidgetTester tester, String name) => tester
 
 void main() {
   group('PresetWizardSheet (issue #868)', () {
-    testWidgets('the wizard is one scrollable bottom sheet scaffolded in three '
-        'sections', (tester) async {
+    testWidgets('the wizard is one scrollable centered dialog scaffolded in '
+        'three sections', (tester) async {
       await _pumpWizard(tester, presets: [_webStackPreset]);
 
-      // The bottom-sheet route (the create-orb sheet's route): the sheet
-      // is a route's content over a modal barrier.
-      expect(find.byType(BottomSheet), findsOneWidget);
+      // The centered-dialog route (#901): the dialog is a route's content
+      // over a modal barrier.
+      expect(find.byType(Dialog), findsOneWidget);
       expect(find.byType(ModalBarrier), findsWidgets);
 
-      // One scrollable wraps the whole sheet, and every section lives
-      // inside it — the create-orb sheet's shape (spec #846: "one
-      // scrollable bottom sheet").
+      // One scrollable wraps the whole surface, and every section lives
+      // inside it (the create-orb sheet's shape, spec #846).
       final scrollable = find.descendant(
-        of: find.byType(BottomSheet),
+        of: find.byType(Dialog),
         matching: find.byType(SingleChildScrollView),
       );
       expect(scrollable, findsOneWidget);
 
-      // The three-section scaffold: SOURCE, COMPOSITION, PREVIEW — each
-      // a keyed section container inside the scrollable. SOURCE (#868),
-      // COMPOSITION (#869) and PREVIEW (#870) are built; the confirm
-      // (#871) stays a slot.
+      // Nothing is picked yet (#901's gate): the SOURCE section stands,
+      // the COMPOSITION and the PREVIEW — the new flow's inputs — are
+      // hidden, and the confirm has no output to bind yet.
+      expect(
+        find.byKey(const ValueKey('preset-wizard-source-section')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('preset-wizard-composition-section')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('preset-wizard-preview-section')),
+        findsNothing,
+      );
+      expect(find.byKey(const ValueKey('preset-wizard-confirm')), findsNothing);
+
+      // Picking "create a new one" activates the new composition (#868's
+      // handoff): the three-section scaffold stands — SOURCE, COMPOSITION
+      // and PREVIEW (#869/#870) — each a keyed section container inside
+      // the scrollable.
+      await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+      await tester.pump();
       for (final section in [
         'preset-wizard-source-section',
         'preset-wizard-composition-section',
@@ -371,6 +394,55 @@ void main() {
       // The wizard's title and its close control.
       expect(find.text('Image preset wizard'), findsOneWidget);
       expect(find.byKey(const ValueKey('preset-wizard-close')), findsOneWidget);
+    });
+
+    testWidgets('the composition and preview appear only for the new pick '
+        '(#901)', (tester) async {
+      await _pumpWizard(tester, presets: [_webStackPreset]);
+
+      // No pick yet: the new flow's inputs are hidden — nothing is
+      // configured until the human chooses.
+      expect(
+        find.byKey(const ValueKey('preset-wizard-composition-section')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('preset-wizard-preview-section')),
+        findsNothing,
+      );
+
+      // Picking the existing preset: it binds as-is at the confirm (#871)
+      // — the composition configures nothing, so it stays hidden; the
+      // confirm section stands (the bind flow renders in both modes).
+      await tester.tap(find.byKey(const ValueKey('preset-source-web-stack')));
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('preset-wizard-composition-section')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('preset-wizard-preview-section')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('preset-wizard-confirm-section')),
+        findsOneWidget,
+      );
+
+      // Picking "create a new one": the composition and the preview —
+      // the new flow's inputs — appear, and the confirm stands beside
+      // them ("create the preset and set as default").
+      await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('preset-wizard-composition-section')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('preset-wizard-preview-section')),
+        findsOneWidget,
+      );
+      expect(find.text('Create the preset and set as default'), findsOneWidget);
     });
 
     testWidgets(
@@ -494,6 +566,10 @@ void main() {
       settings.locale = AppLocale.french;
 
       await _pumpWizard(tester, presets: [_webStackPreset], settings: settings);
+      // #901's gate: the COMPOSITION and the PREVIEW render for the new
+      // pick — the FR copy asserts against the activated surface.
+      await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+      await tester.pump();
 
       expect(find.text('Assistant de préréglage d’image'), findsOneWidget);
       expect(find.text('Source'), findsOneWidget);
@@ -513,12 +589,12 @@ void main() {
       expect(find.text('Create a new one'), findsNothing);
     });
 
-    testWidgets('the close button pops the sheet', (tester) async {
+    testWidgets('the close button pops the dialog', (tester) async {
       await _pumpWizard(tester, presets: [_webStackPreset]);
 
       await tester.tap(find.byKey(const ValueKey('preset-wizard-close')));
       await tester.pumpAndSettle();
-      expect(find.byType(BottomSheet), findsNothing);
+      expect(find.byType(Dialog), findsNothing);
       expect(find.text('Image preset wizard'), findsNothing);
     });
   });
@@ -628,14 +704,18 @@ void main() {
         );
 
         // Picking the existing preset binds it as-is at the confirm (#871)
-        // — the composition is not the detection pre-fill case.
+        // — the composition is not the detection pre-fill case: #901 gates
+        // it off the picked flow entirely.
         await tester.tap(find.byKey(const ValueKey('preset-source-web-stack')));
         await tester.pump();
-        expect(_chipSelected(tester, 'node'), isFalse);
-        expect(_chipSelected(tester, 'postgres'), isFalse);
+        expect(
+          find.byKey(const ValueKey('preset-wizard-composition-section')),
+          findsNothing,
+        );
 
         // Picking "create a new one" activates the pre-fill (the read
-        // already answered — the pick applies what landed).
+        // already answered — the pick applies what landed): the
+        // composition appears, every detection pre-selected.
         await tester.tap(find.byKey(const ValueKey('preset-source-new')));
         await tester.pump();
         expect(_chipSelected(tester, 'node'), isTrue);
@@ -647,6 +727,9 @@ void main() {
       tester,
     ) async {
       await _pumpWizard(tester, catalogue: _catalogueRows);
+      // #901's gate: the composition fields render for the new pick.
+      await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+      await tester.pump();
 
       // The free apt lists are the form dialog's editable fields (#866):
       // what the human types is what the field carries.
@@ -675,6 +758,9 @@ void main() {
       'errors',
       (tester) async {
         await _pumpWizard(tester, catalogue: _catalogueRows);
+        // #901's gate: the name field renders for the new pick.
+        await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+        await tester.pump();
 
         final name = find.byKey(const ValueKey('preset-wizard-name-field'));
         await tester.ensureVisible(name);
@@ -1241,6 +1327,12 @@ void main() {
           findsOneWidget,
         );
         expect(_groupValue(tester), isNull);
+        // #901's gate: at the picker nothing is picked, so the composition
+        // and the preview are hidden again.
+        expect(
+          find.byKey(const ValueKey('preset-wizard-composition-section')),
+          findsNothing,
+        );
         expect(
           find.byKey(const ValueKey('preset-wizard-confirm')),
           findsNothing,
@@ -1251,6 +1343,10 @@ void main() {
           ),
           findsNothing,
         );
+        // The composition is reset: re-activating the new pick (#901's
+        // gate) surfaces the empty name field.
+        await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+        await tester.pump();
         expect(tester.widget<TextFormField>(name).controller?.text, isEmpty);
         expect(
           find.byKey(const ValueKey('preset-source-web-new')),

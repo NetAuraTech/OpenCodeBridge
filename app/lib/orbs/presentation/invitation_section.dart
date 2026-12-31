@@ -183,9 +183,9 @@ class InvitationSection extends ConsumerWidget {
 
   /// The row's action (issue #892): the preset wizard (#868–#871) opens
   /// over the row's project through the create-orb gate's idiom (#874) —
-  /// the same [PresetWizardSheet] surface, the same bottom-sheet route,
-  /// the project the row acts on. The wizard may bind the project's image
-  /// default (#871), so the invitation re-reads on the return: its
+  /// the same [PresetWizardSheet] surface, the same centered-dialog route
+  /// (#901), the project the row acts on. The wizard may bind the project's
+  /// image default (#871), so the invitation re-reads on the return: its
   /// presence follows the data (issue #872) — the configured row goes on
   /// the next read, and a declined wizard leaves it standing.
   Future<void> _openWizard(
@@ -193,10 +193,9 @@ class InvitationSection extends ConsumerWidget {
     WidgetRef ref,
     String projectId,
   ) async {
-    await showModalBottomSheet<void>(
+    await showDialog<void>(
       context: context,
-      isScrollControlled: true,
-      builder: (wizardContext) => PresetWizardSheet(projectId: projectId),
+      builder: (_) => PresetWizardSheet(projectId: projectId),
     );
     if (context.mounted) {
       unawaited(ref.read(orbInvitationProvider.notifier).load());

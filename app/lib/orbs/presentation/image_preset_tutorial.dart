@@ -7,10 +7,10 @@
 /// provenance the orb card names (GLOSSARY: Image preset, Catalogue,
 /// Toolchain, Image default, Legacy image).
 ///
-/// The sheet mirrors the create-orb sheet pattern (spec §9.3): a bottom
-/// sheet, scrollable content capped at 70% of the screen, a close
-/// control. The inline paragraph and the trigger live in the invitation
-/// section; the sheet's content is static localized copy — no reads, no
+/// The surface opens as a **centered dialog** (#901, the PresetFormDialog's
+/// idiom): scrollable content capped at 70% of the screen and a sane max
+/// width, a close control. The inline paragraph and the trigger live in the
+/// invitation section; the content is static localized copy — no reads, no
 /// state of its own.
 library;
 
@@ -20,11 +20,11 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/ui/locale.dart';
 import '../../settings/settings_providers.dart';
 
-/// Opens the tutorial sheet from the invitation's trigger (issue #873).
+/// Opens the tutorial surface from the invitation's trigger (issue #873) —
+/// the centered-dialog route (#901), not a bottom-anchored sheet.
 Future<void> showImagePresetTutorial(BuildContext context) {
-  return showModalBottomSheet<void>(
+  return showDialog<void>(
     context: context,
-    isScrollControlled: true,
     builder: (_) => const ImagePresetTutorialSheet(),
   );
 }
@@ -53,10 +53,14 @@ class ImagePresetTutorialSheet extends ConsumerWidget {
     final l10n = AppLocalizations(
       ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
     );
-    return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+    // The centered-dialog surface (#901, the PresetFormDialog's idiom):
+    // the Dialog root, the 70% height cap, a sane max width, and the
+    // scrollable content. The view-inset bottom padding was the bottom
+    // sheet's keyboard artifact — the centered route drops it.
+    return Dialog(
       child: ConstrainedBox(
         constraints: BoxConstraints(
+          maxWidth: 480,
           maxHeight: MediaQuery.sizeOf(context).height * 0.7,
         ),
         child: SingleChildScrollView(

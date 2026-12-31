@@ -749,9 +749,9 @@ Future<void> _openWizard(WidgetTester tester) async {
   await tester.pump();
 }
 
-/// The invitation's tutorial trigger (issue #873) opens the sheet: the
-/// sheet slides in over the default 250 ms bottom-sheet animation, so the
-/// clock has to advance past it — the same pattern as [_openWizard].
+/// The invitation's tutorial trigger (issue #873) opens the surface: the
+/// centered dialog (#901) opens over the route's default 150 ms animation,
+/// so the clock has to advance past it — the same pattern as [_openWizard].
 Future<void> _openTutorial(WidgetTester tester) async {
   await tester.tap(find.byKey(const ValueKey('invitation-tutorial-trigger')));
   await tester.pump();
@@ -760,8 +760,8 @@ Future<void> _openTutorial(WidgetTester tester) async {
 }
 
 /// The invitation row's wizard action (issue #892) opens the preset
-/// wizard over the row's project: the sheet slides in over the default
-/// 250 ms bottom-sheet animation — the same pattern as [_openWizard].
+/// wizard over the row's project: the centered dialog (#901) opens over
+/// the route's default 150 ms animation — the same pattern as [_openWizard].
 Future<void> _openInvitationWizard(
   WidgetTester tester,
   String projectId,

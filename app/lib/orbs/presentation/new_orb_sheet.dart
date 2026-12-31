@@ -113,10 +113,12 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
       // thread between configuring and creating is never lost.
       if (!await _hasImageDefault(projectId)) {
         if (!mounted) return;
-        await showModalBottomSheet<void>(
+        // The wizard opens as a centered dialog (#901, the
+        // PresetFormDialog's idiom) over the sheet — the create-orb
+        // sheet stays bottom-anchored underneath it.
+        await showDialog<void>(
           context: context,
-          isScrollControlled: true,
-          builder: (wizardContext) => PresetWizardSheet(projectId: projectId),
+          builder: (_) => PresetWizardSheet(projectId: projectId),
         );
         // The invitation follows the data (the wizard may have bound the
         // default): the tab re-reads it, so the hint and the section
