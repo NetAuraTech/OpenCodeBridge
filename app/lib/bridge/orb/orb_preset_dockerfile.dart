@@ -44,13 +44,18 @@ import 'orb_catalogue_recipes.dart';
 import 'orb_embedded.dart';
 import 'orb_preset_store.dart';
 
-/// A Catalogue pick the app carries no install recipe for yet (issue
-/// #851): the descriptor picked an entry the Catalogue carries (#847) but
-/// the app ships no mechanism for — generation refuses with the pick named
-/// rather than silently dropping the layer (the image would carry a pick
-/// it does not install). The recipe lands with the entry's recipe ticket
-/// (go's landed with #858; php's is still ahead); the refusal lifts with
-/// it.
+/// A Catalogue pick neither carrier resolves (issue #851, extended by
+/// #907): the descriptor picked an entry the Catalogue carries (#847)
+/// whose install is carried by neither the base image nor an install
+/// recipe ([OrbCatalogue.isSatisfiable]) — generation refuses with the
+/// pick named rather than silently dropping the layer (the image would
+/// carry a pick it does not install). The recipe lands with the entry's
+/// recipe ticket; the refusal lifts with it. Every catalogue entry is
+/// satisfiable today (the eight base-carried entries resolve through the
+/// base image, python/go/mysql through their recipes), so the refusal is
+/// the defensive twin of the create/bind validation —
+/// [OrbPresetStore] refuses the same pick with the same reason before an
+/// image is ever ensured.
 class OrbPresetRecipeMissingError implements Exception {
   const OrbPresetRecipeMissingError(this.pick, this.message);
 
@@ -82,15 +87,18 @@ abstract class OrbPresetDockerfile {
   /// the packages install on top of them (spec §5.1).
   ///
   /// A pick the Catalogue does not carry is [OrbToolchainUnknownError]; a
-  /// pick whose entry carries no recipe yet is
-  /// [OrbPresetRecipeMissingError]; a malformed pick/addition field, or a
-  /// free apt package/source outside its content rule (a bare Debian
+  /// pick whose entry carries no install recipe resolves through the base
+  /// image when the entry is base-carried (issue #907 — no layer, the
+  /// base's Dockerfile installs it), and a pick neither carrier resolves
+  /// is [OrbPresetRecipeMissingError]; a malformed pick/addition field, or
+  /// a free apt package/source outside its content rule (a bare Debian
   /// token, the strict https `deb`/`deb-src` shape), is
   /// [OrbPresetInvalidError] — the descriptor store's family (issue
   /// #850), never a silently wrong Dockerfile.
   static String generate({
     required String baseTag,
     required Map<String, Object?> descriptor,
+    bool Function(String pick)? satisfiable,
   }) {
     final name = _descriptorName(descriptor);
     final toolchains = _pickList(descriptor, 'toolchains');
@@ -144,15 +152,29 @@ abstract class OrbPresetDockerfile {
 
     // One layer per Catalogue pick, in the Catalogue's order — the
     // toolchains first, then the services (the node recipe first, #851).
+    // A pick resolves through either carrier (issue #907): the install
+    // recipe ships when the app carries one (recipe-first — the recipe
+    // layer wins even when the base also carries the entry, node's #851
+    // behavior); a pick with no recipe resolves through the base image
+    // when the oracle answers it satisfiable — no layer, the base's
+    // Dockerfile already installs the entry. A pick neither carrier
+    // resolves is the named refusal ([OrbPresetRecipeMissingError]),
+    // never a silently version-less image. The [satisfiable] seam
+    // replaces the oracle — the tests' route to the refusal (every
+    // catalogue entry is satisfiable today, so the real predicate never
+    // refuses).
+    final oracle = satisfiable ?? OrbCatalogue.isSatisfiable;
     final recipes = <OrbCatalogueRecipe>[];
     for (final entry in OrbCatalogue.entries) {
       if (!picks.contains(entry.name)) continue;
       final recipe = OrbCatalogueRecipes.recipeFor(entry.name);
       if (recipe == null) {
+        if (oracle(entry.name)) continue;
         throw OrbPresetRecipeMissingError(
           entry.name,
-          'the catalogue entry "${entry.name}" carries no install recipe '
-          'yet — its recipe lands with the entry\'s recipe ticket',
+          'the catalogue entry "${entry.name}" is carried by neither the '
+          'base image nor an install recipe — its recipe lands with the '
+          'entry\'s recipe ticket',
         );
       }
       recipes.add(recipe);
@@ -300,10 +322,14 @@ abstract class OrbPresetDockerfile {
     for (final entry in OrbCatalogue.entries) {
       if (!picks.contains(entry.name)) continue;
       final recipe = OrbCatalogueRecipes.recipeFor(entry.name);
-      // A pick the app carries no recipe for cannot reach here: the
+      // A pick the app carries no recipe for stamps no line: a
+      // base-carried pick (issue #907) resolves through the base image —
+      // its install is the base's own, no generated ARG rides with it —
+      // and a pick neither carrier resolves cannot reach here (the
       // descriptor's image is ensured (generated) before the create, and
-      // [generate] refuses a recipe-less pick — the skip is the defensive
-      // twin of that refusal, never a silently version-less line.
+      // [generate] refuses it; the store's create/bind validation
+      // refuses it earlier still). The skip is the defensive twin of
+      // that refusal, never a silently version-less line.
       if (recipe == null) continue;
       for (final arg in recipe.args) {
         lines.add('$arg=${_pin(pins, arg)}');
@@ -326,11 +352,13 @@ abstract class OrbPresetDockerfile {
   static Future<Directory> materialize({
     required OrbBuildContext context,
     required Map<String, Object?> descriptor,
+    bool Function(String pick)? satisfiable,
   }) async {
     final name = _descriptorName(descriptor);
     final dockerfile = generate(
       baseTag: context.expectedTag(),
       descriptor: descriptor,
+      satisfiable: satisfiable,
     );
     final dir = context.presetContextDir(name);
     await dir.create(recursive: true);

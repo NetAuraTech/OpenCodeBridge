@@ -362,14 +362,28 @@ void main() {
       }
       if (request.method == 'GET' && path == '/api/orb/catalogue') {
         // The catalogue read (issue #847): the app's Catalogue — the rows
-        // the wizard's COMPOSITION chips render from (issue #869).
+        // the wizard's COMPOSITION chips render from (issue #869). The
+        // `satisfiable` field (issue #907) is exercised here: the row
+        // carries the statement, and the row without it degrades to
+        // satisfiable (the older-bridge answer — the client's default).
         response.headers.contentType = ContentType.json;
         response.statusCode = HttpStatus.ok;
         response.write(
           jsonEncode({
             'entries': [
-              {'name': 'node', 'kind': 'toolchain', 'version': '22.14.0'},
-              {'name': 'postgres', 'kind': 'service', 'version': '16'},
+              {
+                'name': 'node',
+                'kind': 'toolchain',
+                'version': '22.14.0',
+                'satisfiable': true,
+              },
+              {
+                'name': 'postgres',
+                'kind': 'service',
+                'version': '16',
+                'satisfiable': false,
+              },
+              {'name': 'redis', 'kind': 'service', 'version': '7.4.0'},
             ],
           }),
         );
@@ -899,23 +913,30 @@ void main() {
   });
 
   group('OrbsRepository catalogue and stack reads (issue #869)', () {
-    test(
-      'listCatalogue decodes the catalogue entries — name, kind, pin',
-      () async {
-        expect(await client.listCatalogue(), [
-          const OrbCatalogueRow(
-            name: 'node',
-            kind: OrbCatalogueKind.toolchain,
-            version: '22.14.0',
-          ),
-          const OrbCatalogueRow(
-            name: 'postgres',
-            kind: OrbCatalogueKind.service,
-            version: '16',
-          ),
-        ]);
-      },
-    );
+    test('listCatalogue decodes the catalogue entries — name, kind, pin, '
+        'satisfiable (issue #907)', () async {
+      expect(await client.listCatalogue(), [
+        const OrbCatalogueRow(
+          name: 'node',
+          kind: OrbCatalogueKind.toolchain,
+          version: '22.14.0',
+          satisfiable: true,
+        ),
+        const OrbCatalogueRow(
+          name: 'postgres',
+          kind: OrbCatalogueKind.service,
+          version: '16',
+          satisfiable: false,
+        ),
+        // The row without the field degrades to satisfiable (the
+        // older-bridge answer — the client's default).
+        const OrbCatalogueRow(
+          name: 'redis',
+          kind: OrbCatalogueKind.service,
+          version: '7.4.0',
+        ),
+      ]);
+    });
 
     test('listStacks sends the project query and decodes the stacks', () async {
       expect(await client.listStacks('p1'), [

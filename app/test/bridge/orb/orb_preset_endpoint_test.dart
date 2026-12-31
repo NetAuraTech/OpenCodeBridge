@@ -772,4 +772,95 @@ void main() {
       }
     });
   });
+
+  group('POST/PUT /api/orb/presets — the pick carriers (issue #907)', () {
+    // The store's satisfiability validation (issue #907): a pick resolves
+    // through either carrier — the base image installs it or the app ships
+    // an install recipe ([OrbCatalogue.isSatisfiable]) — and a pick neither
+    // carries is refused with the generator's named reason
+    // (`preset_recipe_missing`), the same rule the create/bind validation
+    // applies. Every catalogue entry is satisfiable today, so the refusal
+    // is reached through the store's oracle seam.
+    late Directory dir;
+    late OrbPresetStore store;
+    late BridgeServer server;
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('oc-orb-presets-carriers');
+      store = OrbPresetStore(
+        dir: Directory('${dir.path}/presets'),
+        pickSatisfiable: (name) => name != 'php',
+      );
+      server = await BridgeServer.start(port: 0, presets: store);
+    });
+
+    tearDown(() async {
+      await server.stop();
+      await dir.delete(recursive: true);
+    });
+
+    test('a create whose pick resolves through no carrier is refused, '
+        'nothing stored (issue #907)', () async {
+      // php is base-carried today; the oracle seam says it is not — the
+      // create refuses with the family's named reason, and the tier stays
+      // empty: a descriptor no image could satisfy is never stored.
+      final (status, body) = await _postRaw(
+        server.baseUri,
+        'api/orb/presets',
+        jsonEncode({
+          'name': 'dev',
+          'toolchains': ['php'],
+        }),
+      );
+
+      expect(status, 400);
+      final refused = jsonDecode(body) as Map<String, Object?>;
+      expect(refused['error'], 'preset_recipe_missing');
+      expect(refused['pick'], 'php');
+      final details = refused['details'] as String?;
+      expect(details, isNotNull);
+      expect(details, contains('php'));
+      expect(details, contains('recipe'));
+      expect(File('${dir.path}/presets/dev').existsSync(), isFalse);
+    });
+
+    test('an edit whose pick resolves through no carrier is refused, the '
+        'stored descriptor untouched (issue #907)', () async {
+      // Seed a satisfiable descriptor, then edit it onto an
+      // unsatisfiable pick: the refusal leaves the stored descriptor as it
+      // was — the edit never half-replaces.
+      await _postRaw(
+        server.baseUri,
+        'api/orb/presets',
+        jsonEncode({
+          'name': 'dev',
+          'toolchains': ['node'],
+        }),
+      );
+
+      final (status, body) = await _putRaw(
+        server.baseUri,
+        'api/orb/presets',
+        jsonEncode({
+          'name': 'dev',
+          'toolchains': ['php'],
+        }),
+      );
+
+      expect(status, 400);
+      final refused = jsonDecode(body) as Map<String, Object?>;
+      expect(refused['error'], 'preset_recipe_missing');
+      expect(refused['pick'], 'php');
+      // The stored descriptor is untouched by the refused edit.
+      final file = File('${dir.path}/presets/dev');
+      expect(file.existsSync(), isTrue);
+      expect(jsonDecode(file.readAsStringSync()), {
+        'name': 'dev',
+        'toolchains': ['node'],
+        'services': <String>[],
+        'packages': <String>[],
+        'sources': <String>[],
+      });
+    });
+  });
 }

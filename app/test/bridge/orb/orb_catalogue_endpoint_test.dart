@@ -9,8 +9,11 @@ import 'package:opencodebridge/bridge/orb/orb_embedded.dart';
 /// answers the app's Catalogue — the eight entries whose install recipes
 /// ship in the image plus mysql (issue #859), python (issue #857) and go
 /// (issue #858, the third entry whose recipe lands in a preset image), each
-/// with its name, its kind (toolchain or service) and its resolved pinned
-/// version. Tested at the bridge HTTP seam (the One boundary), prior art:
+/// with its name, its kind (toolchain or service), its resolved pinned
+/// version and the additive `satisfiable` statement (issue #907: whether a
+/// pick of the entry resolves — the base image carries its install or the
+/// app ships an install recipe). Tested at the bridge HTTP seam (the One
+/// boundary), prior art:
 /// the orb endpoint test family (`orb_endpoint_test.dart`,
 /// `orb_rebuild_endpoint_test.dart`).
 Future<(int, String)> _get(Uri base, String path) async {
@@ -50,7 +53,7 @@ void main() {
     });
 
     test('200 with the catalogue\'s entries — name, kind, resolved pinned '
-        'version', () async {
+        'version, satisfiable', () async {
       // The pins are the image definition's ARG defaults, hardcoded here as
       // the independent expectations (the issue #354 convention: the
       // endpoint resolves them off the Dockerfile and a hand-maintained
@@ -68,18 +71,76 @@ void main() {
       // #858), the toolchain whose recipe lands in a preset image: the
       // official dl.google.com/go tarball, pinned to the bare version (no
       // `v` prefix) with its published sha256 verified before install.
+      // The `satisfiable` field (issue #907): every entry resolves today —
+      // the base image installs the eight base-carried entries, the recipes
+      // carry python/go/mysql.
       const expected = [
-        {'name': 'node', 'kind': 'toolchain', 'version': '22.14.0'},
-        {'name': 'php', 'kind': 'toolchain', 'version': '8.5'},
-        {'name': 'flutter', 'kind': 'toolchain', 'version': '3.50.1'},
-        {'name': 'rust', 'kind': 'toolchain', 'version': '1.100.1'},
-        {'name': 'python', 'kind': 'toolchain', 'version': '3.13.18+20261215'},
-        {'name': 'go', 'kind': 'toolchain', 'version': '1.27.5'},
-        {'name': 'postgres', 'kind': 'service', 'version': '16'},
-        {'name': 'redis', 'kind': 'service', 'version': '7.4.0'},
-        {'name': 'typesense', 'kind': 'service', 'version': '28.0'},
-        {'name': 'mailhog', 'kind': 'service', 'version': '1.0.1'},
-        {'name': 'mysql', 'kind': 'service', 'version': '8.4.13'},
+        {
+          'name': 'node',
+          'kind': 'toolchain',
+          'version': '22.14.0',
+          'satisfiable': true,
+        },
+        {
+          'name': 'php',
+          'kind': 'toolchain',
+          'version': '8.5',
+          'satisfiable': true,
+        },
+        {
+          'name': 'flutter',
+          'kind': 'toolchain',
+          'version': '3.50.1',
+          'satisfiable': true,
+        },
+        {
+          'name': 'rust',
+          'kind': 'toolchain',
+          'version': '1.100.1',
+          'satisfiable': true,
+        },
+        {
+          'name': 'python',
+          'kind': 'toolchain',
+          'version': '3.13.18+20261215',
+          'satisfiable': true,
+        },
+        {
+          'name': 'go',
+          'kind': 'toolchain',
+          'version': '1.27.5',
+          'satisfiable': true,
+        },
+        {
+          'name': 'postgres',
+          'kind': 'service',
+          'version': '16',
+          'satisfiable': true,
+        },
+        {
+          'name': 'redis',
+          'kind': 'service',
+          'version': '7.4.0',
+          'satisfiable': true,
+        },
+        {
+          'name': 'typesense',
+          'kind': 'service',
+          'version': '28.0',
+          'satisfiable': true,
+        },
+        {
+          'name': 'mailhog',
+          'kind': 'service',
+          'version': '1.0.1',
+          'satisfiable': true,
+        },
+        {
+          'name': 'mysql',
+          'kind': 'service',
+          'version': '8.4.13',
+          'satisfiable': true,
+        },
       ];
 
       final (status, body) = await _get(server.baseUri, 'api/orb/catalogue');

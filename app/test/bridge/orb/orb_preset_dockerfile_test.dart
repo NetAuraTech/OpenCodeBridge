@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_catalogue.dart';
+import 'package:opencodebridge/bridge/orb/orb_catalogue_recipes.dart';
 import 'package:opencodebridge/bridge/orb/orb_preset_dockerfile.dart';
 import 'package:opencodebridge/bridge/orb/orb_preset_store.dart';
 import 'package:opencodebridge/core/host/host_path_join.dart';
@@ -17,7 +18,10 @@ import '../../support/posix_skip.dart';
 /// three acceptance criteria: the Dockerfile is `FROM orb:base-<hash>` +
 /// the node layer + the pin ARG; the build-time pin enforcement fails the
 /// build on version drift; the generation is deterministic (the output
-/// verifiable without a build).
+/// verifiable without a build). Issue #907: a pick resolves through
+/// either carrier — the base image installs the base-carried entries (no
+/// layer, no refusal), the recipes install the rest — and a pick neither
+/// carrier resolves is the named refusal.
 void main() {
   // The tracer bullet's descriptor: the node pick, nothing else.
   const nodeDescriptor = <String, Object?>{
@@ -142,10 +146,41 @@ void main() {
       expect(bare, isNot(first));
     });
 
-    test('a pick whose entry carries no recipe yet is a named refusal', () {
-      // The Catalogue carries php (#847) but the app ships no recipe for
-      // it yet: generation refuses with the pick named, never a
-      // Dockerfile silently missing the layer.
+    test('a base-carried pick resolves through the base image — no layer, '
+        'no refusal (issue #907)', () {
+      // Every base-carried entry the app ships no recipe for — the base
+      // image's Dockerfile layers install it (php, flutter, rust,
+      // postgres, redis, typesense, mailhog): the pick resolves as the
+      // base satisfies it — the generated Dockerfile carries no install
+      // layer and no pin ARG for the pick, and generation does not
+      // refuse. (node is dual-carried — its recipe wins at generation,
+      // #851's behavior — so it is not in this set; the recipe entries
+      // are covered by their own groups.)
+      for (final entry in OrbCatalogue.entries) {
+        if (!entry.baseCarried) continue;
+        if (OrbCatalogueRecipes.recipeFor(entry.name) != null) continue;
+        final dockerfile = OrbPresetDockerfile.generate(
+          baseTag: 'orb:base-abc123def456',
+          descriptor: {
+            'name': 'app',
+            entry.kind.wire: [entry.name],
+          },
+        );
+        expect(dockerfile, contains('FROM orb:base-abc123def456'));
+        expect(dockerfile, isNot(contains('ARG ')), reason: entry.name);
+        expect(dockerfile, isNot(contains('RUN ')), reason: entry.name);
+      }
+    });
+
+    test('a pick neither carrier resolves is a named refusal — the seam '
+        'reaches it (issue #907)', () {
+      // Every catalogue entry is satisfiable today (the base carries eight
+      // of them, the recipes carry the rest), so the refusal is reached
+      // through the oracle seam: a pick the oracle says is unsatisfiable
+      // refuses with the pick named — neither the base image nor an
+      // install recipe carries it, and its recipe lands with the entry's
+      // recipe ticket (the same reason the store's create/bind validation
+      // refuses).
       expect(
         () => OrbPresetDockerfile.generate(
           baseTag: 'orb:base-abc123def456',
@@ -153,13 +188,16 @@ void main() {
             'name': 'php-dev',
             'toolchains': ['php'],
           },
+          satisfiable: (name) => false,
         ),
         throwsA(
-          isA<OrbPresetRecipeMissingError>().having(
-            (e) => e.pick,
-            'pick',
-            'php',
-          ),
+          isA<OrbPresetRecipeMissingError>()
+              .having((e) => e.pick, 'pick', 'php')
+              .having(
+                (e) => e.message,
+                'message',
+                allOf(contains('php'), contains('recipe')),
+              ),
         ),
       );
     });

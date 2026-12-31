@@ -215,6 +215,75 @@ void main() {
     });
   });
 
+  group('POST /api/orb/image-defaults — the pick carriers (issue #907)', () {
+    // The set surface validates the stored descriptor's picks before the
+    // reference binds (issue #907): a pick neither the base image nor an
+    // install recipe carries is the family's named 400
+    // `preset_recipe_missing` — never a reference to a preset that could
+    // never build an image. Every catalogue entry is satisfiable today, so
+    // the refusal is reached through the store's oracle seam; the
+    // descriptor arrives out-of-band (the tier is API-mutated — a file that
+    // got there any other way still resolves through `require`, which
+    // answers the row as stored, so the endpoint's own validation is what
+    // refuses the reference).
+    late Directory dir;
+    late BridgeServer server;
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp(
+        'oc-orb-image-defaults-carriers',
+      );
+      final presets = Directory('${dir.path}/presets');
+      await presets.create(recursive: true);
+      // The out-of-band descriptor: a stored preset whose pick no carrier
+      // resolves — `require` resolves it (the file is named after its
+      // name), the endpoint's validation refuses the reference.
+      File('${presets.path}/dev')
+          .writeAsStringSync('{"name": "dev", "toolchains": ["php"]}');
+      server = await BridgeServer.start(
+        port: 0,
+        presets: OrbPresetStore(
+          dir: presets,
+          pickSatisfiable: (name) => name != 'php',
+        ),
+        imageDefaults: OrbImageDefaultStore(
+          file: File('${dir.path}/image-defaults.json'),
+        ),
+      );
+    });
+
+    tearDown(() async {
+      await server.stop();
+      await dir.delete(recursive: true);
+    });
+
+    test('a reference to a preset whose pick resolves through no carrier is '
+        'refused, nothing stored (issue #907)', () async {
+      final (status, body) = await _postRaw(
+        server.baseUri,
+        'api/orb/image-defaults',
+        jsonEncode({'project': 'prj_1', 'preset': 'dev'}),
+      );
+
+      expect(status, 400);
+      final refused = jsonDecode(body) as Map<String, Object?>;
+      expect(refused['error'], 'preset_recipe_missing');
+      expect(refused['pick'], 'php');
+      final details = refused['details'] as String?;
+      expect(details, isNotNull);
+      expect(details, contains('php'));
+      expect(details, contains('recipe'));
+      // The refusal stored nothing: the project still has no default.
+      final (getStatus, getBody) = await _get(
+        server.baseUri,
+        'api/orb/image-defaults',
+        query: 'project=prj_1',
+      );
+      expect(getStatus, 200);
+      expect(jsonDecode(getBody), {'project': 'prj_1', 'preset': null});
+    });
+  });
+
   group('GET /api/orb/image-defaults (issue #855)', () {
     late Directory dir;
     late BridgeServer server;

@@ -64,8 +64,12 @@ const Set<String> baseTierServices = {
 
 /// One Catalogue entry as the client reads it — the wire row
 /// `GET /api/orb/catalogue` answers (issue #847): the entry's name (the key
-/// a preset picks it by), its kind, and its resolved pinned version. The
-/// descriptor never freezes a version — the build installs the catalogue's
+/// a preset picks it by), its kind, its resolved pinned version, and the
+/// additive `satisfiable` statement (issue #907) — whether a pick of the
+/// entry resolves through a carrier (the base image installs it or the app
+/// ships an install recipe): the client surfaces the unsatisfiable entries
+/// as disabled chips. The descriptor never freezes a version — the build
+/// installs the catalogue's
 /// current pin (spec §5.1, no rolling `latest`); the wizard's PREVIEW
 /// (#870) is where the version renders.
 class OrbCatalogueRow {
@@ -73,6 +77,7 @@ class OrbCatalogueRow {
     required this.name,
     required this.kind,
     required this.version,
+    this.satisfiable = true,
   });
 
   /// The entry's name — the vocabulary a preset picks by.
@@ -85,6 +90,13 @@ class OrbCatalogueRow {
   /// The resolved pinned version (the catalogue's explicit pin).
   final String version;
 
+  /// Whether a pick of the entry resolves (issue #907): the bridge's
+  /// statement — the base image carries its install or the app ships an
+  /// install recipe. `true` when the row degrades (an older bridge answers
+  /// no field): the chips stay as they were, and the bridge's own
+  /// validation is the arbiter.
+  final bool satisfiable;
+
   /// The wire row: a non-string field degrades to what is there — the row
   /// is data, never a validation point (the endpoint resolves every entry's
   /// pin or answers a 500).
@@ -94,6 +106,9 @@ class OrbCatalogueRow {
       name: map['name'] as String? ?? '',
       kind: OrbCatalogueKind.fromWire(map['kind']),
       version: map['version'] as String? ?? '',
+      satisfiable: map['satisfiable'] is bool
+          ? map['satisfiable'] as bool
+          : true,
     );
   }
 
@@ -102,10 +117,11 @@ class OrbCatalogueRow {
       other is OrbCatalogueRow &&
       other.name == name &&
       other.kind == kind &&
-      other.version == version;
+      other.version == version &&
+      other.satisfiable == satisfiable;
 
   @override
-  int get hashCode => Object.hash(name, kind, version);
+  int get hashCode => Object.hash(name, kind, version, satisfiable);
 }
 
 /// One detected stack as the client reads it — the wire row
