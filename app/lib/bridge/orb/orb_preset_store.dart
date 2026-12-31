@@ -323,9 +323,12 @@ class OrbPresetStore {
       );
     }
     if (!_slug.hasMatch(name)) {
+      // Issue #915: the regex is the contract, never the message — the
+      // refusal states the rule in words, not the raw pattern.
       throw const OrbPresetInvalidError(
-        r'the preset name must be a path-safe lowercase slug: '
-        r'^[a-z0-9][a-z0-9-]*$',
+        'the preset name must start with a lowercase letter or a digit and '
+        'contain only lowercase letters, digits and dashes — no capitals, '
+        'no spaces, no other characters',
       );
     }
     if (name.startsWith(reservedPrefix)) {
