@@ -1,8 +1,13 @@
-/// The image-preset wizard's bottom sheet (spec #846, issues #868, #869,
-/// #870 and #871): one scrollable sheet mirroring the create-orb sheet's
+/// The image-preset wizard's surface (spec #846, issues #868, #869,
+/// #870 and #871): one scrollable surface mirroring the create-orb sheet's
 /// shape (ADR-0011), scaffolded in three sections — **SOURCE** (pick an
 /// existing preset or create a new one) → **COMPOSITION** → **PREVIEW** —
-/// and the **CONFIRM** (#871), the wizard's output. #868 built the
+/// and the **CONFIRM** (#871), the wizard's output. #901 opens it as a
+/// **centered dialog** (the PresetFormDialog's idiom) and gates the
+/// COMPOSITION and the PREVIEW on the SOURCE pick: they configure the
+/// **new** preset only — an existing pick binds as-is (#871), so those
+/// inputs configure nothing in the picked flow and stay hidden there.
+/// #868 built the
 /// scaffold and the SOURCE section; #869 builds the COMPOSITION section
 /// in full — the grouped catalogue toolchain and service chips
 /// pre-selected from the stack detection, the free apt packages and
@@ -73,9 +78,10 @@
 /// re-issue, so a tab that already fetched makes the kick a no-op).
 ///
 /// The entry points are separate tickets (#874's create-orb gate, the
-/// invitation's action, a later Change-default re-open): the sheet is opened
-/// by its callers through `showModalBottomSheet` — the create-orb sheet's
-/// route — and the widget-seam tests open it the same way.
+/// invitation's action, a later Change-default re-open): the surface is
+/// opened by its callers through `showDialog` — the centered-dialog route
+/// (#901, the PresetFormDialog's idiom) — and the widget-seam tests open
+/// it the same way.
 library;
 
 import 'dart:async';
@@ -265,14 +271,16 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
     );
     final presets = ref.watch(orbPresetsProvider);
     final bound = _bound;
-    // The create-orb sheet's shape (spec §9.3): the view-inset
-    // padding, the 70% height cap, and one scrollable wrapping the whole
-    // sheet — the sections live inside it; the bound outcome (issue
-    // #871) replaces them once the confirm succeeded.
-    return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+    // The centered-dialog surface (#901, the PresetFormDialog's idiom):
+    // the Dialog root, the 70% height cap, a sane max width, and one
+    // scrollable wrapping the whole surface — the sections live inside
+    // it; the bound outcome (issue #871) replaces them once the confirm
+    // succeeded. The view-inset bottom padding was the bottom sheet's
+    // keyboard artifact — the centered route drops it.
+    return Dialog(
       child: ConstrainedBox(
         constraints: BoxConstraints(
+          maxWidth: 480,
           maxHeight: MediaQuery.sizeOf(context).height * 0.7,
         ),
         child: SingleChildScrollView(
@@ -304,10 +312,17 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
                   _boundSection(l10n, bound)
                 else ...[
                   _sourceSection(presets, l10n),
-                  const SizedBox(height: 16),
-                  _compositionSection(l10n),
-                  const SizedBox(height: 16),
-                  _previewSection(l10n),
+                  // The COMPOSITION and the PREVIEW configure the **new**
+                  // preset only (#901): an existing pick binds as-is at
+                  // the confirm (#871) — those inputs configure nothing
+                  // in the picked flow — and nothing renders before the
+                  // human picks.
+                  if (_source == newPresetSource) ...[
+                    const SizedBox(height: 16),
+                    _compositionSection(l10n),
+                    const SizedBox(height: 16),
+                    _previewSection(l10n),
+                  ],
                   if (_source != null) ...[
                     const SizedBox(height: 16),
                     _confirmSection(l10n),
