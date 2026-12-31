@@ -145,6 +145,254 @@ abstract class _$Orbs extends $Notifier<OrbsRepository?> {
   }
 }
 
+/// The Orbs tab's Image presets section state (spec #846, issues #865 and
+/// #866): the fetched presets — the section renders each row's name, its
+/// composition summary and its references from them — the load flag, and
+/// the last error. **Tab-scoped** (auto-disposed) like the tab's other
+/// state: the tab keeps it alive with a no-op listen (the
+/// [orbCreationProvider] pattern) and kicks the load off on its mount, its
+/// re-entry re-bind, and its refresh; the section widget renders it through
+/// `ref.watch`. The plain [OrbsRepository] is read through the app-level
+/// [orbsProvider] — the same bridge API the agent's `orb_presets` tool
+/// writes from (the UI and the tool are clients of one boundary). **The
+/// CRUD (#866)**: the section's create/edit/delete flows run through this
+/// notifier's mutations — the tier reloads on success, and the named
+/// refusals (`preset_name_taken`, `invalid_preset`, `toolchain_unknown`,
+/// `preset_not_found`) surface as their snackbar message; the wizard
+/// (#868–#871) builds on the same state.
+
+@ProviderFor(OrbPresets)
+final orbPresetsProvider = OrbPresetsProvider._();
+
+/// The Orbs tab's Image presets section state (spec #846, issues #865 and
+/// #866): the fetched presets — the section renders each row's name, its
+/// composition summary and its references from them — the load flag, and
+/// the last error. **Tab-scoped** (auto-disposed) like the tab's other
+/// state: the tab keeps it alive with a no-op listen (the
+/// [orbCreationProvider] pattern) and kicks the load off on its mount, its
+/// re-entry re-bind, and its refresh; the section widget renders it through
+/// `ref.watch`. The plain [OrbsRepository] is read through the app-level
+/// [orbsProvider] — the same bridge API the agent's `orb_presets` tool
+/// writes from (the UI and the tool are clients of one boundary). **The
+/// CRUD (#866)**: the section's create/edit/delete flows run through this
+/// notifier's mutations — the tier reloads on success, and the named
+/// refusals (`preset_name_taken`, `invalid_preset`, `toolchain_unknown`,
+/// `preset_not_found`) surface as their snackbar message; the wizard
+/// (#868–#871) builds on the same state.
+final class OrbPresetsProvider
+    extends $NotifierProvider<OrbPresets, OrbPresetsState> {
+  /// The Orbs tab's Image presets section state (spec #846, issues #865 and
+  /// #866): the fetched presets — the section renders each row's name, its
+  /// composition summary and its references from them — the load flag, and
+  /// the last error. **Tab-scoped** (auto-disposed) like the tab's other
+  /// state: the tab keeps it alive with a no-op listen (the
+  /// [orbCreationProvider] pattern) and kicks the load off on its mount, its
+  /// re-entry re-bind, and its refresh; the section widget renders it through
+  /// `ref.watch`. The plain [OrbsRepository] is read through the app-level
+  /// [orbsProvider] — the same bridge API the agent's `orb_presets` tool
+  /// writes from (the UI and the tool are clients of one boundary). **The
+  /// CRUD (#866)**: the section's create/edit/delete flows run through this
+  /// notifier's mutations — the tier reloads on success, and the named
+  /// refusals (`preset_name_taken`, `invalid_preset`, `toolchain_unknown`,
+  /// `preset_not_found`) surface as their snackbar message; the wizard
+  /// (#868–#871) builds on the same state.
+  OrbPresetsProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'orbPresetsProvider',
+        isAutoDispose: true,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$orbPresetsHash();
+
+  @$internal
+  @override
+  OrbPresets create() => OrbPresets();
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(OrbPresetsState value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<OrbPresetsState>(value),
+    );
+  }
+}
+
+String _$orbPresetsHash() => r'b3f96ae50895e66512fd0c27731ae937e8cc0c24';
+
+/// The Orbs tab's Image presets section state (spec #846, issues #865 and
+/// #866): the fetched presets — the section renders each row's name, its
+/// composition summary and its references from them — the load flag, and
+/// the last error. **Tab-scoped** (auto-disposed) like the tab's other
+/// state: the tab keeps it alive with a no-op listen (the
+/// [orbCreationProvider] pattern) and kicks the load off on its mount, its
+/// re-entry re-bind, and its refresh; the section widget renders it through
+/// `ref.watch`. The plain [OrbsRepository] is read through the app-level
+/// [orbsProvider] — the same bridge API the agent's `orb_presets` tool
+/// writes from (the UI and the tool are clients of one boundary). **The
+/// CRUD (#866)**: the section's create/edit/delete flows run through this
+/// notifier's mutations — the tier reloads on success, and the named
+/// refusals (`preset_name_taken`, `invalid_preset`, `toolchain_unknown`,
+/// `preset_not_found`) surface as their snackbar message; the wizard
+/// (#868–#871) builds on the same state.
+
+abstract class _$OrbPresets extends $Notifier<OrbPresetsState> {
+  OrbPresetsState build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref = this.ref as $Ref<OrbPresetsState, OrbPresetsState>;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<OrbPresetsState, OrbPresetsState>,
+              OrbPresetsState,
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, build);
+  }
+}
+
+/// The Orbs tab's **invitation section** state (spec #846, issue #872): the
+/// projects **without** an image default — the invitation names exactly
+/// those (a project with a default is not listed; when every project has
+/// one the section hides) — plus the fold state. **Persistent by
+/// construction**: no dismiss button, no snooze, no "seen" flag anywhere —
+/// the section's presence follows the data, so it re-appears whenever a
+/// project lacks a default (the human dismisses it by configuring a
+/// default, not by dismissing the section); the fold hides the rows, never
+/// the section. **Tab-scoped** (auto-disposed) like the tab's other state:
+/// the tab keeps it alive with a no-op listen and kicks the load off on its
+/// mount, its re-entry re-bind, and its refresh; the section widget renders
+/// it through `ref.watch`.
+///
+/// The read: the projects the sessions API lists (the same source the
+/// create wizard's picker reads), then one image-default fetch per project —
+/// the #855 store's client-side read answers the stored preset name or
+/// `null`, and the absence **is** the invitation state. The project lists
+/// are small checkouts, so the per-project reads are the faithful reading
+/// of "a project without a default is one whose default preset name is
+/// null/unset".
+
+@ProviderFor(OrbInvitation)
+final orbInvitationProvider = OrbInvitationProvider._();
+
+/// The Orbs tab's **invitation section** state (spec #846, issue #872): the
+/// projects **without** an image default — the invitation names exactly
+/// those (a project with a default is not listed; when every project has
+/// one the section hides) — plus the fold state. **Persistent by
+/// construction**: no dismiss button, no snooze, no "seen" flag anywhere —
+/// the section's presence follows the data, so it re-appears whenever a
+/// project lacks a default (the human dismisses it by configuring a
+/// default, not by dismissing the section); the fold hides the rows, never
+/// the section. **Tab-scoped** (auto-disposed) like the tab's other state:
+/// the tab keeps it alive with a no-op listen and kicks the load off on its
+/// mount, its re-entry re-bind, and its refresh; the section widget renders
+/// it through `ref.watch`.
+///
+/// The read: the projects the sessions API lists (the same source the
+/// create wizard's picker reads), then one image-default fetch per project —
+/// the #855 store's client-side read answers the stored preset name or
+/// `null`, and the absence **is** the invitation state. The project lists
+/// are small checkouts, so the per-project reads are the faithful reading
+/// of "a project without a default is one whose default preset name is
+/// null/unset".
+final class OrbInvitationProvider
+    extends $NotifierProvider<OrbInvitation, OrbInvitationState> {
+  /// The Orbs tab's **invitation section** state (spec #846, issue #872): the
+  /// projects **without** an image default — the invitation names exactly
+  /// those (a project with a default is not listed; when every project has
+  /// one the section hides) — plus the fold state. **Persistent by
+  /// construction**: no dismiss button, no snooze, no "seen" flag anywhere —
+  /// the section's presence follows the data, so it re-appears whenever a
+  /// project lacks a default (the human dismisses it by configuring a
+  /// default, not by dismissing the section); the fold hides the rows, never
+  /// the section. **Tab-scoped** (auto-disposed) like the tab's other state:
+  /// the tab keeps it alive with a no-op listen and kicks the load off on its
+  /// mount, its re-entry re-bind, and its refresh; the section widget renders
+  /// it through `ref.watch`.
+  ///
+  /// The read: the projects the sessions API lists (the same source the
+  /// create wizard's picker reads), then one image-default fetch per project —
+  /// the #855 store's client-side read answers the stored preset name or
+  /// `null`, and the absence **is** the invitation state. The project lists
+  /// are small checkouts, so the per-project reads are the faithful reading
+  /// of "a project without a default is one whose default preset name is
+  /// null/unset".
+  OrbInvitationProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'orbInvitationProvider',
+        isAutoDispose: true,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$orbInvitationHash();
+
+  @$internal
+  @override
+  OrbInvitation create() => OrbInvitation();
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(OrbInvitationState value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<OrbInvitationState>(value),
+    );
+  }
+}
+
+String _$orbInvitationHash() => r'0850c72c4b561dce710075a75b2301be0f148bd2';
+
+/// The Orbs tab's **invitation section** state (spec #846, issue #872): the
+/// projects **without** an image default — the invitation names exactly
+/// those (a project with a default is not listed; when every project has
+/// one the section hides) — plus the fold state. **Persistent by
+/// construction**: no dismiss button, no snooze, no "seen" flag anywhere —
+/// the section's presence follows the data, so it re-appears whenever a
+/// project lacks a default (the human dismisses it by configuring a
+/// default, not by dismissing the section); the fold hides the rows, never
+/// the section. **Tab-scoped** (auto-disposed) like the tab's other state:
+/// the tab keeps it alive with a no-op listen and kicks the load off on its
+/// mount, its re-entry re-bind, and its refresh; the section widget renders
+/// it through `ref.watch`.
+///
+/// The read: the projects the sessions API lists (the same source the
+/// create wizard's picker reads), then one image-default fetch per project —
+/// the #855 store's client-side read answers the stored preset name or
+/// `null`, and the absence **is** the invitation state. The project lists
+/// are small checkouts, so the per-project reads are the faithful reading
+/// of "a project without a default is one whose default preset name is
+/// null/unset".
+
+abstract class _$OrbInvitation extends $Notifier<OrbInvitationState> {
+  OrbInvitationState build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref = this.ref as $Ref<OrbInvitationState, OrbInvitationState>;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<OrbInvitationState, OrbInvitationState>,
+              OrbInvitationState,
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, build);
+  }
+}
+
 /// The Orbs tab's per-tab state (ADR-0011, tab scope): the fetched orb cards
 /// and the per-orb session counts — the data the grid renders — plus each
 /// load's / action's in-flight flags and last error. It is **tab-scoped**
@@ -238,7 +486,7 @@ final class OrbsTabControllerProvider
   }
 }
 
-String _$orbsTabControllerHash() => r'4e80afd74943214846caee4804cdc5ca3469e668';
+String _$orbsTabControllerHash() => r'92f35d17580ae6a476110a276231cccc86458462';
 
 /// The Orbs tab's per-tab state (ADR-0011, tab scope): the fetched orb cards
 /// and the per-orb session counts — the data the grid renders — plus each

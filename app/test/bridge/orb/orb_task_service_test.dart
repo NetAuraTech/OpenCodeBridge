@@ -12,9 +12,12 @@ import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/notify/fcm_sender.dart';
 import 'package:opencodebridge/bridge/notify/notify_service.dart';
 import 'package:opencodebridge/bridge/notify/notify_service_contract.dart';
+import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_embedded.dart';
+import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
+import 'package:opencodebridge/bridge/orb/orb_image_default_store.dart';
+import 'package:opencodebridge/bridge/orb/orb_preset_store.dart';
 import 'package:opencodebridge/bridge/orb/orb_question_route.dart';
-import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_task.dart';
 import 'package:opencodebridge/bridge/orb/orb_task_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_upstreams.dart';
@@ -318,6 +321,20 @@ class _NotifyHolder {
   NotifyServiceContract? provider() => service;
 }
 
+/// The image pipeline's docker seam (issue #880 wiring): `docker image
+/// inspect` always answers "present", so the builder reuses and never
+/// builds; the spawner throws if a build is ever attempted — the wiring must
+/// not hide a build path.
+Future<DockerCliResult> _imagePresent(
+  List<String> argv, {
+  String? workingDirectory,
+}) async => const DockerCliResult(exitCode: 0, stdout: '[]', stderr: '');
+
+Future<DockerProcess> _neverBuilds(
+  List<String> argv, {
+  String? workingDirectory,
+}) => throw StateError('no image build must run in this test');
+
 void main() {
   late Directory temp;
   late File tasksFile;
@@ -330,6 +347,18 @@ void main() {
   late Duration settleStalledWindow;
   late Duration settleResumeIdleWindow;
   late _FakePushSender pushSender;
+
+  // The image pipeline every service here wires (issue #880): the 'dev'
+  // preset created and bound as prj_1's image default, the builder over a
+  // docker seam that answers "present" — so the spawns below proceed exactly
+  // as they did before the refusal flip (the flip's own tests live in
+  // orb_spawn_endpoint_test.dart's #880 group, which wires its own unbound
+  // seams).
+  late Directory pipelineDir;
+  late OrbBuildContext pipelineContext;
+  late OrbPresetStore pipelineStore;
+  late OrbImageDefaultStore pipelineDefaults;
+  late OrbImageBuilder pipelineBuilder;
 
   /// The AFK attribution the spawn boundary reads live (issue #379, spec
   /// #407 T5): the set of AFK session ids (`null` = the cap is disengaged —
@@ -408,6 +437,12 @@ void main() {
         if (ids == null || ids.isEmpty) return null;
         return AfkSpawnGate(sessionIds: ids, cap: afkCap);
       },
+      // Issue #880: the image pipeline — the 'dev' default answers the
+      // spawns that name no image, exactly as they resolved before the
+      // refusal flip (the all-in-one fallback is retired).
+      presets: pipelineStore,
+      presetImages: pipelineBuilder,
+      imageDefaults: pipelineDefaults,
     );
     notifyHolders[created] = holder;
     services.add(created);
@@ -428,6 +463,23 @@ void main() {
     afkSessionIds = null; // The cap is disengaged unless a test arms it.
     afkCap = 5;
     modelServiceArgs = null;
+    // Issue #880: the image pipeline, built before the service — every
+    // spawn here names no image, so the 'dev' default answers it exactly
+    // as it resolved before the refusal flip.
+    pipelineDir = await Directory.systemTemp.createTemp('orb-tasks-pipeline');
+    pipelineContext = OrbBuildContext(dir: pipelineDir);
+    await pipelineContext.materialize();
+    pipelineStore = OrbPresetStore(dir: pipelineContext.presetsDir);
+    await pipelineStore.create(name: 'dev', toolchains: ['node']);
+    pipelineDefaults = OrbImageDefaultStore(
+      file: File('${pipelineDir.path}/image-defaults.json'),
+    );
+    await pipelineDefaults.set('prj_1', 'dev');
+    pipelineBuilder = OrbImageBuilder(
+      context: pipelineContext,
+      run: _imagePresent,
+      spawn: _neverBuilds,
+    );
     service = newService();
   });
 
@@ -445,6 +497,11 @@ void main() {
       await temp.delete(recursive: true);
     } on FileSystemException {
       // A watcher write landed mid-delete: the OS reaps the dir.
+    }
+    try {
+      await pipelineDir.delete(recursive: true);
+    } on FileSystemException {
+      // A straggler write: the OS reaps the dir.
     }
   });
 

@@ -5,6 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/core/app/app_providers.dart';
+import 'package:opencodebridge/core/ui/locale.dart';
+import 'package:opencodebridge/settings/settings_providers.dart';
+import 'package:opencodebridge/settings/settings_repository.dart';
 import 'package:opencodebridge/sessions/events_client.dart';
 import 'package:opencodebridge/orbs/orbs_repository.dart';
 import 'package:opencodebridge/orbs/orbs_providers.dart';
@@ -12,15 +15,36 @@ import 'package:opencodebridge/sessions/sessions_providers.dart';
 import 'package:opencodebridge/sessions/sessions_repository.dart';
 import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/orbs/model/orb.dart';
+import 'package:opencodebridge/orbs/model/orb_catalogue.dart';
+import 'package:opencodebridge/orbs/model/orb_preset.dart';
 import 'package:opencodebridge/sessions/model/permission.dart';
 import 'package:opencodebridge/orbs/model/project.dart';
 import 'package:opencodebridge/sessions/model/question.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
+import 'package:opencodebridge/orbs/presentation/orb_card.dart';
 import 'package:opencodebridge/orbs/presentation/orbs_tab.dart';
 import 'package:opencodebridge/sessions/presentation/structured/structured_session_screen.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 const _project = Project(id: 'p1', name: 'app', canonical: '/code/app');
+
+/// The project **without** an image default the invitation lists (issue
+/// #872): its default preset name is unset — the invitation state (the
+/// bridge answers `preset: null` for it).
+const _projectNoDefault = Project(
+  id: 'p2',
+  name: 'docs',
+  canonical: '/code/docs',
+);
+
+/// The project **with** an image default (issue #872): not listed by the
+/// invitation — the invitation only names projects lacking one.
+const _projectWithDefault = Project(
+  id: 'p3',
+  name: 'site',
+  canonical: '/code/site',
+);
 
 const _running = OrbRecord(
   id: 'orb_1',
@@ -151,6 +175,32 @@ const _ghAuthFailing = OrbRecord(
   ghAuthFailed: 'The token in default is invalid.',
 );
 
+/// A running orb created from the `web-stack` image preset (spec #846,
+/// issue #853): the bridge recorded the preset image's tag as the
+/// `ocb.image` label at create — the card's provenance line reads it and
+/// shows the preset name the tag carries.
+const _presetImageOrb = OrbRecord(
+  id: 'orb_20',
+  name: 'built',
+  project: 'p1',
+  branch: 'orb/orb_20',
+  state: 'running',
+  created: '2025-01-01T00:00:00Z',
+  image: 'orb:web-stack-abc123def456',
+);
+
+/// A legacy orb kept on the retired all-in-one image (GLOSSARY: Legacy
+/// image, spec #846): its create named no image, so no `ocb.image` label
+/// was recorded — the card's provenance line says `legacy image`.
+const _legacyOrb = OrbRecord(
+  id: 'orb_21',
+  name: 'kept',
+  project: 'p1',
+  branch: 'orb/orb_21',
+  state: 'running',
+  created: '2025-01-01T00:00:00Z',
+);
+
 const _sessionA = Session(
   id: 'ses_1',
   title: 'a',
@@ -169,6 +219,28 @@ const _sessionB = Session(
   location: '/code/app',
   active: false,
   orb: 'orb_1',
+);
+
+/// The stored image presets the section lists (issue #865): a
+/// catalogue-composed row (toolchains, services, packages, sources) and a
+/// bare one (no picks at all).
+const _webStackPreset = OrbPresetRecord(
+  name: 'web-stack',
+  toolchains: ['node', 'flutter'],
+  services: ['postgres'],
+  packages: ['curl'],
+  sources: ['deb https://packages.example.com/debian'],
+);
+
+const _barePreset = OrbPresetRecord(name: 'bare');
+
+/// A preset an image default references (issue #864/#866): the row carries
+/// its usedBy — the delete surface's warning and the section's reference
+/// line read it.
+const _referencedPreset = OrbPresetRecord(
+  name: 'web-stack',
+  toolchains: ['node'],
+  usedBy: ['p1', 'p2'],
 );
 
 /// A scripted [OrbsRepository] for the tab tests (no real bridge).
@@ -190,7 +262,10 @@ class _FakeOrbsRepository extends OrbsRepository {
   Completer<void>? createGate;
 
   Object? rebuildError;
-  String rebuildTag = 'orb:abc123';
+
+  /// The (issue #879) rebuild script: the tags [rebuildImage] answers —
+  /// every preset's expected image, rebuilt on demand.
+  List<String> rebuildTags = const ['orb:abc123'];
   Object? deleteError;
 
   /// The (issue #97) lifecycle scripts: errors, gates, and the wake/session
@@ -221,6 +296,45 @@ class _FakeOrbsRepository extends OrbsRepository {
   /// The broken-orb fresh-state script (issue #102).
   Object? freshStateError;
   OrbRecord? freshStateRecord;
+
+  /// The (issue #865) preset-list script: the rows [listPresets] answers,
+  /// the error it throws, and the call count. Growable: the (issue #866)
+  /// CRUD scripts mutate it so the reload answers the changed tier.
+  List<OrbPresetRecord> presets = <OrbPresetRecord>[];
+  Object? presetsError;
+  var listPresetsCalls = 0;
+
+  /// The (issue #866) preset CRUD scripts: the errors the write methods
+  /// throw and the calls they record. The fakes mutate [presets] so the
+  /// reload after a mutation answers the changed tier.
+  Object? createPresetError;
+  Object? editPresetError;
+  Object? deletePresetError;
+  final List<OrbPresetRecord> createdPresets = [];
+  final List<OrbPresetRecord> editedPresets = [];
+  final List<String> deletedPresets = [];
+
+  /// The (issue #872) image-default script: the stored defaults the
+  /// invitation section reads — a project the map names has a default; a
+  /// project absent from it has none (the bridge answers `preset: null`,
+  /// the invitation state). Mutable in place: a test that configures a
+  /// default and reloads sees the changed tier.
+  Map<String, String> imageDefaults = {};
+  Object? imageDefaultError;
+  final List<String> imageDefaultIds = [];
+
+  /// The (issue #874) bind script: the (project, preset) pairs the gate's
+  /// wizard confirms over ([setImageDefault] records them). The bind
+  /// mutates [imageDefaults] in place — the gate's next read answers the
+  /// configured default, exactly as the bridge's store does.
+  final List<(String, String)> binds = [];
+
+  /// The (issue #874) wizard's composition reads: the catalogue rows and
+  /// the detected stacks the preset wizard answers — empty by default (the
+  /// wizard degrades to an empty composition), scripted per test so no
+  /// test reaches a real bridge.
+  List<OrbCatalogueRow> catalogue = const [];
+  List<OrbStackRow> stacks = const [];
 
   var listCalls = 0;
   final List<bool> listIncludePr = [];
@@ -263,11 +377,11 @@ class _FakeOrbsRepository extends OrbsRepository {
   }
 
   @override
-  Future<String> rebuildImage() async {
+  Future<List<String>> rebuildImage() async {
     rebuildCalls++;
     final error = rebuildError;
     if (error is Object) throw error;
-    return rebuildTag;
+    return rebuildTags;
   }
 
   @override
@@ -376,6 +490,96 @@ class _FakeOrbsRepository extends OrbsRepository {
     if (error is Object) throw error;
     return sessionRows;
   }
+
+  @override
+  Future<List<OrbPresetRecord>> listPresets() async {
+    listPresetsCalls++;
+    final error = presetsError;
+    if (error is Object) throw error;
+    return presets;
+  }
+
+  @override
+  Future<OrbPresetRecord> createPreset({
+    required String name,
+    List<String> toolchains = const [],
+    List<String> services = const [],
+    List<String> packages = const [],
+    List<String> sources = const [],
+  }) async {
+    final error = createPresetError;
+    if (error is Object) throw error;
+    final record = OrbPresetRecord(
+      name: name,
+      toolchains: toolchains,
+      services: services,
+      packages: packages,
+      sources: sources,
+    );
+    createdPresets.add(record);
+    presets.add(record);
+    return record;
+  }
+
+  @override
+  Future<OrbPresetRecord> editPreset({
+    required String name,
+    List<String> toolchains = const [],
+    List<String> services = const [],
+    List<String> packages = const [],
+    List<String> sources = const [],
+  }) async {
+    final error = editPresetError;
+    if (error is Object) throw error;
+    final record = OrbPresetRecord(
+      name: name,
+      toolchains: toolchains,
+      services: services,
+      packages: packages,
+      sources: sources,
+    );
+    editedPresets.add(record);
+    final index = presets.indexWhere((preset) => preset.name == name);
+    if (index >= 0) {
+      presets[index] = record;
+    } else {
+      presets.add(record);
+    }
+    return record;
+  }
+
+  @override
+  Future<OrbPresetDeleteResult> deletePreset(String name) async {
+    final error = deletePresetError;
+    if (error is Object) throw error;
+    deletedPresets.add(name);
+    presets.removeWhere((preset) => preset.name == name);
+    return OrbPresetDeleteResult(name: name);
+  }
+
+  @override
+  Future<String?> imageDefault(String projectId) async {
+    imageDefaultIds.add(projectId);
+    final error = imageDefaultError;
+    if (error is Object) throw error;
+    return imageDefaults[projectId];
+  }
+
+  @override
+  Future<void> setImageDefault(String projectId, String preset) async {
+    binds.add((projectId, preset));
+    imageDefaults[projectId] = preset;
+  }
+
+  @override
+  Future<List<OrbCatalogueRow>> listCatalogue() async {
+    return catalogue;
+  }
+
+  @override
+  Future<List<OrbStackRow>> listStacks(String projectId) async {
+    return stacks;
+  }
 }
 
 /// A scripted [SessionsRepository] for the tab tests (no real bridge): the
@@ -483,12 +687,23 @@ _pumpTab(
   List<OrbRecord> orbs = const [],
   List<Session> sessionRows = const [],
   List<Project> projects = const [],
+  List<OrbPresetRecord> presets = const [],
+  Map<String, String> imageDefaults = const {},
+  Object? imageDefaultError,
   _FakeEventsSource? events,
   Object? listError,
   Object? projectsError,
+  Object? presetsError,
+  SettingsRepository? settings,
 }) async {
   final orbsClient = _FakeOrbsRepository(orbs: List<OrbRecord>.of(orbs));
   orbsClient.listError = listError;
+  orbsClient.presets = List<OrbPresetRecord>.of(presets);
+  orbsClient.presetsError = presetsError;
+  // The (issue #872) image-default script: the stored defaults the
+  // invitation section reads (a project absent from the map has none).
+  orbsClient.imageDefaults = Map<String, String>.of(imageDefaults);
+  orbsClient.imageDefaultError = imageDefaultError;
   final sessionsClient = _FakeSessionsRepository(
     rows: List<Session>.of(sessionRows),
     projectsResult: List<Project>.of(projects),
@@ -505,6 +720,9 @@ _pumpTab(
         // arg of the panel is gone); seed it with the same fake the tab uses,
         // the way the app root seeds it at the bridge base.
         sessionsProvider.overrideWithValue(sessionsClient),
+        // The locale the section renders in (issue #865): the app root seeds
+        // the persisted settings; a test seeds its own.
+        if (settings != null) appSettingsProvider.overrideWithValue(settings),
       ],
       child: const MaterialApp(home: Scaffold(body: OrbsTab())),
     ),
@@ -523,6 +741,24 @@ Future<void> _openWizard(WidgetTester tester) async {
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
   await tester.pump();
+}
+
+/// The invitation's tutorial trigger (issue #873) opens the sheet: the
+/// sheet slides in over the default 250 ms bottom-sheet animation, so the
+/// clock has to advance past it — the same pattern as [_openWizard].
+Future<void> _openTutorial(WidgetTester tester) async {
+  await tester.tap(find.byKey(const ValueKey('invitation-tutorial-trigger')));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
+  await tester.pump();
+}
+
+/// Pull-to-refresh on the tab (the RefreshIndicator's gesture, issue
+/// #865/#872's refresh contract): the grid, the presets section and the
+/// invitation section all re-read over the (mutable) fakes.
+Future<void> _refresh(WidgetTester tester) async {
+  await tester.fling(find.byType(CustomScrollView), const Offset(0, 300), 600);
+  await tester.pumpAndSettle();
 }
 
 /// Picks the project, types the name, and submits the wizard's form.
@@ -1305,6 +1541,810 @@ void main() {
 
         expect(find.text('Could not rebuild the image.'), findsOneWidget);
       });
+
+      testWidgets('the shared-base-image label is retired (issue #879)', (
+        tester,
+      ) async {
+        // The label named the retired all-in-one image: the rebuild
+        // retargeted to every preset's expected image, and the label is
+        // gone from the UI — no replacement copy takes its place.
+        await _pumpTab(tester, orbs: [_running]);
+
+        expect(find.text('Shared base image'), findsNothing);
+        // The rebuild control itself stays — retargeted, not removed.
+        expect(find.byKey(const ValueKey('orbs-rebuild')), findsOneWidget);
+      });
+    });
+
+    group('Image presets section (issue #865)', () {
+      testWidgets(
+        'the section lists the presets with their composition summary',
+        (tester) async {
+          final tab = await _pumpTab(
+            tester,
+            orbs: [_running],
+            presets: [_webStackPreset],
+          );
+
+          expect(
+            find.byKey(const ValueKey('image-presets-section')),
+            findsOneWidget,
+          );
+          expect(find.text('Image presets'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('image-preset-web-stack')),
+            findsOneWidget,
+          );
+          expect(find.text('web-stack'), findsOneWidget);
+          expect(
+            find.text(
+              'Toolchains: node, flutter · Services: postgres · '
+              'Packages: curl · Sources: deb https://packages.example.com/debian',
+            ),
+            findsOneWidget,
+          );
+          // The section lists over the bridge API the agent tool uses —
+          // the UI and the tool are clients of one boundary.
+          expect(tab.orbs.listPresetsCalls, greaterThanOrEqualTo(1));
+        },
+      );
+
+      testWidgets('an empty tier shows the empty state', (tester) async {
+        await _pumpTab(tester, orbs: [_running]);
+        expect(
+          find.byKey(const ValueKey('image-presets-section')),
+          findsOneWidget,
+        );
+        expect(find.text('No image presets yet.'), findsOneWidget);
+      });
+
+      testWidgets('a preset without picks says so', (tester) async {
+        await _pumpTab(tester, presets: [_barePreset]);
+        expect(find.text('bare'), findsOneWidget);
+        expect(find.text('(no picks)'), findsOneWidget);
+      });
+
+      testWidgets('a failed preset list surfaces the error', (tester) async {
+        await _pumpTab(
+          tester,
+          orbs: [_running],
+          presetsError: const OrbsRepositoryError(500, 'internal_error'),
+        );
+        expect(find.text('Could not load the image presets.'), findsOneWidget);
+      });
+
+      testWidgets('the section renders in the chosen locale (FR)', (
+        tester,
+      ) async {
+        SharedPreferences.setMockInitialValues({});
+        final settings = await SettingsRepository.load();
+        settings.locale = AppLocale.french;
+        // No orb card here: the section is host-global and renders
+        // whatever the orb list holds — the FR card layout is not this
+        // ticket's surface (the card's own FR labels overflow its fixed
+        // height, a pre-existing card issue).
+        await _pumpTab(tester, presets: [_webStackPreset], settings: settings);
+        expect(find.text('Préréglages d’images'), findsOneWidget);
+        expect(
+          find.text(
+            'Toolchains: node, flutter · Services: postgres · '
+            'Paquets: curl · Sources: deb https://packages.example.com/debian',
+          ),
+          findsOneWidget,
+        );
+      });
+    });
+
+    group('image preset CRUD (issue #866)', () {
+      testWidgets(
+        'New preset opens the creation flow and creates over the API',
+        (tester) async {
+          final tab = await _pumpTab(tester, orbs: [_running]);
+
+          await tester.tap(find.byKey(const ValueKey('new-preset')));
+          await tester.pumpAndSettle();
+          // The creation flow opens: the form's fields are there.
+          expect(
+            find.byKey(const ValueKey('preset-name-field')),
+            findsOneWidget,
+          );
+
+          await tester.enterText(
+            find.byKey(const ValueKey('preset-name-field')),
+            'mobile',
+          );
+          await tester.enterText(
+            find.byKey(const ValueKey('preset-toolchains-field')),
+            'flutter',
+          );
+          await tester.tap(find.byKey(const ValueKey('preset-form-submit')));
+          await tester.pumpAndSettle();
+
+          expect(tab.orbs.createdPresets, [
+            const OrbPresetRecord(name: 'mobile', toolchains: ['flutter']),
+          ]);
+          expect(tab.orbs.listPresetsCalls, greaterThanOrEqualTo(2));
+          expect(find.text('Image preset "mobile" created.'), findsOneWidget);
+          // The reload shows the new row.
+          expect(find.text('mobile'), findsOneWidget);
+        },
+      );
+
+      testWidgets('Edit pre-fills the composition and replaces it whole', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(
+          tester,
+          orbs: [_running],
+          presets: [_webStackPreset],
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('preset-action-web-stack-Edit')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Edit image preset'), findsOneWidget);
+
+        // The name is the immutable reference key: read-only in edit, and
+        // the composition pre-fills from the row (the #865 summary shape).
+        // The form field hands readOnly to its EditableText — that is the
+        // surface that carries the gate.
+        expect(
+          tester
+              .widget<EditableText>(
+                find.descendant(
+                  of: find.byKey(const ValueKey('preset-name-field')),
+                  matching: find.byType(EditableText),
+                ),
+              )
+              .readOnly,
+          isTrue,
+        );
+        expect(
+          tester
+              .widget<TextFormField>(
+                find.byKey(const ValueKey('preset-name-field')),
+              )
+              .controller
+              ?.text,
+          'web-stack',
+        );
+        expect(
+          tester
+              .widget<TextFormField>(
+                find.byKey(const ValueKey('preset-toolchains-field')),
+              )
+              .controller
+              ?.text,
+          'node, flutter',
+        );
+        expect(
+          tester
+              .widget<TextFormField>(
+                find.byKey(const ValueKey('preset-services-field')),
+              )
+              .controller
+              ?.text,
+          'postgres',
+        );
+
+        // A full replacement: the toolchains change, the services go.
+        await tester.enterText(
+          find.byKey(const ValueKey('preset-toolchains-field')),
+          'python',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('preset-services-field')),
+          '',
+        );
+        await tester.tap(find.byKey(const ValueKey('preset-form-submit')));
+        await tester.pumpAndSettle();
+
+        expect(tab.orbs.editedPresets, [
+          const OrbPresetRecord(
+            name: 'web-stack',
+            toolchains: ['python'],
+            packages: ['curl'],
+            sources: ['deb https://packages.example.com/debian'],
+          ),
+        ]);
+        expect(find.text('Image preset "web-stack" edited.'), findsOneWidget);
+        // The reload shows the replaced composition.
+        expect(
+          find.text(
+            'Toolchains: python · Packages: curl · '
+            'Sources: deb https://packages.example.com/debian',
+          ),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('Delete confirms, then deletes, reloads and reports', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(
+          tester,
+          orbs: [_running],
+          presets: [_webStackPreset],
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('preset-action-web-stack-Delete')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Delete this preset?'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('preset-delete-confirm')));
+        await tester.pumpAndSettle();
+
+        expect(tab.orbs.deletedPresets, ['web-stack']);
+        expect(tab.orbs.listPresetsCalls, greaterThanOrEqualTo(2));
+        expect(find.text('Image preset "web-stack" deleted.'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('image-preset-web-stack')),
+          findsNothing,
+        );
+      });
+
+      testWidgets('deleting a referenced preset warns it stays referenced', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(
+          tester,
+          orbs: [_running],
+          presets: [_referencedPreset],
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('preset-action-web-stack-Delete')),
+        );
+        await tester.pumpAndSettle();
+        // The delete succeeds while referenced, but the confirm names the
+        // projects whose image default still references it.
+        expect(
+          find.textContaining(
+            'still referenced as the image default by: p1, p2',
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('preset-delete-confirm')));
+        await tester.pumpAndSettle();
+
+        expect(tab.orbs.deletedPresets, ['web-stack']);
+        expect(find.text('Image preset "web-stack" deleted.'), findsOneWidget);
+      });
+
+      testWidgets('a taken name on create surfaces the named refusal', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(
+          tester,
+          orbs: [_running],
+          presets: [_webStackPreset],
+        );
+        tab.orbs.createPresetError = const OrbPresetError(
+          statusCode: 409,
+          code: OrbPresetError.nameTaken,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('new-preset')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('preset-name-field')),
+          'web-stack',
+        );
+        await tester.tap(find.byKey(const ValueKey('preset-form-submit')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Could not create the image preset: preset_name_taken'),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('preset-name-field')), findsNothing);
+      });
+
+      testWidgets('a vanished preset on edit surfaces the named refusal', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(
+          tester,
+          orbs: [_running],
+          presets: [_webStackPreset],
+        );
+        tab.orbs.editPresetError = const OrbPresetError(
+          statusCode: 404,
+          code: OrbPresetError.notFound,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('preset-action-web-stack-Edit')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('preset-form-submit')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Could not edit the image preset: preset_not_found'),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('a vanished preset on delete surfaces the named refusal', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(
+          tester,
+          orbs: [_running],
+          presets: [_webStackPreset],
+        );
+        tab.orbs.deletePresetError = const OrbPresetError(
+          statusCode: 404,
+          code: OrbPresetError.notFound,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('preset-action-web-stack-Delete')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('preset-delete-confirm')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Could not delete the image preset: preset_not_found'),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('cancelling the create flow creates nothing', (tester) async {
+        final tab = await _pumpTab(tester, orbs: [_running]);
+
+        await tester.tap(find.byKey(const ValueKey('new-preset')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('preset-form-close')));
+        await tester.pumpAndSettle();
+
+        expect(tab.orbs.createdPresets, isEmpty);
+        expect(find.byKey(const ValueKey('preset-name-field')), findsNothing);
+      });
+
+      testWidgets('cancelling the delete confirm deletes nothing', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(
+          tester,
+          orbs: [_running],
+          presets: [_webStackPreset],
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('preset-action-web-stack-Delete')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        expect(tab.orbs.deletedPresets, isEmpty);
+        expect(
+          find.byKey(const ValueKey('image-preset-web-stack')),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('an empty name is refused by the form', (tester) async {
+        final tab = await _pumpTab(tester, orbs: [_running]);
+
+        await tester.tap(find.byKey(const ValueKey('new-preset')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('preset-form-submit')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Give the preset a name.'), findsOneWidget);
+        expect(tab.orbs.createdPresets, isEmpty);
+      });
+
+      testWidgets('a referenced preset shows its references', (tester) async {
+        await _pumpTab(tester, orbs: [_running], presets: [_referencedPreset]);
+        expect(find.text('Used by: p1, p2'), findsOneWidget);
+      });
+
+      testWidgets('the CRUD surface renders in the chosen locale (FR)', (
+        tester,
+      ) async {
+        SharedPreferences.setMockInitialValues({});
+        final settings = await SettingsRepository.load();
+        settings.locale = AppLocale.french;
+        // No orb card here (the FR card labels overflow the card's fixed
+        // height, a pre-existing card issue — the #865 FR test's note):
+        // the section is host-global and renders whatever the list holds.
+        await _pumpTab(
+          tester,
+          presets: [_referencedPreset],
+          settings: settings,
+        );
+
+        expect(find.text('Nouveau préréglage'), findsOneWidget);
+        expect(find.text('Modifier'), findsOneWidget);
+        expect(find.text('Supprimer'), findsOneWidget);
+        expect(find.text('Utilisé par: p1, p2'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey('preset-action-web-stack-Delete')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Supprimer ce préréglage ?'), findsOneWidget);
+      });
+    });
+
+    group('image provenance line (issue #875)', () {
+      testWidgets(
+        "a preset orb's card shows the preset name its image tag carries",
+        (tester) async {
+          await _pumpTab(tester, orbs: [_presetImageOrb]);
+
+          // The recorded `ocb.image` tag (`orb:<slug>-<hash>`) resolves to
+          // the preset name — the slug IS the preset's immutable name.
+          expect(find.text('web-stack'), findsOneWidget);
+          expect(find.text('legacy image'), findsNothing);
+        },
+      );
+
+      testWidgets('a legacy orb\'s card shows "legacy image"', (tester) async {
+        await _pumpTab(tester, orbs: [_legacyOrb]);
+
+        // No `ocb.image` label was recorded at the create: the retired
+        // all-in-one image (GLOSSARY: Legacy image) is named as such.
+        expect(find.text('legacy image'), findsOneWidget);
+      });
+
+      testWidgets('the provenance line renders in French (FR)', (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final settings = await SettingsRepository.load();
+        settings.locale = AppLocale.french;
+        // The card renders here directly, not through the grid: the grid's
+        // fixed cardHeight overflows the FR card labels (a pre-existing
+        // card issue — the #865/#866 FR tests' note), and the FR card
+        // layout is the FR audit's surface. The cell is sized to the
+        // card's FR content, which is what lets the line render here.
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [appSettingsProvider.overrideWithValue(settings)],
+            child: MaterialApp(
+              home: Scaffold(
+                body: Row(
+                  children: [
+                    for (final orb in [_presetImageOrb, _legacyOrb])
+                      SizedBox(
+                        width: cardWidth,
+                        height: 340,
+                        child: OrbCard(orb: orb, onNewSession: (_) {}),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // The preset name is data (the tag's slug): it renders the same in
+        // every locale. The legacy word is the localized string — the EN
+        // one must not leak into the FR card.
+        expect(find.text('web-stack'), findsOneWidget);
+        expect(find.text('image héritée'), findsOneWidget);
+        expect(find.text('legacy image'), findsNothing);
+      });
+    });
+
+    group('invitation section (issue #872)', () {
+      testWidgets('the section lists the projects without an image default', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(
+          tester,
+          projects: [_project, _projectNoDefault, _projectWithDefault],
+          imageDefaults: {'p1': 'web-stack', 'p3': 'web-stack'},
+        );
+
+        expect(
+          find.byKey(const ValueKey('invitation-section')),
+          findsOneWidget,
+        );
+        expect(find.text('Projects without an image default'), findsOneWidget);
+        // Only the project lacking a default is listed…
+        expect(
+          find.byKey(const ValueKey('invitation-project-p2')),
+          findsOneWidget,
+        );
+        expect(find.text('docs'), findsOneWidget);
+        expect(find.text('/code/docs'), findsOneWidget);
+        // …a project with a default is not.
+        expect(
+          find.byKey(const ValueKey('invitation-project-p1')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('invitation-project-p3')),
+          findsNothing,
+        );
+        expect(find.text('site'), findsNothing);
+        // The read goes through the bridge's image-defaults endpoint,
+        // one read per project (the client-side read of #855's store).
+        expect(tab.orbs.imageDefaultIds, ['p1', 'p2', 'p3']);
+      });
+
+      testWidgets('the section is collapsible — the fold is not a dismissal', (
+        tester,
+      ) async {
+        await _pumpTab(tester, projects: [_projectNoDefault]);
+
+        // Expanded by default: the row is there.
+        expect(
+          find.byKey(const ValueKey('invitation-project-p2')),
+          findsOneWidget,
+        );
+
+        // Folding keeps the section (the header stays — the invitation
+        // is persistent); the rows go.
+        await tester.tap(find.byKey(const ValueKey('invitation-toggle')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('invitation-section')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('invitation-project-p2')),
+          findsNothing,
+        );
+
+        // Unfolding brings the rows back.
+        await tester.tap(find.byKey(const ValueKey('invitation-toggle')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('invitation-project-p2')),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets(
+        'the invitation is persistent: no dismiss, no snooze — its presence '
+        'follows the data',
+        (tester) async {
+          final tab = await _pumpTab(tester, projects: [_projectNoDefault]);
+
+          // The section's controls are its fold toggle and the tutorial
+          // trigger (issue #873): no dismiss button, no snooze control —
+          // the invitation IS the migration UX (there is no "seen" state
+          // anywhere).
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('invitation-section')),
+              matching: find.byType(TextButton),
+            ),
+            findsNothing,
+            reason: 'the section carries no dismiss or snooze button',
+          );
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('invitation-section')),
+              matching: find.byType(InkWell),
+            ),
+            findsNWidgets(2),
+            reason:
+                'the fold toggle and the tutorial trigger are the '
+                'section\'s controls',
+          );
+
+          // Persistence: giving the project a default hides the section on
+          // the next read (the human dismisses it by configuring a
+          // default, not by dismissing the section)…
+          tab.orbs.imageDefaults['p2'] = 'web-stack';
+          await _refresh(tester);
+          expect(
+            find.byKey(const ValueKey('invitation-section')),
+            findsNothing,
+          );
+
+          // …and taking the default away brings the invitation back — it
+          // re-appears whenever a project lacks one, never snoozed and
+          // never a one-time announcement.
+          tab.orbs.imageDefaults.remove('p2');
+          await _refresh(tester);
+          expect(
+            find.byKey(const ValueKey('invitation-section')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('invitation-project-p2')),
+            findsOneWidget,
+          );
+        },
+      );
+
+      testWidgets('the section is hidden when every project has a default', (
+        tester,
+      ) async {
+        await _pumpTab(
+          tester,
+          projects: [_project, _projectWithDefault],
+          imageDefaults: {'p1': 'web-stack', 'p3': 'web-stack'},
+        );
+        // The invitation exists exactly for the projects lacking a
+        // default: with none lacking one, the section is hidden (the
+        // tab's own content stands — no empty invitation shell).
+        expect(find.byKey(const ValueKey('invitation-section')), findsNothing);
+      });
+
+      testWidgets('a failed image-default read surfaces the error', (
+        tester,
+      ) async {
+        await _pumpTab(
+          tester,
+          projects: [_projectNoDefault],
+          imageDefaultError: const OrbsRepositoryError(500, 'internal_error'),
+        );
+        expect(find.text('Could not load the image defaults.'), findsOneWidget);
+      });
+
+      testWidgets('the invitation section renders in the chosen locale (FR)', (
+        tester,
+      ) async {
+        SharedPreferences.setMockInitialValues({});
+        final settings = await SettingsRepository.load();
+        settings.locale = AppLocale.french;
+        // No orb card here (the FR card labels overflow the card's fixed
+        // height, a pre-existing card issue — the #865/#866 FR tests'
+        // note): the section lists the projects, whatever the orb list
+        // holds.
+        await _pumpTab(
+          tester,
+          projects: [_projectNoDefault],
+          settings: settings,
+        );
+        expect(find.text('Projets sans défaut d’image'), findsOneWidget);
+        expect(find.text('Projects without an image default'), findsNothing);
+      });
+    });
+
+    group('image preset tutorial (issue #873)', () {
+      testWidgets(
+        'the invitation carries the inline paragraph and the tutorial '
+        'trigger',
+        (tester) async {
+          await _pumpTab(tester, projects: [_projectNoDefault]);
+
+          // The inline paragraph explains the model in the section
+          // itself…
+          expect(
+            find.byKey(const ValueKey('invitation-paragraph')),
+            findsOneWidget,
+          );
+          expect(
+            find.text(
+              'These projects have no image default — the image preset a '
+              'project uses when a spawn names none. The invitation stays '
+              'until a default is set; configuring one completes the '
+              'migration. The tutorial explains the model before you '
+              'configure one.',
+            ),
+            findsOneWidget,
+          );
+          // …and the trigger opens the sheet: nothing is open before it.
+          expect(
+            find.byKey(const ValueKey('invitation-tutorial-trigger')),
+            findsOneWidget,
+          );
+          expect(find.text('What is an image preset?'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('preset-tutorial-sheet')),
+            findsNothing,
+          );
+        },
+      );
+
+      testWidgets(
+        'the trigger opens the "What is an image preset?" sheet with the '
+        'five points',
+        (tester) async {
+          await _pumpTab(tester, projects: [_projectNoDefault]);
+
+          await _openTutorial(tester);
+
+          expect(
+            find.byKey(const ValueKey('preset-tutorial-sheet')),
+            findsOneWidget,
+          );
+          // The sheet's title is the trigger's question…
+          expect(find.text('What is an image preset?'), findsWidgets);
+          // …and it carries the five points, in teaching order.
+          for (var i = 1; i <= 5; i++) {
+            expect(
+              find.byKey(ValueKey('preset-tutorial-point-$i')),
+              findsOneWidget,
+            );
+          }
+          expect(find.text('Catalogue picks'), findsOneWidget);
+          expect(find.text('The mechanism base'), findsOneWidget);
+          expect(find.text('The preset image'), findsOneWidget);
+          expect(find.text('The image default'), findsOneWidget);
+          expect(find.text('Legacy or preset'), findsOneWidget);
+          // The mechanism base point carries the base image's tag.
+          expect(
+            find.text(
+              'Every orb image builds on one shared mechanism base — '
+              'orb:base-<hash> — the mandatory set every orb carries: git, '
+              'gh, the opencode CLI, ssh, the boot entrypoint. It builds '
+              'once, and every preset image builds on it.',
+            ),
+            findsOneWidget,
+          );
+
+          // The close control pops the sheet.
+          await tester.tap(find.byKey(const ValueKey('preset-tutorial-close')));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('preset-tutorial-sheet')),
+            findsNothing,
+          );
+        },
+      );
+
+      testWidgets('the tutorial renders in the chosen locale (FR)', (
+        tester,
+      ) async {
+        SharedPreferences.setMockInitialValues({});
+        final settings = await SettingsRepository.load();
+        settings.locale = AppLocale.french;
+        await _pumpTab(
+          tester,
+          projects: [_projectNoDefault],
+          settings: settings,
+        );
+
+        // The paragraph and the trigger render in French…
+        expect(
+          find.text(
+            'Ces projets n’ont pas de défaut d’image — le préréglage '
+            'd’image qu’un projet utilise lorsqu’un spawn n’en nomme '
+            'aucun. L’invitation reste jusqu’à ce qu’un défaut soit '
+            'défini ; le configurer achève la migration. Le tutoriel '
+            'explique le modèle avant que vous en configuriez un.',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Qu’est-ce qu’un préréglage d’image ?'),
+          findsOneWidget,
+        );
+
+        await _openTutorial(tester);
+
+        expect(
+          find.byKey(const ValueKey('preset-tutorial-sheet')),
+          findsOneWidget,
+        );
+        expect(find.text('Qu’est-ce qu’un préréglage d’image ?'), findsWidgets);
+        for (var i = 1; i <= 5; i++) {
+          expect(
+            find.byKey(ValueKey('preset-tutorial-point-$i')),
+            findsOneWidget,
+          );
+        }
+        expect(find.text('Choix du Catalogue'), findsOneWidget);
+        expect(find.text('La base du mécanisme'), findsOneWidget);
+        expect(find.text('L’image de préréglage'), findsOneWidget);
+        expect(find.text('Le défaut d’image'), findsOneWidget);
+        expect(find.text('Image héritée ou préréglage'), findsOneWidget);
+        expect(
+          find.text(
+            'Toute image d’orb repose sur une base commune du mécanisme — '
+            'orb:base-<hash> — l’ensemble obligatoire que tout orb porte : '
+            'git, gh, la CLI opencode, ssh, l’entrypoint de boot. Elle se '
+            'construit une fois, et toute image de préréglage se construit '
+            'dessus.',
+          ),
+          findsOneWidget,
+        );
+      });
     });
 
     group('states', () {
@@ -1357,7 +2397,13 @@ void main() {
       testWidgets('the FAB opens the form with the project chips', (
         tester,
       ) async {
-        await _pumpTab(tester, projects: [_project]);
+        // p1 carries an image default (issue #872): the invitation section
+        // stays quiet, so the name assertion below is about the chip alone.
+        await _pumpTab(
+          tester,
+          projects: [_project],
+          imageDefaults: {'p1': 'web-stack'},
+        );
 
         await _openWizard(tester);
 
@@ -1376,7 +2422,13 @@ void main() {
       testWidgets('the form validates the name and submits the pick', (
         tester,
       ) async {
-        final tab = await _pumpTab(tester, projects: [_project]);
+        // p1 carries an image default (issue #874's gate): the create
+        // goes straight through, the wizard never routes here.
+        final tab = await _pumpTab(
+          tester,
+          projects: [_project],
+          imageDefaults: {'p1': 'web-stack'},
+        );
         tab.orbs.createGate = Completer<void>();
 
         await _openWizard(tester);
@@ -1418,6 +2470,9 @@ void main() {
             tester,
             orbs: [_running],
             projects: [_project],
+            // The gate (issue #874): p1 carries a default, the create
+            // goes straight through.
+            imageDefaults: {'p1': 'web-stack'},
           );
           tab.orbs.createGate = Completer<void>();
 
@@ -1443,6 +2498,9 @@ void main() {
             tester,
             orbs: [_running],
             projects: [_project],
+            // The gate (issue #874): p1 carries a default, the create
+            // goes straight through.
+            imageDefaults: {'p1': 'web-stack'},
           );
           tab.orbs.createGate = Completer<void>();
 
@@ -1466,6 +2524,9 @@ void main() {
           tester,
           orbs: [_running],
           projects: [_project],
+          // The gate (issue #874): p1 carries a default, the create
+          // goes straight through.
+          imageDefaults: {'p1': 'web-stack'},
         );
         final gate = Completer<void>();
         tab.orbs.createGate = gate;
@@ -1486,7 +2547,13 @@ void main() {
       testWidgets('a name refusal lands on the failed phase with its details', (
         tester,
       ) async {
-        final tab = await _pumpTab(tester, projects: [_project]);
+        final tab = await _pumpTab(
+          tester,
+          projects: [_project],
+          // The gate (issue #874): p1 carries a default, the create
+          // goes straight through.
+          imageDefaults: {'p1': 'web-stack'},
+        );
         final gate = Completer<void>();
         tab.orbs.createGate = gate;
         tab.orbs.createError = const OrbCreateError(
@@ -1512,7 +2579,13 @@ void main() {
       testWidgets('a failed boot lands on the failed phase with its log tail', (
         tester,
       ) async {
-        final tab = await _pumpTab(tester, projects: [_project]);
+        final tab = await _pumpTab(
+          tester,
+          projects: [_project],
+          // The gate (issue #874): p1 carries a default, the create
+          // goes straight through.
+          imageDefaults: {'p1': 'web-stack'},
+        );
         final gate = Completer<void>();
         tab.orbs.createGate = gate;
         tab.orbs.createError = const OrbCreateError(
@@ -1540,6 +2613,9 @@ void main() {
           tester,
           orbs: [_running],
           projects: [_project],
+          // The gate (issue #874): p1 carries a default, the create
+          // goes straight through.
+          imageDefaults: {'p1': 'web-stack'},
         );
         final gate = Completer<void>();
         tab.orbs.createGate = gate;
@@ -1574,6 +2650,231 @@ void main() {
         await _openWizard(tester);
 
         expect(find.text('Could not load the projects.'), findsOneWidget);
+      });
+    });
+
+    group('create-orb gate (issue #874)', () {
+      testWidgets(
+        'the gate routes a create for a project without a default through '
+        'the wizard',
+        (tester) async {
+          final tab = await _pumpTab(tester, projects: [_projectNoDefault]);
+
+          await _openWizard(tester);
+
+          // The hint names the routing while the invited project is the
+          // pick — the create flow says it before the submit…
+          await tester.tap(find.byKey(const ValueKey('orb-project-p2')));
+          await tester.pump();
+          expect(
+            find.byKey(const ValueKey('create-orb-gate-hint')),
+            findsOneWidget,
+          );
+          await tester.enterText(
+            find.byKey(const ValueKey('orb-name')),
+            'worker',
+          );
+          await tester.pump();
+
+          // …and the submit routes through the wizard instead of creating:
+          // the POST never goes out, the wizard stands in its place.
+          await tester.tap(find.byKey(const ValueKey('create-orb')));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+          await tester.pumpAndSettle();
+          expect(tab.orbs.createdRequests, isEmpty);
+          expect(
+            find.byKey(const ValueKey('preset-wizard-source-section')),
+            findsOneWidget,
+          );
+          // The gate read the project's default over the client tier —
+          // the #855 store's read, the invitation's own read.
+          expect(tab.orbs.imageDefaultIds, contains('p2'));
+        },
+      );
+
+      testWidgets('after configuring through the wizard, the human returns '
+          'continuously to the create flow', (tester) async {
+        final tab = await _pumpTab(
+          tester,
+          projects: [_projectNoDefault],
+          presets: [_webStackPreset],
+        );
+
+        await _openWizard(tester);
+        await tester.tap(find.byKey(const ValueKey('orb-project-p2')));
+        await tester.pump();
+        await tester.enterText(
+          find.byKey(const ValueKey('orb-name')),
+          'worker',
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('create-orb')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+
+        // The gate routed here: the wizard stands, the create held.
+        expect(tab.orbs.createdRequests, isEmpty);
+        await tester.tap(find.byKey(const ValueKey('preset-source-web-stack')));
+        await tester.pump();
+        final confirm = find.byKey(const ValueKey('preset-wizard-confirm'));
+        await tester.ensureVisible(confirm);
+        await tester.tap(confirm);
+        await tester.pumpAndSettle();
+
+        // The confirm bound the preset as the project's image default
+        // (#871's output — the default the gate asked for).
+        expect(tab.orbs.binds, [('p2', 'web-stack')]);
+        expect(
+          find.byKey(const ValueKey('preset-wizard-bound')),
+          findsOneWidget,
+        );
+
+        // The human closes the wizard — and the create flow is right
+        // there: the same sheet, the pick and the name intact (the
+        // thread between configuring and creating is never lost).
+        await tester.tap(find.byKey(const ValueKey('preset-wizard-close')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('preset-wizard-bound')), findsNothing);
+        expect(find.text('New orb'), findsOneWidget);
+        expect(
+          tester
+              .widget<ChoiceChip>(find.byKey(const ValueKey('orb-project-p2')))
+              .selected,
+          isTrue,
+        );
+        expect(find.text('worker'), findsOneWidget);
+        // The invitation followed the data: the project now carries a
+        // default, so the hint is gone (issue #872's persistence).
+        expect(
+          find.byKey(const ValueKey('create-orb-gate-hint')),
+          findsNothing,
+        );
+
+        // Submitting creates: the gate passes over the configured
+        // default, the POST fires, the sheet boots it.
+        tab.orbs.createGate = Completer<void>();
+        await tester.tap(find.byKey(const ValueKey('create-orb')));
+        await tester.pump();
+        await tester.pump();
+        expect(tab.orbs.createdRequests, [('p2', 'worker')]);
+        expect(find.byKey(const ValueKey('boot-log')), findsOneWidget);
+      });
+
+      testWidgets(
+        'declining the gate returns to the create flow with the thread '
+        'intact — nothing is created',
+        (tester) async {
+          final tab = await _pumpTab(tester, projects: [_projectNoDefault]);
+
+          await _openWizard(tester);
+          await tester.tap(find.byKey(const ValueKey('orb-project-p2')));
+          await tester.pump();
+          await tester.enterText(
+            find.byKey(const ValueKey('orb-name')),
+            'worker',
+          );
+          await tester.pump();
+          await tester.tap(find.byKey(const ValueKey('create-orb')));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+          await tester.pumpAndSettle();
+
+          // The gate routed through the wizard…
+          expect(
+            find.byKey(const ValueKey('preset-wizard-source-section')),
+            findsOneWidget,
+          );
+
+          // …and the human declines: closes it without configuring.
+          await tester.tap(find.byKey(const ValueKey('preset-wizard-close')));
+          await tester.pumpAndSettle();
+
+          // The create flow stands — the thread intact, nothing created.
+          expect(find.text('New orb'), findsOneWidget);
+          expect(find.text('worker'), findsOneWidget);
+          expect(tab.orbs.createdRequests, isEmpty);
+          expect(tab.orbs.binds, isEmpty);
+          // The invitation still names the project (no default was set):
+          // the hint stands, and the section behind it too (#872).
+          expect(
+            find.byKey(const ValueKey('create-orb-gate-hint')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('invitation-section')),
+            findsOneWidget,
+          );
+        },
+      );
+
+      testWidgets(
+        'a project with a default creates straight through the gate',
+        (tester) async {
+          final tab = await _pumpTab(
+            tester,
+            projects: [_projectWithDefault],
+            imageDefaults: {'p3': 'web-stack'},
+          );
+
+          await _openWizard(tester);
+          await tester.tap(find.byKey(const ValueKey('orb-project-p3')));
+          await tester.pump();
+          await tester.enterText(
+            find.byKey(const ValueKey('orb-name')),
+            'worker',
+          );
+          await tester.pump();
+          await tester.tap(find.byKey(const ValueKey('create-orb')));
+          await tester.pump();
+
+          // The gate passes: the POST fires straight, no wizard, no hint.
+          expect(tab.orbs.createdRequests, [('p3', 'worker')]);
+          expect(
+            find.byKey(const ValueKey('preset-wizard-source-section')),
+            findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey('create-orb-gate-hint')),
+            findsNothing,
+          );
+        },
+      );
+
+      testWidgets('the gate renders in the chosen locale (FR)', (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final settings = await SettingsRepository.load();
+        settings.locale = AppLocale.french;
+        await _pumpTab(
+          tester,
+          projects: [_projectNoDefault],
+          settings: settings,
+        );
+
+        await _openWizard(tester);
+        await tester.tap(find.byKey(const ValueKey('orb-project-p2')));
+        await tester.pump();
+        expect(
+          find.text(
+            'Ce projet n’a pas de défaut d’image — créer son orb ouvre '
+            'd’abord l’assistant de préréglage d’image ; vous revenez ici '
+            'même pour terminer la création.',
+          ),
+          findsOneWidget,
+        );
+
+        // The wizard the gate opens renders in French too.
+        await tester.enterText(
+          find.byKey(const ValueKey('orb-name')),
+          'worker',
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('create-orb')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(find.text('Assistant de préréglage d’image'), findsOneWidget);
       });
     });
 

@@ -7,6 +7,9 @@ import '../core/opencode/opencode_http_service.dart';
 import '../events/orb_upstream_source.dart';
 import '../notify/notify_service_contract.dart';
 import '../sessions/sessions_repository_contract.dart';
+import 'orb_image_builder.dart';
+import 'orb_image_default_store.dart';
+import 'orb_preset_store.dart';
 import 'orb_task_contract.dart';
 import 'orb_task_service.dart';
 
@@ -49,6 +52,9 @@ class OrbTaskArmer {
     required this.afkGate,
     required this.host,
     required this.resolveBackend,
+    this.presets,
+    this.presetImages,
+    this.imageDefaults,
     this.pace = const Duration(seconds: 2),
   });
 
@@ -89,6 +95,25 @@ class OrbTaskArmer {
   /// — the orbs cannot replace the host); a torn read degrades to `null`
   /// and the next pass retries.
   final Future<SessionsRepositoryContract?> Function() resolveBackend;
+
+  /// The image-preset descriptor store (spec #846, issue #853): the
+  /// re-arm's task service resolves the spawn's `image` parameter through
+  /// it. The root wires the bridge's preset store (issue #850) — the same
+  /// stable instance the start-time construction reads.
+  final OrbPresetStore? presets;
+
+  /// The orb image builder (issue #853): the re-arm's task service lazily
+  /// builds the named preset's image before the create. The root wires the
+  /// bridge's orb builder — the same stable instance the start-time
+  /// construction reads.
+  final OrbImageBuilder? presetImages;
+
+  /// The per-project image-default store (spec #846, issue #856): the
+  /// re-arm's task service falls back to the project's image default when a
+  /// spawn names no image. The root wires the bridge's image-default store
+  /// (issue #855) — the same stable instance the start-time construction
+  /// reads.
+  final OrbImageDefaultStore? imageDefaults;
 
   /// The re-arm pace (the descriptor re-probe interval).
   final Duration pace;
@@ -149,6 +174,9 @@ class OrbTaskArmer {
           afkGate: afkGate,
           upstreams: upstreams,
           host: host,
+          presets: presets,
+          presetImages: presetImages,
+          imageDefaults: imageDefaults,
         ),
       );
     }());
@@ -177,7 +205,12 @@ class OrbTaskArmer {
   /// [AfkSpawnGate] value type); [upstreams] is the shared module (issue
   /// #278). [sessions] is typed on the sessions domain's contract — the
   /// orb domain never names the sessions implementation (the structural
-  /// guard, #501).
+  /// guard, #501). [presets]/[presetImages] (issue #853) are the preset
+  /// tier's seams — the root wires the bridge's stable instances, so the
+  /// re-arm's service serves the spawn's `image` parameter like the
+  /// start-time one. [imageDefaults] (issue #856) is the image-default
+  /// seam — the re-arm's service falls back to the project's image default
+  /// like the start-time one.
   static OrbTaskService buildTaskService({
     required OrbTaskContract orbs,
     required SessionsRepositoryContract sessions,
@@ -185,6 +218,9 @@ class OrbTaskArmer {
     required AfkSpawnGate? Function() afkGate,
     required OrbUpstreamSource upstreams,
     required HostPlatformAdapter host,
+    OrbPresetStore? presets,
+    OrbImageBuilder? presetImages,
+    OrbImageDefaultStore? imageDefaults,
   }) => OrbTaskService(
     orbs: orbs,
     sessions: sessions,
@@ -194,5 +230,8 @@ class OrbTaskArmer {
     modelService: (url, password) =>
         OpencodeHttpService(baseUrl: url, password: password),
     afkGate: afkGate,
+    presets: presets,
+    presetImages: presetImages,
+    imageDefaults: imageDefaults,
   );
 }

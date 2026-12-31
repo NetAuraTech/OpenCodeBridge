@@ -153,6 +153,12 @@ class _FakeDocker {
   /// container`.
   String? containerImage;
 
+  /// The image tags `docker image inspect` answers as missing (issue
+  /// #881): the throwaway substrate resolves against the mechanism base
+  /// when present; a missing one (with no readable own image) is the
+  /// named `throwaway_image_missing` refusal's trigger.
+  final Set<String> missingImages = {};
+
   /// The container's `Config.Env` (`{{json .Config.Env}}`); `null` (or a
   /// missing/orphan row) answers the exit-1 `no such container`.
   String? containerEnv;
@@ -188,8 +194,19 @@ class _FakeDocker {
   DockerCliResult _dispatch(List<String> argv) {
     switch (argv[0]) {
       case 'image':
-        // `image inspect <tag>` exit 0: the image is present (no rebuild).
-        return const DockerCliResult(exitCode: 0, stdout: '{}', stderr: '');
+        // `image inspect <tag>`: missing when the test scripted the tag
+        // (issue #881), present otherwise.
+        {
+          final tag = argv.length > 2 ? argv[2] : '';
+          if (missingImages.contains(tag)) {
+            return DockerCliResult(
+              exitCode: 1,
+              stdout: '',
+              stderr: 'No such image: $tag',
+            );
+          }
+          return const DockerCliResult(exitCode: 0, stdout: '{}', stderr: '');
+        }
       case 'ps':
         return DockerCliResult(
           exitCode: 0,
@@ -683,6 +700,9 @@ void main() {
       setMarker();
       hostConfig();
       docker.containerEnv = jsonEncode(['ORB_ID=$orbId']);
+      // The orb's own image reference (issue #881: a legacy update with no
+      // image default recreates on it, read as-is — nothing builds).
+      docker.containerImage = 'orb:abc123';
       // A stale marker from a pre-fix boot: the credentials re-stage
       // clears it (the marker's verdict is no longer known).
       File(joinUnderHome(stateRoot.path, '$orbId/push-failed'))
@@ -1204,6 +1224,36 @@ void main() {
         expect(docker.rows, isEmpty);
       });
 
+      test('refuses the deletion when no throwaway substrate resolves — '
+          'the retirement builds nothing (issue #881)', () async {
+        // The stopped orb's own image reference is unreadable
+        // (`Config.Image` exits 1) and the mechanism base is missing:
+        // resolve-only finds no substrate — the named refusal settles
+        // nothing (it runs before the removal), the orb waits for a
+        // human.
+        addOrb(state: 'exited');
+        stateDir();
+        docker.missingImages.add(builder.expectedTag);
+
+        await expectLater(
+          service().delete(orbId, force: true),
+          throwsA(
+            isA<OrbRefusalError>().having(
+              (e) => e.code,
+              'code',
+              OrbRefusalError.throwawayImageMissing,
+            ),
+          ),
+        );
+        // Nothing settled: no rm, no volume rm, the state dir stays.
+        expect(argsIndex(docker.runArgs, ['rm', '-f', container]), -1);
+        expect(docker.volumeRmNames, isEmpty);
+        expect(
+          Directory(joinUnderHome(stateRoot.path, orbId)).existsSync(),
+          isTrue,
+        );
+      });
+
       test('force delete cleans a root-owned state dir through a throwaway '
           'container over the same mount', () async {
         // The denial fixture is chmod-based POSIX behavior (issue #539's
@@ -1480,6 +1530,9 @@ void main() {
             'ORB_GIT_NAME=Host',
             'PATH=/usr/local/bin',
           ]);
+          // The orb's own image reference (issue #881: a legacy update with
+          // no image default recreates on it, read as-is — nothing builds).
+          docker.containerImage = 'orb:abc123';
 
           final record = await service(
             checkoutFor: (projectId) async => checkout.path,
@@ -1497,11 +1550,12 @@ void main() {
           expect(argsIndex(docker.runArgs, ['start', container]), -1);
           expect(docker.spawnArgs, isEmpty);
 
-          // The create: the current shared image (present — no rebuild), the
+          // The create: the orb's OWN image (issue #881 — the retired
+          // all-in-one image it sits on, read as-is, never rebuilt), the
           // same five mounts, the labels, and the carried ORB_* env (minus
           // ORB_ID, which the create sets explicitly — exactly once).
           final create = docker.runArgs.singleWhere((a) => a.first == 'create');
-          expect(create.last, builder.expectedTag);
+          expect(create.last, 'orb:abc123');
           for (final mount in [
             '${hostMountPath(home.path, '.ssh')}:/root/.ssh:ro',
             '${hostMountPath(home.path, '.config/gh')}:/root/.config/gh:ro',
@@ -1570,6 +1624,9 @@ void main() {
           'ORB_ID=$orbId',
           'ORB_REPO=https://github.com/acme/app.git',
         ]);
+        // The orb's own image reference (issue #881: a legacy update with
+        // no image default recreates on it, read as-is — nothing builds).
+        docker.containerImage = 'orb:abc123';
         docker.defaultRestartPort = port;
 
         final record = await service(
@@ -1589,7 +1646,8 @@ void main() {
         expect(docker.rows.single.port, port);
         expect(docker.rows.single.log, 'server password $orbPassword\n');
 
-        // The sequence: stop, rm, create (on the current image tag), start.
+        // The sequence: stop, rm, create (on the orb's own image — issue
+        // #881: read as-is, never rebuilt), start.
         final stopIndex = argsIndex(docker.runArgs, ['stop', container]);
         final rmIndex = argsIndex(docker.runArgs, ['rm', container]);
         final create = docker.runArgs.firstWhere((a) => a.first == 'create');
@@ -1601,7 +1659,7 @@ void main() {
         expect(rmIndex, greaterThan(stopIndex));
         expect(createIndex, greaterThan(rmIndex));
         expect(startIndex, greaterThan(createIndex));
-        expect(create.last, builder.expectedTag);
+        expect(create.last, 'orb:abc123');
         expect(create, contains('ORB_REPO=https://github.com/acme/app.git'));
         expect(create.where((a) => a == 'ORB_ID=$orbId').length, 1);
       });
@@ -1689,7 +1747,8 @@ void main() {
         ]);
       });
 
-      test('an orphan exports on the current shared image', () async {
+      test('an orphan exports on the mechanism base image — resolve-only, '
+          'never built (issue #881)', () async {
         addOrphan();
         final runs = <List<String>>[];
         docker.runRespond = (argv) {

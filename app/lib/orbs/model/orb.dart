@@ -51,6 +51,7 @@ class OrbRecord {
     this.url,
     this.pr,
     this.base,
+    this.image,
     this.pushFailing = false,
     this.ghAuthFailed,
     this.bootReason,
@@ -103,6 +104,14 @@ class OrbRecord {
   /// `null` for an unseeded orb (its PR base is the remote's default).
   final String? base;
 
+  /// The image tag the orb was created on (label `ocb.image`, issue #853,
+  /// spec #846): the preset image's tag when the create named one — the
+  /// card's provenance line (issue #875) resolves the preset name from the
+  /// tag's slug. `null` for a legacy orb kept on the retired all-in-one
+  /// image: its create named no image, so no label was recorded (the
+  /// `ocb.base` pattern — GLOSSARY: Legacy image).
+  final String? image;
+
   /// Whether the orb's post-commit push to the remote is failing (issue
   /// #120): the branch is not reaching GitHub, so the return channel
   /// (§3.1/§3.2 — seed, PR, the deletion guard's pushed side) silently
@@ -128,6 +137,7 @@ class OrbRecord {
     if (url != null) 'url': url,
     if (pr != null) 'pr': pr!.toJson(),
     if (base != null) 'base': base,
+    if (image != null) 'image': image,
     if (pushFailing) 'pushFailing': true,
     if (ghAuthFailed != null) 'ghAuthFailed': ghAuthFailed,
     if (bootReason != null) 'bootReason': bootReason,
@@ -145,6 +155,7 @@ class OrbRecord {
       url: map['url'] as String?,
       pr: map['pr'] == null ? null : OrbPr.fromJson(map['pr']),
       base: map['base'] as String?,
+      image: map['image'] as String?,
       pushFailing: map['pushFailing'] == true,
       ghAuthFailed: map['ghAuthFailed'] as String?,
       bootReason: map['bootReason'] as String?,
@@ -163,6 +174,7 @@ class OrbRecord {
       other.url == url &&
       other.pr == pr &&
       other.base == base &&
+      other.image == image &&
       other.pushFailing == pushFailing &&
       other.ghAuthFailed == ghAuthFailed &&
       other.bootReason == bootReason;
@@ -178,6 +190,7 @@ class OrbRecord {
     url,
     pr,
     base,
+    image,
     pushFailing,
     ghAuthFailed,
     bootReason,

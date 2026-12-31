@@ -11,6 +11,8 @@ import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/events/event_publisher.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
+import 'package:opencodebridge/bridge/orb/orb_image_default_store.dart';
+import 'package:opencodebridge/bridge/orb/orb_preset_store.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/core/host/host_path_join.dart';
 import 'package:opencodebridge/bridge/sessions/sessions_repository.dart';
@@ -29,7 +31,8 @@ import 'package:opencodebridge/bridge/sessions/order_store.dart';
 ///    `C:\Users\…` home, backslashes verbatim (Docker Desktop translates
 ///    them; the docker CLI invocation itself is unchanged: the same argv
 ///    shape, the same container paths, the same labeled volumes, the same
-///    Linux `orb:<hash>` image — the image, the entrypoint, and the build
+///    Linux preset image — `orb:<slug>-<hash>`, issue #881: every orb is
+///    created on a preset image — the image, the entrypoint, and the build
 ///    are untouched);
 ///  - **the orb lifecycle semantics are identical to Linux**: the stop
 ///    moves the sessions to the host first (every CLI export/import
@@ -45,6 +48,20 @@ import 'package:opencodebridge/bridge/sessions/order_store.dart';
 /// The real-Windows leg is the `windows-latest` CI job (test + build) and
 /// the documented manual smoke against a Docker Desktop machine; it stays
 /// pending (noted in the PR body).
+
+/// The catalogue's v1 recipe pick — the descriptor the ensure chain
+/// resolves. The daemon-down test never reaches past the chain head's
+/// inspect (the daemon failure rides it — issue #881: the base builds
+/// only as the preset chain's head), so the descriptor's shape is all
+/// the ensure needs to be asked for.
+const _ensureDescriptor = <String, Object?>{
+  'name': 'node-dev',
+  'toolchains': ['node'],
+  'services': <String>[],
+  'packages': <String>[],
+  'sources': <String>[],
+};
+
 void main() {
   late Directory root;
   late FakeHostPlatformAdapter adapter;
@@ -123,6 +140,8 @@ void main() {
     Future<String?> Function(String projectId)? checkoutFor,
     OpencodeService? hostSessions,
     OpencodeService Function(String url, String password)? orbServiceFor,
+    OrbPresetStore? presets,
+    OrbImageDefaultStore? imageDefaults,
   }) => OrbService(
     imageBuilder: builder,
     run: docker._run,
@@ -146,6 +165,8 @@ void main() {
     checkoutFor: checkoutFor,
     hostSessions: hostSessions,
     orbServiceFor: orbServiceFor,
+    presets: presets,
+    imageDefaults: imageDefaults,
     bootTimeout: const Duration(seconds: 10),
     pollInterval: const Duration(milliseconds: 5),
   );
@@ -154,11 +175,21 @@ void main() {
     test('the create passes the adapter home to the docker CLI as '
         'Windows-shaped paths — the image, the entrypoint, and the '
         'invocation unchanged', () async {
-      final record = await service().create(
-        project: project,
-        name: 'dev',
-        checkout: checkout.path,
-      );
+      // Issue #881 (contract B): every create lands on a preset image —
+      // the project's image default resolves bridge-side. Script the
+      // descriptor and the default; the fake daemon answers both images
+      // present (its default `runResult`), so the ensure chain reuses
+      // them and no build runs.
+      final store = OrbPresetStore(dir: context.presetsDir);
+      await store.create(name: 'node-dev', toolchains: const ['node']);
+      final defaults = File(joinUnderHome(root.path, 'image-defaults.json'))
+        ..createSync(recursive: true);
+      defaults.writeAsStringSync(jsonEncode({project: 'node-dev'}));
+
+      final record = await service(
+        presets: store,
+        imageDefaults: OrbImageDefaultStore(file: defaults),
+      ).create(project: project, name: 'dev', checkout: checkout.path);
 
       expect(record.state, 'running');
       expect(record.url, 'http://127.0.0.1:${bootServer.port}');
@@ -214,9 +245,10 @@ void main() {
             'Windows paths; the invocation itself is unchanged',
       );
       // The Linux orb image, the branch contract, the labels: the image,
-      // the entrypoint, and the build are untouched (the same orb:<hash>
-      // tag the Linux host builds and runs).
-      expect(create.last, builder.expectedTag);
+      // the entrypoint, and the build are untouched — the preset image's
+      // tag (issue #881: every orb is created on a preset image), the
+      // same orb:<slug>-<hash> tag the Linux host builds and runs.
+      expect(create.last, context.expectedPresetTag('node-dev'));
       expect(create, contains('ORB_BRANCH=orb/$createdId'));
       expect(create, contains('ocb.orb=true'));
       expect(create, contains('ocb.id=$createdId'));
@@ -434,9 +466,11 @@ void main() {
         'surfaces as DockerUnavailableError — the 502 docker_unreachable '
         'the orb HTTP layer maps it to', () async {
       // The CLI is there (Docker Desktop installed) but the daemon is down:
-      // the image ensure throws DockerUnavailableError, which the orb
-      // surface maps to 502 docker_unreachable — the visible failure the
-      // ticket asks for, never a silent "missing image".
+      // the ensure chain's head inspect throws DockerUnavailableError
+      // (issue #881: the base tier builds only as the preset chain's
+      // head), which the orb surface maps to 502 docker_unreachable — the
+      // visible failure the ticket asks for, never a silent "missing
+      // image".
       docker.runResult = const DockerCliResult(
         exitCode: 1,
         stdout: '',
@@ -445,7 +479,7 @@ void main() {
             'tcp://localhost:2375. Is the docker daemon running?',
       );
       await expectLater(
-        builder.ensureImage(),
+        builder.ensurePresetImage(_ensureDescriptor),
         throwsA(isA<DockerUnavailableError>()),
       );
       // The spawner is the other half of the CLI seam: a spawn failure

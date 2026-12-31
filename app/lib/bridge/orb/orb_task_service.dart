@@ -18,8 +18,12 @@ import '../notify/notify_service_contract.dart';
 import '../sessions/sessions_repository_contract.dart';
 import '../core/opencode/opencode_service.dart';
 import 'orb_embedded.dart';
+import 'orb_image_builder.dart';
+import 'orb_image_default_store.dart';
 import 'orb_injection.dart';
 import 'orb_model_availability.dart';
+import 'orb_preset_dockerfile.dart';
+import 'orb_preset_store.dart';
 import 'orb_project_resolver.dart';
 import 'orb_service.dart';
 import 'orb_settle_table.dart';
@@ -282,6 +286,9 @@ class OrbTaskService {
     this.settleResumeIdleWindow = defaultSettleResumeIdleWindow,
     this.notifyProvider = _noNotify,
     this.afkGate = _noAfkGate,
+    this.presets,
+    this.presetImages,
+    this.imageDefaults,
     OrbUpstreamSource? upstreams,
     Random? random,
   }) : _random = random ?? Random(),
@@ -408,6 +415,31 @@ class OrbTaskService {
   /// The default [afkGate]: the AFK subsystem is not wired, so the cap never
   /// applies (no AFK orbs to count).
   static AfkSpawnGate? _noAfkGate() => null;
+
+  /// The image-preset descriptor store (spec #846, issue #853): the spawn's
+  /// `image` parameter resolves through it — the descriptor feeds the create
+  /// path (the preset's image is ensured lazily before it, and the answer
+  /// stamps the preset's resolved toolchain pins). The composition root
+  /// wires it (the bridge's preset store, issue #850); a consumer that does
+  /// not inject one cannot serve the parameter — the named
+  /// `image_unavailable` refusal answers instead.
+  final OrbPresetStore? presets;
+
+  /// The orb image builder (issue #853): the named preset's image is built
+  /// lazily before the create ([OrbImageBuilder.ensurePresetImage] — the
+  /// two-tier ensure chain, issues #849/#852). The composition root wires
+  /// it (the bridge's orb builder); unwired + `image` named → the named
+  /// `image_unavailable` refusal.
+  final OrbImageBuilder? presetImages;
+
+  /// The per-project image-default store (spec #846, issue #856): the image
+  /// default (GLOSSARY: Image default) a spawn that names no `image` falls
+  /// back to — a preset-name reference per project, read at the spawn's
+  /// expand phase. The composition root wires it (the bridge's
+  /// image-default store, issue #855); unwired — or the project carries no
+  /// default — the spawn is refused with the available preset list (issue
+  /// #880, contract A: the all-in-one fallback is retired).
+  final OrbImageDefaultStore? imageDefaults;
 
   /// The completion poll pace; also the test seam (tests drive completion
   /// with a scripted session detail rather than wall time).
@@ -647,6 +679,21 @@ class OrbTaskService {
   /// creates the orb (an existing orb keeps its own branch — a wake never
   /// re-names it). `null` keeps the internal `orb/<id>` default.
   ///
+  /// [image] (issue #853, spec #846) is the image preset's NAME the new orb
+  /// is created on: the descriptor resolves up front (an unknown name is the
+  /// family's named 404 `preset_not_found`), its image is ensured lazily
+  /// before the create, and the answer stamps the preset's resolved
+  /// toolchain pins. A failing build refuses the spawn with the cause named
+  /// (issue #854): the refusal settles no record, and the build retries at
+  /// the next spawn — a boot/health-gate failure stays distinct (it strikes
+  /// at boot, the entrypoint's verdict). Like [branch], it parameterizes a
+  /// creation only — a wake keeps the targeted orb's own image. `null` falls
+  /// back to the project's image default (issue #856, spec #846) — the preset
+  /// name the project carries in [imageDefaults] — when it has one, riding
+  /// the very same resolution; a project without one is refused (issue
+  /// #880, contract A) with the available preset list — there is no implicit
+  /// fallback image.
+  ///
   /// [task] is delivered to the orb's agent exactly as given (trimmed, issue
   /// #147) — no prompt text is prepended or appended. [callerSession] and
   /// [dispatchId] are the dispatch identity ([OrbTaskService._retriedTaskOn]).
@@ -657,6 +704,7 @@ class OrbTaskService {
     String? orb,
     String? seed,
     String? branch,
+    String? image,
     String? callerSession,
     String? callerDirectory,
     String? dispatchId,
@@ -679,6 +727,7 @@ class OrbTaskService {
           orb: orb?.trim(),
           seed: seed?.trim(),
           branch: branch?.trim(),
+          image: image?.trim(),
           callerSession: callerSession,
           callerDirectory: callerDirectory,
           dispatchId: dispatchId,
@@ -703,6 +752,7 @@ class OrbTaskService {
     String? orb,
     String? seed,
     String? branch,
+    String? image,
     String? callerSession,
     String? callerDirectory,
     String? dispatchId,
@@ -723,6 +773,7 @@ class OrbTaskService {
     // rethrows; the typed answers stay unrecorded — they are the answer the
     // caller acts on, never a failed task.
     String? existingOrbId;
+    final Map<String, Object?>? preset;
     final OrbRecord record;
     final bool created;
     try {
@@ -768,21 +819,92 @@ class OrbTaskService {
         }
       }
 
+      // Issue #853: the `image` parameter resolves up front — the preset's
+      // descriptor (an unknown name is the family's named 404
+      // `preset_not_found`, settled no record: it is the caller's typed
+      // answer), and the seams the create path needs (unwired + an image
+      // named → the named `image_unavailable` refusal). The descriptor
+      // feeds the create path only — like [branch], a wake keeps the
+      // targeted orb's own image — and the ensure runs inside the create
+      // ([_createOrb]/[_createSeeded]), so a wake never builds. Issue #856
+      // (spec #846): a spawn that names none falls back to the project's
+      // image default (the preset-name reference [imageDefaults] holds per
+      // project) — the very same resolution rides it, and so does everything
+      // downstream (the lazy ensure inside the create, the `ocb.image`
+      // label, the stamp). Issue #880 (contract A): a spawn that resolves to
+      // no image — no `image` parameter, no project default — is refused
+      // with the preset tier's available names: the all-in-one fallback is
+      // retired, and the refusal settles no record (the caller's typed
+      // answer).
+      var imageName = image;
+      final defaults = imageDefaults;
+      if ((imageName == null || imageName.isEmpty) && defaults != null) {
+        final fallback = defaults.get(projectId);
+        if (fallback != null && fallback.isNotEmpty) {
+          imageName = fallback;
+        }
+      }
+      if (imageName != null && imageName.isNotEmpty) {
+        final store = presets;
+        final imageBuilder = presetImages;
+        if (store == null || imageBuilder == null) {
+          throw const OrbRefusalError(
+            OrbRefusalError.imageUnavailable,
+            'the bridge has no preset image pipeline wired — an image '
+            "spawn (a named image or the project's image default) needs "
+            'the preset store and the image builder',
+          );
+        }
+        preset = await store.require(imageName);
+      } else {
+        // Issue #880 (contract A): name one, or bind one — there is no
+        // implicit fallback image. The refusal carries the tier's available
+        // names, so it needs the preset store; the unwired bridge answers
+        // the pipeline family's named refusal instead (the list would be
+        // unreadable there).
+        final store = presets;
+        final imageBuilder = presetImages;
+        if (store == null || imageBuilder == null) {
+          throw const OrbRefusalError(
+            OrbRefusalError.imageUnavailable,
+            'the bridge has no preset image pipeline wired — a spawn that '
+            'names no image and a project that carries no image default '
+            'needs the preset store and the image builder',
+          );
+        }
+        throw OrbImageRequiredError([
+          for (final row in await store.list()) '${row['name']}',
+        ]);
+      }
+
       (record, created) = await _targetOrCreateOrb(
         projectId,
         task,
         orb,
         seed,
         branch: branch,
+        preset: preset,
       );
     } catch (e) {
       // The typed answers are the caller's, never recorded (issue #841): a
-      // refusal, an ambiguity, or a project refusal is the answer the caller
-      // acts on; only a real failure (the spawn could not proceed) settles
-      // the pre-window record. The caller-orb lookup inside is best-effort.
+      // refusal, an ambiguity, a project refusal, an unknown preset name
+      // (issue #853's `preset_not_found`), a recipe-less pick (spec #846
+      // §5.1's named `preset_recipe_missing`, issue #851), a missing image
+      // (issue #880's `image_required`), or a failed image build (issue
+      // #854's `docker_build_failed`) is the answer the caller acts on;
+      // only a real failure (the spawn could not proceed — a boot failure,
+      // the entrypoint's verdict, spec §6.4/§6.5) settles the pre-window
+      // record. The build refusal names its cause and settles nothing: the
+      // build retries at the next spawn — the failure is never cached (the
+      // per-tag build lock releases when the failed build settles). The
+      // caller-orb lookup inside is best-effort.
       if (e is! OrbRefusalError &&
           e is! OrbAmbiguousError &&
-          e is! OrbSpawnProjectError) {
+          e is! OrbSpawnProjectError &&
+          e is! OrbPresetNotFoundError &&
+          e is! OrbPresetRecipeMissingError &&
+          e is! OrbImageRequiredError &&
+          e is! OrbImageBuildError) {
         await _settleSpawnPreFailure(
           projectId: projectId,
           task: task,
@@ -795,6 +917,15 @@ class OrbTaskService {
       }
       rethrow;
     }
+    // Issue #853/#880: the answer stamps the image the orb runs on — the
+    // preset's resolved pins when this spawn created an orb (issue #880:
+    // every create resolves a descriptor up front — the named `image` or
+    // the project's default; the all-in-one's null case is retired), the
+    // embedded toolchain on a wake (a wake keeps the targeted orb's own
+    // image, issue #354 — never the default's pins).
+    final toolchain = created
+        ? OrbPresetDockerfile.toolchainPins(preset)
+        : OrbEmbedded.toolchain;
     if (created) {
       // The retention's liveness fact: this spawn just created the orb —
       // the spawn's own list read predates the create, so the id is added
@@ -867,8 +998,10 @@ class OrbTaskService {
           summary: record.bootReason ?? 'no usable shell',
           completed: DateTime.now().millisecondsSinceEpoch,
           // The image's toolchain (issue #354): the answer carries it even on a
-          // refusal — it is a property of the image, not of the run.
-          toolchain: OrbEmbedded.toolchain,
+          // refusal — it is a property of the image, not of the run. Issue
+          // #853: the preset's resolved pins when this spawn created the orb
+          // on a named preset (the stamp variable above).
+          toolchain: toolchain,
         );
         _tasks.insert(0, refused);
         _persist();
@@ -930,7 +1063,9 @@ class OrbTaskService {
             completed: DateTime.now().millisecondsSinceEpoch,
             // The image's toolchain (issue #354): the answer carries it even
             // on a refusal — it is a property of the image, not of the run.
-            toolchain: OrbEmbedded.toolchain,
+            // Issue #853: the preset's resolved pins when this spawn created
+            // the orb on a named preset (the stamp variable above).
+            toolchain: toolchain,
           );
           _tasks.insert(0, unavailable);
           _persist();
@@ -963,7 +1098,9 @@ class OrbTaskService {
         // a probe orb. It is the image definition's own pins —
         // `OrbEmbedded.toolchain` parses the Dockerfile's ARG defaults — so a
         // pin that moves there moves the answer with it (never a prose copy).
-        toolchain: OrbEmbedded.toolchain,
+        // Issue #853: the preset's resolved pins when this spawn created the
+        // orb on a named preset (the stamp variable above).
+        toolchain: toolchain,
       );
       spawnedRecord = dispatched;
       _tasks.insert(0, dispatched);
@@ -1038,7 +1175,9 @@ class OrbTaskService {
           status: 'failed',
           summary: 'the spawn failed before it dispatched the task: $e',
           completed: DateTime.now().millisecondsSinceEpoch,
-          toolchain: OrbEmbedded.toolchain,
+          // Issue #853: the preset's resolved pins when this spawn created
+          // the orb on a named preset (the stamp variable above).
+          toolchain: toolchain,
         );
         _tasks.insert(0, failed);
         _persist();
@@ -1328,12 +1467,19 @@ class OrbTaskService {
   /// it threads to the create (the orb's git state lives on it, the hook
   /// pushes it, the report carries it). Like the seed, it parameterizes a
   /// creation only: a wake keeps the targeted orb's own branch.
+  ///
+  /// [preset] (issue #853, spec #846) is the resolved descriptor of the
+  /// named image preset: it parameterizes a creation only too — a wake keeps
+  /// the targeted orb's own image — and feeds [_createOrb]/[_createSeeded],
+  /// which ensure the preset's image and hand the resolved tag to the
+  /// create. `null` is the default path.
   Future<(OrbRecord, bool)> _targetOrCreateOrb(
     String projectId,
     String task,
     String? orb,
     String? seed, {
     String? branch,
+    Map<String, Object?>? preset,
   }) async {
     final rows = await _listOrbs();
     final inProject = [
@@ -1362,11 +1508,20 @@ class OrbTaskService {
       // The additional orb (spec §8.2): a fresh clone under the name.
       if (seed != null && seed.isNotEmpty) {
         return (
-          await _createSeeded(projectId, orb, seed, branch: branch),
+          await _createSeeded(
+            projectId,
+            orb,
+            seed,
+            branch: branch,
+            preset: preset,
+          ),
           true,
         );
       }
-      return (await _createOrb(projectId, orb, branch: branch), true);
+      return (
+        await _createOrb(projectId, orb, branch: branch, preset: preset),
+        true,
+      );
     }
     // No target name: the single-orb wake-or-create (#99's contract).
     if (seed != null && seed.isNotEmpty) {
@@ -1389,6 +1544,7 @@ class OrbTaskService {
         projectId,
         _derivedName(task, {for (final row in rows) row.name}),
         branch: branch,
+        preset: preset,
       ),
       true,
     );
@@ -1424,17 +1580,36 @@ class OrbTaskService {
   /// The additional orb (fresh clone of the project's default branch).
   /// [branch] (issue #353) is the named branch the work lands on, threaded
   /// to the create; `null` keeps the internal `orb/<id>` default.
+  /// [preset] (issue #853, spec #846) is the resolved descriptor of the
+  /// named image preset: its image is ensured lazily here — the two-tier
+  /// ensure chain ([OrbImageBuilder.ensurePresetImage], issues #849/#852) —
+  /// and the resolved tag is handed to the create. A failing ensure
+  /// propagates as the ensure chain's named refusal — [OrbImageBuildError]
+  /// (issue #854, the build retried at the next spawn) or
+  /// [OrbPresetRecipeMissingError] (spec #846 §5.1, issue #851: a pick
+  /// whose catalogue entry carries no recipe yet, the refusal lifting with
+  /// the entry's recipe ticket) — the spawn's typed refusal naming the
+  /// cause, settling no record. `null` is defensive-only — every spawn
+  /// resolves a descriptor up front since #880 — and the create resolves
+  /// the project's image default bridge-side (issue #881, contract B).
   Future<OrbRecord> _createOrb(
     String projectId,
     String name, {
     String? branch,
+    Map<String, Object?>? preset,
   }) async {
     final checkout = await _checkoutOf(projectId);
+    // The seam guard fired up front in [_spawnLocked]: a preset named means
+    // the builder is wired.
+    final image = preset == null
+        ? null
+        : await presetImages!.ensurePresetImage(preset);
     return orbs.create(
       project: projectId,
       name: name,
       checkout: checkout,
       branch: branch,
+      image: image,
     );
   }
 
@@ -1445,11 +1620,16 @@ class OrbTaskService {
   /// on the parent's branch, not the default.
   /// [branch] (issue #353) is the named branch the work lands on; `null`
   /// keeps the internal `orb/<id>` default.
+  /// [preset] (issue #853, spec #846) is the resolved descriptor of the
+  /// named image preset — the same lazy ensure and resolved tag as
+  /// [_createOrb]; `null` is defensive-only (the create resolves the
+  /// project's image default bridge-side — issue #881, contract B).
   Future<OrbRecord> _createSeeded(
     String projectId,
     String name,
     String seed, {
     String? branch,
+    Map<String, Object?>? preset,
   }) async {
     final checkout = await _checkoutOf(projectId);
     final base = await orbs.seedBranch(
@@ -1469,12 +1649,18 @@ class OrbTaskService {
         '${names.join(', ').isEmpty ? '(none yet)' : names.join(', ')}',
       );
     }
+    // The seam guard fired up front in [_spawnLocked]: a preset named means
+    // the builder is wired.
+    final image = preset == null
+        ? null
+        : await presetImages!.ensurePresetImage(preset);
     return orbs.create(
       project: projectId,
       name: name,
       checkout: checkout,
       base: base,
       branch: branch,
+      image: image,
     );
   }
 

@@ -40,10 +40,10 @@ abstract class BridgeEventType {
   /// `session.closed`).
   static const String stepSpeed = 'step.speed';
 
-  /// One line of the orb shared base image's `docker build` output (spec
-  /// §5.3, issue #92): the build's logs stream as events, like container
-  /// logs. `data` carries `tag` (the `orb:<hash>` being built) and `line`
-  /// (one line of the build log).
+  /// One line of the orb mechanism base image's `docker build` output
+  /// (spec §5.3, issue #92; the two-tier base, issue #849): the build's logs
+  /// stream as events, like container logs. `data` carries `tag` (the
+  /// `orb:base-<hash>` being built) and `line` (one line of the build log).
   static const String orbImageBuild = 'orb.image.build';
 
   /// One line of an orb's container output during its boot (issue #93):

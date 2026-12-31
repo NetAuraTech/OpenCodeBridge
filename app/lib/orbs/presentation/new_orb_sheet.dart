@@ -8,6 +8,8 @@ import '../../settings/settings_providers.dart';
 import '../../sessions/sessions_repository.dart';
 import '../../orbs/model/project.dart';
 import '../orb_creation.dart';
+import '../orbs_providers.dart';
+import 'preset_wizard_sheet.dart';
 
 /// The create-orb wizard's bottom sheet (spec §9.3): the project + the orb name
 /// first, then the live staged boot log as the prep stages run — the sheet
@@ -21,6 +23,17 @@ import '../orb_creation.dart';
 /// behind it — and fires the create POST back at the tab (which tracks it)
 /// through [onStart]. The project picker reads through the [sessions] client
 /// the tab bound.
+///
+/// The **create-orb gate** (spec #846, issue #874): submitting for a project
+/// **without** an image default routes through the preset wizard instead of
+/// going straight to the create — the wizard configures the default (its
+/// CONFIRM binds it, #871) or is declined, and either way the human comes
+/// back here continuously: the sheet stands under the wizard, the pick and
+/// the name intact, so the thread between configuring and creating is never
+/// lost. The hint under the picker names the routing while the picked
+/// project is one the invitation lists (the tab's invitation state — the
+/// client tier's read); the submit re-reads the tier at the decision point,
+/// and a failed read does not gate the create.
 class NewOrbSheet extends ConsumerStatefulWidget {
   const NewOrbSheet({super.key, required this.sessions, required this.onStart});
 
@@ -44,6 +57,11 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
 
   List<Project>? _projects;
   String? _projectsError;
+
+  /// True while the submit's gate check or the gate's wizard is in flight
+  /// (issue #874): a second submit tap during the async check is a no-op,
+  /// so the gate routes once and the create fires once.
+  bool _submitting = false;
 
   @override
   void initState() {
@@ -77,16 +95,60 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
     }
   }
 
-  void _submit() {
+  Future<void> _submit() async {
+    if (_submitting) return;
     final form = _formKey.currentState;
     if (form == null || !form.validate()) return;
     final projectId = ref.read(orbCreationProvider).projectId;
     final name = _nameController.text.trim();
     if (projectId == null || name.isEmpty) return;
-    ref.read(orbCreationProvider.notifier)
-      ..setName(name)
-      ..start();
-    widget.onStart(projectId, name);
+    _submitting = true;
+    try {
+      // THE GATE (issue #874, spec #846 story 9): creating an orb for a
+      // project **without** an image default routes through the preset
+      // wizard instead of going straight to the create — the human
+      // configures the default (the wizard's CONFIRM binds it, #871) or
+      // declines, and either way comes back here continuously: the sheet
+      // stands under the wizard, the pick and the name intact, so the
+      // thread between configuring and creating is never lost.
+      if (!await _hasImageDefault(projectId)) {
+        if (!mounted) return;
+        await showModalBottomSheet<void>(
+          context: context,
+          isScrollControlled: true,
+          builder: (wizardContext) => PresetWizardSheet(projectId: projectId),
+        );
+        // The invitation follows the data (the wizard may have bound the
+        // default): the tab re-reads it, so the hint and the section
+        // update on the return (issue #872's persistence contract).
+        if (mounted) {
+          unawaited(ref.read(orbInvitationProvider.notifier).load());
+        }
+        return;
+      }
+      ref.read(orbCreationProvider.notifier)
+        ..setName(name)
+        ..start();
+      widget.onStart(projectId, name);
+    } finally {
+      _submitting = false;
+    }
+  }
+
+  /// The gate's fresh read: the create decision point re-reads the
+  /// store (#855) rather than trusting the tab's already-loaded state —
+  /// the human may have bound a default through another path while the
+  /// sheet stood. A failed read does not gate: the guidance read degrades
+  /// to proceeding with the create, and the POST surfaces the bridge's
+  /// real state.
+  Future<bool> _hasImageDefault(String projectId) async {
+    final repository = ref.read(orbsProvider);
+    if (repository == null) return true;
+    try {
+      return await repository.imageDefault(projectId) != null;
+    } catch (_) {
+      return true;
+    }
   }
 
   @override
@@ -142,6 +204,10 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
   /// The form phase: the project pick + the orb name, then "Create & boot".
   Widget _form() {
     final creation = ref.watch(orbCreationProvider);
+    // The tab's already-loaded invitation state decides the hint: the
+    // gate shows it while the picked project is in the invited set (a
+    // project without an image default, #872's read).
+    final invited = ref.watch(orbInvitationProvider).invited;
     final notifier = ref.read(orbCreationProvider.notifier);
     return Form(
       key: _formKey,
@@ -197,6 +263,18 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
               style: TextStyle(
                 fontSize: 13,
                 color: Theme.of(context).colorScheme.error,
+              ),
+            ),
+          ],
+          if (creation.projectId != null &&
+              invited.any((project) => project.id == creation.projectId)) ...[
+            const SizedBox(height: 12),
+            Text(
+              key: const ValueKey('create-orb-gate-hint'),
+              _l10n.t(AppStringKey.createOrbGateHint),
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.outline,
               ),
             ),
           ],

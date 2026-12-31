@@ -197,12 +197,18 @@ class OrbContainerStart {
   /// - the **create variant** passes [repoUrl] + [gitIdentity] (the env the
   ///   entrypoint's first-start clone and commit need) and [base] (the
   ///   seed branch, issue #100 — an `ORB_BASE_BRANCH` env and an `ocb.base`
-  ///   label);
+  ///   label); [image] (issue #853, spec #846) is the resolved image tag,
+  ///   recorded as the `ocb.image` label when given — since #881 every
+  ///   create names one (the resolved preset tag), so every orb is born
+  ///   labeled (no new legacy orb);
   /// - the **update variant** (issue #98, spec §2.8) passes no repo env —
   ///   the recreated container carries the old one's `ORB_*` entries
   ///   forward through [env] (the repo and the commit identity it committed
   ///   under are kept, spec §3.1) — and [base] rides as the label only
-  ///   (the env came forward with [env]).
+  ///   (the env came forward with [env]); the orb's own [image] rides
+  ///   forward as the `ocb.image` label when it has one (issue #876 — the
+  ///   provenance survives the recreate; a legacy orb passes nothing, and
+  ///   the default path writes no label, the `ocb.base` pattern);
   ///
   /// The mounts (ssh, gh config read-only; the labeled workspace/data
   /// volumes; the state dir at `/root/.local`), the ephemeral `-p` mapping,
@@ -223,6 +229,7 @@ class OrbContainerStart {
     String? repoUrl,
     (String, String)? gitIdentity,
     String? base,
+    String? image,
     List<String> env = const [],
   }) => [
     'create',
@@ -267,6 +274,10 @@ class OrbContainerStart {
     '-l',
     'ocb.branch=$branch',
     if (base != null) ...['-l', 'ocb.base=$base'],
+    // Issues #853/#881: the orb's image tag — every create names one (the
+    // resolved preset tag), so every orb is born labeled; the legacy
+    // update's recreate passes nothing and writes no label.
+    if (image != null) ...['-l', 'ocb.image=$image'],
     '-l',
     'ocb.created=$created',
     tag,
@@ -287,6 +298,7 @@ class OrbContainerStart {
     String? repoUrl,
     (String, String)? gitIdentity,
     String? base,
+    String? image,
     List<String> env = const [],
   }) async {
     final host = await hostIp();
@@ -306,6 +318,7 @@ class OrbContainerStart {
         repoUrl: repoUrl,
         gitIdentity: gitIdentity,
         base: base,
+        image: image,
         env: env,
       ),
     );

@@ -1,0 +1,348 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:opencodebridge/bridge/bridge_server.dart';
+import 'package:opencodebridge/bridge/orb/orb_image_default_store.dart';
+import 'package:opencodebridge/bridge/orb/orb_preset_store.dart';
+import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
+import 'package:opencodebridge/core/host/host_path_join.dart';
+
+/// The per-project image-default endpoints (spec #846, issue #855): `POST
+/// /api/orb/image-defaults` sets a project's image default — a reference to
+/// a **stored** preset name (an unknown name is the preset family's named
+/// 404 `preset_not_found`) — and `GET /api/orb/image-defaults?project=…`
+/// reads it back (`preset: null` when the project has no default — the
+/// invitation state, a fact, never an error). The default is stored per
+/// project as a preset-name reference in the app-owned state file, behind
+/// the bridge HTTP API — the One boundary (ADR-0001/ADR-0010). Tested at
+/// the bridge HTTP seam, prior art: the preset endpoint test
+/// (`orb_preset_endpoint_test.dart`) and the catalogue endpoint test
+/// (`orb_catalogue_endpoint_test.dart`).
+Future<(int, String)> _get(Uri base, String path, {String? query}) async {
+  final client = HttpClient();
+  try {
+    final request = await client.getUrl(base.replace(path: path, query: query));
+    final response = await request.close();
+    final body = await response.transform(const Utf8Decoder()).join();
+    return (response.statusCode, body);
+  } finally {
+    client.close(force: true);
+  }
+}
+
+Future<(int, String)> _postRaw(Uri base, String path, String body) async {
+  final client = HttpClient();
+  try {
+    final request = await client.postUrl(base.replace(path: path));
+    request.headers.contentType = ContentType.json;
+    if (body.isNotEmpty) {
+      request.write(body);
+    }
+    final response = await request.close();
+    final raw = await response.transform(const Utf8Decoder()).join();
+    return (response.statusCode, raw);
+  } finally {
+    client.close(force: true);
+  }
+}
+
+Future<(int, String)> _put(Uri base, String path) async {
+  final client = HttpClient();
+  try {
+    final request = await client.putUrl(base.replace(path: path));
+    final response = await request.close();
+    final body = await response.transform(const Utf8Decoder()).join();
+    return (response.statusCode, body);
+  } finally {
+    client.close(force: true);
+  }
+}
+
+void main() {
+  group('POST /api/orb/image-defaults (issue #855)', () {
+    late Directory dir;
+    late BridgeServer server;
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('oc-orb-image-defaults');
+      server = await BridgeServer.start(
+        port: 0,
+        presets: OrbPresetStore(dir: Directory('${dir.path}/presets')),
+        imageDefaults: OrbImageDefaultStore(
+          file: File('${dir.path}/image-defaults.json'),
+        ),
+      );
+    });
+
+    tearDown(() async {
+      await server.stop();
+      await dir.delete(recursive: true);
+    });
+
+    test(
+      'sets the default: 200 with the stored fact — the file holds the '
+      'preset-name reference per project, and the GET reads it back',
+      () async {
+        // The referenced preset exists through the boundary first (#850's
+        // endpoint): the default is a reference to a stored preset name.
+        await _postRaw(
+          server.baseUri,
+          'api/orb/presets',
+          jsonEncode({'name': 'dev'}),
+        );
+
+        final (status, answer) = await _postRaw(
+          server.baseUri,
+          'api/orb/image-defaults',
+          jsonEncode({'project': 'prj_1', 'preset': 'dev'}),
+        );
+
+        expect(status, 200);
+        expect(jsonDecode(answer), {'project': 'prj_1', 'preset': 'dev'});
+        // Stored per project as a preset-name reference (the acceptance
+        // criterion's shape: project id → preset name).
+        final file = File('${dir.path}/image-defaults.json');
+        expect(jsonDecode(file.readAsStringSync()), {'prj_1': 'dev'});
+        // The wizard's read answers it back.
+        final (getStatus, getBody) = await _get(
+          server.baseUri,
+          'api/orb/image-defaults',
+          query: 'project=prj_1',
+        );
+        expect(getStatus, 200);
+        expect(jsonDecode(getBody), {'project': 'prj_1', 'preset': 'dev'});
+      },
+    );
+
+    test(
+      'a second set replaces the default — one reference per project',
+      () async {
+        await _postRaw(
+          server.baseUri,
+          'api/orb/presets',
+          jsonEncode({'name': 'dev'}),
+        );
+        await _postRaw(
+          server.baseUri,
+          'api/orb/presets',
+          jsonEncode({'name': 'node2'}),
+        );
+
+        await _postRaw(
+          server.baseUri,
+          'api/orb/image-defaults',
+          jsonEncode({'project': 'prj_1', 'preset': 'dev'}),
+        );
+        final (status, answer) = await _postRaw(
+          server.baseUri,
+          'api/orb/image-defaults',
+          jsonEncode({'project': 'prj_1', 'preset': 'node2'}),
+        );
+
+        expect(status, 200);
+        expect(jsonDecode(answer), {'project': 'prj_1', 'preset': 'node2'});
+        expect(
+          jsonDecode(
+            File('${dir.path}/image-defaults.json').readAsStringSync(),
+          ),
+          {'prj_1': 'node2'},
+        );
+      },
+    );
+
+    test('an unknown preset name is 404 preset_not_found — and stores '
+        'nothing', () async {
+      final (status, body) = await _postRaw(
+        server.baseUri,
+        'api/orb/image-defaults',
+        jsonEncode({'project': 'prj_1', 'preset': 'ghost'}),
+      );
+
+      expect(status, 404);
+      expect(jsonDecode(body), {'error': 'preset_not_found', 'name': 'ghost'});
+      // The refusal stored nothing: the project still has no default.
+      final (getStatus, getBody) = await _get(
+        server.baseUri,
+        'api/orb/image-defaults',
+        query: 'project=prj_1',
+      );
+      expect(getStatus, 200);
+      expect(jsonDecode(getBody), {'project': 'prj_1', 'preset': null});
+    });
+
+    test('a malformed preset name is 404 preset_not_found — a name that '
+        'cannot be a stored preset never resolves', () async {
+      // The preset family's slug rules (#850): an uppercase name, the
+      // reserved `base` prefix, a path separator, an over-long name — none
+      // of them can be a descriptor filename, so none of them is a preset.
+      for (final preset in ['Dev', 'base-x', 'dev/evil', 'x' * 65]) {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          'api/orb/image-defaults',
+          jsonEncode({'project': 'prj_1', 'preset': preset}),
+        );
+
+        expect(status, 404, reason: 'the preset "$preset" cannot be stored');
+        final decoded = jsonDecode(body) as Map<String, Object?>;
+        expect(decoded['error'], 'preset_not_found');
+        expect(decoded['name'], preset);
+      }
+      expect(File('${dir.path}/image-defaults.json').existsSync(), isFalse);
+    });
+
+    test('a missing or empty field is 400 invalid_body', () async {
+      for (final body in [
+        '{}', // both fields absent
+        jsonEncode({'preset': 'dev'}), // no project
+        jsonEncode({'project': 'prj_1'}), // no preset
+        jsonEncode({'project': '', 'preset': 'dev'}), // an empty project
+        jsonEncode({'project': 'prj_1', 'preset': ''}), // an empty preset
+        jsonEncode({'project': 42, 'preset': 'dev'}), // a non-string project
+        jsonEncode({'project': 'prj_1', 'preset': 42}), // a non-string preset
+        'not json{', // a non-JSON body
+      ]) {
+        final (status, answer) = await _postRaw(
+          server.baseUri,
+          'api/orb/image-defaults',
+          body,
+        );
+
+        expect(status, 400, reason: 'the body "$body" is malformed');
+        expect(jsonDecode(answer), {'error': 'invalid_body'});
+      }
+      expect(File('${dir.path}/image-defaults.json').existsSync(), isFalse);
+    });
+  });
+
+  group('GET /api/orb/image-defaults (issue #855)', () {
+    late Directory dir;
+    late BridgeServer server;
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('oc-orb-image-defaults');
+      server = await BridgeServer.start(
+        port: 0,
+        presets: OrbPresetStore(dir: Directory('${dir.path}/presets')),
+        imageDefaults: OrbImageDefaultStore(
+          file: File('${dir.path}/image-defaults.json'),
+        ),
+      );
+    });
+
+    tearDown(() async {
+      await server.stop();
+      await dir.delete(recursive: true);
+    });
+
+    test('a project without a default answers preset null — the invitation '
+        'state, not an error', () async {
+      final (status, body) = await _get(
+        server.baseUri,
+        'api/orb/image-defaults',
+        query: 'project=prj_1',
+      );
+
+      expect(status, 200);
+      expect(jsonDecode(body), {'project': 'prj_1', 'preset': null});
+    });
+
+    test('reads the stored default back', () async {
+      await _postRaw(
+        server.baseUri,
+        'api/orb/presets',
+        jsonEncode({'name': 'dev'}),
+      );
+      await _postRaw(
+        server.baseUri,
+        'api/orb/image-defaults',
+        jsonEncode({'project': 'prj_1', 'preset': 'dev'}),
+      );
+
+      final (status, body) = await _get(
+        server.baseUri,
+        'api/orb/image-defaults',
+        query: 'project=prj_1',
+      );
+
+      expect(status, 200);
+      expect(jsonDecode(body), {'project': 'prj_1', 'preset': 'dev'});
+    });
+
+    test('a missing project query is 400 invalid_body', () async {
+      final (status, body) = await _get(
+        server.baseUri,
+        'api/orb/image-defaults',
+      );
+
+      expect(status, 400);
+      expect(jsonDecode(body), {'error': 'invalid_body'});
+    });
+
+    test(
+      'a corrupt store file degrades to no default, never a throw',
+      () async {
+        // The tolerant read (the app-owned-file convention): a file that is
+        // not the store's map reads as "no project has a default".
+        File('${dir.path}/image-defaults.json').writeAsStringSync('garbage');
+
+        final (status, body) = await _get(
+          server.baseUri,
+          'api/orb/image-defaults',
+          query: 'project=prj_1',
+        );
+
+        expect(status, 200);
+        expect(jsonDecode(body), {'project': 'prj_1', 'preset': null});
+      },
+    );
+
+    test('PUT is not the route (the method is part of it)', () async {
+      final (status, _) = await _put(server.baseUri, 'api/orb/image-defaults');
+
+      expect(status, 404);
+    });
+  });
+
+  group('the default store (issue #855)', () {
+    test('the bridge default stores the defaults under the app-owned config '
+        'dir', () async {
+      // No injected stores: the bridge builds the defaults over the host's
+      // app-owned state file (~/.config/opencodebridge/image-defaults.json,
+      // the afk.json / tasks.json / session-order.json area) — driven here
+      // through a fake home.
+      final home = await Directory.systemTemp.createTemp('oc-orb-home');
+      final adapter = FakeHostPlatformAdapter(home: home.path);
+      final server = await BridgeServer.start(port: 0, hostPlatform: adapter);
+      try {
+        await _postRaw(
+          server.baseUri,
+          'api/orb/presets',
+          jsonEncode({'name': 'dev'}),
+        );
+        final (status, _) = await _postRaw(
+          server.baseUri,
+          'api/orb/image-defaults',
+          jsonEncode({'project': 'prj_1', 'preset': 'dev'}),
+        );
+
+        expect(status, 200);
+        final file = File(
+          joinUnderHome(
+            adapter.home,
+            '.config/opencodebridge/image-defaults.json',
+          ),
+        );
+        expect(
+          file.existsSync(),
+          isTrue,
+          reason: 'the default lands in the app-owned state file',
+        );
+        expect(jsonDecode(file.readAsStringSync()), {'prj_1': 'dev'});
+      } finally {
+        await server.stop();
+        await home.delete(recursive: true);
+      }
+    });
+  });
+}

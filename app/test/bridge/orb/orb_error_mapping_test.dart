@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/docker/docker_repository_contract.dart';
+import 'package:opencodebridge/bridge/orb/orb_preset_dockerfile.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_task_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
@@ -72,6 +73,7 @@ class _FakeOrbs implements OrbService {
     required String checkout,
     String? base,
     String? branch,
+    String? image,
   }) async {
     final error = createError;
     if (error != null) throw error;
@@ -329,14 +331,41 @@ void main() {
         });
       });
 
-      test('OrbImageBuildError maps to 502 docker_build_failed', () async {
+      test('OrbImageBuildError maps to 502 docker_build_failed naming the '
+          'cause (issue #854)', () async {
         orbs.createError = OrbImageBuildError('tag', 1);
         final (status, body) = await send('POST', '/api/orbs', {
           'project': 'p1',
           'name': 'b2',
         });
         expect(status, 502);
-        expect(body, {'error': 'docker_build_failed'});
+        expect(body['error'], 'docker_build_failed');
+        // The cause is named: the failed build's tag and exit code.
+        expect(body['details'], contains('tag'));
+        expect(body['details'], contains('exited 1'));
+      });
+
+      test('OrbPresetRecipeMissingError maps to 400 preset_recipe_missing '
+          'naming the pick (spec #846 §5.1, issue #851)', () async {
+        // A pick whose catalogue entry carries no install recipe yet
+        // (php ships none — node, python, mysql and go do): the family's
+        // named refusal, never the generic 500.
+        orbs.createError = OrbPresetRecipeMissingError(
+          'php',
+          'the catalogue entry "php" carries no install recipe yet — its '
+              'recipe lands with the entry\'s recipe ticket',
+        );
+        final (status, body) = await send('POST', '/api/orbs', {
+          'project': 'p1',
+          'name': 'b3',
+        });
+        expect(status, 400);
+        expect(body['error'], 'preset_recipe_missing');
+        expect(body['error'], isNot('internal_error'));
+        // The offending pick is named, with the reason.
+        expect(body['pick'], 'php');
+        expect(body['details'], contains('php'));
+        expect(body['details'], contains('recipe'));
       });
 
       test(

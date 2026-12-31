@@ -113,6 +113,7 @@ class _FakeOrbs implements OrbService {
   String? createProject;
   String? createName;
   String? createCheckout;
+  String? createImage;
   OrbRecord? createRecord;
   Object? createError;
 
@@ -129,10 +130,12 @@ class _FakeOrbs implements OrbService {
     required String checkout,
     String? base,
     String? branch,
+    String? image,
   }) async {
     createProject = project;
     createName = name;
     createCheckout = checkout;
+    createImage = image;
     final error = createError;
     if (error != null) throw error;
     return createRecord!;
@@ -525,7 +528,8 @@ void main() {
       expect(jsonDecode(body), {'error': 'docker_unreachable'});
     });
 
-    test('a failed image build is 502 docker_build_failed', () async {
+    test('a failed image build is 502 docker_build_failed naming the cause '
+        '(issue #854)', () async {
       orbs.createError = const OrbImageBuildError('orb:abc', 1);
 
       final (status, body) = await _postRaw(
@@ -535,7 +539,11 @@ void main() {
       );
 
       expect(status, 502);
-      expect(jsonDecode(body), {'error': 'docker_build_failed'});
+      final failed = jsonDecode(body) as Map<String, Object?>;
+      expect(failed['error'], 'docker_build_failed');
+      // The cause is named: the failed build's tag and exit code.
+      expect(failed['details'], contains('orb:abc'));
+      expect(failed['details'], contains('exited 1'));
     });
 
     test('503 docker_unavailable when the host has no docker CLI', () async {

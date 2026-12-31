@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
+import 'package:opencodebridge/bridge/orb/orb_image_default_store.dart';
+import 'package:opencodebridge/bridge/orb/orb_preset_store.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/core/host/host_path_join.dart';
 import 'package:opencodebridge/bridge/events/event_publisher.dart';
@@ -102,6 +104,12 @@ class _FakeDocker {
     stderr: '',
   );
 
+  /// The image tags `docker image inspect` answers as missing (issue
+  /// #881): the throwaway substrate resolves against the mechanism base
+  /// when present; a missing one (with no readable own image) is the
+  /// named `throwaway_image_missing` refusal's trigger.
+  final Set<String> missingImages = {};
+
   /// The names passed to `volume rm`, in order (the orphan cleanup).
   final List<String> volumeRmNames = [];
 
@@ -131,6 +139,16 @@ class _FakeDocker {
   DockerCliResult _dispatch(List<String> argv) {
     final command = argv[0];
     if (command == 'image') {
+      // `image inspect <tag>`: missing when the test scripted the tag
+      // (issue #881), present otherwise.
+      final tag = argv.length > 2 ? argv[2] : '';
+      if (missingImages.contains(tag)) {
+        return const DockerCliResult(
+          exitCode: 1,
+          stdout: '',
+          stderr: 'No such image',
+        );
+      }
       return const DockerCliResult(exitCode: 0, stdout: '[]', stderr: '');
     }
     if (command == 'ps') return psResult;
@@ -275,6 +293,8 @@ void main() {
     late Directory stateRoot;
     late OrbBuildContext context;
     late OrbImageBuilder builder;
+    late OrbPresetStore presetStore;
+    late OrbImageDefaultStore imageDefaultsStore;
     late _FakeDocker docker;
     late _FakeGit git;
 
@@ -320,6 +340,24 @@ void main() {
       docker = _FakeDocker();
       final (run, spawn) = docker.bind();
       builder = OrbImageBuilder(context: context, run: run, spawn: spawn);
+      // Issue #881: the create resolves the project's image default
+      // bridge-side — the tier carries the default's preset descriptor
+      // and the defaults file names it for the tests' project (the
+      // images are present on the fake: the ensure chain reuses, builds
+      // nothing).
+      presetStore = OrbPresetStore(dir: context.presetsDir);
+      await presetStore.create(name: 'dev', toolchains: const ['node']);
+      imageDefaultsStore = OrbImageDefaultStore(
+        file:
+            File(
+                joinUnderHome(
+                  home.path,
+                  '.config/opencodebridge/image-defaults.json',
+                ),
+              )
+              ..createSync(recursive: true)
+              ..writeAsStringSync(jsonEncode({'proj-1': 'dev'})),
+      );
     });
 
     tearDown(() async {
@@ -348,6 +386,8 @@ void main() {
         gh: gh,
         repoFor: repoFor,
         hostCredentials: hostCredentials,
+        presets: presetStore,
+        imageDefaults: imageDefaultsStore,
         bootTimeout: bootTimeout ?? const Duration(minutes: 10),
         pollInterval: pollInterval ?? const Duration(milliseconds: 5),
       );
@@ -426,6 +466,9 @@ void main() {
         expect(createdIndex, isNonNegative);
         final created = create[createdIndex];
         final actualCreate = List.of(create)..[createdIndex] = 'ocb.created=*';
+        // Issue #881: every create lands on a preset image — the resolved
+        // tag the project's image default names (the tier's 'dev' preset).
+        final presetTag = context.expectedPresetTag('dev');
         expect(actualCreate, [
           'create',
           '--name',
@@ -464,9 +507,13 @@ void main() {
           'ocb.project=proj-1',
           '-l',
           'ocb.branch=orb/$id',
+          // Issue #881: the create stamps the resolved tag — every orb is
+          // born labeled (no new legacy orb).
+          '-l',
+          'ocb.image=$presetTag',
           '-l',
           'ocb.created=*',
-          builder.expectedTag,
+          presetTag,
         ]);
 
         // The state dir exists (the bind mount) and the volumes are labeled.
@@ -592,15 +639,104 @@ void main() {
         expect(record.project, 'proj-1');
         expect(record.branch, 'orb/$id');
         expect(record.created, created.substring('ocb.created='.length));
+        // Issue #881: the record carries the resolved preset tag — no new
+        // legacy orb is born.
+        expect(record.image, presetTag);
 
         // The up-front refusals ran before the image ensure: the run order
-        // is ps, image inspect, the two volumes, create, the cps, start.
-        final firstRun = docker.runArgs.take(5).toList();
+        // is ps, the ensure chain's two inspects (the mechanism base, then
+        // the preset — issue #881's bridge-side resolution), the two
+        // volumes, create, the cps, start.
+        final firstRun = docker.runArgs.take(6).toList();
         expect(firstRun.first.first, 'ps');
         expect(firstRun[1], ['image', 'inspect', builder.expectedTag]);
+        expect(firstRun[2], ['image', 'inspect', presetTag]);
         expect(firstRun.where((a) => a.first == 'volume').length, 2);
       },
     );
+
+    test('create refuses when the project carries no image default — the '
+        "refusal carries the tier's names (issue #881)", () async {
+      // Issue #881 (contract B): no implicit all-in-one fallback — a
+      // project with no image default is refused with the tier's
+      // available preset names (the spawn's shape, issue #880), and the
+      // refusal settles nothing: no container, no volumes.
+      await expectLater(
+        service().create(
+          project: 'no-default',
+          name: 'dev',
+          checkout: checkout.path,
+        ),
+        throwsA(
+          isA<OrbImageRequiredError>().having((e) => e.presets, 'presets', [
+            'dev',
+          ]),
+        ),
+      );
+      expect(docker.runArgs.any((a) => a.first == 'create'), isFalse);
+      expect(docker.runArgs.any((a) => a.first == 'volume'), isFalse);
+    });
+
+    test('create refuses when the bridge has no preset image pipeline wired '
+        '(issue #881)', () async {
+      // The unwired bridge: the named `image_unavailable` refusal (the
+      // family's pattern, issue #853) — there is no implicit image to
+      // fall back to, and the refusal settles nothing.
+      final (run, spawn) = docker.bind();
+      final unwired = OrbService(
+        imageBuilder: builder,
+        run: run,
+        spawn: spawn,
+        git: git.run,
+        home: home.path,
+        stateRoot: stateRoot,
+        bridgePort: 48201,
+        bootTimeout: const Duration(minutes: 10),
+        pollInterval: const Duration(milliseconds: 5),
+      );
+      await expectLater(
+        unwired.create(project: 'proj-1', name: 'dev', checkout: checkout.path),
+        throwsA(
+          isA<OrbRefusalError>().having(
+            (e) => e.code,
+            'code',
+            OrbRefusalError.imageUnavailable,
+          ),
+        ),
+      );
+      expect(docker.runArgs.any((a) => a.first == 'create'), isFalse);
+    });
+
+    test('create refuses a configured default with no preset store wired '
+        '(issue #881)', () async {
+      // A default configured on the project, the preset store unwired:
+      // the named `image_unavailable` refusal — the default names a
+      // preset the bridge cannot resolve, never a fallback image.
+      final (run, spawn) = docker.bind();
+      final unwired = OrbService(
+        imageBuilder: builder,
+        run: run,
+        spawn: spawn,
+        git: git.run,
+        home: home.path,
+        stateRoot: stateRoot,
+        bridgePort: 48201,
+        imageDefaults: imageDefaultsStore,
+        bootTimeout: const Duration(minutes: 10),
+        pollInterval: const Duration(milliseconds: 5),
+      );
+      await expectLater(
+        unwired.create(project: 'proj-1', name: 'dev', checkout: checkout.path),
+        throwsA(
+          isA<OrbRefusalError>().having(
+            (e) => e.code,
+            'code',
+            OrbRefusalError.imageUnavailable,
+          ),
+        ),
+      );
+      expect(docker.runArgs.any((a) => a.first == 'create'), isFalse);
+    });
 
     test(
       'create honors a named branch (issue #353): labels + ORB_BRANCH env',
@@ -1575,6 +1711,62 @@ void main() {
         ),
       ]);
     });
+
+    test(
+      'the list row carries the recorded image tag; a legacy orb carries none',
+      () async {
+        const created = '2026-11-04T00:00:00.000Z';
+        String labels(String id, String name, {String? image}) => jsonEncode({
+          'ocb.orb': 'true',
+          'ocb.id': id,
+          'ocb.name': name,
+          'ocb.project': 'p1',
+          'ocb.branch': 'orb/$id',
+          'ocb.created': created,
+          'ocb.image': ?image,
+        });
+
+        const a = 'aaaaaaaaaaaaaaaa';
+        const b = 'bbbbbbbbbbbbbbbb';
+        docker.psResult = const DockerCliResult(
+          exitCode: 0,
+          stdout: 'orb-$a\norb-$b\n',
+          stderr: '',
+        );
+        docker.containerLabelsResult = DockerCliResult(
+          exitCode: 0,
+          // a was created from the `web-stack` preset (issue #853 stamped
+          // its `ocb.image` label at create); b is a legacy orb kept on
+          // the retired all-in-one image — no label recorded (issue #875:
+          // the row carries the tag the label holds, and none otherwise).
+          stdout:
+              '${labels(a, 'dev', image: 'orb:web-stack-abc123def456')}\n'
+              '${labels(b, 'beta')}\n',
+          stderr: '',
+        );
+        docker.stateResult = const DockerCliResult(
+          exitCode: 0,
+          stdout: 'stopped\nstopped\n',
+          stderr: '',
+        );
+        docker.ports = 'null\nnull\n';
+        docker.volumeLsResult = DockerCliResult(
+          exitCode: 0,
+          stdout:
+              'orb-$a-workspace\norb-$a-data\norb-$b-workspace\norb-$b-data\n',
+          stderr: '',
+        );
+        Directory(joinUnderHome(stateRoot.path, a)).createSync(recursive: true);
+        Directory(joinUnderHome(stateRoot.path, b)).createSync(recursive: true);
+
+        final rows = await service().list();
+
+        expect(rows.map((row) => row.image), [
+          'orb:web-stack-abc123def456',
+          null,
+        ]);
+      },
+    );
 
     test(
       'list marks a not-yet-booted container as preparing with the stage',
@@ -2586,6 +2778,41 @@ void main() {
         service().deleteOrphan(id),
         throwsA(isA<DockerUnavailableError>()),
       );
+    });
+
+    test('deleteOrphan refuses when no throwaway substrate resolves — '
+        'the retirement builds nothing (issue #881)', () async {
+      const id = 'eeeeeeeeeeeeeeee';
+      // The orphan's container is gone (its image unreadable) and the
+      // mechanism base is missing: resolve-only finds no substrate — the
+      // named refusal settles nothing (it runs before the volumes go),
+      // the orphan waits for a human.
+      docker.inspectIdResult = const DockerCliResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'no such container',
+      );
+      docker.volumeLsResult = const DockerCliResult(
+        exitCode: 0,
+        stdout: 'orb-$id-workspace\norb-$id-data\n',
+        stderr: '',
+      );
+      docker.missingImages.add(builder.expectedTag);
+      final stateDir = Directory(joinUnderHome(stateRoot.path, id))
+        ..createSync(recursive: true);
+
+      await expectLater(
+        service().deleteOrphan(id),
+        throwsA(
+          isA<OrbRefusalError>().having(
+            (e) => e.code,
+            'code',
+            OrbRefusalError.throwawayImageMissing,
+          ),
+        ),
+      );
+      expect(docker.volumeRmNames, isEmpty);
+      expect(stateDir.existsSync(), isTrue);
     });
 
     test('an empty host is an empty list', () async {

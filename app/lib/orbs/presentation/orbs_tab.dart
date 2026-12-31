@@ -16,6 +16,8 @@ import '../../sessions/model/session.dart';
 import '../orb_creation.dart';
 import '../orbs_providers.dart';
 import '../orbs_repository.dart';
+import 'image_presets_section.dart';
+import 'invitation_section.dart';
 import 'new_orb_sheet.dart';
 import 'orb_card.dart';
 
@@ -39,6 +41,23 @@ import 'orb_card.dart';
 /// through `ref.watch`; the tab keeps it alive with a no-op listen, so closing
 /// the sheet mid-boot keeps the creation alive). The constructor-injection
 /// fakes the tests used map one-to-one onto overrides of those providers.
+///
+/// The **Image presets** section (spec #846, issue #865) sits between the
+/// rebuild row and the card grid: it lists the stored presets — each row the
+/// preset's name and its composition summary — over the tab-scoped
+/// autoDispose [orbPresetsProvider], the same bridge API the agent's
+/// `orb_presets` tool lists from. The tab keeps that provider alive with a
+/// no-op listen and kicks its load off on mount, on the re-entry re-bind, and
+/// on refresh (the section widget only renders it).
+///
+/// The **invitation section** (spec #846, issue #872) sits **atop the tab** —
+/// above the rebuild row — listing the projects without an image default:
+/// the persistent migration invitation (no dismiss, no snooze; its presence
+/// follows the data, so it re-appears whenever a project lacks a default).
+/// It reads the tab-scoped autoDispose [orbInvitationProvider], which the tab
+/// keeps alive with a no-op listen and kicks off on mount, on the re-entry
+/// re-bind, and on refresh (the section widget only renders it, and owns its
+/// padding — hidden means zero footprint).
 ///
 /// The event stream (spec §8) is the sessions domain's shared source (issue
 /// #467): the app-level kept-alive [eventsSourceProvider] — one SSE connection
@@ -100,6 +119,15 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
         if (!mounted) return;
         if (highlight != null) _controller.setHighlight(highlight);
         _controller.load();
+        // The Image presets section's first fetch (issue #865), deferred
+        // out of the widget lifecycle like the card load: the tab keeps the
+        // provider alive (the no-op listen in [build]), so the load lands
+        // on it before the section's first frame.
+        ref.read(orbPresetsProvider.notifier).load();
+        // The invitation section's first fetch (issue #872), deferred out
+        // of the widget lifecycle the same way: the tab keeps the provider
+        // alive (the no-op listen in [build]).
+        ref.read(orbInvitationProvider.notifier).load();
       });
     }
   }
@@ -180,7 +208,9 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
     );
   }
 
-  /// The global image rebuild (spec §5.3): the tag lands in a snackbar.
+  /// The global image rebuild (spec §5.3, issues #92/#879 — the sweep
+  /// rebuilds every preset's expected image): the rebuilt images' tags
+  /// land in a snackbar.
   Future<void> _rebuildImage() async {
     final message = await _controller.rebuildImage();
     if (message != null) _snackBar(message);
@@ -220,7 +250,15 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
     // when the shared source (re)appears, (re)subscribe to it.
     ref.listen<OrbsRepository?>(orbsProvider, (previous, next) {
       _bindSessions(next);
-      if (next != null) unawaited(_controller.load());
+      if (next != null) {
+        unawaited(_controller.load());
+        // The re-entry's fresh base re-points the presets read too (issue
+        // #865): the section re-fetches over the re-bound repository.
+        unawaited(ref.read(orbPresetsProvider.notifier).load());
+        // The re-entry's fresh base re-points the invitation read too
+        // (issue #872).
+        unawaited(ref.read(orbInvitationProvider.notifier).load());
+      }
     });
     ref.listen<EventSource?>(eventsSourceProvider, (previous, next) {
       _attachEvents(next);
@@ -248,6 +286,15 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
     // the sheet, so closing it mid-boot lets the create run to completion.
     // The sheet is the provider's only watcher.
     ref.listen<OrbCreationState>(orbCreationProvider, (previous, next) {});
+    // The tab keeps the presets state alive (tab scope, issue #865): a
+    // no-op listen — the section below is the provider's watcher, and the
+    // tab only keeps it alive across its own mount/re-entry/refresh kicks
+    // (the orbCreationProvider pattern above).
+    ref.listen<OrbPresetsState>(orbPresetsProvider, (previous, next) {});
+    // The tab keeps the invitation state alive (tab scope, issue #872): a
+    // no-op listen — the section atop the tab is the provider's watcher,
+    // and the tab only keeps it alive across its own kicks.
+    ref.listen<OrbInvitationState>(orbInvitationProvider, (previous, next) {});
     final l10n = AppLocalizations(
       ref.watch(appSettingsProvider)?.locale ?? AppLocale.english,
     );
@@ -276,7 +323,16 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
         child: const Icon(Icons.add),
       ),
       body: RefreshIndicator(
-        onRefresh: () => _controller.load(),
+        onRefresh: () async {
+          await _controller.load();
+          // The Image presets section re-fetches with the grid (issue
+          // #865): the tier is host-global, so a refresh reads it again.
+          await ref.read(orbPresetsProvider.notifier).load();
+          // The invitation section re-reads with the grid (issue #872): a
+          // project's image default may have been configured elsewhere,
+          // and the invitation's presence follows the data.
+          await ref.read(orbInvitationProvider.notifier).load();
+        },
         child: LayoutBuilder(
           builder: (context, constraints) {
             final crossAxisCount =
@@ -284,37 +340,44 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
             return CustomScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
+                // The invitation section (spec #846, issue #872): the
+                // projects without an image default — the persistent
+                // migration invitation, atop the tab. It owns its padding
+                // (hidden means zero footprint above the rebuild row).
+                const SliverToBoxAdapter(child: InvitationSection()),
+                // The global rebuild control (issues #92, #879): it
+                // rebuilds every preset's expected image. The "shared base
+                // image" label beside it is retired (issue #879) — it named
+                // the retired all-in-one image, and no replacement copy
+                // takes its place.
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.all(16),
-                    child: Row(
-                      children: [
-                        TextButton.icon(
-                          key: const ValueKey('orbs-rebuild'),
-                          onPressed: state.rebuildBusy ? null : _rebuildImage,
-                          icon: state.rebuildBusy
-                              ? const SizedBox(
-                                  width: 14,
-                                  height: 14,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.system_update_alt, size: 18),
-                          label: state.rebuildBusy
-                              ? Text(l10n.t(AppStringKey.rebuilding))
-                              : Text(l10n.t(AppStringKey.rebuildImage)),
-                        ),
-                        const Spacer(),
-                        Text(
-                          l10n.t(AppStringKey.sharedBaseImage),
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: Theme.of(context).colorScheme.outline,
-                          ),
-                        ),
-                      ],
+                    child: TextButton.icon(
+                      key: const ValueKey('orbs-rebuild'),
+                      onPressed: state.rebuildBusy ? null : _rebuildImage,
+                      icon: state.rebuildBusy
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.system_update_alt, size: 18),
+                      label: state.rebuildBusy
+                          ? Text(l10n.t(AppStringKey.rebuilding))
+                          : Text(l10n.t(AppStringKey.rebuildImage)),
                     ),
+                  ),
+                ),
+                // The Image presets section (spec #846, issue #865): the
+                // stored presets with their composition summary, over the
+                // same bridge API the agent tool lists from. It sits above
+                // the grid and renders whatever the orb list holds (the
+                // tier is host-global, not per-project).
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: ImagePresetsSection(),
                   ),
                 ),
                 if (orbs.isEmpty)

@@ -15,12 +15,15 @@ import '../core/opencode/opencode_http_service.dart';
 import '../core/opencode/opencode_service.dart';
 import '../sessions/session_row.dart';
 import '../../sessions/model/command.dart';
+import 'orb_build_context.dart';
 import 'orb_container_start.dart';
 import 'orb_gh_credential_staging.dart';
 import 'orb_image_builder.dart';
+import 'orb_image_default_store.dart';
 import 'orb_lifecycle_pass_cluster.dart';
 import 'orb_marker_store.dart';
 import 'orb_move_cluster.dart';
+import 'orb_preset_store.dart';
 import 'orb_record_composition.dart';
 import 'orb_task_contract.dart';
 import '../../orbs/model/orb_state_machine.dart';
@@ -242,6 +245,8 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     this.hostIp,
     this.gh,
     this.repoFor,
+    this.presets,
+    this.imageDefaults,
     this.opencodeCli,
     this.checkoutFor,
     this.hostSessions,
@@ -342,8 +347,37 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// existing surface keeps resolving it.
   static const int maxTailLines = OrbContainerStart.maxTailLines;
 
-  /// The image pipeline (the first step of creation, spec §5.3).
+  /// The image pipeline (the preset ensure/rebuild chain, spec §5.3;
+  /// issue #881: the mechanism base is the chain's head only — never an
+  /// orb's image, and the throwaway substrate resolves against it
+  /// resolve-only).
   final OrbImageBuilder imageBuilder;
+
+  /// The image-preset descriptor store (spec #846, issues #877/#878/
+  /// #881): the per-orb update's legacy migration resolves the project's
+  /// image default through it — a legacy orb (no `ocb.image` label)
+  /// updates onto the default's preset image when the project carries one
+  /// — a labeled orb's update resolves its OWN recorded tag's preset
+  /// through it before recreating: a deleted descriptor (#864) is the
+  /// family's named `OrbPresetNotFoundError`, and the orb keeps its image
+  /// (issue #878) — and the create's bridge-side default resolution reads
+  /// through it (issue #881, contract B: every orb is created on a
+  /// preset image). The composition root wires it (the bridge's preset
+  /// store, issue #850); a default configured with no store wired is the
+  /// named `image_unavailable` refusal (the spawn's pattern, issue
+  /// #853).
+  final OrbPresetStore? presets;
+
+  /// The per-project image-default store (spec #846, issues #877/#881):
+  /// the image default (GLOSSARY: Image default) the per-orb update's
+  /// legacy migration and the create's bridge-side resolution read — a
+  /// legacy orb migrates onto the project's default when one is
+  /// configured, and a create with no named image lands on the default's
+  /// preset image; with none, the update recreates on the container's own
+  /// image and the create is refused (issue #881, contract B — the
+  /// retired all-in-one path builds nothing). The composition root wires
+  /// it (the bridge's image-default store, issue #855).
+  final OrbImageDefaultStore? imageDefaults;
 
   /// The docker CLI runner (the short commands).
   final DockerRunner run;
@@ -509,6 +543,18 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// pushes (the entrypoint reads it as `ORB_BRANCH`) and the single branch
   /// the completion report carries. `null` (the default) keeps the internal
   /// `orb/<id>` fallback — the value that never appears as a named artifact.
+  ///
+  /// [image] (issue #853, spec #846) is the resolved image tag the orb is
+  /// created on: the task service hands the preset image's tag when the
+  /// spawn named an `image` (its ensure chain built/reused the preset image
+  /// before the create). `null` resolves the project's image default
+  /// bridge-side (issue #881, contract B — the #856/#880 pattern,
+  /// [_resolveCreateImage]): no default is the named [OrbImageRequiredError]
+  /// carrying the tier's available names, a default resolves its descriptor
+  /// and ensures the preset image through the two-tier chain. Every orb is
+  /// created on a preset image — the all-in-one build path is retired — and
+  /// the `ocb.image` label records the resolved tag, so no new legacy orb
+  /// is born (the create stamps what it lands on).
   @override
   Future<OrbRecord> create({
     required String project,
@@ -516,13 +562,19 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     required String checkout,
     String? base,
     String? branch,
+    String? image,
   }) async {
     // The up-front refusals (spec §2.3), in order.
     await _refuseIfNameTaken(project, name);
     final remote = await _remoteUrl(checkout);
     final gitIdentity = await _checkoutGitIdentity(checkout);
 
-    final tag = await imageBuilder.ensureImage();
+    // Issue #881 (contract B of spec #846): the resolved tag — the
+    // caller's when one was handed (its ensure chain already ran), the
+    // project's image default resolved bridge-side otherwise. There is no
+    // base-image path anymore: every orb lands on a preset image, and a
+    // project with no default is refused (the refusal settles no record).
+    final tag = await _resolveCreateImage(project, image);
 
     final id = _mintId();
     final container = 'orb-$id';
@@ -579,6 +631,11 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
         repoUrl: remote,
         gitIdentity: gitIdentity,
         base: base,
+        // Issue #881: the label records the resolved tag — every create
+        // lands on a preset image, so every orb is born labeled (no new
+        // legacy orb): the `ocb.image` provenance the update follows
+        // (issues #876/#877).
+        image: tag,
       );
 
       // The re-injection order (host-authoritative, §6.1/§6.2/§4): the
@@ -606,10 +663,57 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
         created: created,
         url: boot.url,
         base: base,
+        image: tag,
       );
     } finally {
       if (unbooted) await _cleanupUnbooted(id);
     }
+  }
+
+  /// The create's resolved image tag (issue #881, contract B of spec #846):
+  /// the caller's resolved tag when one was handed (its ensure chain built
+  /// or reused the preset image before the create), otherwise the project's
+  /// image default resolved bridge-side — the #856/#880 pattern: the
+  /// descriptor resolved ([OrbPresetStore.require]; a default naming a
+  /// deleted preset is the family's named `preset_not_found`, never a
+  /// silent fallback), the preset image ensured through the two-tier chain
+  /// ([OrbImageBuilder.ensurePresetImage]: the base first, then the preset
+  /// — build-if-missing, issue #849). A project carrying no image default
+  /// is the named [OrbImageRequiredError] with the tier's available names
+  /// (the spawn's refusal shape, issue #880 — there is no implicit
+  /// fallback image, and the retired all-in-one build path is never
+  /// rebuilt); a default configured with no preset store wired is the
+  /// named [OrbRefusalError.imageUnavailable] refusal (the family's
+  /// pattern, issue #853).
+  Future<String> _resolveCreateImage(String projectId, String? image) async {
+    if (image != null && image.isNotEmpty) return image;
+    final store = presets;
+    final fallback = imageDefaults?.get(projectId);
+    if (fallback == null || fallback.isEmpty) {
+      // Issue #880's shape on the create side: the refusal carries the
+      // tier's available names, so it needs the store; the unwired bridge
+      // answers the pipeline family's named refusal instead (the list
+      // would be unreadable there).
+      if (store == null) {
+        throw const OrbRefusalError(
+          OrbRefusalError.imageUnavailable,
+          'the bridge has no preset image pipeline wired — creating an '
+          'orb needs the project\'s image default and the preset store',
+        );
+      }
+      throw OrbImageRequiredError([
+        for (final row in await store.list()) '${row['name']}',
+      ]);
+    }
+    if (store == null) {
+      throw const OrbRefusalError(
+        OrbRefusalError.imageUnavailable,
+        'the bridge has no preset image pipeline wired — the project\'s '
+        'image default needs the preset store and the image builder',
+      );
+    }
+    final descriptor = await store.require(fallback);
+    return imageBuilder.ensurePresetImage(descriptor);
   }
 
   /// The `create` path's failure-window cleanup (issue #757, part 1):
@@ -915,6 +1019,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     url: record.url,
     pr: pr,
     base: record.base,
+    image: record.image,
     pushFailing: record.pushFailing,
     ghAuthFailed: record.ghAuthFailed,
     bootReason: record.bootReason,
@@ -952,14 +1057,20 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
         if (name == 'orb-$id-workspace' || name == 'orb-$id-data') name,
     ];
     if (present.isEmpty) throw OrbOrphanNotFoundError(id);
+    // Issue #881 (contract B of spec #846): the throwaway substrate is
+    // resolve-only — the orphan's container is gone, so its image is
+    // unreadable, and the mechanism base's tag rides when present;
+    // nothing is built (the all-in-one build path is retired). Resolved
+    // BEFORE the volumes go: the named refusal settles nothing — the
+    // orphan waits for a human.
+    final substrate = await _throwawayImage(null);
     _passwords.remove(id);
     for (final name in present) {
       await _runOrThrow(['volume', 'rm', name]);
     }
     // Same root-owned content as the guarded deletion (spec §2.7): the
-    // orphan's container is gone, so the throwaway clean runs on the
-    // current shared image.
-    await _removeStateDir(id, await imageBuilder.ensureImage());
+    // throwaway clean runs on the resolved substrate.
+    await _removeStateDir(id, substrate);
     _removeStagedConfig(id);
   }
 
@@ -1381,7 +1492,10 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
   /// removes the `ocb.stopped` marker only on success. It is lossless by
   /// construction: after a clean stop the orb holds no sessions, and after
   /// a crash its own are re-attached by the composite services. A
-  /// re-issue while running is a safe no-op.
+  /// re-issue while running is a safe no-op. The wake never recreates the
+  /// container: the orb keeps its own image — the `ocb.image` tag, the
+  /// create-only pattern issue #853 established for `branch` (pinned by
+  /// issue #876; only the update recreates, on that same provenance).
   @override
   Future<OrbRecord> wake(String id) async {
     final record = await _record(id);
@@ -1440,6 +1554,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       created: record.created,
       url: boot.url,
       base: record.base,
+      image: record.image,
     );
   }
 
@@ -1815,14 +1930,18 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       throw OrbDeletionRefusedError(id, guard);
     }
     // The container's image, read before the removal: the state dir's
-    // cleaner may need a throwaway container (below).
-    final image = await _containerImage(id);
+    // cleaner may need a throwaway container (below). Issue #881
+    // (contract B of spec #846): the substrate is resolve-only — the
+    // orb's own image when readable, the mechanism base's tag when
+    // present, never a build — and resolved BEFORE the removal, so the
+    // named refusal settles nothing (the orb waits for a human).
+    final substrate = await _throwawayImage(await _containerImage(id));
     await _runOrThrow(['rm', '-f', 'orb-$id']);
     _passwords.remove(id);
     // The state dir before the volumes: if its container-side clean fails,
     // the volumes still mark the orb and a retry re-enters through the
     // orphan cleanup — nothing left dangling.
-    await _removeStateDir(id, image ?? await imageBuilder.ensureImage());
+    await _removeStateDir(id, substrate);
     _removeStagedConfig(id);
     await _removeVolume('orb-$id-workspace');
     await _removeVolume('orb-$id-data');
@@ -1836,13 +1955,37 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     if (staged.existsSync()) staged.deleteSync(recursive: true);
   }
 
+  /// The throwaway-container substrate for the state-dir clean (issues
+  /// #96/#98, retargeted by #881 — contract B of spec #846): resolve-only,
+  /// never a build. [own] — the orb's own image reference (`Config.Image`,
+  /// readable while its container exists) — when present, otherwise the
+  /// mechanism base's tag ([OrbImageBuilder.expectedTag]) when the image
+  /// is present on the host ([OrbImageBuilder.imageExists]). The
+  /// all-in-one build path is retired: when neither resolves, the named
+  /// [OrbRefusalError.throwawayImageMissing] refusal — the retirement
+  /// builds no fallback image and silently re-images nothing, so the
+  /// clean waits for a human (the caller resolves the substrate before
+  /// its destructive steps: the refusal settles nothing).
+  Future<String> _throwawayImage(String? own) async {
+    if (own != null && own.isNotEmpty) return own;
+    final tag = imageBuilder.expectedTag;
+    if (await imageBuilder.imageExists(tag)) return tag;
+    throw const OrbRefusalError(
+      OrbRefusalError.throwawayImageMissing,
+      'no image is present on the host for the throwaway clean — the '
+      'orb\'s own image is unreadable and the mechanism base image is '
+      'missing; the retired all-in-one path builds nothing',
+    );
+  }
+
   /// Removes the orb's state dir. The dir itself is bridge-owned, but the
   /// container writes through its `/root/.local` bind mount **as root**:
   /// root-owned files the host user cannot unlink (the boot's config, the
   /// opencode data). When the host-side recursive delete hits them, a
   /// throwaway container over the same mount deletes the contents as root,
-  /// and the host removes the now-empty dir. [image] is any image present
-  /// on the host for the throwaway run.
+  /// and the host removes the now-empty dir. [image] is the throwaway's
+  /// substrate — the caller resolves it resolve-only ([_throwawayImage],
+  /// issue #881: never a build).
   Future<void> _removeStateDir(String id, String image) async {
     final stateDir = Directory(joinUnderHome(stateRoot.path, id));
     if (!stateDir.existsSync()) return;
@@ -1880,19 +2023,42 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     throw DockerUnavailableError(result.stderr.trim());
   }
 
-  /// The per-orb image update (issue #98, spec §2.8): the container is
-  /// recreated on the current shared image over the same workspace and data
-  /// volumes — the code lives in the volume and is preserved, the
-  /// container is disposable, the in-container rw layer (config, auth) is
-  /// re-injected wake-style, and the `ocb.stopped` marker is untouched: a
-  /// stopped orb is recreated (not started) and stays stopped. A running
-  /// orb is only updatable while it is not busy — no active session and no
-  /// pending permission (the update is never forced, and never automatic
-  /// on wake) — and comes back running, with a fresh boot and a fresh
-  /// ephemeral port. [OrbNotFoundError] for an unknown id; the named
-  /// refusals are [OrbRefusalError.notUpdatable] (a state that is neither
-  /// running nor stopped — `preparing`, `broken:*` — or a missing state
-  /// dir) and [OrbRefusalError.updateBusy].
+  /// The per-orb image update (issue #98, spec §2.8; issues #876/#877,
+  /// spec #846 §2.8 amendment + reconciliation): the container is
+  /// recreated on the orb's **own** image provenance — the `ocb.image`
+  /// label the create recorded (issues #853/#856), read while the
+  /// container still exists — over the same workspace and data volumes
+  /// (the code lives in the volume and is preserved, the container is
+  /// disposable); the label rides forward onto the recreated container, so
+  /// the provenance survives the update. A **labeled** orb never consults
+  /// the project's image default (it is a creation-only fact, issue
+  /// #856). A **legacy** orb (no `ocb.image` label — kept on the retired
+  /// all-in-one image) migrates onto the project's configured image
+  /// default when one is set (issue #877, decision 6): the default's
+  /// preset image is ensured through the two-tier chain (build-if-missing)
+  /// and the recreate stamps the `ocb.image` label — the orb is no longer
+  /// legacy; with no default configured it recreates on the container's
+  /// OWN image (issue #881, contract B — the retired all-in-one image is
+  /// never rebuilt, never replaced; the recreate stays legacy). The
+  /// in-container rw layer (config, auth) is re-injected wake-style, and
+  /// the `ocb.stopped` marker is untouched: a stopped orb is recreated
+  /// (not started) and stays stopped. A running orb is only updatable
+  /// while it is not busy — no active session and no pending permission
+  /// (the update is never forced, and never automatic on wake) — and
+  /// comes back running, with a fresh boot and a fresh ephemeral port.
+  /// [OrbNotFoundError] for an unknown id; the named refusals are
+  /// [OrbRefusalError.notUpdatable] (a state that is neither running nor
+  /// stopped — `preparing`, `broken:*` — or a missing state dir),
+  /// [OrbRefusalError.updateBusy], [OrbRefusalError.orbImageUnreadable] (a
+  /// legacy orb with no image default whose own image reference cannot be
+  /// read — issue #881), and — a legacy orb with a default but no preset
+  /// store wired — [OrbRefusalError.imageUnavailable] (issue #877); a
+  /// default naming a deleted preset propagates the family's
+  /// named `OrbPresetNotFoundError`. A **labeled** orb whose own
+  /// referenced preset was deleted (#864) refuses with the family's named
+  /// `OrbPresetNotFoundError` before anything is touched (issue #878):
+  /// the descriptor is gone — there is nothing to update onto — and the
+  /// orb keeps its image, running or stopped, until the human acts.
   Future<OrbRecord> update(String id) async {
     final record = await _record(id);
     if (record == null) throw OrbNotFoundError(id);
@@ -1938,7 +2104,27 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     // recreate re-applies it — the repo and the commit identity it
     // committed under are kept, spec §3.1).
     final env = await _orbEnv(container);
-    final newTag = await imageBuilder.ensureImage();
+    // Issue #877 (spec #846 §2.8 reconciliation, decision 6): the
+    // recreate follows the orb's OWN image provenance — the `ocb.image`
+    // label the create recorded (issues #853/#856), read here while the
+    // container still exists — for a LABELED orb, never the project's
+    // image default (the spawn fallback of #856 is a creation-only fact).
+    // A LEGACY orb (no label — kept on the retired all-in-one image)
+    // migrates onto the project's configured image default when one is
+    // set: the default's preset image is ensured through the two-tier
+    // chain (base, then preset — build-if-missing), and the recreate
+    // stamps the `ocb.image` label (the orb is no longer legacy). With no
+    // default configured the legacy update recreates on the container's
+    // own image (issue #881, contract B — the retired all-in-one path
+    // builds nothing), the recreate staying legacy (no label).
+    // Issue #878 (spec #846 §2.8): a LABELED orb's own preset is resolved
+    // against the tier first — deleted (#864), it is the family's named
+    // `OrbPresetNotFoundError`, and the refusal settles nothing: the orb
+    // keeps its image, running or stopped, untouched.
+    final ownImage = await _orbImage(container);
+    final (newTag, stampedImage) = ownImage == null
+        ? await _legacyMigrationImage(record.project, id)
+        : await _ownProvenanceImage(ownImage);
     // The recreate mints a fresh container — and a fresh log (a fresh
     // password on its next start): the cached password dies with the
     // container it was read from (issue #812). A stopped orb's recreate
@@ -1953,7 +2139,13 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     // the update variant carrying the old container's `ORB_*` env forward
     // (the repo and the commit identity it committed under are kept, spec
     // §3.1) — `ocb.base` rides as the label only (the env came forward with
-    // the container env).
+    // the container env). Issues #876/#877/#881: the recreate stamps the
+    // image tag it lands on — the orb's own `ocb.image` label rides
+    // forward (a labeled orb), or the migration's preset tag (a legacy
+    // orb with a default: the orb is no longer legacy); a legacy orb with
+    // no default writes no label — the recreate stays legacy, landing on
+    // the container's own image (issue #881: the retired all-in-one path
+    // builds nothing).
     await startPath.createContainer(
       id: id,
       container: container,
@@ -1964,6 +2156,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       created: record.created,
       stateDirPath: stateDir.path,
       base: record.base,
+      image: stampedImage,
       env: env,
     );
     // The wake-style re-injection (host-authoritative, §6): the checkout's
@@ -1994,6 +2187,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
       created: record.created,
       url: boot.url,
       base: record.base,
+      image: record.image,
     );
   }
 
@@ -2034,6 +2228,107 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
             !entry.startsWith('ORB_ID='))
           entry,
     ];
+  }
+
+  /// The orb's own image tag — the `ocb.image` label the create recorded
+  /// (issue #853's `image` parameter, #856's default fallback), read while
+  /// the container still exists: the update recreates on THIS tag, never
+  /// on anything the project carries (spec #846 §2.8 amendment, issue
+  /// #876). `null` for a legacy orb — no label, kept on the retired
+  /// all-in-one image.
+  Future<String?> _orbImage(String container) async {
+    final result = await run([
+      'inspect',
+      '--format',
+      '{{json .Config.Labels}}',
+      container,
+    ]);
+    if (result.exitCode != 0) {
+      throw DockerUnavailableError(result.stderr.trim());
+    }
+    final decoded = jsonDecode(result.stdout);
+    if (decoded is! Map<String, Object?>) return null;
+    final image = decoded['ocb.image'];
+    return image is String && image.isNotEmpty ? image : null;
+  }
+
+  /// The recreate tag for a LEGACY orb's update (issue #877, spec #846
+  /// §2.8 reconciliation, decision 6; issue #881 contract B): the
+  /// project's image default (GLOSSARY: Image default, [imageDefaults])
+  /// resolves to the preset's image when the project carries one — the
+  /// descriptor resolved ([OrbPresetStore.require]; a default naming a
+  /// deleted preset is the family's named `preset_not_found`, never a
+  /// silent fallback), the image ensured through the two-tier chain
+  /// ([OrbImageBuilder.ensurePresetImage]: the base first, then the
+  /// preset — build-if-missing), and the tag stamped onto the recreate
+  /// (the `ocb.image` label — the orb is no longer legacy). With no
+  /// default configured, the recreate lands on the container's OWN image
+  /// (issue #881: the retired all-in-one image is never rebuilt, never
+  /// replaced — spec story 29, the recreate stays legacy, no stamp); an
+  /// unreadable image reference is the named
+  /// [OrbRefusalError.orbImageUnreadable] refusal, which settles nothing
+  /// (the orb keeps its image until the fact reads again).
+  ///
+  /// Returns the recreate tag and the image to stamp (`null` — no
+  /// stamp). A default configured with no preset store wired is the
+  /// named `image_unavailable` refusal (the spawn's pattern, issue
+  /// #853).
+  Future<(String, String?)> _legacyMigrationImage(
+    String projectId,
+    String id,
+  ) async {
+    final fallback = imageDefaults?.get(projectId);
+    if (fallback == null || fallback.isEmpty) {
+      // No default configured (issue #881, contract B): the recreate
+      // lands on the container's own image — the retired all-in-one
+      // image is never rebuilt (the build path is retired) and never
+      // replaced (spec story 29: the recreate stays legacy).
+      final own = await _containerImage(id);
+      if (own == null) {
+        throw const OrbRefusalError(
+          OrbRefusalError.orbImageUnreadable,
+          'the orb\'s own image cannot be read — a legacy update with no '
+          'image default recreates on the container\'s own image, and '
+          'the image reference is unreadable',
+        );
+      }
+      return (own, null);
+    }
+    final store = presets;
+    if (store == null) {
+      throw const OrbRefusalError(
+        OrbRefusalError.imageUnavailable,
+        'the bridge has no preset image pipeline wired — a legacy orb '
+        "migrating onto the project's image default needs the preset "
+        'store',
+      );
+    }
+    final descriptor = await store.require(fallback);
+    final tag = await imageBuilder.ensurePresetImage(descriptor);
+    return (tag, tag);
+  }
+
+  /// The recreate tag and stamp for a LABELED orb's update (issue #878,
+  /// spec #846 §2.8): the orb's own tag, as-is (issue #876 — its recorded
+  /// provenance is the only image the update follows) — but when the tag
+  /// names a preset ([OrbBuildContext.presetSlugOf]), the descriptor is
+  /// resolved against the tier first ([OrbPresetStore.require]): deleted
+  /// (#864) or otherwise gone, it is the family's named
+  /// [OrbPresetNotFoundError] — there is nothing to update onto, and the
+  /// refusal settles nothing: the orb keeps its image, running or stopped,
+  /// untouched (spec #846: built orbs keep their image until the human
+  /// acts). A tag naming no preset — the reserved base vocabulary (#849)
+  /// or a shape outside the scheme — carries nothing to resolve: the
+  /// recorded tag stands as-is. With no preset store wired the tier cannot
+  /// be consulted either — the composition root always wires it; an
+  /// unwired consumer keeps the recorded tag's behavior (issue #876).
+  Future<(String, String)> _ownProvenanceImage(String tag) async {
+    final store = presets;
+    if (store != null) {
+      final slug = OrbBuildContext.presetSlugOf(tag);
+      if (slug != null) await store.require(slug);
+    }
+    return (tag, tag);
   }
 
   // ------------------------------------------------------------------------
@@ -2507,6 +2802,7 @@ class OrbService implements OrbMoveContract, OrbTaskContract {
     url: null,
     pr: record.pr,
     base: record.base,
+    image: record.image,
     pushFailing: record.pushFailing,
     ghAuthFailed: record.ghAuthFailed,
     bootReason: record.bootReason,

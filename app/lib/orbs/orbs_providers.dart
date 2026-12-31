@@ -5,9 +5,12 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../core/net/bridge_base_providers.dart';
 import '../core/ui/locale.dart';
 import '../settings/settings_providers.dart';
+import '../sessions/sessions_providers.dart';
 import '../sessions/sessions_repository.dart';
 import '../sessions/model/session.dart';
 import 'model/orb.dart';
+import 'model/orb_preset.dart';
+import 'model/project.dart';
 import 'orb_creation.dart';
 import 'orbs_repository.dart';
 
@@ -42,6 +45,380 @@ class Orbs extends _$Orbs {
     if (base == null) return null;
     return OrbsRepository(base);
   }
+}
+
+/// The Orbs tab's Image presets section state (spec #846, issues #865 and
+/// #866): the fetched presets — the section renders each row's name, its
+/// composition summary and its references from them — the load flag, and
+/// the last error. **Tab-scoped** (auto-disposed) like the tab's other
+/// state: the tab keeps it alive with a no-op listen (the
+/// [orbCreationProvider] pattern) and kicks the load off on its mount, its
+/// re-entry re-bind, and its refresh; the section widget renders it through
+/// `ref.watch`. The plain [OrbsRepository] is read through the app-level
+/// [orbsProvider] — the same bridge API the agent's `orb_presets` tool
+/// writes from (the UI and the tool are clients of one boundary). **The
+/// CRUD (#866)**: the section's create/edit/delete flows run through this
+/// notifier's mutations — the tier reloads on success, and the named
+/// refusals (`preset_name_taken`, `invalid_preset`, `toolchain_unknown`,
+/// `preset_not_found`) surface as their snackbar message; the wizard
+/// (#868–#871) builds on the same state.
+@Riverpod()
+class OrbPresets extends _$OrbPresets {
+  /// Set once the provider disposes, so an in-flight load never writes to a
+  /// disposed provider (which would throw) — the [OrbsTabController] pattern.
+  bool _disposed = false;
+
+  /// True while a preset mutation (create/edit/delete, issue #866) is in
+  /// flight — a re-issue is a safe no-op.
+  bool _mutating = false;
+
+  @override
+  OrbPresetsState build() {
+    ref.onDispose(() => _disposed = true);
+    return const OrbPresetsState(presets: null, loading: false, error: null);
+  }
+
+  /// The cold fetch of the preset tier (issue #865): the stored presets by
+  /// name. A re-issue while a load is in flight is guarded out (a refresh
+  /// mid-load is wasted work). No bridge → nothing to fetch (the tab shows
+  /// its "no bridge" state). The error is the section's own: status 0 is the
+  /// unreachable bridge, anything else the load failure.
+  Future<void> load() async {
+    final repository = ref.read(orbsProvider);
+    if (_disposed || repository == null || state.loading) return;
+    state = state.copyWith(loading: true);
+    try {
+      final presets = await repository.listPresets();
+      if (_disposed) return;
+      state = OrbPresetsState(presets: presets, loading: false, error: null);
+    } on OrbsRepositoryError catch (e) {
+      if (_disposed) return;
+      state = state.copyWith(
+        loading: false,
+        error: e.statusCode == 0
+            ? _l10n.t(AppStringKey.cannotReachBridge)
+            : _l10n.t(AppStringKey.couldNotLoadImagePresets),
+      );
+    } catch (_) {
+      if (_disposed) return;
+      state = state.copyWith(
+        loading: false,
+        error: _l10n.t(AppStringKey.couldNotLoadImagePresets),
+      );
+    }
+  }
+
+  /// The preset create (spec #846, issue #866): the bridge stores the
+  /// descriptor and answers 201 with its row; the tier reloads and the
+  /// snackbar names the preset. A taken name or an invalid descriptor is
+  /// the snackbar with its named cause.
+  Future<OrbPresetActionResult> createPreset({
+    required String name,
+    List<String> toolchains = const [],
+    List<String> services = const [],
+    List<String> packages = const [],
+    List<String> sources = const [],
+  }) {
+    return _mutate(
+      (repository) async {
+        final record = await repository.createPreset(
+          name: name,
+          toolchains: toolchains,
+          services: services,
+          packages: packages,
+          sources: sources,
+        );
+        return record.name;
+      },
+      AppStringKey.presetCreated,
+      AppStringKey.couldNotCreatePreset,
+    );
+  }
+
+  /// The preset edit (spec #846, issue #866): the full replacement under
+  /// the immutable name — the tier reloads and the snackbar names it. A
+  /// vanished preset (the 404 `preset_not_found`) or a descriptor refusal
+  /// is the snackbar with its named cause.
+  Future<OrbPresetActionResult> editPreset({
+    required String name,
+    List<String> toolchains = const [],
+    List<String> services = const [],
+    List<String> packages = const [],
+    List<String> sources = const [],
+  }) {
+    return _mutate(
+      (repository) async {
+        final record = await repository.editPreset(
+          name: name,
+          toolchains: toolchains,
+          services: services,
+          packages: packages,
+          sources: sources,
+        );
+        return record.name;
+      },
+      AppStringKey.presetEdited,
+      AppStringKey.couldNotEditPreset,
+    );
+  }
+
+  /// The preset delete (spec #846, issue #866): the delete succeeds while
+  /// the preset is referenced (the answer carries `usedBy` — the projects
+  /// whose image default names it; the references stay stored). The tier
+  /// reloads and the snackbar names the deleted preset.
+  Future<OrbPresetActionResult> deletePreset(String name) {
+    return _mutate(
+      (repository) async {
+        await repository.deletePreset(name);
+        return name;
+      },
+      AppStringKey.presetDeleted,
+      AppStringKey.couldNotDeletePreset,
+    );
+  }
+
+  /// The shared mutation path (issue #866): [run] against the repository,
+  /// the tier reloads on success, and the snackbar is [success] with the
+  /// affected preset's name. The failures map to [couldNot] with their
+  /// named cause — a preset refusal's `details ?? code`, the wire message
+  /// otherwise (status 0 is the unreachable bridge). A re-issue while a
+  /// mutation is in flight is a safe no-op (`null` message).
+  Future<OrbPresetActionResult> _mutate(
+    Future<String> Function(OrbsRepository) run,
+    AppStringKey success,
+    AppStringKey couldNot,
+  ) async {
+    final repository = ref.read(orbsProvider);
+    if (_disposed || repository == null || _mutating) {
+      return const OrbPresetActionResult();
+    }
+    _mutating = true;
+    try {
+      final name = await run(repository);
+      _mutating = false;
+      if (_disposed) return const OrbPresetActionResult();
+      unawaited(load());
+      return OrbPresetActionResult(message: _l10n.fmt(success, {'name': name}));
+    } on OrbPresetError catch (e) {
+      _mutating = false;
+      return OrbPresetActionResult(
+        message: _l10n.fmt(couldNot, {'detail': e.details ?? e.code}),
+      );
+    } on OrbsRepositoryError catch (e) {
+      _mutating = false;
+      return OrbPresetActionResult(
+        message: _l10n.fmt(couldNot, {
+          'detail': e.statusCode == 0
+              ? _l10n.t(AppStringKey.cannotReachBridge)
+              : e.message,
+        }),
+      );
+    } catch (e) {
+      _mutating = false;
+      return OrbPresetActionResult(
+        message: _l10n.fmt(couldNot, {'detail': '$e'}),
+      );
+    }
+  }
+
+  AppLocalizations get _l10n => AppLocalizations(
+    ref.read(appSettingsProvider)?.locale ?? AppLocale.english,
+  );
+}
+
+/// The Image presets section's state (see [OrbPresets]): the fetched
+/// presets, the load flag, and the last error. Immutable — the notifier's
+/// updates are plain `state = …` and the section re-renders from `ref.watch`.
+class OrbPresetsState {
+  const OrbPresetsState({
+    required this.presets,
+    required this.loading,
+    required this.error,
+  });
+
+  /// The fetched presets, `null` until the first successful load.
+  final List<OrbPresetRecord>? presets;
+
+  /// True while a load is in flight.
+  final bool loading;
+
+  /// The last load failure, if any.
+  final String? error;
+
+  OrbPresetsState copyWith({
+    List<OrbPresetRecord>? presets,
+    bool? loading,
+    String? error,
+  }) => OrbPresetsState(
+    presets: presets ?? this.presets,
+    loading: loading ?? this.loading,
+    error: error ?? this.error,
+  );
+}
+
+/// The outcome of an image preset CRUD action (spec #846, issue #866): the
+/// user-facing snackbar message — the success names the preset, a refusal
+/// its named cause. `null` means the action was a no-op (a re-issue
+/// guarded out) and nothing is shown.
+class OrbPresetActionResult {
+  const OrbPresetActionResult({this.message});
+
+  /// The snackbar text to show, or `null` for a no-op.
+  final String? message;
+}
+
+/// The Orbs tab's **invitation section** state (spec #846, issue #872): the
+/// projects **without** an image default — the invitation names exactly
+/// those (a project with a default is not listed; when every project has
+/// one the section hides) — plus the fold state. **Persistent by
+/// construction**: no dismiss button, no snooze, no "seen" flag anywhere —
+/// the section's presence follows the data, so it re-appears whenever a
+/// project lacks a default (the human dismisses it by configuring a
+/// default, not by dismissing the section); the fold hides the rows, never
+/// the section. **Tab-scoped** (auto-disposed) like the tab's other state:
+/// the tab keeps it alive with a no-op listen and kicks the load off on its
+/// mount, its re-entry re-bind, and its refresh; the section widget renders
+/// it through `ref.watch`.
+///
+/// The read: the projects the sessions API lists (the same source the
+/// create wizard's picker reads), then one image-default fetch per project —
+/// the #855 store's client-side read answers the stored preset name or
+/// `null`, and the absence **is** the invitation state. The project lists
+/// are small checkouts, so the per-project reads are the faithful reading
+/// of "a project without a default is one whose default preset name is
+/// null/unset".
+@Riverpod()
+class OrbInvitation extends _$OrbInvitation {
+  /// Set once the provider disposes, so an in-flight load never writes to a
+  /// disposed provider (which would throw) — the [OrbPresets] pattern.
+  bool _disposed = false;
+
+  @override
+  OrbInvitationState build() {
+    ref.onDispose(() => _disposed = true);
+    return const OrbInvitationState(
+      projects: null,
+      invited: [],
+      loading: false,
+      error: null,
+      collapsed: false,
+    );
+  }
+
+  /// The cold fetch of the invitation (issue #872): the projects, then one
+  /// image-default read per project — the invited set is exactly the
+  /// projects whose default is `null`. A re-issue while a load is in flight
+  /// is guarded out (a refresh mid-load is wasted work). No bridge → nothing
+  /// to fetch (the tab shows its "no bridge" state). The fold state survives
+  /// every reload: folding is the human's, the data never unfolds it.
+  Future<void> load() async {
+    final repository = ref.read(orbsProvider);
+    if (_disposed || repository == null || state.loading) return;
+    // The sessions API the tab counts against (the same fallback the tab
+    // builds: the app-level provider, or a real repository at the
+    // repository's base for an injection that binds the orbs side only).
+    final sessions =
+        ref.read(sessionsProvider) ?? SessionsRepository(repository.base);
+    state = state.copyWith(loading: true);
+    try {
+      final projects = await sessions.projects();
+      final rows = await Future.wait([
+        for (final project in projects)
+          repository
+              .imageDefault(project.id)
+              .then((preset) => (project: project, preset: preset)),
+      ]);
+      if (_disposed) return;
+      state = OrbInvitationState(
+        projects: projects,
+        invited: [
+          for (final row in rows)
+            if (row.preset == null) row.project,
+        ],
+        loading: false,
+        error: null,
+        collapsed: state.collapsed,
+      );
+    } on SessionsRepositoryError {
+      // The project list could not be read: the invitation has nothing to
+      // name, so the section stays hidden — the picker owns that read's
+      // failure surface (the wizard's sheet says it; the message must not
+      // be rendered twice).
+      if (_disposed) return;
+      state = state.copyWith(loading: false);
+    } on OrbsRepositoryError catch (e) {
+      _fail(
+        e.statusCode == 0
+            ? _l10n.t(AppStringKey.cannotReachBridge)
+            : _l10n.t(AppStringKey.couldNotLoadImageDefaults),
+      );
+    } catch (_) {
+      _fail(_l10n.t(AppStringKey.couldNotLoadImageDefaults));
+    }
+  }
+
+  /// The fold toggle: folding hides the rows, never the section — the
+  /// invitation is persistent, the fold is not a dismissal (issue #872).
+  void toggleCollapsed() {
+    if (_disposed) return;
+    state = state.copyWith(collapsed: !state.collapsed);
+  }
+
+  /// The load failure: the error is the section's own, the projects stay
+  /// whatever they were (the error only renders before the first
+  /// successful load — the [OrbPresets] pattern).
+  void _fail(String error) {
+    if (_disposed) return;
+    state = state.copyWith(loading: false, error: error);
+  }
+
+  AppLocalizations get _l10n => AppLocalizations(
+    ref.read(appSettingsProvider)?.locale ?? AppLocale.english,
+  );
+}
+
+/// The invitation section's state (see [OrbInvitation]): the fetched
+/// projects, the invited subset (those without an image default), the load
+/// flag, the last error, and the fold state. Immutable — the notifier's
+/// updates are plain `state = …` and the section re-renders from `ref.watch`.
+class OrbInvitationState {
+  const OrbInvitationState({
+    required this.projects,
+    required this.invited,
+    required this.loading,
+    required this.error,
+    required this.collapsed,
+  });
+
+  /// The fetched projects, `null` until the first successful load.
+  final List<Project>? projects;
+
+  /// The projects without an image default — exactly the invitation's rows.
+  final List<Project> invited;
+
+  /// True while a load is in flight.
+  final bool loading;
+
+  /// The last load failure, if any.
+  final String? error;
+
+  /// True while the section is folded (the fold hides the rows, never the
+  /// section — it is not a dismissal, issue #872).
+  final bool collapsed;
+
+  OrbInvitationState copyWith({
+    List<Project>? projects,
+    List<Project>? invited,
+    bool? loading,
+    String? error,
+    bool? collapsed,
+  }) => OrbInvitationState(
+    projects: projects ?? this.projects,
+    invited: invited ?? this.invited,
+    loading: loading ?? this.loading,
+    error: error ?? this.error,
+    collapsed: collapsed ?? this.collapsed,
+  );
 }
 
 /// The outcome of an orb card action (issue #96, #97, #98, #102): the
@@ -448,19 +825,21 @@ class OrbsTabController extends _$OrbsTabController {
     }
   }
 
-  /// The global image rebuild (spec §5.3, #92): the tag lands in a snackbar.
-  /// Guarded against a re-issue while the build is in flight.
+  /// The global image rebuild (spec §5.3, issues #92/#879): the sweep
+  /// rebuilds every preset's expected image; the rebuilt images' tags land
+  /// in a snackbar. Guarded against a re-issue while the sweep is in
+  /// flight.
   Future<String?> rebuildImage() async {
     final repository = ref.read(orbsProvider);
     if (repository == null || state.rebuildBusy) return null;
     _update((s) => s.copyWith(rebuildBusy: true));
     try {
-      final tag = await repository.rebuildImage();
+      final tags = await repository.rebuildImage();
       _update((s) => s.copyWith(rebuildBusy: false));
       if (!_alive) return null;
-      return tag.isEmpty
+      return tags.isEmpty
           ? _l10n.t(AppStringKey.imageRebuildFinished)
-          : _l10n.fmt(AppStringKey.imageRebuilt, {'tag': tag});
+          : _l10n.fmt(AppStringKey.imageRebuilt, {'tag': tags.join(', ')});
     } catch (_) {
       _update((s) => s.copyWith(rebuildBusy: false));
       if (!_alive) return null;

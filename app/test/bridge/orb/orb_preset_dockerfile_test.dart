@@ -1,0 +1,667 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
+import 'package:opencodebridge/bridge/orb/orb_catalogue.dart';
+import 'package:opencodebridge/bridge/orb/orb_preset_dockerfile.dart';
+import 'package:opencodebridge/bridge/orb/orb_preset_store.dart';
+import 'package:opencodebridge/core/host/host_path_join.dart';
+
+import '../../support/orb_dockerfile_harness.dart';
+import '../../support/posix_skip.dart';
+
+/// The generated preset Dockerfile (spec #846, issue #851): generation is
+/// a pure function of the descriptor + the Catalogue recipe, tested at the
+/// builder/build-context seam (the spec's testing decision), prior art:
+/// `orb_image_builder_test.dart` and `orb_build_context_test.dart`. The
+/// three acceptance criteria: the Dockerfile is `FROM orb:base-<hash>` +
+/// the node layer + the pin ARG; the build-time pin enforcement fails the
+/// build on version drift; the generation is deterministic (the output
+/// verifiable without a build).
+void main() {
+  // The tracer bullet's descriptor: the node pick, nothing else.
+  const nodeDescriptor = <String, Object?>{
+    'name': 'node-dev',
+    'toolchains': ['node'],
+    'services': <String>[],
+    'packages': <String>[],
+    'sources': <String>[],
+  };
+
+  group('OrbPresetDockerfile.generate (issue #851)', () {
+    test('the generated Dockerfile is FROM orb:base-<hash> + the node layer '
+        '+ the pin ARG', () {
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: nodeDescriptor,
+      );
+
+      // Criterion 1: FROM the shared base image, the node layer, the
+      // pin ARG — the node recipe is the official tarball install at the
+      // pinned version, npm pinned beside it (the shipped image's
+      // mechanism).
+      expect(dockerfile, contains('FROM orb:base-abc123def456'));
+      expect(dockerfile, contains('ARG NODE_VERSION='));
+      expect(dockerfile, contains(r'node-v${NODE_VERSION}-linux-x64.tar.xz'));
+      expect(dockerfile, contains(r'npm@${NPM_VERSION}'));
+    });
+
+    test('the pin ARG carries the catalogue\'s resolved pin for the entry', () {
+      // The pin is the Catalogue's current pin (the embedded Dockerfile's
+      // ARG default — the single source, issue #354): the generated ARG
+      // carries exactly the version the Catalogue resolves for the
+      // entry, never a frozen copy beside it.
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: nodeDescriptor,
+      );
+      final node = OrbCatalogue.resolved().firstWhere(
+        (row) => row['name'] == 'node',
+      );
+
+      expect(dockerfile, contains('ARG NODE_VERSION=${node['version']}'));
+    });
+
+    test(
+      'build-time pin enforcement fails the build on version drift',
+      () async {
+        // Criterion 2: the enforcement RUN mirrors the shipped image's
+        // pin-check idiom — the produced version is grepped against the
+        // pin ARG; a drift makes the grep miss and the RUN (set -e) fail
+        // the build. Verified without a build: the generated enforcement
+        // runs under /bin/sh against a fake toolchain (the entrypoint
+        // harness's precedent) — the versions matching the pins pass, a
+        // drifted version fails.
+        if (skipOnNonPosixHost()) return;
+        final dockerfile = OrbPresetDockerfile.generate(
+          baseTag: 'orb:base-abc123def456',
+          descriptor: nodeDescriptor,
+        );
+        // The enforcement RUN: the generated RUN carrying the pin-check
+        // idiom (the grep against the pin ARGs) — exactly one.
+        final enforcement = dockerfileRunInstructions(dockerfile)
+            .where((run) => run.contains('grep -q'))
+            .toList();
+        expect(enforcement, hasLength(1));
+        // The ARG defaults the Dockerfile pins — the environment docker
+        // expands into the build (what the RUN sees).
+        final args = dockerfileArgDefaults(dockerfile);
+
+        // The produced versions match the pins: the enforcement passes.
+        expect(
+          await runInstructionUnderSh(
+            script: enforcement.single,
+            env: args,
+            nodeVersion: args['NODE_VERSION']!,
+            npmVersion: args['NPM_VERSION']!,
+          ),
+          0,
+        );
+        // A node drift: the produced version differs from the pin — the
+        // build fails.
+        expect(
+          await runInstructionUnderSh(
+            script: enforcement.single,
+            env: args,
+            nodeVersion: '99.0.0',
+            npmVersion: args['NPM_VERSION']!,
+          ),
+          isNot(0),
+        );
+        // An npm drift: the same verdict.
+        expect(
+          await runInstructionUnderSh(
+            script: enforcement.single,
+            env: args,
+            nodeVersion: args['NODE_VERSION']!,
+            npmVersion: '99.0.0',
+          ),
+          isNot(0),
+        );
+      },
+    );
+
+    test('generation is deterministic from descriptor + catalogue recipe', () {
+      // Criterion 3: the same descriptor generates the same bytes — and
+      // a different descriptor generates a different Dockerfile (the
+      // output tracks the descriptor, verifiable without a build).
+      final first = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: nodeDescriptor,
+      );
+      final second = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: nodeDescriptor,
+      );
+      expect(first, second);
+
+      final bare = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: {'name': 'bare'},
+      );
+      expect(bare, isNot(first));
+    });
+
+    test('a pick whose entry carries no recipe yet is a named refusal', () {
+      // The Catalogue carries php (#847) but the app ships no recipe for
+      // it yet: generation refuses with the pick named, never a
+      // Dockerfile silently missing the layer.
+      expect(
+        () => OrbPresetDockerfile.generate(
+          baseTag: 'orb:base-abc123def456',
+          descriptor: {
+            'name': 'php-dev',
+            'toolchains': ['php'],
+          },
+        ),
+        throwsA(
+          isA<OrbPresetRecipeMissingError>().having(
+            (e) => e.pick,
+            'pick',
+            'php',
+          ),
+        ),
+      );
+    });
+
+    test('a pick outside the catalogue is a named refusal', () {
+      // The store refuses unknown picks at create (#850); a descriptor
+      // that reached the generator any other way is refused here too —
+      // never a silently dropped pick.
+      expect(
+        () => OrbPresetDockerfile.generate(
+          baseTag: 'orb:base-abc123def456',
+          descriptor: {
+            'name': 'dev',
+            'toolchains': ['bogus'],
+          },
+        ),
+        throwsA(
+          isA<OrbToolchainUnknownError>().having(
+            (e) => e.pick,
+            'pick',
+            'bogus',
+          ),
+        ),
+      );
+    });
+
+    test('a malformed pick field is an invalid preset', () {
+      // The descriptor's pick field is not a list: the descriptor is
+      // invalid (the store's family, #850), never a silently empty
+      // composition.
+      expect(
+        () => OrbPresetDockerfile.generate(
+          baseTag: 'orb:base-abc123def456',
+          descriptor: {'name': 'dev', 'toolchains': 'node'},
+        ),
+        throwsA(isA<OrbPresetInvalidError>()),
+      );
+    });
+
+    test('a bare descriptor generates the base alone — no layers, no pins', () {
+      // The empty preset (issue #850 allows a bare name): the image is
+      // the mechanism base — no pick layers, no pin ARGs, no
+      // enforcement.
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: {'name': 'bare'},
+      );
+
+      expect(dockerfile, contains('FROM orb:base-abc123def456'));
+      expect(dockerfile, isNot(contains('ARG ')));
+      expect(dockerfile, isNot(contains('RUN ')));
+    });
+  });
+
+  group('the mysql recipe (issue #859)', () {
+    // The mysql pick: a service pick, nothing else — the recipe's layer in
+    // isolation.
+    const mysqlDescriptor = <String, Object?>{
+      'name': 'mysql-app',
+      'toolchains': <String>[],
+      'services': ['mysql'],
+      'packages': <String>[],
+      'sources': <String>[],
+    };
+
+    test('the mysql pick generates the 8.4 LTS minimal tarball layer — the '
+        'server and the clients', () {
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: mysqlDescriptor,
+      );
+
+      // The catalogue's resolved pin (the embedded Dockerfile's ARG
+      // default — the single source, issue #354): the generated ARG
+      // carries exactly the version the Catalogue resolves for the entry.
+      final mysql = OrbCatalogue.resolved().firstWhere(
+        (row) => row['name'] == 'mysql',
+      );
+      expect(dockerfile, contains('FROM orb:base-abc123def456'));
+      expect(dockerfile, contains('ARG MYSQL_VERSION=${mysql['version']}'));
+      // The 8.4 LTS **minimal** generic tarball — the footprint choice
+      // (~80 MB vs ~834 MB full): the minimal variant excludes the debug
+      // binaries and strips the debug symbols, at the exact pin in the
+      // URL (no rolling latest, spec §5.1).
+      expect(
+        dockerfile,
+        contains(
+          r'mysql-${MYSQL_VERSION}-linux-glibc2.28-x86_64-minimal.tar.xz',
+        ),
+      );
+      // The server and the clients: the tarball's bin tree (mysqld + the
+      // client programs) rides into /usr/local/bin, and both the server
+      // and the client binaries are exercised at build time.
+      expect(dockerfile, contains('/usr/local/mysql/bin'));
+      expect(dockerfile, contains('mysqld --version'));
+      expect(dockerfile, contains('mysql --version'));
+    });
+
+    test(
+      'the mysql pin enforcement fails the build on version drift',
+      () async {
+        // The enforcement mirrors the node recipe's idiom (spec §5.1): the
+        // produced version is grepped against the pin ARG — a drift makes
+        // the grep miss and the RUN (set -e) fail the build. Verified
+        // without a build: the enforcement runs under /bin/sh against fake
+        // mysqld/mysql answering the versions the real 8.4 LTS binaries
+        // answer — the versions matching the pin pass, a drift fails.
+        if (skipOnNonPosixHost()) return;
+        final dockerfile = OrbPresetDockerfile.generate(
+          baseTag: 'orb:base-abc123def456',
+          descriptor: mysqlDescriptor,
+        );
+        // The enforcement RUN: the generated RUN carrying the pin-check
+        // idiom (the grep against the pin ARG) — exactly one.
+        final enforcement = dockerfileRunInstructions(dockerfile)
+            .where((run) => run.contains('grep -q'))
+            .toList();
+        expect(enforcement, hasLength(1));
+        // The ARG defaults the Dockerfile pins — the environment docker
+        // expands into the build (what the RUN sees).
+        final args = dockerfileArgDefaults(dockerfile);
+        final pin = args['MYSQL_VERSION']!;
+
+        // The produced versions match the pin: the enforcement passes. The
+        // fakes answer what every real 8.4 LTS binary answers — "Ver <the
+        // three-component version> for Linux on x86_64 (…)": the tarball's
+        // revision component never appears in a version output (verified
+        // against both 8.4 LTS tarballs).
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {
+              'mysqld':
+                  'mysqld  Ver $pin for Linux on x86_64 '
+                  '(MySQL Community Server - GPL)',
+              'mysql':
+                  'mysql  Ver $pin for Linux on x86_64 '
+                  '(MySQL Community Server - GPL)',
+            },
+          ),
+          0,
+        );
+        // A mysqld drift: the produced version differs from the pin — the
+        // build fails.
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {
+              'mysqld':
+                  'mysqld  Ver 99.0.0 for Linux on x86_64 '
+                  '(MySQL Community Server - GPL)',
+              'mysql':
+                  'mysql  Ver $pin for Linux on x86_64 '
+                  '(MySQL Community Server - GPL)',
+            },
+          ),
+          isNot(0),
+        );
+        // A mysql drift: the same verdict.
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {
+              'mysqld':
+                  'mysqld  Ver $pin for Linux on x86_64 '
+                  '(MySQL Community Server - GPL)',
+              'mysql':
+                  'mysql  Ver 99.0.0 for Linux on x86_64 '
+                  '(MySQL Community Server - GPL)',
+            },
+          ),
+          isNot(0),
+        );
+      },
+    );
+  });
+
+  group('the python recipe (issue #857)', () {
+    // The python pick: a toolchain pick, nothing else — the recipe's layer
+    // in isolation.
+    const pythonDescriptor = <String, Object?>{
+      'name': 'python-app',
+      'toolchains': ['python'],
+      'services': <String>[],
+      'packages': <String>[],
+      'sources': <String>[],
+    };
+
+    test('the python pick generates the python-build-standalone install_only '
+        'layer — the immutable tarball at the full pin', () {
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: pythonDescriptor,
+      );
+
+      // The catalogue's resolved pin (the embedded Dockerfile's ARG default
+      // — the single source, issue #354): the generated ARG carries exactly
+      // the version the Catalogue resolves for the entry — the full version
+      // + build date (the immutable release's identity, spec §5.1).
+      final python = OrbCatalogue.resolved().firstWhere(
+        (row) => row['name'] == 'python',
+      );
+      expect(dockerfile, contains('FROM orb:base-abc123def456'));
+      expect(dockerfile, contains('ARG PYTHON_VERSION=${python['version']}'));
+      // The python-build-standalone install_only tarball: the release tag
+      // segment is the pin's build-date half (${PYTHON_VERSION#*+} strips
+      // the version up to the `+`), the asset name the full pin — no
+      // rolling latest, the immutable release is the pin.
+      expect(
+        dockerfile,
+        contains(
+          r'releases/download/${PYTHON_VERSION#*+}/cpython-${PYTHON_VERSION}'
+          r'-x86_64-unknown-linux-gnu-install_only.tar.gz',
+        ),
+      );
+      // The install: the tarball's python/ tree lands under /usr/local
+      // stripped (the node idiom — bin/python3 on PATH, the stdlib beside
+      // it), and the interpreter is exercised at build time.
+      expect(
+        dockerfile,
+        contains(
+          'tar -xzf /tmp/python.tar.gz -C /usr/local '
+          '--strip-components=1',
+        ),
+      );
+      expect(dockerfile, contains('python3 --version'));
+    });
+
+    test(
+      'the python pin enforcement fails the build on version drift',
+      () async {
+        // The enforcement mirrors the mysql recipe's idiom (spec §5.1): the
+        // produced version is grepped against the pin — a drift makes the
+        // grep miss and the RUN (set -e) fail the build. The grep strips
+        // the pin's build date (${PYTHON_VERSION%+*}): the binary answers
+        // the version only — the build date is the tarball's identity and
+        // never appears in `python3 --version` (verified against the
+        // pinned tarball: its python3 answers "Python 3.13.18").
+        // Verified without a build: the enforcement runs under /bin/sh
+        // against a fake python3 answering what the real binary answers —
+        // the versions matching the pin pass, a drift fails.
+        if (skipOnNonPosixHost()) return;
+        final dockerfile = OrbPresetDockerfile.generate(
+          baseTag: 'orb:base-abc123def456',
+          descriptor: pythonDescriptor,
+        );
+        // The enforcement RUN: the generated RUN carrying the pin-check
+        // idiom (the grep against the pin ARG) — exactly one.
+        final enforcement = dockerfileRunInstructions(dockerfile)
+            .where((run) => run.contains('grep -q'))
+            .toList();
+        expect(enforcement, hasLength(1));
+        // The ARG defaults the Dockerfile pins — the environment docker
+        // expands into the build (what the RUN sees).
+        final args = dockerfileArgDefaults(dockerfile);
+        final pin = args['PYTHON_VERSION']!;
+        // The version half of the pin — what the real binary answers.
+        final version = pin.split('+').first;
+
+        // The produced version matches the pin: the enforcement passes.
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {'python3': 'Python $version'},
+          ),
+          0,
+        );
+        // A drift: the produced version differs from the pin — the build
+        // fails.
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {'python3': 'Python 99.0.0'},
+          ),
+          isNot(0),
+        );
+      },
+    );
+  });
+
+  group('the go recipe (issue #858)', () {
+    // The go pick: a toolchain pick, nothing else — the recipe's layer in
+    // isolation.
+    const goDescriptor = <String, Object?>{
+      'name': 'go-app',
+      'toolchains': ['go'],
+      'services': <String>[],
+      'packages': <String>[],
+      'sources': <String>[],
+    };
+
+    test('the go pick generates the official tarball layer at the pinned '
+        'version, sha256-verified before install', () {
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: goDescriptor,
+      );
+
+      // The catalogue's resolved pin (the embedded Dockerfile's ARG default
+      // — the single source, issue #354): the generated ARGs carry exactly
+      // the pin and the published sha256 the Catalogue resolves for the
+      // entry, never frozen copies beside them.
+      final go = OrbCatalogue.resolved().firstWhere(
+        (row) => row['name'] == 'go',
+      );
+      expect(dockerfile, contains('FROM orb:base-abc123def456'));
+      expect(dockerfile, contains('ARG GO_VERSION=${go['version']}'));
+      expect(dockerfile, contains('ARG GO_SHA256='));
+      // The official dl.google.com/go tarball at the exact pin — the file
+      // name carries the bare version, no `v` prefix (unlike node's
+      // v-prefixed dist path and gh's v-prefixed tag), no rolling latest
+      // (spec §5.1).
+      expect(
+        dockerfile,
+        contains(
+          r'https://dl.google.com/go/go${GO_VERSION}.linux-amd64.tar.gz',
+        ),
+      );
+      // The published sha256 verified with `sha256sum -c` BEFORE install:
+      // the checksum line reads the pinned ARG, and the verification runs
+      // ahead of the tar extraction — a mismatch fails the build before a
+      // byte of the tree lands.
+      expect(
+        dockerfile,
+        contains(r'echo "${GO_SHA256}  /tmp/go.tar.gz" | sha256sum -c'),
+      );
+      expect(
+        dockerfile.indexOf('sha256sum -c'),
+        lessThan(dockerfile.indexOf('tar -C /usr/local')),
+      );
+      // The install: the tarball's go/ tree lands under /usr/local (the
+      // go.dev procedure — never into an existing /usr/local/go), the bin
+      // tree symlinks into /usr/local/bin (the catalogue recipes' install
+      // idiom — go on PATH), and the toolchain is exercised at build time.
+      expect(dockerfile, contains('tar -C /usr/local -xzf /tmp/go.tar.gz'));
+      expect(dockerfile, contains('ln -s /usr/local/go/bin/* /usr/local/bin/'));
+      expect(dockerfile, contains('go version'));
+    });
+
+    test(
+      'the pinned sha256 verification fails the build on a mismatch',
+      () async {
+        // The verification the generated Dockerfile runs before install —
+        // `echo "<pinned sha256>  <tarball>" | sha256sum -c` — carries the
+        // build's verdict as its exit code (the harness's contract): the pin
+        // matching the download passes, a mismatch fails the build (the
+        // typesense pinned-checksum idiom, spec §5.1). Verified under /bin/sh
+        // against a fixture file — the match case's checksum is an independent
+        // literal (computed once against the fixture's content, never
+        // recomputed by the test).
+        if (skipOnNonPosixHost()) return;
+        const fixture = 'go-catalogue-recipe-fixture';
+        const publishedSha =
+            'b6b32d44a509e81f8291b660b6c38e36ca62be095ed2e38248c44791a1552a2d';
+        final root = await Directory.systemTemp.createTemp('oc-orb-go-sha-');
+        try {
+          final tarball = File('${root.path}/go.tar.gz')
+            ..writeAsStringSync(fixture);
+          // The pin matches the download: the verification passes.
+          expect(
+            await runInstructionUnderShWithFakes(
+              script: 'echo "$publishedSha  ${tarball.path}" | sha256sum -c',
+              env: {},
+              fakes: {},
+            ),
+            0,
+          );
+          // A mismatch — the pinned checksum differs from the download: the
+          // verification fails, and under `set -e` the build fails with it.
+          expect(
+            await runInstructionUnderShWithFakes(
+              script:
+                  'echo "0000000000000000000000000000000000000000000000000000000000000000'
+                  '  ${tarball.path}" | sha256sum -c',
+              env: {},
+              fakes: {},
+            ),
+            isNot(0),
+          );
+        } finally {
+          await root.delete(recursive: true);
+        }
+      },
+    );
+
+    test('the go pin enforcement fails the build on version drift', () async {
+      // The enforcement mirrors the mysql/python recipes' idiom (spec
+      // §5.1): `go version` is grepped against the pin — a drift makes the
+      // grep miss and the RUN (set -e) fail the build. The real binary
+      // answers "go version go1.27.5 linux/amd64" (verified against the
+      // pinned tarball — the bare version, no `v` prefix). Verified without
+      // a build: under /bin/sh against a fake go answering what the real
+      // binary answers.
+      if (skipOnNonPosixHost()) return;
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: goDescriptor,
+      );
+      // The enforcement RUN: the generated RUN carrying the pin-check
+      // idiom (the grep against the pin ARG) — exactly one.
+      final enforcement = dockerfileRunInstructions(dockerfile)
+          .where((run) => run.contains('grep -q'))
+          .toList();
+      expect(enforcement, hasLength(1));
+      // The ARG defaults the Dockerfile pins — the environment docker
+      // expands into the build (what the RUN sees).
+      final args = dockerfileArgDefaults(dockerfile);
+      final pin = args['GO_VERSION']!;
+
+      // The produced version matches the pin: the enforcement passes.
+      expect(
+        await runInstructionUnderShWithFakes(
+          script: enforcement.single,
+          env: args,
+          fakes: {'go': 'go version go$pin linux/amd64'},
+        ),
+        0,
+      );
+      // A drift: the produced version differs from the pin — the build
+      // fails.
+      expect(
+        await runInstructionUnderShWithFakes(
+          script: enforcement.single,
+          env: args,
+          fakes: {'go': 'go version go99.0.0 linux/amd64'},
+        ),
+        isNot(0),
+      );
+    });
+  });
+
+  group('the generated context materializes (issue #851)', () {
+    late Directory dir;
+    late OrbBuildContext context;
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('oc-orb-preset-ctx');
+      context = OrbBuildContext(dir: dir);
+      await context.materialize(); // The startup materialization.
+    });
+
+    tearDown(() async {
+      await dir.delete(recursive: true);
+    });
+
+    test('the generated Dockerfile lands under images/<slug>/ and its FROM '
+        'carries the base tag', () async {
+      await OrbPresetDockerfile.materialize(
+        context: context,
+        descriptor: nodeDescriptor,
+      );
+
+      final file = File(
+        joinUnderHome(context.imagesDir.path, 'node-dev/Dockerfile'),
+      );
+      expect(file.existsSync(), isTrue);
+      final content = file.readAsStringSync();
+      expect(content, contains('FROM ${context.expectedTag()}'));
+      expect(content, contains('ARG NODE_VERSION='));
+    });
+
+    test('materialize is deterministic — the same descriptor writes the same '
+        'bytes', () async {
+      await OrbPresetDockerfile.materialize(
+        context: context,
+        descriptor: nodeDescriptor,
+      );
+      final first = File(
+        joinUnderHome(context.imagesDir.path, 'node-dev/Dockerfile'),
+      ).readAsStringSync();
+      await OrbPresetDockerfile.materialize(
+        context: context,
+        descriptor: nodeDescriptor,
+      );
+      final second = File(
+        joinUnderHome(context.imagesDir.path, 'node-dev/Dockerfile'),
+      ).readAsStringSync();
+
+      expect(second, first);
+    });
+
+    test('a changed descriptor overwrites the generated context — the '
+        'artefact follows the descriptor', () async {
+      await OrbPresetDockerfile.materialize(
+        context: context,
+        descriptor: nodeDescriptor,
+      );
+      await OrbPresetDockerfile.materialize(
+        context: context,
+        descriptor: {'name': 'node-dev'}, // The same slug, bare now.
+      );
+
+      final content = File(
+        joinUnderHome(context.imagesDir.path, 'node-dev/Dockerfile'),
+      ).readAsStringSync();
+      expect(content, isNot(contains('ARG NODE_VERSION=')));
+      expect(content, contains('FROM ${context.expectedTag()}'));
+    });
+  });
+}

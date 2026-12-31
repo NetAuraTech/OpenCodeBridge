@@ -99,8 +99,8 @@ class _FakeDocker {
           stderr: '',
         );
       case 'image':
-        // `image inspect <tag>` exit 0: the shared image is present (the
-        // orphan's ensureImage answers without building).
+        // `image inspect <tag>` exit 0: the mechanism base is present (the
+        // orphan's resolve-only substrate rides it — issue #881).
         return const DockerCliResult(exitCode: 0, stdout: '{}', stderr: '');
       default:
         return const DockerCliResult(exitCode: 0, stdout: '', stderr: '');
@@ -738,7 +738,8 @@ void main() {
       ]);
     });
 
-    test('an orphan exports on the current shared image', () async {
+    test('an orphan exports on the mechanism base image — resolve-only, '
+        'never built (issue #881)', () async {
       var containerRead = false;
       docker.volumeStdout = 'orb-a1b2c3d4-workspace\n';
       final moveCluster = OrbMoveCluster(

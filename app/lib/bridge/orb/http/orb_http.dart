@@ -1,10 +1,14 @@
 /// The orb domain's HTTP surface (v1.0.0 domain-based rearchitecture,
 /// ticket #462, ADR-0010): the routes, request handlers, and path definitions
-/// of the orb endpoints — the shared-base-image rebuild (issue #92), the orb
-/// create/list (issue #93), the spawn surface (issues #99, #143), the
-/// agent-facing orb controls (issue #100), the protected deletion (issue #98),
-/// and the orb lifecycle actions (issues #97, #98, #102) — live together in
-/// the domain's own HTTP module — the route and what it serves live together.
+/// of the orb endpoints — the image rebuild retargeted to every preset
+/// (issues #92, #879), the catalogue read (issue #847), the image presets
+/// (issue #850), the per-project image defaults (issue #855), the stack
+/// detection (issue #867), the orb create/list (issue #93), the spawn
+/// surface (issues #99, #143), the agent-facing orb controls (issue #100),
+/// the protected deletion (issue #98), and the orb lifecycle actions
+/// (issues #97, #98, #102) — live
+/// together in the domain's own HTTP module — the route and what it serves
+/// live together.
 /// The composition root (the bridge's start wiring) splices this table into
 /// the dispatch order; the order is pinned by the route shape test and is
 /// unchanged by the move.
@@ -25,17 +29,96 @@ import '../../core/http/router.dart';
 import '../../core/opencode/opencode_service.dart';
 import '../../docker/docker_repository_contract.dart';
 import '../../sessions/sessions_repository_contract.dart';
+import '../orb_catalogue.dart';
 import '../orb_image_builder.dart';
+import '../orb_image_default_store.dart';
+import '../orb_preset_dockerfile.dart';
+import '../orb_preset_store.dart';
 import '../orb_project_resolver.dart';
 import '../orb_session_resolver.dart';
 import '../orb_service.dart';
+import '../orb_stack_detection.dart';
 import '../orb_sessions_composition.dart';
 import '../orb_task_service.dart';
 
-/// The explicit shared-base-image rebuild (spec §5.3, §9.5; issue #92):
-/// always rebuilds the image for the expected tag, the build logs streaming
-/// onto the unified event stream.
+/// The explicit image rebuild (spec §5.3, §9.5; issues #92, #879):
+/// `POST /api/orb/image/rebuild` rebuilds **every preset's expected
+/// image** — the sweep iterates the preset tier and rebuilds each
+/// `orb:<slug>-<hash>` from its generated context (issue #851), the
+/// mechanism base built once at the ensure chain's head (issue #849),
+/// never per preset — so a catalogue bump reaches all projects on demand.
+/// Success is a 200 with `{"tags": […]}` — every rebuilt image's tag — the
+/// build logs streaming onto the unified event stream.
 const String orbImageRebuildPath = '/api/orb/image/rebuild';
+
+/// The catalogue read (spec #846, issue #847): `GET /api/orb/catalogue`
+/// answers `{"entries": [...]}` — the app's Catalogue: every installable
+/// image entry (toolchain or service) with its name and its resolved
+/// pinned version, the pins the shipped image carries (the embedded
+/// Dockerfile's ARG defaults — [OrbCatalogue]). Read-only: what an image
+/// preset can pick and at which version; the catalogue grows with app
+/// releases (python joined with issue #857, mysql with #859, go with
+/// #858), never with a rolling `latest`.
+const String orbCataloguePath = '/api/orb/catalogue';
+
+/// The image presets (spec #846, issues #850/#864): `POST /api/orb/presets`
+/// creates one — the body is `{"name": "my-preset", "toolchains"?: […],
+/// "services"?: […], "packages"?: […], "sources"?: […]}` (the pick fields
+/// optional — an absent field is an empty list) — `PUT /api/orb/presets`
+/// replaces a stored descriptor in full (issue #864: the same body shape;
+/// the name is the immutable reference key, an edit never renames, and an
+/// absent pick field becomes an empty list — no merge), `DELETE
+/// /api/orb/presets` removes one (issue #864: the body is `{"name": …}` —
+/// it succeeds while referenced, answering `{"name": …, "usedBy": […]}`,
+/// the projects whose image default names it), and `GET
+/// /api/orb/presets` answers `{"presets": […]}`, the stored descriptors by
+/// name, each row carrying its `usedBy` (issue #864 — composed here from
+/// the image-default store; the descriptor files stay pure). The store
+/// behind them ([OrbPresetStore]) validates the name
+/// (globally-unique, path-safe lowercase slug, ≤64 chars, the `base` prefix
+/// reserved for the base tag) and the picks against the Catalogue
+/// ([OrbCatalogue]), and writes the descriptor atomically under the
+/// app-owned config dir. The failure family is named: `invalid_preset`
+/// (invalid descriptor), `toolchain_unknown` (a pick the catalogue does not
+/// carry), `preset_name_taken` (a taken name), `preset_not_found` (the
+/// edit/delete surface's). Issue #863: the
+/// `orb_presets` agent tool carries the caller session on every action (the
+/// body's `session`, the list's `?session=` query) — the #819 guard refuses
+/// an orb-hosted caller with 403 `orb_host_only` (the host-only management
+/// boundary); the UI's calls carry none (the human is unrestricted).
+const String orbPresetsPath = '/api/orb/presets';
+
+/// The per-project image defaults (spec #846, issue #855): `POST
+/// /api/orb/image-defaults` sets one project's image default — the body is
+/// `{"project": "<project id>", "preset": "<preset name>"}`, a reference to
+/// a **stored** preset: the store resolves the name against the preset tier
+/// ([OrbPresetStore.require]) before it stores it, an unknown name answering
+/// the family's named 404 `preset_not_found`. The read is `GET` on the same
+/// path with the `project=<id>` query — it answers `{"project": …,
+/// "preset": …}`, the stored preset name, or `preset: null` when the project
+/// has no default (the invitation state — GLOSSARY: Image default /
+/// Invitation: a fact the UI renders, never an error). The default is what
+/// a spawn that names no image falls back to (the fallback itself rides
+/// with the spawn ticket, #856); the wizard and the agent tooling read it
+/// through these two — the same API in every mode, the One boundary.
+const String orbImageDefaultsPath = '/api/orb/image-defaults';
+
+/// The stack detection (spec #846, issue #867): `GET /api/orb/stacks` with
+/// the `project=<id>` query answers 200 with `{"project": …, "stacks": […]}`
+/// — the stacks the project's checkout declares, read fresh from the host
+/// **working tree** at every open (no caching): the root-level manifests
+/// mapped to catalogue picks (pubspec→flutter, package.json→node,
+/// composer→php, go.mod→go, Cargo.toml→rust, src-tauri→rust,
+/// requirements/pyproject→python) and the `.env` services the entrypoint's
+/// exact detection set declares with a local host (the local-host rule — a
+/// non-local host is never proposed). Every detection answers **pre-selected**
+/// (the human prunes in the wizard); the scan is **root only** (the monorepo
+/// gap is accepted — stacks can be added manually). The project resolves to
+/// its canonical checkout through the sessions contract (the same rule the
+/// orb create reads): an unknown project is the family's 404, a missing
+/// `project` query a 400 `invalid_body`, no sessions backend a 503
+/// `opencode_unavailable`.
+const String orbStacksPath = '/api/orb/stacks';
 
 /// The orbs (issue #93): `GET` composes the orb list from the `ocb.*`
 /// labels (spec §2.2); `POST` creates one — the body is
@@ -44,8 +127,13 @@ const String orbsPath = '/api/orbs';
 
 /// The spawn surface's dispatch (issue #99, spec §8.2): `POST` with the
 /// body `{"task": …, "model"?: …, "wait"?: bool, "session"?: …,
-/// "directory"?: …}` — the wake-or-create + task dispatch behind the
-/// global `orb_spawn` tool.
+/// "directory"?: …, "image"?: …}` — the wake-or-create + task dispatch
+/// behind the global `orb_spawn` tool. `image` (issue #853, spec #846) is
+/// the image preset's name the new orb is created on — the preset's image
+/// is ensured lazily before the create; absent falls back to the project's
+/// image default (issue #856), and a project without one is refused 400
+/// `image_required` carrying the available preset list (issue #880,
+/// contract A — there is no implicit fallback image).
 const String orbSpawnPath = '/api/orb/spawn';
 
 /// The spawn surface's wait (issue #99, spec §8.3): `POST` with the body
@@ -137,8 +225,12 @@ const String orbNotifyPath = '/api/orb/notify';
 /// notification carries, and the listing that finds them).
 const String orbSessionsPath = '/api/orb/sessions';
 
-/// The orb domain's route table (v1.0.0, ticket #462): the shared-base-image
-/// rebuild, the orb create and list, the spawn surface (dispatch, wait,
+/// The orb domain's route table (v1.0.0, ticket #462): the image rebuild
+/// retargeted to every preset (issues #92, #879), the catalogue read, the
+/// image presets (create/list/edit/delete, issues #850/#864), the
+/// per-project image defaults (set/get, issue #855),
+/// the stack detection (issue #867), the orb create and list, the spawn
+/// surface (dispatch, wait,
 /// recent tasks, the fleet-health read, the model-availability probe), the
 /// agent-facing orb controls (stop, delete, export), the protected deletion,
 /// and the orb lifecycle actions, in dispatch order.
@@ -146,25 +238,96 @@ const String orbSessionsPath = '/api/orb/sessions';
 /// (`null` when this machine has no docker CLI, in which case the rebuild
 /// endpoint reports `docker_unavailable`), the [SessionsRepositoryContract] (the
 /// create's project resolution; `null` when this machine has no shared
-/// opencode service), the [OrbService] (create/list/delete/actions), and the
-/// task service (the spawn surface) read per request through [tasks] (the
-/// task-service re-arm, issue #211: a running bridge re-arms the service the
-/// moment the backend resolves, so the live value is read per request — not
-/// snapshotted at build time) — so a wiring change is visible to a running
-/// bridge without re-building the table.
+/// opencode service), the [OrbService] (create/list/delete/actions), the
+/// preset descriptor store [OrbPresetStore] (the preset endpoints — pure
+/// filesystem, always wired: the default is the app-owned config dir's
+/// preset tier), the image-default store [OrbImageDefaultStore] (the
+/// image-default endpoints — pure filesystem, always wired: the default is
+/// the app-owned state file), and the task service (the spawn surface) read per request
+/// through [tasks] (the task-service re-arm, issue #211: a running bridge
+/// re-arms the service the moment the backend resolves, so the live value is
+/// read per request — not snapshotted at build time) — so a wiring change is
+/// visible to a running bridge without re-building the table.
 RouteTable orbRouteTable(
   OrbImageBuilder? orb,
   SessionsRepositoryContract? sessions,
   OrbService? orbs,
   OrbTaskService? Function() tasks,
+  OrbPresetStore presets,
+  OrbImageDefaultStore imageDefaults,
 ) => RouteTable([
-  // The orb shared-base-image rebuild (issue #92), before the session
-  // matchers (a bare list path would otherwise read as a session id to
-  // them).
+  // The orb image rebuild (issues #92, #879 — retargeted to every
+  // preset), before the session matchers (a bare list path would
+  // otherwise read as a session id to them).
   RouteEntry.fixed(
     'POST',
     orbImageRebuildPath,
-    (request) => _handleOrbImageRebuild(request, orb),
+    (request) => _handleOrbImageRebuild(request, orb, presets),
+  ),
+  // The catalogue read (spec #846, issue #847): the app's Catalogue — what
+  // an image preset can pick, at which version — a bare fixed path, before
+  // the session matchers like the other bare paths (the session detail
+  // matcher would otherwise read the path's tail as a session id).
+  RouteEntry.fixed(
+    'GET',
+    orbCataloguePath,
+    (request) => _handleOrbCatalogue(request),
+  ),
+  // The image presets (spec #846, issues #850/#864): `POST` creates a
+  // descriptor, `GET` lists the stored ones (each carrying its usedBy),
+  // `PUT` replaces one in full (no rename), `DELETE` removes one — bare
+  // fixed paths, before the session matchers like the other bare paths.
+  // The store is pure filesystem (no docker, no service): the endpoints are
+  // always wired. The #863 agent tool's calls carry the caller session (the
+  // body's `session`, the list's `?session=` query) — the #819 guard refuses
+  // an orb-hosted caller through it (the host-only management boundary).
+  RouteEntry.fixed(
+    'POST',
+    orbPresetsPath,
+    (request) => _handleOrbPresetCreate(request, presets, tasks()),
+  ),
+  RouteEntry.fixed(
+    'GET',
+    orbPresetsPath,
+    (request) => _handleOrbPresetList(request, presets, imageDefaults, tasks()),
+  ),
+  RouteEntry.fixed(
+    'PUT',
+    orbPresetsPath,
+    (request) => _handleOrbPresetEdit(request, presets, tasks()),
+  ),
+  RouteEntry.fixed(
+    'DELETE',
+    orbPresetsPath,
+    (request) =>
+        _handleOrbPresetDelete(request, presets, imageDefaults, tasks()),
+  ),
+  // The per-project image defaults (spec #846, issue #855): `POST` sets one
+  // project's default — a reference the preset tier resolves before it is
+  // stored — `GET ?project=…` reads it back — bare fixed paths, before the
+  // session matchers like the other bare paths. Both stores are pure
+  // filesystem (no docker, no service): the endpoints are always wired.
+  RouteEntry.fixed(
+    'POST',
+    orbImageDefaultsPath,
+    (request) => _handleOrbImageDefaultSet(request, presets, imageDefaults),
+  ),
+  RouteEntry.fixed(
+    'GET',
+    orbImageDefaultsPath,
+    (request) => _handleOrbImageDefaultGet(request, imageDefaults),
+  ),
+  // The stack detection (spec #846, issue #867): `GET ?project=…` answers the
+  // stacks the project's checkout declares — the working tree read fresh at
+  // every open — before the session matchers like the other bare paths (the
+  // session detail matcher would otherwise read the path's tail as a session
+  // id). The detection is pure filesystem (no docker, no service): the
+  // endpoint is always wired; the project→checkout resolution rides the
+  // sessions contract (its unavailability is the family's 503).
+  RouteEntry.fixed(
+    'GET',
+    orbStacksPath,
+    (request) => _handleOrbStacks(request, sessions),
   ),
   // The orbs (issue #93): `POST` creates, `GET` composes the list.
   RouteEntry.fixed(
@@ -315,6 +478,21 @@ String? _stringField(Map<String, Object?>? body, String key) {
   return value is String ? value : null;
 }
 
+/// A string-list field of a body (issue #850): `null` when malformed (not a
+/// list, or a non-string entry — a malformed body), an empty list when
+/// absent (the field is optional — an absent field carries no picks).
+List<String>? _stringListField(Map<String, Object?>? body, String key) {
+  final value = body?[key];
+  if (value == null) return const [];
+  if (value is! List) return null;
+  final items = <String>[];
+  for (final entry in value) {
+    if (entry is! String) return null;
+    items.add(entry);
+  }
+  return items;
+}
+
 /// The `model` field of a set-model body as the service's `Model.Ref`, or
 /// `null` when the body carries none.
 ModelRef? _modelRef(Map<String, Object?>? body) {
@@ -414,6 +592,70 @@ Future<void> _withOrbErrorMapping(
       'error': 'name_taken',
       'name': e.name,
     });
+  } on OrbPresetNameTakenError catch (e) {
+    // Issue #850: the preset name is the globally-unique reference key — a
+    // create against a taken descriptor is a conflict, never an overwrite.
+    _writeOrbError(response, HttpStatus.conflict, {
+      'error': 'preset_name_taken',
+      'name': e.name,
+    });
+  } on OrbPresetNotFoundError catch (e) {
+    // Issue #850: the edit/delete surface's named 404 (the family joins the
+    // endpoints that resolve a preset by name).
+    _writeOrbError(response, HttpStatus.notFound, {
+      'error': 'preset_not_found',
+      'name': e.name,
+    });
+  } on OrbPresetInvalidError catch (e) {
+    // Issue #850: an invalid descriptor (the name is not a valid slug, a
+    // pick sits in the wrong catalogue-kind field) — 400 with the reason,
+    // the refusal family's code+details shape.
+    _writeOrbError(response, HttpStatus.badRequest, {
+      'error': 'invalid_preset',
+      'details': e.message,
+    });
+  } on OrbToolchainUnknownError catch (e) {
+    // Issue #850: a pick the catalogue does not carry — 400 naming the
+    // pick, so the caller can fix the composition deterministically.
+    _writeOrbError(response, HttpStatus.badRequest, {
+      'error': 'toolchain_unknown',
+      'pick': e.pick,
+      'details': e.message,
+    });
+  } on OrbPresetRecipeMissingError catch (e) {
+    // Spec #846 §5.1 / issue #851: a pick whose catalogue entry carries no
+    // install recipe yet is the family's named refusal — 400 naming the
+    // pick and the reason (the recipe lands with the entry's recipe
+    // ticket), never a silently dropped layer and never the generic 500.
+    // The generator's refusal trio beside `invalid_preset` /
+    // `toolchain_unknown` — the code is the family-consistent
+    // `preset_recipe_missing` (no code is promised for this edge in the
+    // spec, the glossary, or the ticket).
+    _writeOrbError(response, HttpStatus.badRequest, {
+      'error': 'preset_recipe_missing',
+      'pick': e.pick,
+      'details': e.message,
+    });
+  } on OrbImageRequiredError catch (e) {
+    // Issue #880 (contract A): the spawn names no image and the project
+    // carries no image default — the all-in-one fallback is retired. The
+    // refusal carries the preset tier's available names so the caller
+    // answers it; an empty tier names the create path instead of the list.
+    _writeOrbError(response, HttpStatus.badRequest, {
+      'error': 'image_required',
+      'details': e.presets.isEmpty
+          ? 'the spawn names no image and the project carries no image '
+                'default, and the preset tier holds none — create a '
+                "preset first (the app's Orbs tab wizard, or the "
+                'orb_presets tool), then name one via the spawn\'s '
+                '"image" parameter or bind one as the project\'s image '
+                'default; there is no implicit fallback image.'
+          : 'the spawn names no image and the project carries no image '
+                "default — name one via the spawn's \"image\" parameter, "
+                "or bind one as the project's image default (the app's "
+                'Orbs tab wizard); there is no implicit fallback image.',
+      'presets': e.presets,
+    });
   } on OrbRefusalError catch (e) {
     _writeOrbError(response, HttpStatus.badRequest, {
       'error': e.code,
@@ -439,9 +681,18 @@ Future<void> _withOrbErrorMapping(
     _writeOrbError(response, HttpStatus.badGateway, {
       'error': 'docker_unreachable',
     });
-  } on OrbImageBuildError {
+  } on OrbImageBuildError catch (e) {
+    // Issue #854: the refusal names the cause — the failed build's tag and
+    // exit code, the streamed build log as the full reason, and the retry
+    // (the failure is never cached: the next spawn rebuilds). Distinct from
+    // the boot family's `orb_boot_failed`: a build failure strikes at spawn
+    // (the image build), a boot failure at boot (the entrypoint).
     _writeOrbError(response, HttpStatus.badGateway, {
       'error': 'docker_build_failed',
+      'details':
+          'the image build for ${e.tag} failed (docker build exited '
+          '${e.exitCode}) — the streamed build log carries the reason; the '
+          'next spawn retries the build',
     });
   } on OpencodeServiceError catch (e) {
     // The service's status code decides the mapping: a 404 from the service
@@ -477,14 +728,21 @@ void _writeOrbError(
   response.write(jsonEncode(body));
 }
 
-/// The explicit shared-base-image rebuild (spec §5.3, §9.5; issue #92):
-/// always rebuilds the image for the expected tag, the build logs streaming
-/// as events. No docker CLI on the host is a 503 `docker_unavailable`; a
-/// daemon failure or a failed build is a 502 (`docker_unreachable` /
-/// `docker_build_failed`); success is a 200 with the tag.
+/// The explicit image rebuild (spec §5.3, §9.5; issues #92, #879): the
+/// sweep rebuilds **every preset's expected image** — the preset tier is
+/// iterated (by name) and each `orb:<slug>-<hash>` rebuilds from its
+/// generated context, the mechanism base built once at the ensure chain's
+/// head (issue #849), never per preset — so a catalogue bump reaches all
+/// projects on demand. The build logs stream as events. No docker CLI on
+/// the host is a 503 `docker_unavailable`; a daemon failure or a failed
+/// build is a 502 (`docker_unreachable` / `docker_build_failed` naming the
+/// failed build — the first failed build stops the sweep); success is a 200
+/// with `{"tags": […]}` — every rebuilt image's tag. An empty preset tier
+/// answers the empty list: the sweep is over the preset tier, nothing else.
 Future<void> _handleOrbImageRebuild(
   HttpRequest request,
   OrbImageBuilder? orb,
+  OrbPresetStore presets,
 ) async {
   final response = request.response;
   if (orb == null) {
@@ -492,9 +750,391 @@ Future<void> _handleOrbImageRebuild(
     return;
   }
   await _withOrbErrorMapping(response, () async {
-    final tag = await orb.rebuild();
+    // The sweep (issue #879): the stored presets by name, each one's
+    // expected image rebuilt from its generated context. The first failed
+    // build stops the sweep and surfaces the named error through the
+    // family adapter (issue #854's `docker_build_failed`).
+    final descriptors = await presets.list();
+    final tags = <String>[];
+    for (final descriptor in descriptors) {
+      tags.add(await orb.rebuildPresetImage(descriptor));
+    }
     response.statusCode = HttpStatus.ok;
-    response.write(jsonEncode({'tag': tag}));
+    response.write(jsonEncode({'tags': tags}));
+    await response.close();
+  });
+}
+
+/// The catalogue read (spec #846, issue #847): `GET /api/orb/catalogue`
+/// answers 200 with `{"entries": [...]}` — every catalogue entry with its
+/// name, its kind (`toolchain` or `service`) and its resolved pinned
+/// version, resolved from the embedded Dockerfile's ARG defaults (the
+/// single source of truth — [OrbCatalogue], issue #354). A pure read of the
+/// app's shipped pins: no docker, no build, no mutation — the surface an
+/// image preset picks from. The error shape is the orb family's: the
+/// impossible case (an entry whose ARG the image definition no longer
+/// carries) is a 500 `internal_error` through the adapter, never a
+/// silently version-less row.
+Future<void> _handleOrbCatalogue(HttpRequest request) async {
+  final response = request.response;
+  await _withOrbErrorMapping(response, () async {
+    response.statusCode = HttpStatus.ok;
+    response.write(jsonEncode({'entries': OrbCatalogue.resolved()}));
+    await response.close();
+  });
+}
+
+/// The preset create (spec #846, issue #850): `POST /api/orb/presets` with
+/// the body `{"name": "my-preset", "toolchains"?: […], "services"?: […],
+/// "packages"?: […], "sources"?: […], "session"?: "…"}` — the pick fields
+/// optional (an absent field is an empty list). The store validates the
+/// whole descriptor: the name (globally-unique, path-safe lowercase slug,
+/// ≤64 chars, the `base` prefix reserved for the base tag) and the picks
+/// against the Catalogue ([OrbCatalogue]), then writes the descriptor
+/// atomically under the app-owned config dir's preset tier
+/// ([OrbPresetStore]).
+///
+/// Success is a 201 with the stored row — the same JSON the descriptor file
+/// holds. The named errors: 400 `invalid_body` (a malformed body — no
+/// `name`, a non-string pick field, a non-string list entry), 400
+/// `invalid_preset` (an invalid descriptor — the name is not a valid slug,
+/// a catalogue entry in the wrong field), 400 `toolchain_unknown` (a pick
+/// the catalogue does not carry), 409 `preset_name_taken` (the name is
+/// taken — the name is the globally-unique reference key).
+///
+/// Issue #863's host-only management boundary: the `orb_presets` agent tool
+/// carries the caller's session in `session` — an orb-hosted caller is
+/// refused 403 `orb_host_only` before the tier is written (the #819 guard,
+/// the authoritative layer behind the plugin's in-orb registration policy).
+/// The UI's create carries no session: the human is unrestricted (the
+/// guard's null/empty rule). The guard rides the task service — the
+/// caller-session resolver it needs; without one wired (the bridge's start
+/// window, issue #211) the endpoint stays the always-built pure-filesystem
+/// surface.
+Future<void> _handleOrbPresetCreate(
+  HttpRequest request,
+  OrbPresetStore presets,
+  OrbTaskService? tasks,
+) async {
+  final response = request.response;
+  final body = await _jsonBody(request);
+  final name = _stringField(body, 'name');
+  final toolchains = _stringListField(body, 'toolchains');
+  final services = _stringListField(body, 'services');
+  final packages = _stringListField(body, 'packages');
+  final sources = _stringListField(body, 'sources');
+  if (name == null ||
+      toolchains == null ||
+      services == null ||
+      packages == null ||
+      sources == null) {
+    await _invalidBody(response);
+    return;
+  }
+  await _withOrbErrorMapping(response, () async {
+    // Issue #863: host-only — an orb-hosted caller is refused before the
+    // tier is written (no descriptor lands).
+    if (tasks != null) {
+      await tasks.refuseOrbHostedCaller(
+        _stringField(body, 'session'),
+        tool: 'orb_presets',
+      );
+    }
+    final row = await presets.create(
+      name: name,
+      toolchains: toolchains,
+      services: services,
+      packages: packages,
+      sources: sources,
+    );
+    response.statusCode = HttpStatus.created;
+    response.write(jsonEncode(row));
+    await response.close();
+  });
+}
+
+/// The preset list (spec #846, issues #850/#864): `GET /api/orb/presets`
+/// answers 200 with `{"presets": […]}` — the stored preset descriptors
+/// ([OrbPresetStore]'s rows), by name, each row carrying its `usedBy`
+/// (issue #864: the projects whose image default names the preset —
+/// composed here from the image-default store, the descriptor files staying
+/// pure: usedBy is derived state, never stored). A pure read of the
+/// app-owned config dir's preset tier:
+/// no docker, no build, no mutation — the surface the UI's Image presets
+/// section and the agent's `orb_presets` tool list from. The error shape is
+/// the orb family's: an unreadable tier is a 500 `internal_error` through
+/// the adapter, never a silently empty list.
+///
+/// Issue #863's host-only management boundary: the GET has no body, so the
+/// `orb_presets` tool's list read carries the caller's session as a
+/// `?session=` query — an orb-hosted caller is refused 403 `orb_host_only`
+/// (the #819 guard; the UI's read carries none: the human is unrestricted).
+/// The guard rides the task service — without one wired the endpoint stays
+/// the always-built pure-filesystem surface.
+Future<void> _handleOrbPresetList(
+  HttpRequest request,
+  OrbPresetStore presets,
+  OrbImageDefaultStore imageDefaults,
+  OrbTaskService? tasks,
+) async {
+  final response = request.response;
+  final callerSession = request.uri.queryParameters['session'];
+  await _withOrbErrorMapping(response, () async {
+    // Issue #863: host-only — an orb-hosted caller is refused before the
+    // tier is read.
+    if (tasks != null) {
+      await tasks.refuseOrbHostedCaller(callerSession, tool: 'orb_presets');
+    }
+    final rows = await presets.list();
+    // Issue #864: each row carries its references — the projects whose
+    // image default names this preset (the delete surface's warning and
+    // the list's usedBy render read it here).
+    final answered = [
+      for (final row in rows)
+        {...row, 'usedBy': imageDefaults.usedBy('${row['name']}')},
+    ];
+    response.statusCode = HttpStatus.ok;
+    response.write(jsonEncode({'presets': answered}));
+    await response.close();
+  });
+}
+
+/// The preset edit (spec #846, issue #864): `PUT /api/orb/presets` with the
+/// body `{"name": "my-preset", "toolchains"?: […], "services"?: […],
+/// "packages"?: […], "sources"?: […], "session"?: "…"}` — a **full
+/// replacement with no rename**: the name is the immutable reference key,
+/// the descriptor is resolved by it ([OrbPresetStore.require]) and replaced
+/// whole — an absent pick field becomes an empty list (no merge), and the
+/// written row carries the key's name. The picks validate against the
+/// Catalogue exactly as the create's do, bridge-side authoritative.
+///
+/// Success is a 200 with the replaced row — the same JSON the descriptor
+/// file holds. The named errors: 400 `invalid_body` (a malformed body — no
+/// `name`, a non-string pick field, a non-string list entry), 404
+/// `preset_not_found` (the name is not a stored preset — edit never
+/// creates, and a "rename" resolves under a name the tier does not carry),
+/// 400 `invalid_preset` / 400 `toolchain_unknown` (the same descriptor
+/// refusals the create answers; the stored descriptor stays untouched by a
+/// refused edit).
+///
+/// Issue #863's host-only management boundary: the `orb_presets` tool
+/// carries the caller's session in `session` — an orb-hosted caller is
+/// refused 403 `orb_host_only` before the tier is written (the #819 guard).
+/// The UI's edit carries no session: the human is unrestricted.
+Future<void> _handleOrbPresetEdit(
+  HttpRequest request,
+  OrbPresetStore presets,
+  OrbTaskService? tasks,
+) async {
+  final response = request.response;
+  final body = await _jsonBody(request);
+  final name = _stringField(body, 'name');
+  final toolchains = _stringListField(body, 'toolchains');
+  final services = _stringListField(body, 'services');
+  final packages = _stringListField(body, 'packages');
+  final sources = _stringListField(body, 'sources');
+  if (name == null ||
+      toolchains == null ||
+      services == null ||
+      packages == null ||
+      sources == null) {
+    await _invalidBody(response);
+    return;
+  }
+  await _withOrbErrorMapping(response, () async {
+    // Issue #863: host-only — an orb-hosted caller is refused before the
+    // tier is written (no descriptor is replaced).
+    if (tasks != null) {
+      await tasks.refuseOrbHostedCaller(
+        _stringField(body, 'session'),
+        tool: 'orb_presets',
+      );
+    }
+    final row = await presets.edit(
+      name: name,
+      toolchains: toolchains,
+      services: services,
+      packages: packages,
+      sources: sources,
+    );
+    response.statusCode = HttpStatus.ok;
+    response.write(jsonEncode(row));
+    await response.close();
+  });
+}
+
+/// The preset delete (spec #846, issue #864): `DELETE /api/orb/presets`
+/// with the body `{"name": "my-preset", "session"?: "…"}` — the descriptor
+/// is resolved by name ([OrbPresetStore.require]) and removed. The delete
+/// **succeeds while the preset is referenced**: the answer carries `usedBy`
+/// — the projects whose image default names it (the warning the tool
+/// renders; the project-side fallout is the invitation, and a spawn that
+/// falls back to the deleted name refuses with `preset_not_found`). The
+/// references stay stored (the image-default store keeps them; the
+/// consumer-side fallout is the referencing tickets').
+///
+/// Success is a 200 with `{"name": …, "usedBy": […]}`. The named errors:
+/// 400 `invalid_body` (a malformed body — no `name`), 404
+/// `preset_not_found` (the name is not a stored preset).
+///
+/// Issue #863's host-only management boundary: the `orb_presets` tool
+/// carries the caller's session in `session` — an orb-hosted caller is
+/// refused 403 `orb_host_only` before the tier is touched (the #819
+/// guard). The UI's delete carries no session: the human is unrestricted.
+Future<void> _handleOrbPresetDelete(
+  HttpRequest request,
+  OrbPresetStore presets,
+  OrbImageDefaultStore imageDefaults,
+  OrbTaskService? tasks,
+) async {
+  final response = request.response;
+  final body = await _jsonBody(request);
+  final name = _stringField(body, 'name');
+  if (name == null) {
+    await _invalidBody(response);
+    return;
+  }
+  await _withOrbErrorMapping(response, () async {
+    // Issue #863: host-only — an orb-hosted caller is refused before the
+    // tier is touched (no descriptor is deleted).
+    if (tasks != null) {
+      await tasks.refuseOrbHostedCaller(
+        _stringField(body, 'session'),
+        tool: 'orb_presets',
+      );
+    }
+    // The references are read before the delete (the same fact after it —
+    // the references stay stored — but the warning is the delete's answer,
+    // read as it stands).
+    final usedBy = imageDefaults.usedBy(name);
+    await presets.delete(name);
+    response.statusCode = HttpStatus.ok;
+    response.write(jsonEncode({'name': name, 'usedBy': usedBy}));
+    await response.close();
+  });
+}
+
+/// The image-default set (spec #846, issue #855): `POST
+/// /api/orb/image-defaults` with the body
+/// `{"project": "<project id>", "preset": "<preset name>"}` — the project's
+/// image default is the preset-name reference a spawn that names no image
+/// falls back to (the fallback rides with the spawn ticket, #856; this is
+/// the surface that stores and answers it, GLOSSARY: Image default). The
+/// reference must resolve to a **stored** preset
+/// ([OrbPresetStore.require]): a name the preset tier does not carry —
+/// unknown, malformed, the reserved `base` prefix — is the family's named
+/// 404 `preset_not_found`, never a dangling reference stored silently.
+///
+/// Success is a 200 with the stored fact — `{"project": …, "preset": …}`;
+/// a set replaces the project's previous reference (one per project; there
+/// is no clear-default action, spec #846). The named errors: 400
+/// `invalid_body` (a malformed body — a missing, non-string, or empty
+/// `project`/`preset`), 404 `preset_not_found` (the name is not a stored
+/// preset). The project itself is **not** resolved here: the default is
+/// stored for the id as given (a reference of an unknown project is inert —
+/// no spawn resolves it), keeping the endpoints pure filesystem like the
+/// preset ones.
+Future<void> _handleOrbImageDefaultSet(
+  HttpRequest request,
+  OrbPresetStore presets,
+  OrbImageDefaultStore imageDefaults,
+) async {
+  final response = request.response;
+  final body = await _jsonBody(request);
+  final project = _stringField(body, 'project');
+  final preset = _stringField(body, 'preset');
+  if (project == null || project.isEmpty || preset == null || preset.isEmpty) {
+    await _invalidBody(response);
+    return;
+  }
+  await _withOrbErrorMapping(response, () async {
+    // The reference resolves against the preset tier before it is stored —
+    // the named `preset_not_found` refusal, mapped by the family adapter.
+    await presets.require(preset);
+    await imageDefaults.set(project, preset);
+    response.statusCode = HttpStatus.ok;
+    response.write(jsonEncode({'project': project, 'preset': preset}));
+    await response.close();
+  });
+}
+
+/// The image-default get (spec #846, issue #855): `GET` on the path with
+/// the `project=<id>` query answers 200 with `{"project": …,
+/// "preset": …}` — the stored preset name, or `null` when the project has
+/// no default: the absence is the invitation state (GLOSSARY: Image default
+/// / Invitation — a project without a default shows the invitation), a fact
+/// the UI renders, never an error. A missing `project` query is a 400
+/// `invalid_body` (the read names what it reads). The stored reference is
+/// answered as stored — a default whose preset was later deleted keeps
+/// answering its name (the consumer-side fallout — the invitation, the
+/// update refusal — is the referencing tickets').
+Future<void> _handleOrbImageDefaultGet(
+  HttpRequest request,
+  OrbImageDefaultStore imageDefaults,
+) async {
+  final response = request.response;
+  final project = request.uri.queryParameters['project'];
+  if (project == null || project.isEmpty) {
+    await _invalidBody(response);
+    return;
+  }
+  await _withOrbErrorMapping(response, () async {
+    response.statusCode = HttpStatus.ok;
+    response.write(
+      jsonEncode({'project': project, 'preset': imageDefaults.get(project)}),
+    );
+    await response.close();
+  });
+}
+
+/// The stack detection (spec #846, issue #867): `GET /api/orb/stacks` with
+/// the `project=<id>` query answers 200 with `{"project": …, "stacks": […]}`
+/// — the stacks the project's checkout declares, read **fresh from the host
+/// working tree at every open** (no caching): the root-level manifests mapped
+/// to catalogue picks and the `.env` services the entrypoint's exact
+/// detection set declares with a local host (the local-host rule — a
+/// non-local host is never proposed). Every detection answers **pre-selected**
+/// (the human prunes in the wizard) and the scan is **root only** (the
+/// monorepo gap is accepted — stacks can be added manually).
+///
+/// The project id resolves to its canonical checkout through the sessions
+/// contract — the same raw read the orb create rides (a 404 service error is
+/// a 404, any other a 502; the family's adapter maps it). The named errors:
+/// 400 `invalid_body` (a missing or empty `project` query), 404 `not_found`
+/// (the project is unknown), 503 `opencode_unavailable` (no sessions
+/// backend — the resolution needs one). A checkout gone from the host answers
+/// an empty list: nothing is detected, the wizard's composition starts empty.
+Future<void> _handleOrbStacks(
+  HttpRequest request,
+  SessionsRepositoryContract? sessions,
+) async {
+  final response = request.response;
+  if (sessions == null) {
+    _unavailable(response);
+    return;
+  }
+  final project = request.uri.queryParameters['project'];
+  if (project == null || project.isEmpty) {
+    await _invalidBody(response);
+    return;
+  }
+  await _withOrbErrorMapping(response, () async {
+    // The project id → the project row (the same raw read the orb create
+    // rides — the 404/502 mapping through the family adapter).
+    final row = await projectRow(sessions, project);
+    if (row == null) {
+      await _notFound(response);
+      return;
+    }
+    // The working tree read, fresh at every open (no caching, issue #867).
+    final stacks = OrbStackDetection.detect(row.canonical);
+    response.statusCode = HttpStatus.ok;
+    response.write(
+      jsonEncode({
+        'project': project,
+        'stacks': [for (final stack in stacks) stack.toJson()],
+      }),
+    );
     await response.close();
   });
 }
@@ -553,14 +1193,22 @@ Future<void> _handleOrbCreate(
 /// "wait"?: bool (default true), "session"?: the calling session id,
 /// "directory"?: the calling working directory, "branch"?: the named
 /// branch the task's work lands on (issue #353 — the one branch contract;
-/// absent keeps the internal `orb/<id>` default), "dispatchId"?: the
-/// caller's own id for this dispatch — a retry repeats it and returns the
-/// running task, a new id dispatches anew (issue #147)}. The
-/// session/directory pair identifies the caller (the tool's context): the
-/// project is resolved from them — never an argument — and the session is
-/// the completion-injection target. `wait: true` blocks until the task
-/// completes and answers the structured result; `wait: false` answers the
-/// dispatched task immediately.
+/// absent keeps the internal `orb/<id>` default), "image"?: the image
+/// preset's name the new orb is created on (issue #853, spec #846 — the
+/// preset's image is ensured lazily before the create; absent falls back to
+/// the project's image default, issue #856 — a project without one is
+/// refused 400 `image_required` with the available preset list, issue #880,
+/// contract A), "dispatchId"?: the caller's own id for this dispatch —
+/// a retry repeats it and returns the running task, a new id dispatches anew
+/// (issue #147)}. The session/directory pair identifies the caller (the tool's
+/// context): the project is resolved from them — never an argument — and the
+/// session is the completion-injection target. `wait: true` blocks until the
+/// task completes and answers the structured result; `wait: false` answers the
+/// dispatched task immediately. A failing image build refuses the spawn with
+/// the cause named (issue #854 — `docker_build_failed` carrying the failed
+/// build's tag and exit code; the build retries at the next spawn), distinct
+/// from a boot failure's `orb_boot_failed` (the entrypoint's verdict, spec
+/// §6.4/§6.5).
 Future<void> _handleOrbSpawn(HttpRequest request, OrbTaskService? tasks) async {
   final response = request.response;
   if (tasks == null) {
@@ -590,6 +1238,7 @@ Future<void> _handleOrbSpawn(HttpRequest request, OrbTaskService? tasks) async {
       orb: _stringField(body, 'orb'),
       seed: _stringField(body, 'seed'),
       branch: _stringField(body, 'branch'),
+      image: _stringField(body, 'image'),
       callerSession: _stringField(body, 'session'),
       callerDirectory: _stringField(body, 'directory'),
       dispatchId: _stringField(body, 'dispatchId'),

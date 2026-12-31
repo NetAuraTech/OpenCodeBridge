@@ -121,11 +121,42 @@ class OrbRefusalError implements Exception {
   /// does not end the agent's turn: it waits for a slot and re-dispatches.
   static const String afkCap = 'afk_cap';
 
+  /// The bridge has no preset image pipeline wired (issue #853, spec
+  /// #846): the spawn named an `image` (issue #853), a legacy orb's
+  /// update migrates onto the project's image default with no preset
+  /// store wired (issue #877), or a spawn names no image and the project
+  /// carries no image default (issue #880, contract A — the refusal's
+  /// preset list needs the tier readable), and the task service carries no
+  /// preset store / image builder to resolve the descriptor and ensure the
+  /// image. The composition root always wires both; a consumer that does
+  /// not cannot serve the parameter.
+  static const String imageUnavailable = 'image_unavailable';
+
+  /// No image is present on the host for the throwaway container the
+  /// state-dir clean (or the orphan workspace export) runs on (issue
+  /// #881, contract B of spec #846): the all-in-one build path is retired,
+  /// so the substrate is resolve-only — the orb's own image when readable,
+  /// the mechanism base's tag when present — and a named refusal when
+  /// neither resolves. The retirement builds no fallback image: the
+  /// cleanup waits for a human (the refusal settles nothing — the volumes
+  /// and the record stay until the substrate is readable again).
+  static const String throwawayImageMissing = 'throwaway_image_missing';
+
+  /// The legacy orb's own image reference (`Config.Image`) cannot be read
+  /// (issue #881, contract B of spec #846): a legacy update with no image
+  /// default recreates on the container's OWN image — the retired
+  /// all-in-one image is never rebuilt and never replaced (spec story 29)
+  /// — and an unreadable reference leaves nothing to recreate on. The
+  /// refusal settles nothing: the orb keeps its image until the fact is
+  /// readable again.
+  static const String orbImageUnreadable = 'orb_image_unreadable';
+
   /// The refusal code (`no_remote`, `non_github_remote`,
   /// `missing_git_identity`, `not_wakeable`, `missing_checkout`,
   /// `not_running`, `not_updatable`, `update_busy`, `missing_workspace`,
   /// `seed_not_found`, `seed_not_pushed`, `seed_conflict`, `no_shell`,
-  /// `orb_busy`, `afk_cap`).
+  /// `orb_busy`, `afk_cap`, `image_unavailable`, `throwaway_image_missing`,
+  /// `orb_image_unreadable`).
   final String code;
 
   /// The clear message for the app.
@@ -210,4 +241,28 @@ class OrbImageBuildError implements Exception {
 
   @override
   String toString() => 'OrbImageBuildError($tag, exit $exitCode)';
+}
+
+/// No image was resolved for the orb's create (spec #846 contract B, issue
+/// #881; the spawn's twin, issue #880 contract A): the all-in-one build
+/// path is retired, so the refusal is the caller's typed answer (issue
+/// #841's window rule: it settles no record), carrying the preset tier's
+/// available names so the caller answers it: name one (the spawn's `image`
+/// parameter, the create's project image default), or bind one as the
+/// project's image default (the app's Orbs tab wizard). There is no
+/// implicit fallback image, and the retired all-in-one image is never
+/// rebuilt. Lives in the contract so the orb service (create) and the task
+/// service (spawn) throw the same type without a cycle — both resolve it
+/// through the [OrbImageBuilder] re-export, and the HTTP surface maps it
+/// to the named 400 (`image_required`) with the preset list.
+class OrbImageRequiredError implements Exception {
+  const OrbImageRequiredError(this.presets);
+
+  /// The available preset names — the store's list order (sorted by name);
+  /// empty when the tier holds none, and the refusal then names the create
+  /// path instead of the list.
+  final List<String> presets;
+
+  @override
+  String toString() => 'OrbImageRequiredError($presets)';
 }

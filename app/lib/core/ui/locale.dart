@@ -128,7 +128,6 @@ enum AppStringKey {
   newOrb,
   rebuilding,
   rebuildImage,
-  sharedBaseImage,
   noOrbsYet,
   couldNotLoadOrbList,
   couldNotListOrbs,
@@ -196,6 +195,71 @@ enum AppStringKey {
   couldNotRebuildImage,
   couldNotLoadOrbSessions,
   noSessionsOnOrb,
+  // Image presets section (spec #846, issue #865).
+  imagePresets,
+  noImagePresets,
+  couldNotLoadImagePresets,
+  presetToolchains,
+  presetServices,
+  presetPackages,
+  presetSources,
+  presetNoPicks,
+  // Image preset CRUD (spec #846, issue #866).
+  newImagePreset,
+  editPreset,
+  deletePreset,
+  editPresetTitle,
+  presetDeleteTitle,
+  presetDeleteBody,
+  presetDeleteReferencedBody,
+  presetCreated,
+  presetEdited,
+  presetDeleted,
+  couldNotCreatePreset,
+  couldNotEditPreset,
+  couldNotDeletePreset,
+  presetUsedBy,
+  presetName,
+  presetNameRequired,
+  presetSaving,
+  // Invitation section (spec #846, issue #872).
+  imageDefaultInvitation,
+  couldNotLoadImageDefaults,
+  // Image preset tutorial carried by the invitation (spec #846, issue #873).
+  imageDefaultInvitationParagraph,
+  whatIsImagePreset,
+  tutorialCatalogueTitle,
+  tutorialCatalogueBody,
+  tutorialBaseTitle,
+  tutorialBaseBody,
+  tutorialPresetImageTitle,
+  tutorialPresetImageBody,
+  tutorialImageDefaultTitle,
+  tutorialImageDefaultBody,
+  tutorialLegacyTitle,
+  tutorialLegacyBody,
+  // Image provenance on the orb card (spec #846, issue #875).
+  legacyImage,
+  // Preset wizard (spec #846, issue #868).
+  presetWizard,
+  presetWizardSource,
+  presetWizardComposition,
+  presetWizardPreview,
+  presetSourceCreateNew,
+  // Preset wizard COMPOSITION (spec #846, issue #869).
+  presetNameInvalidSlug,
+  presetNameReservedPrefix,
+  presetNameTooLong,
+  // Preset wizard PREVIEW (spec #846, issue #870).
+  presetCoherenceAlert,
+  // Preset wizard CONFIRM + bind-as-default (spec #846, issue #871).
+  presetWizardConfirmCreate,
+  presetWizardConfirmBind,
+  presetWizardChange,
+  presetBound,
+  couldNotSetImageDefault,
+  // Create-orb gate (spec #846, issue #874).
+  createOrbGateHint,
   // New project dialog (#785).
   back,
   newFolder,
@@ -632,8 +696,106 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.newOrb: 'New orb',
   AppStringKey.rebuilding: 'Rebuilding…',
   AppStringKey.rebuildImage: 'Rebuild image',
-  AppStringKey.sharedBaseImage: 'Shared base image',
   AppStringKey.noOrbsYet: 'No orbs yet.',
+  AppStringKey.imagePresets: 'Image presets',
+  AppStringKey.noImagePresets: 'No image presets yet.',
+  AppStringKey.couldNotLoadImagePresets: 'Could not load the image presets.',
+  AppStringKey.presetToolchains: 'Toolchains',
+  AppStringKey.presetServices: 'Services',
+  AppStringKey.presetPackages: 'Packages',
+  AppStringKey.presetSources: 'Sources',
+  AppStringKey.presetNoPicks: '(no picks)',
+  AppStringKey.newImagePreset: 'New image preset',
+  AppStringKey.editPreset: 'Edit',
+  AppStringKey.deletePreset: 'Delete',
+  AppStringKey.editPresetTitle: 'Edit image preset',
+  AppStringKey.presetDeleteTitle: 'Delete this preset?',
+  AppStringKey.presetDeleteBody:
+      'This removes the image preset "{name}". This cannot be undone.',
+  AppStringKey.presetDeleteReferencedBody:
+      'This removes the image preset "{name}", still referenced as the '
+      'image default by: {refs}. This cannot be undone.',
+  AppStringKey.presetCreated: 'Image preset "{name}" created.',
+  AppStringKey.presetEdited: 'Image preset "{name}" edited.',
+  AppStringKey.presetDeleted: 'Image preset "{name}" deleted.',
+  AppStringKey.couldNotCreatePreset:
+      'Could not create the image preset: {detail}',
+  AppStringKey.couldNotEditPreset: 'Could not edit the image preset: {detail}',
+  AppStringKey.couldNotDeletePreset:
+      'Could not delete the image preset: {detail}',
+  AppStringKey.presetUsedBy: 'Used by',
+  AppStringKey.presetName: 'Preset name',
+  AppStringKey.presetNameRequired: 'Give the preset a name.',
+  AppStringKey.presetSaving: 'Saving…',
+  AppStringKey.imageDefaultInvitation: 'Projects without an image default',
+  AppStringKey.couldNotLoadImageDefaults: 'Could not load the image defaults.',
+  AppStringKey.imageDefaultInvitationParagraph:
+      'These projects have no image default — the image preset a project '
+      'uses when a spawn names none. The invitation stays until a default '
+      'is set; configuring one completes the migration. The tutorial '
+      'explains the model before you configure one.',
+  AppStringKey.whatIsImagePreset: 'What is an image preset?',
+  AppStringKey.tutorialCatalogueTitle: 'Catalogue picks',
+  AppStringKey.tutorialCatalogueBody:
+      'The Catalogue is the app\'s list of installable image entries: '
+      'toolchains and services, each pinned to an explicit version by the '
+      'app. An image preset is a named, reusable definition of what an '
+      'orb\'s image installs — it picks Catalogue entries (toolchains and '
+      'services) plus extra apt packages and sources of your own.',
+  AppStringKey.tutorialBaseTitle: 'The mechanism base',
+  AppStringKey.tutorialBaseBody:
+      'Every orb image builds on one shared mechanism base — '
+      'orb:base-<hash> — the mandatory set every orb carries: git, gh, '
+      'the opencode CLI, ssh, the boot entrypoint. It builds once, and '
+      'every preset image builds on it.',
+  AppStringKey.tutorialPresetImageTitle: 'The preset image',
+  AppStringKey.tutorialPresetImageBody:
+      'A preset\'s image — orb:<slug>-<hash> — builds FROM the mechanism '
+      'base plus the preset\'s Catalogue layers. Every orb image is built '
+      'from exactly one preset; no implicit all-in-one image exists.',
+  AppStringKey.tutorialImageDefaultTitle: 'The image default',
+  AppStringKey.tutorialImageDefaultBody:
+      'A project references one preset as its image default: the image its '
+      'spawns use when they name none. A project without one shows this '
+      'invitation; an agent spawn that names none is refused with the list '
+      'of available presets.',
+  AppStringKey.tutorialLegacyTitle: 'Legacy or preset',
+  AppStringKey.tutorialLegacyBody:
+      'Existing orbs keep their legacy all-in-one image — the app never '
+      'builds it again. Updating one migrates it onto the project\'s '
+      'default preset image (built if missing, the container recreated, '
+      'the image stamped on the orb); without a default, the update '
+      'recreates it unchanged. The orb card names the provenance — legacy '
+      'image or the preset\'s name — which is why legacy orbs update '
+      'differently.',
+  AppStringKey.legacyImage: 'legacy image',
+  AppStringKey.presetWizard: 'Image preset wizard',
+  AppStringKey.presetWizardSource: 'Source',
+  AppStringKey.presetWizardComposition: 'Composition',
+  AppStringKey.presetWizardPreview: 'Preview',
+  AppStringKey.presetSourceCreateNew: 'Create a new one',
+  AppStringKey.presetNameInvalidSlug:
+      'The preset name must be a lowercase slug: a letter or digit first, '
+      'then letters, digits or hyphens.',
+  AppStringKey.presetNameReservedPrefix:
+      'The "base" prefix is reserved for the base tag.',
+  AppStringKey.presetNameTooLong: 'The preset name is too long.',
+  AppStringKey.presetCoherenceAlert:
+      'The project’s .env declares {services}, but this composition does '
+      'not carry them — the orb would fail at boot. Pick them in the '
+      'composition, or drop the declarations from the .env.',
+  AppStringKey.presetWizardConfirmCreate:
+      'Create the preset and set as default',
+  AppStringKey.presetWizardConfirmBind: 'Set as default',
+  AppStringKey.presetWizardChange: 'Change',
+  AppStringKey.presetBound:
+      'Image preset "{name}" is now the project\'s image default.',
+  AppStringKey.couldNotSetImageDefault:
+      'Could not set the image default: {detail}',
+  AppStringKey.createOrbGateHint:
+      'This project has no image default — creating its orb opens the '
+      'image preset wizard first; you come right back here to finish '
+      'creating.',
   AppStringKey.couldNotLoadOrbList: 'Could not load the orb list.',
   AppStringKey.couldNotListOrbs:
       'The bridge could not list orbs (status {status}).',
@@ -1243,8 +1405,115 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.newOrb: 'Nouvel orb',
   AppStringKey.rebuilding: 'Reconstruction…',
   AppStringKey.rebuildImage: 'Reconstruire l’image',
-  AppStringKey.sharedBaseImage: 'Image de base partagée',
   AppStringKey.noOrbsYet: 'Aucun orb pour le moment.',
+  AppStringKey.imagePresets: 'Préréglages d’images',
+  AppStringKey.noImagePresets: 'Aucun préréglage d’image pour le moment.',
+  AppStringKey.couldNotLoadImagePresets:
+      'Impossible de charger les préréglages d’images.',
+  AppStringKey.presetToolchains: 'Toolchains',
+  AppStringKey.presetServices: 'Services',
+  AppStringKey.presetPackages: 'Paquets',
+  AppStringKey.presetSources: 'Sources',
+  AppStringKey.presetNoPicks: '(aucun choix)',
+  AppStringKey.newImagePreset: 'Nouveau préréglage',
+  AppStringKey.editPreset: 'Modifier',
+  AppStringKey.deletePreset: 'Supprimer',
+  AppStringKey.editPresetTitle: 'Modifier le préréglage',
+  AppStringKey.presetDeleteTitle: 'Supprimer ce préréglage ?',
+  AppStringKey.presetDeleteBody:
+      'Cela retire le préréglage d’image « {name} ». Irréversible.',
+  AppStringKey.presetDeleteReferencedBody:
+      'Cela retire le préréglage d’image « {name} », encore référencé '
+      'comme défaut d’image par : {refs}. Irréversible.',
+  AppStringKey.presetCreated: 'Préréglage d’image « {name} » créé.',
+  AppStringKey.presetEdited: 'Préréglage d’image « {name} » modifié.',
+  AppStringKey.presetDeleted: 'Préréglage d’image « {name} » supprimé.',
+  AppStringKey.couldNotCreatePreset:
+      'Impossible de créer le préréglage d’image : {detail}',
+  AppStringKey.couldNotEditPreset:
+      'Impossible de modifier le préréglage d’image : {detail}',
+  AppStringKey.couldNotDeletePreset:
+      'Impossible de supprimer le préréglage d’image : {detail}',
+  AppStringKey.presetUsedBy: 'Utilisé par',
+  AppStringKey.presetName: 'Nom du préréglage',
+  AppStringKey.presetNameRequired: 'Donnez un nom au préréglage.',
+  AppStringKey.presetSaving: 'Enregistrement…',
+  AppStringKey.imageDefaultInvitation: 'Projets sans défaut d’image',
+  AppStringKey.couldNotLoadImageDefaults:
+      'Impossible de charger les défauts d’image.',
+  AppStringKey.imageDefaultInvitationParagraph:
+      'Ces projets n’ont pas de défaut d’image — le préréglage d’image '
+      'qu’un projet utilise lorsqu’un spawn n’en nomme aucun. '
+      'L’invitation reste jusqu’à ce qu’un défaut soit défini ; le '
+      'configurer achève la migration. Le tutoriel explique le modèle '
+      'avant que vous en configuriez un.',
+  AppStringKey.whatIsImagePreset: 'Qu’est-ce qu’un préréglage d’image ?',
+  AppStringKey.tutorialCatalogueTitle: 'Choix du Catalogue',
+  AppStringKey.tutorialCatalogueBody:
+      'Le Catalogue est la liste des entrées d’image installables de '
+      'l’app : toolchains et services, chacun épinglé à une version '
+      'explicite par l’app. Un préréglage d’image est une définition '
+      'nommée et réutilisable de ce que l’image d’un orb installe — il '
+      'choisit des entrées du Catalogue (toolchains et services) plus '
+      'des paquets et sources apt supplémentaires.',
+  AppStringKey.tutorialBaseTitle: 'La base du mécanisme',
+  AppStringKey.tutorialBaseBody:
+      'Toute image d’orb repose sur une base commune du mécanisme — '
+      'orb:base-<hash> — l’ensemble obligatoire que tout orb porte : '
+      'git, gh, la CLI opencode, ssh, l’entrypoint de boot. Elle se '
+      'construit une fois, et toute image de préréglage se construit '
+      'dessus.',
+  AppStringKey.tutorialPresetImageTitle: 'L’image de préréglage',
+  AppStringKey.tutorialPresetImageBody:
+      'L’image d’un préréglage — orb:<slug>-<hash> — part de la base du '
+      'mécanisme, plus les couches Catalogue du préréglage. Chaque image '
+      'd’orb est construite à partir d’exactement un préréglage ; aucune '
+      'image tout-en-un implicite n’existe.',
+  AppStringKey.tutorialImageDefaultTitle: 'Le défaut d’image',
+  AppStringKey.tutorialImageDefaultBody:
+      'Un projet référence un préréglage comme défaut d’image : '
+      'l’image que ses spawns utilisent lorsqu’ils n’en nomment aucun. '
+      'Un projet sans défaut affiche cette invitation ; un spawn d’agent '
+      'qui n’en nomme aucun est refusé avec la liste des préréglages '
+      'disponibles.',
+  AppStringKey.tutorialLegacyTitle: 'Image héritée ou préréglage',
+  AppStringKey.tutorialLegacyBody:
+      'Les orbs existants gardent leur image tout-en-un héritée — l’app '
+      'ne la reconstruit plus. Les mettre à jour migre l’orb sur '
+      'l’image de préréglage par défaut du projet (construite si '
+      'absente, conteneur recréé, image estampillée sur l’orb) ; sans '
+      'défaut, la mise à jour recrée l’orb inchangé. La carte de l’orb '
+      'nomme la provenance — image héritée ou le nom du préréglage — '
+      'c’est pourquoi les orbs hérités se mettent à jour différemment.',
+  AppStringKey.legacyImage: 'image héritée',
+  AppStringKey.presetWizard: 'Assistant de préréglage d’image',
+  AppStringKey.presetWizardSource: 'Source',
+  AppStringKey.presetWizardComposition: 'Composition',
+  AppStringKey.presetWizardPreview: 'Aperçu',
+  AppStringKey.presetSourceCreateNew: 'En créer un nouveau',
+  AppStringKey.presetNameInvalidSlug:
+      'Le nom du préréglage doit être un slug minuscule : une lettre ou un '
+      'chiffre d’abord, puis des lettres, des chiffres ou des tirets.',
+  AppStringKey.presetNameReservedPrefix:
+      'Le préfixe « base » est réservé au tag de base.',
+  AppStringKey.presetNameTooLong: 'Le nom du préréglage est trop long.',
+  AppStringKey.presetCoherenceAlert:
+      'Le .env du projet déclare {services}, mais cette composition ne les '
+      'porte pas — l’orb échouerait au démarrage. Sélectionnez-les dans la '
+      'composition, ou retirez les déclarations du .env.',
+  AppStringKey.presetWizardConfirmCreate:
+      'Créer le préréglage et le définir par défaut',
+  AppStringKey.presetWizardConfirmBind: 'Définir par défaut',
+  AppStringKey.presetWizardChange: 'Changer',
+  AppStringKey.presetBound:
+      'Le préréglage d’image « {name} » est désormais le défaut d’image du '
+      'projet.',
+  AppStringKey.couldNotSetImageDefault:
+      'Impossible de définir le défaut d’image : {detail}',
+  AppStringKey.createOrbGateHint:
+      'Ce projet n’a pas de défaut d’image — créer son orb ouvre '
+      'd’abord l’assistant de préréglage d’image ; vous revenez ici '
+      'même pour terminer la création.',
   AppStringKey.couldNotLoadOrbList: 'Impossible de charger la liste des orbs.',
   AppStringKey.couldNotListOrbs:
       'Le pont n’a pas pu lister les orbs (statut {status}).',

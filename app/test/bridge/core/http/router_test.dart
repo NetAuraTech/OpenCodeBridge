@@ -280,11 +280,17 @@ void main() {
         'the entry count and forces the table to be re-read', () {
       // The pinned count is the seam: a new route (or a rename that changes a
       // fixed path) changes it, so the table — not a chain — is what a route
-      // change touches. 63 with issue #772's compose resources listing (`GET
-      // /api/docker/compose/{id}/resources`) — the 62 (issue #769's container
-      // inspect snapshot) plus that one.
+      // change touches. 71 with issue #867's stack detection (`GET
+      // /api/orb/stacks`), the 70 of issue #864's preset edit/delete (`PUT`
+      // and `DELETE /api/orb/presets`), itself the 68 of issue #855's
+      // image-default set/get (`POST` and `GET /api/orb/image-defaults`),
+      // itself the 66 of issue #850's preset create/list (`POST` and `GET
+      // /api/orb/presets`), itself the 64 of issue #847's catalogue read
+      // (`GET /api/orb/catalogue`), itself the 63 (issue #772's compose
+      // resources listing, itself the 62 of issue #769's container inspect
+      // snapshot) plus that one.
       final table = server.routes;
-      expect(table.entries.length, 63);
+      expect(table.entries.length, 71);
       // The order is load-bearing (a fixed path is matched before the
       // parameterised matchers that would read its bare path as an id, and the
       // per-session command catch-all reads the bare session subpath). The
@@ -317,6 +323,14 @@ void main() {
         ('GET', '/api/docker/containers'),
         ('GET', '/api/docker/compose'),
         ('POST', '/api/orb/image/rebuild'),
+        ('GET', '/api/orb/catalogue'),
+        ('POST', '/api/orb/presets'),
+        ('GET', '/api/orb/presets'),
+        ('PUT', '/api/orb/presets'),
+        ('DELETE', '/api/orb/presets'),
+        ('POST', '/api/orb/image-defaults'),
+        ('GET', '/api/orb/image-defaults'),
+        ('GET', '/api/orb/stacks'),
         ('POST', '/api/orbs'),
         ('GET', '/api/orbs'),
         ('POST', '/api/orb/spawn'),
@@ -370,6 +384,7 @@ void main() {
         expect(routeFor('DELETE', '/api/orb/spawn'), isNull);
         expect(routeFor('PATCH', '/api/sessions'), isNull);
         expect(routeFor('PUT', '/api/projects'), isNull);
+        expect(routeFor('PATCH', '/api/orb/presets'), isNull);
       },
     );
 

@@ -14,16 +14,17 @@ import 'orb_detail_sheet.dart';
 /// agree on it): the cell size and the spacing.
 const double gridPadding = 12;
 const double cardWidth = 280;
-const double cardHeight = 204;
+const double cardHeight = 224;
 
 /// The stage prefix of the entrypoint's log lines (spec §9.3): a line carrying
 /// it changed the card's state word.
 const String orbStagePrefix = '[orb] stage: ';
 
 /// One workspace card (spec §9.1): the state dot + word, `project · branch`,
-/// the session count, the PR badge when the PR is open, and the lifecycle
-/// actions on the card itself. The card is the view of the orb — there is no
-/// detail screen.
+/// the image-provenance line (issue #875, spec #846 — the preset name the
+/// orb's recorded image tag carries, or `legacy image`), the session count,
+/// the PR badge when the PR is open, and the lifecycle actions on the card
+/// itself. The card is the view of the orb — there is no detail screen.
 ///
 /// One piece of the Orbs tab's presentation (issue #466's decomposition): a
 /// [ConsumerStatefulWidget] that reads its in-flight action flags, its session
@@ -113,6 +114,13 @@ class OrbCardState extends ConsumerState<OrbCard> {
               const SizedBox(height: 4),
               Text(
                 '${orb.project} · ${orb.branch}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, color: scheme.outline),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                imageProvenance(orb, _l10n),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 12, color: scheme.outline),
@@ -582,6 +590,27 @@ String? stateDetail(
   }
   if (pushFailing) return l10n.t(AppStringKey.pushFailing);
   return null;
+}
+
+/// The recorded `ocb.image` tag's scheme (issue #852): `orb:<slug>-<hash>`,
+/// `<hash>` the tag's first 12 hex characters — the shape the bridge writes
+/// for a preset image's tag. The slug is the preset's immutable name.
+final RegExp _presetTagPattern = RegExp(
+  r'^orb:([a-z0-9][a-z0-9-]*)-[0-9a-f]{12}$',
+);
+
+/// The card's image-provenance line (spec #846, issue #875): the preset
+/// name resolved from the orb's recorded `ocb.image` tag — the tag's slug
+/// IS the preset's immutable name, so the tag resolves to the name with no
+/// preset-store lookup. No tag (a legacy orb on the retired all-in-one
+/// image, GLOSSARY: Legacy image — its create named no image, so no label
+/// was recorded) names it the localized `legacy image`; a tag that matches
+/// no scheme shows verbatim — the recorded tag is data, and the card says
+/// what was recorded.
+String imageProvenance(OrbRecord orb, AppLocalizations l10n) {
+  final tag = orb.image;
+  if (tag == null || tag.isEmpty) return l10n.t(AppStringKey.legacyImage);
+  return _presetTagPattern.firstMatch(tag)?.group(1) ?? tag;
 }
 
 /// The card's state dot (spec §9.4): amber preparing / cleanup pending, green

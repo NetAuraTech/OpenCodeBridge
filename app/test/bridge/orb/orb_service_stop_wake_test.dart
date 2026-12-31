@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/docker/docker_repository.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
+import 'package:opencodebridge/bridge/orb/orb_image_default_store.dart';
+import 'package:opencodebridge/bridge/orb/orb_preset_store.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_upstreams.dart';
 import 'package:opencodebridge/core/host/host_path_join.dart';
@@ -116,6 +118,11 @@ class _FakeDocker {
   /// answers (the update's recreate re-applies it); `null` answers an
   /// empty env.
   String? containerEnv;
+
+  /// The container's own image reference (`{{.Config.Image}}`) — the
+  /// legacy orb's recreate tag (issue #881: read as-is, never ensured,
+  /// never built); `null` answers the exit-1 `no such container`.
+  String? containerImage;
 
   /// The number of plain `docker logs` reads (the password cache's seam,
   /// issue #812): the boot follow stream rides `spawn`, not `run`, so only
@@ -290,6 +297,24 @@ class _FakeDocker {
               stdout: containerEnv ?? '[]',
               stderr: '',
             );
+          case '{{.Config.Image}}':
+            // The container's own image reference (issue #881: the legacy
+            // update's recreate tag, read as-is); unset answers the exit-1.
+            {
+              final imgRow = _row(names.single);
+              if (imgRow == null || containerImage == null) {
+                return const DockerCliResult(
+                  exitCode: 1,
+                  stdout: '',
+                  stderr: 'no such container',
+                );
+              }
+              return DockerCliResult(
+                exitCode: 0,
+                stdout: containerImage!,
+                stderr: '',
+              );
+            }
           case '{{.Id}}':
             final row = _row(names.single);
             if (row == null) {
@@ -597,6 +622,7 @@ void main() {
     late Directory home;
     late Directory checkout;
     late Directory stateRoot;
+    late OrbBuildContext context;
     late OrbImageBuilder builder;
     late _FakeDocker docker;
     late _FakeGit git;
@@ -611,7 +637,7 @@ void main() {
       home = Directory(joinUnderHome(root.path, 'home'))..createSync();
       checkout = Directory(joinUnderHome(root.path, 'checkout'))..createSync();
       stateRoot = Directory(joinUnderHome(root.path, 'state'));
-      final context = OrbBuildContext(
+      context = OrbBuildContext(
         dir: Directory(joinUnderHome(root.path, 'ctx')),
       );
       await context.materialize();
@@ -732,6 +758,8 @@ void main() {
       GhRunner? gh,
       Duration? bootTimeout,
       Duration? pollInterval,
+      OrbPresetStore? presets,
+      OrbImageDefaultStore? imageDefaults,
     }) {
       final (run, spawn) = docker.bind();
       return OrbService(
@@ -749,6 +777,8 @@ void main() {
         orbServiceFor: orbServiceFor,
         hostEndpoint: hostEndpoint ?? defaultHostEndpoint,
         gh: gh,
+        presets: presets,
+        imageDefaults: imageDefaults,
         bootTimeout: bootTimeout ?? const Duration(minutes: 10),
         pollInterval: pollInterval ?? const Duration(milliseconds: 5),
       );
@@ -1909,6 +1939,9 @@ void main() {
         docker.containerEnv = jsonEncode([
           'ORB_REPO=https://github.com/acme/app.git',
         ]);
+        // The orb's own image reference (issue #881: a legacy update with
+        // no image default recreates on it, read as-is — nothing builds).
+        docker.containerImage = 'orb:abc123';
 
         final orb = service(checkoutFor: (projectId) async => checkout.path);
         expect(await orb.lastPassword(orbId), orbPassword);
@@ -2487,6 +2520,23 @@ void main() {
           docker.defaultRestartPort = port;
           hostConfig();
           checkoutEnv();
+          // Issue #881: the create resolves the session's project image
+          // default bridge-side — the tier carries the default's preset
+          // descriptor and the defaults file names it for the project (the
+          // images are present: the ensure chain reuses, builds nothing).
+          final tier = OrbPresetStore(dir: context.presetsDir);
+          await tier.create(name: 'dev', toolchains: const ['node']);
+          final defaults = OrbImageDefaultStore(
+            file:
+                File(
+                    joinUnderHome(
+                      home.path,
+                      '.config/opencodebridge/image-defaults.json',
+                    ),
+                  )
+                  ..createSync(recursive: true)
+                  ..writeAsStringSync(jsonEncode({'proj-1': 'dev'})),
+          );
           final host = _FakeOpencode()..sessions.add(_session('s-1'));
           final cli = _Cli((argv, env) async {
             return argv[1] == 'export' ? _exportOk : _importOk;
@@ -2497,6 +2547,8 @@ void main() {
             hostSessions: host,
             checkoutFor: (projectId) async => checkout.path,
             orbServiceFor: (url, password) => _FakeOpencode(),
+            presets: tier,
+            imageDefaults: defaults,
           ).moveSessionToOrb(session: 's-1', orbName: 'fresh');
           await http.close(force: true);
 

@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
 import 'package:opencodebridge/bridge/orb/orb_embedded.dart';
+import 'package:opencodebridge/bridge/orb/orb_preset_dockerfile.dart';
+import 'package:opencodebridge/core/host/host_path_join.dart';
 
 void main() {
   group('OrbBuildContext.materialize (issue #92)', () {
@@ -17,15 +19,44 @@ void main() {
       await dir.delete(recursive: true);
     });
 
-    test('writes the embedded files when the dir is missing', () async {
+    test('writes the embedded files into the base tier when the dir is '
+        'missing', () async {
       final context = OrbBuildContext(dir: dir);
       await context.materialize();
       for (final entry in OrbEmbedded.files.entries) {
-        final file = File('${dir.path}/${entry.key}');
+        final file = File('${dir.path}/base/${entry.key}');
         expect(
           file.readAsStringSync(),
           entry.value,
           reason: 'the ${entry.key} comes from the embedded copy',
+        );
+      }
+    });
+
+    test('materializes the two-tier layout: base/, presets/, images/ '
+        '(issue #848)', () async {
+      final context = OrbBuildContext(dir: dir);
+      await context.materialize();
+      expect(
+        context.baseDir.existsSync(),
+        isTrue,
+        reason: 'the mechanism base tier holds the embedded files',
+      );
+      expect(
+        context.presetsDir.existsSync(),
+        isTrue,
+        reason: 'the preset descriptor tier (issue #850) exists, empty',
+      );
+      expect(
+        context.imagesDir.existsSync(),
+        isTrue,
+        reason: 'the generated per-preset context tier (issue #851) exists',
+      );
+      for (final entry in OrbEmbedded.files.entries) {
+        expect(
+          File('${dir.path}/base/${entry.key}').existsSync(),
+          isTrue,
+          reason: '${entry.key} materializes under base/',
         );
       }
     });
@@ -41,7 +72,7 @@ void main() {
         const key = 'orb-entrypoint.sh';
         final context = OrbBuildContext(dir: dir);
         await context.materialize();
-        final written = File('${dir.path}/$key').readAsBytesSync();
+        final written = File('${dir.path}/base/$key').readAsBytesSync();
         expect(written.sublist(0, 10), ascii.encode('#!/bin/sh\n'));
         expect(written, utf8.encode(OrbEmbedded.files[key]!));
       },
@@ -51,7 +82,7 @@ void main() {
         'of truth)', () async {
       final context = OrbBuildContext(dir: dir);
       await context.materialize();
-      final file = File('${dir.path}/Dockerfile');
+      final file = File('${dir.path}/base/Dockerfile');
       await file.writeAsString('ARG OPENCODE_VERSION=9.9.9\n');
       await context.materialize();
       expect(file.readAsStringSync(), 'ARG OPENCODE_VERSION=9.9.9\n');
@@ -70,34 +101,35 @@ void main() {
           '#!/bin/sh\n'
           '# Orb container entrypoint (issue #93),\n'
           'exec opencode serve --hostname 0.0.0.0 --port 4096\n';
-      File('${dir.path}/orb-entrypoint.sh').writeAsStringSync(stale);
+      Directory('${dir.path}/base').createSync(recursive: true);
+      File('${dir.path}/base/orb-entrypoint.sh').writeAsStringSync(stale);
       final pin = 'ARG OPENCODE_VERSION=9.9.9\n';
-      File('${dir.path}/Dockerfile').writeAsStringSync(pin);
+      File('${dir.path}/base/Dockerfile').writeAsStringSync(pin);
 
       final context = OrbBuildContext(dir: dir);
       await context.materialize();
 
       // The app's code follows the app...
       expect(
-        File('${dir.path}/orb-entrypoint.sh').readAsStringSync(),
+        File('${dir.path}/base/orb-entrypoint.sh').readAsStringSync(),
         OrbEmbedded.files['orb-entrypoint.sh'],
         reason: 'a stale entrypoint must be upgraded, not frozen',
       );
       // ... and it is NOT the stale bytes (the anti-tautology half).
       expect(
-        File('${dir.path}/orb-entrypoint.sh').readAsStringSync(),
+        File('${dir.path}/base/orb-entrypoint.sh').readAsStringSync(),
         isNot(stale),
       );
       expect(
-        File('${dir.path}/orb-entrypoint.sh').readAsStringSync(),
+        File('${dir.path}/base/orb-entrypoint.sh').readAsStringSync(),
         contains('GH_CONFIG_DIR'),
       );
       expect(
-        File('${dir.path}/orb-entrypoint.sh').readAsStringSync(),
+        File('${dir.path}/base/orb-entrypoint.sh').readAsStringSync(),
         contains('stage: shell'),
       );
       // ... the user's pins stay theirs.
-      expect(File('${dir.path}/Dockerfile').readAsStringSync(), pin);
+      expect(File('${dir.path}/base/Dockerfile').readAsStringSync(), pin);
     });
 
     test('is stable across startups: the tag does not change', () async {
@@ -108,10 +140,13 @@ void main() {
       expect(context.expectedTag(), first);
     });
 
-    test('the tag is orb:<12 hex characters>', () async {
+    test('the tag is orb:base-<12 hex characters> (issue #849)', () async {
       final context = OrbBuildContext(dir: dir);
       await context.materialize();
-      expect(context.expectedTag(), matches(RegExp(r'^orb:[0-9a-f]{12}$')));
+      expect(
+        context.expectedTag(),
+        matches(RegExp(r'^orb:base-[0-9a-f]{12}$')),
+      );
     });
 
     test('an on-disk edit changes the tag (the new tag builds without '
@@ -119,8 +154,24 @@ void main() {
       final context = OrbBuildContext(dir: dir);
       await context.materialize();
       final before = context.expectedTag();
-      await File('${dir.path}/Dockerfile')
+      await File('${dir.path}/base/Dockerfile')
           .writeAsString('ARG OPENCODE_VERSION=2.1.5\n');
+      expect(context.expectedTag(), isNot(before));
+    });
+
+    test('the tag tracks the base tier — the preset tiers (empty until the '
+        'preset system lands) never move it (issue #848)', () async {
+      final context = OrbBuildContext(dir: dir);
+      await context.materialize();
+      final before = context.expectedTag();
+      // A preset descriptor (issue #850) is not part of the built image —
+      // its arrival must not churn the tag of the image built from base/.
+      await File('${dir.path}/presets/node').writeAsString('{}');
+      expect(context.expectedTag(), before);
+      // A base-tier edit does move it: the tag is the content hash of the
+      // build context, which is the base tier.
+      await File('${dir.path}/base/orb-entrypoint.sh')
+          .writeAsString('#!/bin/sh\n');
       expect(context.expectedTag(), isNot(before));
     });
 
@@ -133,9 +184,71 @@ void main() {
       await context.materialize();
       expect(context.expectedTag(), first);
       expect(
-        File('${dir.path}/Dockerfile').readAsStringSync(),
+        File('${dir.path}/base/Dockerfile').readAsStringSync(),
         OrbEmbedded.files['Dockerfile'],
       );
+    });
+  });
+
+  group('OrbBuildContext preset tags (issue #852)', () {
+    // The tracer bullet's descriptor: the node pick, nothing else.
+    const nodeDescriptor = <String, Object?>{
+      'name': 'node-dev',
+      'toolchains': ['node'],
+    };
+
+    late Directory dir;
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('oc-orb-preset-tag');
+    });
+
+    tearDown(() async {
+      await dir.delete(recursive: true);
+    });
+
+    test('the preset tag is orb:<slug>-<12 hex characters>', () async {
+      final context = OrbBuildContext(dir: dir);
+      await context.materialize();
+      await OrbPresetDockerfile.materialize(
+        context: context,
+        descriptor: nodeDescriptor,
+      );
+
+      // The single `orb` docker repo, the preset's slug, the 12-hex content
+      // hash of its generated context (issue #851's materialization).
+      expect(
+        context.expectedPresetTag('node-dev'),
+        matches(RegExp(r'^orb:node-dev-[0-9a-f]{12}$')),
+      );
+    });
+
+    test('the preset tag tracks the generated context: the same descriptor '
+        'regenerates the same tag, an edited context moves it', () async {
+      final context = OrbBuildContext(dir: dir);
+      await context.materialize();
+      await OrbPresetDockerfile.materialize(
+        context: context,
+        descriptor: nodeDescriptor,
+      );
+      final first = context.expectedPresetTag('node-dev');
+
+      // The same descriptor regenerates the same context: the tag is
+      // stable across the lazy builds (the tag does not churn).
+      await OrbPresetDockerfile.materialize(
+        context: context,
+        descriptor: nodeDescriptor,
+      );
+      expect(context.expectedPresetTag('node-dev'), first);
+
+      // The generated file's content moves the tag: the preset image is in
+      // sync with its context by construction (the base tier's rule,
+      // issue #849).
+      final file = File(
+        joinUnderHome(context.imagesDir.path, 'node-dev/Dockerfile'),
+      );
+      await file.writeAsString('FROM orb:base-000000000000\n');
+      expect(context.expectedPresetTag('node-dev'), isNot(first));
     });
   });
 
@@ -152,6 +265,22 @@ void main() {
       'POSTGRES_VERSION=16',
       'TYPESENSE_VERSION=28.0',
       'MAILHOG_VERSION=1.0.1',
+      // mysql's pin rides the same parse (issue #859 — the catalogue's
+      // single source, issue #354; the base image itself does not install
+      // mysql: its binaries ride a preset's recipe).
+      'MYSQL_VERSION=8.4.13',
+      // python's pin rides the same parse (issue #857 — the catalogue's
+      // single source, issue #354; the base image itself does not install
+      // python: its binaries ride a preset's recipe — the pin is the full
+      // version + build date of the immutable release).
+      'PYTHON_VERSION=3.13.18+20261215',
+      // go's pins ride the same parse (issue #858 — the catalogue's single
+      // source, issue #354; the base image itself does not install go: its
+      // binaries ride a preset's recipe — the bare version, no `v` prefix,
+      // and the published sha256 the recipe verifies before install).
+      'GO_VERSION=1.27.5',
+      'GO_SHA256='
+          '174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91',
       'GIT_VERSION=2.43',
       'OPENCODE_VERSION=2.2.7',
       'GH_VERSION=2.103.3',
@@ -206,6 +335,11 @@ void main() {
         'POSTGRES_VERSION=16',
         'TYPESENSE_VERSION=28.0',
         'MAILHOG_VERSION=1.0.1',
+        'MYSQL_VERSION=8.4.13',
+        'PYTHON_VERSION=3.13.18+20261215',
+        'GO_VERSION=1.27.5',
+        'GO_SHA256='
+            '174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91',
         'GIT_VERSION=2.43',
         'OPENCODE_VERSION=2.2.7',
         'GH_VERSION=2.103.3',
@@ -249,6 +383,10 @@ void main() {
       );
       expect(entrypoint, contains('typesense-server'));
       expect(entrypoint, contains('mailhog'));
+      // mysql (issue #860): the service user, the loopback bind, the gate.
+      expect(entrypoint, contains('runuser -u mysql'));
+      expect(entrypoint, contains('--bind-address=127.0.0.1'));
+      expect(entrypoint, contains('mysqladmin ping'));
       // The health gate (spec §6.5) as a named constant.
       expect(entrypoint, contains('SERVICE_HEALTH_TIMEOUT_SECONDS=30'));
       // The boot stages (spec §9.3/§9.4).

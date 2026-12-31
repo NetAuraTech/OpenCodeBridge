@@ -3,17 +3,19 @@
 /// The app is a built binary — there is no OpenCodeBridge checkout on the
 /// host — so the Dockerfile and the boot scripts ride in the binary as these
 /// string constants. [OrbBuildContext.materialize] writes them out into the
-/// app-owned build-context dir `~/.config/opencodebridge/orb/` at bridge
-/// startup: the app's code (the boot scripts, [OrbEmbedded.files] minus
-/// [OrbEmbedded.pinnedFiles]) re-written on every startup so an app upgrade
-/// always ships the current boot path, the user's pins ([pinnedFiles]) written
-/// create-if-missing and never overwritten.
+/// base tier (`orb/base/`) of the app-owned two-tier build context
+/// `~/.config/opencodebridge/orb/` (issue #848) at bridge startup: the app's
+/// code (the boot scripts, [OrbEmbedded.files] minus [OrbEmbedded.pinnedFiles])
+/// re-written on every startup so an app upgrade always ships the current
+/// boot path, the user's pins ([pinnedFiles]) written create-if-missing and
+/// never overwritten.
 ///
 /// The repo copies of these files stay the reviewed source at app-build time.
 abstract class OrbEmbedded {
-  /// The build-context files, keyed by their path relative to the build-
-  /// context root. The [OrbImageBuilder] builds from exactly this dir, so
-  /// every one of these files is part of the image and of the tag hash.
+  /// The base tier's build-context files, keyed by their path relative to
+  /// the base tier ([OrbBuildContext.baseDir]) — the mechanism base context
+  /// [OrbImageBuilder] builds from. Every one of these files is part of the
+  /// image and of the tag hash.
   static const Map<String, String> files = {
     'Dockerfile': _dockerfile,
     'orb-entrypoint.sh': _entrypoint,
@@ -59,7 +61,7 @@ abstract class OrbEmbedded {
   /// npm, php, flutter, redis, postgres, typesense, mailhog, opencode, git —
   /// every one pinned to an explicit version (the ARGs below; no rolling
   /// `latest`). Updating the base = bump an ARG default + rebuild, which
-  /// yields a new `orb:<hash>` tag without touching existing images.
+  /// yields a new `orb:base-<hash>` tag without touching existing images.
   static const String _dockerfile = r'''
 ARG BASE_IMAGE=ubuntu:24.04
 FROM ${BASE_IMAGE}
@@ -81,6 +83,25 @@ ARG REDIS_VERSION=7.4.0
 ARG POSTGRES_VERSION=16
 ARG TYPESENSE_VERSION=28.0
 ARG MAILHOG_VERSION=1.0.1
+# mysql's pin lives here for the Catalogue's single source (issue #354) —
+# the base image itself does not install mysql: its binaries ride a preset's
+# recipe (issue #859, the 8.4 LTS minimal generic tarball).
+ARG MYSQL_VERSION=8.4.13
+# python's pin lives here for the Catalogue's single source (issue #354) —
+# the base image itself does not install python: its binaries ride a preset's
+# recipe (issue #857, the python-build-standalone install_only tarball). The
+# pin is the immutable release's full identity: the version + the build date
+# (`3.13.18+20261215` — the release tag is the build date), no rolling latest.
+ARG PYTHON_VERSION=3.13.18+20261215
+# go's pins live here for the Catalogue's single source (issue #354) — the
+# base image itself does not install go: its binaries ride a preset's recipe
+# (issue #858, the official dl.google.com/go tarball). The pin is the exact
+# version the tarball's file name carries — no `v` prefix — and its published
+# sha256 rides beside it as the pinned checksum (the typesense idiom): the
+# recipe verifies the download with `sha256sum -c` before install, a mismatch
+# fails the build.
+ARG GO_VERSION=1.27.5
+ARG GO_SHA256=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
 ARG GIT_VERSION=2.43
 ARG OPENCODE_VERSION=2.2.7
 ARG GH_VERSION=2.103.3
@@ -278,12 +299,13 @@ ENTRYPOINT ["/usr/local/bin/orb-entrypoint"]
   ///      lockfile is present else `npm install`, `composer install`,
   ///      `flutter pub get` — triggered by file presence, non-fatal;
   ///   4. every start: the local services (spec §6.4) — postgres, redis,
-  ///      typesense, mailhog — started only when the project's `.env*`
+  ///      typesense, mailhog, mysql — started only when the project's `.env*`
   ///      files declare a local host (127.0.0.1/localhost/::1), bound to
   ///      127.0.0.1 in-container on the `.env` port else the conventional
   ///      default, data on the data volume (never the workspace),
   ///      health-checked before start (idempotent), provisioned from the
-  ///      `.env`;
+  ///      `.env`; a declared service the image does not carry fails the boot
+  ///      with the reason named (issue #862, the coherence rule);
   ///   5. every start: the health gate (spec §6.5) — wait for every
   ///      declared service to become healthy (SERVICE_HEALTH_TIMEOUT_SECONDS,
   ///      ~30 s) before serving; a timeout exits non-zero and the bridge
@@ -320,7 +342,7 @@ ENTRYPOINT ["/usr/local/bin/orb-entrypoint"]
   /// The bridge injects the `.env*` files into the created (not yet started)
   /// container's workspace before `docker start`; the entrypoint reads them
   /// — merged in filename order, later files win, `*.example` skipped — for
-  /// the service declarations and the postgres/typesense provisioning. The
+  /// the service declarations and the postgres/mysql/typesense provisioning. The
   /// first-start clone tolerates the non-empty workspace (git does, once it
   /// owns the `.git` directory).
   ///
@@ -344,10 +366,12 @@ ENTRYPOINT ["/usr/local/bin/orb-entrypoint"]
 #   3. first start only: the installers (spec §6.3), triggered by file
 #      presence, non-fatal (log + continue);
 #   4. every start: the local services (spec §6.4) — postgres, redis,
-#      typesense, mailhog — started only when the project's `.env*` files
-#      declare a local host (127.0.0.1, localhost, ::1), bound to
+#      typesense, mailhog, mysql — started only when the project's `.env*`
+#      files declare a local host (127.0.0.1, localhost, ::1), bound to
 #      127.0.0.1 inside the container, data on the data volume,
-#      health-checked before start, provisioned from the `.env`;
+#      health-checked before start, provisioned from the `.env`; a declared
+#      service the image does not carry fails the boot with the reason named
+#      (issue #862, the coherence rule);
 #   5. every start: the health gate (spec §6.5) — wait for every declared
 #      service to become healthy (SERVICE_HEALTH_TIMEOUT_SECONDS) before
 #      serving; a timeout exits non-zero, the bridge surfaces the failure
@@ -511,6 +535,14 @@ fi
 # Data lives on the data volume, never the workspace. Every service is
 # health-checked before start, so a wake of an orb whose data volume
 # persists is idempotent.
+#
+# The coherence rule (issue #862, spec #846): the image must carry every
+# declared service — its binaries ride the base image or the preset's
+# Catalogue recipe (mysql, #859). A declaration the image does not carry is
+# incoherent with the image the orb was built from: the boot fails here,
+# before any start attempt or the health gate, with the reason naming the
+# service — distinct from a service that is present but fails to start, or
+# starts but never becomes healthy.
 log "stage: services"
 
 # Print the value of $1 across the merged `.env*` files (later files win).
@@ -540,6 +572,20 @@ is_local_host() {
     esac
 }
 
+# Fail the boot: the `.env` declares a service the image does not carry
+# (issue #862, the coherence rule). The reason names the service — the
+# human knows which `.env` declaration is incoherent with the image the orb
+# was built from — and the boot fails here, before any start attempt or the
+# health gate: the misconfiguration strikes at boot with the reason (the
+# health-gate philosophy), never silently at runtime. Distinct from a
+# service that is present but fails to start, or starts but never becomes
+# healthy (the §6.5 gate's timeout).
+image_lacks() {
+    log "FATAL: $1 is declared in the project's .env but the image does not carry it — the boot fails"
+    log "$1: the image has no $2 — rebuild the orb from an image that carries $1, or drop the declaration from the .env"
+    exit 1
+}
+
 PG_BIN=$(pg_config --bindir 2>/dev/null) || PG_BIN=/usr/lib/postgresql/16/bin
 
 healthy_postgres() {
@@ -558,6 +604,10 @@ healthy_mailhog() {
     curl -fsS "http://127.0.0.1:$mh_port/api/v2/messages" >/dev/null 2>&1
 }
 
+healthy_mysql() {
+    mysqladmin ping -h 127.0.0.1 -P "$mysql_port" --silent >/dev/null 2>&1
+}
+
 declared=""
 
 # --- postgres ---------------------------------------------------------------
@@ -565,6 +615,9 @@ pg_host=$(env_value PG_HOST)
 [ -n "$pg_host" ] || pg_host=$(env_value PGHOST)
 if [ -n "$pg_host" ]; then
     if is_local_host "$pg_host"; then
+        # Coherence (issue #862): the image must carry the binaries the
+        # family starts — pg_config resolved the bindir above.
+        [ -x "$PG_BIN/pg_ctl" ] || image_lacks postgres "$PG_BIN/pg_ctl"
         pg_port=$(env_value PG_PORT)
         [ -n "$pg_port" ] || pg_port=$(env_value PGPORT)
         [ -n "$pg_port" ] || pg_port=5432
@@ -621,6 +674,8 @@ fi
 redis_host=$(env_value REDIS_HOST)
 if [ -n "$redis_host" ]; then
     if is_local_host "$redis_host"; then
+        # Coherence (issue #862): the image must carry redis-server.
+        command -v redis-server >/dev/null 2>&1 || image_lacks redis redis-server
         redis_port=$(env_value REDIS_PORT)
         [ -n "$redis_port" ] || redis_port=6379
         declared="$declared redis"
@@ -642,6 +697,8 @@ fi
 ts_host=$(env_value TYPESENSE_HOST)
 if [ -n "$ts_host" ]; then
     if is_local_host "$ts_host"; then
+        # Coherence (issue #862): the image must carry typesense-server.
+        command -v typesense-server >/dev/null 2>&1 || image_lacks typesense typesense-server
         ts_port=$(env_value TYPESENSE_PORT)
         [ -n "$ts_port" ] || ts_port=8108
         declared="$declared typesense"
@@ -673,6 +730,8 @@ fi
 mh_host=$(env_value MAILHOG_HOST)
 if [ -n "$mh_host" ]; then
     if is_local_host "$mh_host"; then
+        # Coherence (issue #862): the image must carry mailhog.
+        command -v mailhog >/dev/null 2>&1 || image_lacks mailhog mailhog
         mh_port=$(env_value MAILHOG_PORT)
         [ -n "$mh_port" ] || mh_port=8025
         declared="$declared mailhog"
@@ -694,6 +753,69 @@ if [ -n "$mh_host" ]; then
     fi
 fi
 
+# --- mysql -------------------------------------------------------------------
+# The binaries ride the image (issue #859's recipe: the 8.4 LTS minimal
+# tarball — the server + clients on PATH, the stable /usr/local/mysql
+# symlink, the mysql service user). The §6.4 shape as the postgres family:
+# declared by MYSQL_HOST (the port from MYSQL_PORT, else 3306), bound to
+# 127.0.0.1 in-container, data on the data volume, initialized once,
+# `mysqladmin ping` as the gate (healthy_mysql above).
+mysql_host=$(env_value MYSQL_HOST)
+if [ -n "$mysql_host" ]; then
+    if is_local_host "$mysql_host"; then
+        # Coherence (issue #862): the image must carry mysqld — the #859
+        # recipe's binaries; a preset built without the mysql pick has none.
+        command -v mysqld >/dev/null 2>&1 || image_lacks mysql mysqld
+        mysql_port=$(env_value MYSQL_PORT)
+        [ -n "$mysql_port" ] || mysql_port=3306
+        # The paths the provisioning (#861, after the health gate) reads too:
+        # set for both branches, the already-healthy one included.
+        mysql_data="$DATA/mysql"
+        mysql_run="$DATA/mysql-run"
+        declared="$declared mysql"
+        if healthy_mysql; then
+            log "mysql: already healthy"
+        else
+            log "mysql: starting on 127.0.0.1:$mysql_port"
+            mkdir -p "$mysql_data" "$mysql_run"
+            chown -R mysql:mysql "$mysql_data" "$mysql_run"
+            # Initialize only on the first start: the data volume outlives
+            # the container life, and mysqld --initialize aborts on a
+            # datadir that has files in it (verified against 8.4.13) — the
+            # guard checks the mysql schema directory the initialization
+            # itself leaves behind, the same shape as the postgres family's
+            # PG_VERSION check. Insecure bootstrap (the root password is
+            # empty): the listener is container-local only, and the
+            # provisioning from the `.env` lands after the gate (#861).
+            if [ ! -d "$mysql_data/mysql" ]; then
+                runuser -u mysql -- mysqld --initialize-insecure \
+                    --basedir=/usr/local/mysql --datadir="$mysql_data"
+            fi
+            # The volume outlives the processes (the same dead-PID-namespace
+            # reasoning as postgres's postmaster.pid): a pid/socket left by
+            # a previous container life belongs to a server that no longer
+            # runs — we only reach this branch when nothing answered on the
+            # port, so no live server of ours can exist: the files are stale.
+            rm -f "$mysql_run/mysqld.pid" "$mysql_run/mysqld.sock"
+            # --bind-address keeps the classic listener on loopback; the X
+            # Plugin binds to every interface by default (its
+            # mysqlx-bind-address defaults to `*`), so it is re-bound to
+            # 127.0.0.1 too — every listener stays in-container (§6.4).
+            nohup runuser -u mysql -- mysqld \
+                --basedir=/usr/local/mysql \
+                --datadir="$mysql_data" \
+                --bind-address=127.0.0.1 \
+                --port="$mysql_port" \
+                --mysqlx-bind-address=127.0.0.1 \
+                --socket="$mysql_run/mysqld.sock" \
+                --pid-file="$mysql_run/mysqld.pid" \
+                --log-error="$mysql_run/mysqld.log" >/dev/null 2>&1 &
+        fi
+    else
+        log "mysql: host $mysql_host is not local to the orb — ignored (only 127.0.0.1, localhost and ::1 are served in-container)"
+    fi
+fi
+
 # --- 5. Every start: the health gate (spec §6.5) ----------------------------
 # opencode starts only after every declared service is healthy. A service
 # that is not healthy within SERVICE_HEALTH_TIMEOUT_SECONDS fails the boot
@@ -711,6 +833,7 @@ if [ -n "$declared" ]; then
                 redis) healthy_redis ;;
                 typesense) healthy_typesense ;;
                 mailhog) healthy_mailhog ;;
+                mysql) healthy_mysql ;;
             esac || all_healthy=0
         done
         if [ "$all_healthy" -eq 1 ]; then
@@ -726,6 +849,35 @@ if [ -n "$declared" ]; then
         fi
         sleep 1
     done
+fi
+
+# --- mysql provisioning (issue #861, spec §6.4) -----------------------------
+# The role + database the `.env` names, provisioned after the health gate —
+# the postgres heredoc's shape, with the gate in the wait's place: the
+# postgres family provisions behind `pg_ctl -w start` (synchronous), mysqld's
+# nohup launch has no wait flag, so the gate (mysqladmin ping) is the proof
+# the listener answers before the provisioning client connects. Idempotent
+# across wakes: CREATE ... IF NOT EXISTS creates only when missing, the
+# password is re-asserted with ALTER USER — re-setting the same password is a
+# no-op, not an error — and the grant re-applies. The client runs as the
+# mysql user over the server's socket on the data volume (#860), as root —
+# the insecure bootstrap's root has the empty password the block above set
+# up, container-local like the listener.
+if [ -n "$mysql_host" ] && is_local_host "$mysql_host"; then
+    mysql_user=$(env_value MYSQL_USER)
+    mysql_db=$(env_value MYSQL_DB_NAME)
+    mysql_pass=$(env_value MYSQL_PASSWORD)
+    if [ -n "$mysql_user" ] && [ -n "$mysql_db" ]; then
+        log "mysql: provisioning role $mysql_user / database $mysql_db"
+        runuser -u mysql -- mysql \
+            --socket="$mysql_run/mysqld.sock" \
+            -u root <<ORB_MYSQL_PROVISION
+CREATE USER IF NOT EXISTS '$mysql_user'@'localhost' IDENTIFIED BY '$mysql_pass';
+CREATE DATABASE IF NOT EXISTS \`$mysql_db\`;
+GRANT ALL PRIVILEGES ON \`$mysql_db\`.* TO '$mysql_user'@'localhost';
+ALTER USER '$mysql_user'@'localhost' IDENTIFIED BY '$mysql_pass';
+ORB_MYSQL_PROVISION
+    fi
 fi
 
 # --- 6. Every start: the shell probe (issue #149, spec §6.8) ----------------

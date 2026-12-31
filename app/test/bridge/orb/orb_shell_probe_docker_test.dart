@@ -7,7 +7,7 @@ library;
 // command.
 //
 // Opt-in: `flutter test --tags docker`. Skipped when this host has no daemon or
-// no `orb:<hash>` base image. The orb image is the base image plus the
+// no `orb:base-<hash>` base image. The orb image is the base image plus the
 // entrypoint (spec §5.2), so the derived image swaps only the entrypoint — the
 // rest (sh, git, gh, node, opencode) is exactly the orb's.
 //
@@ -101,7 +101,7 @@ void main() {
 
   test('a freshly prepared orb can run a command from its agent', () async {
     if (base == null) {
-      markTestSkipped('no docker daemon, or no orb:<hash> base image');
+      markTestSkipped('no docker daemon, or no orb:base-<hash> image');
       return;
     }
     final (run, out, err) = await _docker([
@@ -190,7 +190,7 @@ void main() {
 
   test('an orb whose agent cannot execute never reaches ready', () async {
     if (base == null) {
-      markTestSkipped('no docker daemon, or no orb:<hash> base image');
+      markTestSkipped('no docker daemon, or no orb:base-<hash> image');
       return;
     }
     final (run, out, err) = await _docker([
