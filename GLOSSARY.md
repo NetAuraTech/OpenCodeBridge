@@ -97,8 +97,8 @@ The app's list of installable image entries: toolchains and services, each pinne
 _Avoid_: repository, registry, store
 
 **Toolchain**:
-A language/runtime stack an orb image can install, pinned to an explicit version by the app's catalogue (flutter, node, php, rust…). The catalogue's other kind of entry is a service (postgres, redis…); a preset picks both, apt packages and sources are the user's free additions outside the catalogue.
-_Avoid_: dependency, package (a package is an apt addition, not a catalogue toolchain)
+A language/runtime stack an orb image can install, pinned to an explicit version by the app's catalogue (node, php, flutter, rust, python, go). The catalogue's other kind of entry is a **service** — a container-local service an image can carry (postgres, redis, typesense, mailhog, mysql); a preset picks entries of both kinds, by name, and apt packages and sources are the user's free additions outside the catalogue.
+_Avoid_: dependency, package (a package is an apt addition, not a catalogue toolchain); toolchain as an umbrella for both kinds (a service is the catalogue's other kind — never a toolchain)
 
 **Image default**:
 The image preset a project uses when a spawn names none: a human sets it in the UI (the preset wizard), per project. A project without one shows the invitation in the Orbs tab, and an agent spawn without an `image` argument is refused with the available preset list.
