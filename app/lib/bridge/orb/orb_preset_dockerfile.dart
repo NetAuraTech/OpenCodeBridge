@@ -23,12 +23,16 @@
 /// issue #145 — the descriptor is the user-owned source, the generated
 /// Dockerfile follows it).
 ///
-/// The descriptor's free apt packages and sources are **not** consumed
-/// here: their content rules (bare Debian tokens, the https `deb` shape —
-/// the build is the trust arbiter) ride with the build that consumes them
-/// (issue #850's contract), and the apt layer lands with that ticket. What
-/// this module generates is the Catalogue composition: the pick layers,
-/// the pin ARGs, the enforcement.
+/// The descriptor's free apt packages and sources ride here too (issue
+/// #891, spec §5.1): after the Catalogue's layers, the generated Dockerfile
+/// carries the apt layer — the sources register into the preset's sources
+/// list, the packages install on top of them (the base image's apt idiom).
+/// Their content rules (bare Debian tokens, the strict https `deb`/`deb-src`
+/// shape — the build is the trust arbiter) ride with the build that consumes
+/// them (issue #850's contract): the generator is where they land — a token
+/// outside its rule is a named refusal ([OrbPresetInvalidError]), never a
+/// silently dropped addition nor a metacharacter riding into the RUN's
+/// shell.
 library;
 
 import 'dart:io';
@@ -73,12 +77,17 @@ abstract class OrbPresetDockerfile {
   /// carry the Catalogue's resolved pin (the embedded Dockerfile's ARG
   /// defaults, issue #354's single source), and the enforcement RUN fails
   /// the build when a produced version drifts from its pin (spec §5.1).
+  /// The descriptor's free apt additions ride after the Catalogue's layers
+  /// (issue #891): the sources register into the preset's sources list,
+  /// the packages install on top of them (spec §5.1).
   ///
   /// A pick the Catalogue does not carry is [OrbToolchainUnknownError]; a
   /// pick whose entry carries no recipe yet is
-  /// [OrbPresetRecipeMissingError]; a descriptor whose pick field is
-  /// malformed is [OrbPresetInvalidError] — the descriptor store's family
-  /// (issue #850), never a silently wrong Dockerfile.
+  /// [OrbPresetRecipeMissingError]; a malformed pick/addition field, or a
+  /// free apt package/source outside its content rule (a bare Debian
+  /// token, the strict https `deb`/`deb-src` shape), is
+  /// [OrbPresetInvalidError] — the descriptor store's family (issue
+  /// #850), never a silently wrong Dockerfile.
   static String generate({
     required String baseTag,
     required Map<String, Object?> descriptor,
@@ -86,6 +95,8 @@ abstract class OrbPresetDockerfile {
     final name = _descriptorName(descriptor);
     final toolchains = _pickList(descriptor, 'toolchains');
     final services = _pickList(descriptor, 'services');
+    final packages = _pickList(descriptor, 'packages');
+    final sources = _pickList(descriptor, 'sources');
     final picks = <String>{...toolchains, ...services};
 
     // The picks are Catalogue-validated (the store's contract, #850): a
@@ -98,6 +109,35 @@ abstract class OrbPresetDockerfile {
         throw OrbToolchainUnknownError(
           pick,
           'the catalogue carries no "$pick"',
+        );
+      }
+    }
+
+    // The free apt additions' content rules (issue #891, spec §5.1): the
+    // descriptor's packages are bare Debian tokens and its sources are the
+    // strict https `deb`/`deb-src` shape — the rules ride with the build
+    // that consumes them (the store's #850 contract: stored as given, the
+    // build is the trust arbiter), and the generator is where they land:
+    // the tokens ride into the generated RUN's shell verbatim, so a
+    // package that is not a bare Debian token (a pin, an option, a shell
+    // metacharacter) or a source that is not the strict shape is a named
+    // refusal — never a silently dropped addition nor a metacharacter
+    // riding into the build (the catalogue validation above's rule).
+    for (final package in packages) {
+      if (!_barePackageToken.hasMatch(package)) {
+        throw OrbPresetInvalidError(
+          'the descriptor\'s "packages" field carries "$package" — a free '
+          'apt package is a bare Debian token: no pins, options or '
+          'metacharacters',
+        );
+      }
+    }
+    for (final source in sources) {
+      if (!_aptSourceLine.hasMatch(source)) {
+        throw OrbPresetInvalidError(
+          'the descriptor\'s "sources" field carries "$source" — a free apt '
+          'source is a strict https deb/deb-src line: the type (deb or '
+          'deb-src), an https URI, then the suite and its components',
         );
       }
     }
@@ -132,47 +172,110 @@ abstract class OrbPresetDockerfile {
       'never edit it by hand.',
     );
     buffer.writeln('FROM $baseTag');
-    if (recipes.isEmpty) return buffer.toString();
 
-    buffer.writeln();
-    buffer.writeln(
-      '# The pinned versions (the catalogue\'s current pins — the descriptor '
-      'never',
-    );
-    buffer.writeln(
-      '# freezes a version; the build installs the catalogue\'s pin, '
-      'spec #846).',
-    );
-    for (final recipe in recipes) {
-      for (final arg in recipe.args) {
-        buffer.writeln('ARG $arg=${_pin(pins, arg)}');
+    if (recipes.isNotEmpty) {
+      buffer.writeln();
+      buffer.writeln(
+        '# The pinned versions (the catalogue\'s current pins — the '
+        'descriptor never',
+      );
+      buffer.writeln(
+        '# freezes a version; the build installs the catalogue\'s pin, '
+        'spec #846).',
+      );
+      for (final recipe in recipes) {
+        for (final arg in recipe.args) {
+          buffer.writeln('ARG $arg=${_pin(pins, arg)}');
+        }
+      }
+      for (final recipe in recipes) {
+        buffer.writeln();
+        buffer.writeln('# --- ${recipe.comment} ---');
+        buffer.writeln(recipe.install);
+      }
+
+      // Build-time pin enforcement (spec §5.1): the produced version is
+      // grepped against its pin — a drift fails the build here rather than
+      // shipping a drifted image (the shipped image's idiom).
+      final checks = [for (final recipe in recipes) ...recipe.enforce];
+      buffer.writeln();
+      buffer.writeln(
+        '# Enforce the pins at build time (spec §5.1): if a produced '
+        'version drifts',
+      );
+      buffer.writeln(
+        '# from its pin, the build fails here rather than shipping a '
+        'drifted image.',
+      );
+      buffer.writeln('RUN set -eux; \\');
+      for (var i = 0; i < checks.length; i++) {
+        // The shipped image's idiom: every check ends `; \` (the
+        // continuation) except the last, which ends `;`.
+        final tail = i == checks.length - 1 ? ';' : '; \\';
+        buffer.writeln('    ${checks[i]}$tail');
       }
     }
-    for (final recipe in recipes) {
-      buffer.writeln();
-      buffer.writeln('# --- ${recipe.comment} ---');
-      buffer.writeln(recipe.install);
-    }
 
-    // Build-time pin enforcement (spec §5.1): the produced version is
-    // grepped against its pin — a drift fails the build here rather than
-    // shipping a drifted image (the shipped image's idiom).
-    final checks = [for (final recipe in recipes) ...recipe.enforce];
+    // The free apt additions (issue #891, spec §5.1): the descriptor's own
+    // apt sources and packages — the user's additions outside the
+    // Catalogue — ride after the Catalogue's layers (the recipe layers
+    // first, then the additions). The sources register first (the strict
+    // https deb/deb-src lines into the preset's sources list — the shipped
+    // image's sources.list.d idiom, one file per preset), then the packages
+    // install on top of them (the base image's apt idiom: update, install
+    // --no-install-recommends, clean the lists). Sources alone register the
+    // list without an update: the base carries no apt lists (every layer
+    // cleans them), and the runtime's apt reads the registration when it
+    // installs (spec §5.1: non-Catalogue installs happen at runtime).
+    if (packages.isEmpty && sources.isEmpty) return buffer.toString();
     buffer.writeln();
     buffer.writeln(
-      '# Enforce the pins at build time (spec §5.1): if a produced version '
-      'drifts',
+      '# --- Free apt additions (spec §5.1, issue #891): the descriptor\'s '
+      'own',
     );
     buffer.writeln(
-      '# from its pin, the build fails here rather than shipping a drifted '
-      'image.',
+      '# apt sources and packages — the user\'s additions outside the '
+      'Catalogue,',
+    );
+    buffer.writeln(
+      '# riding after the Catalogue\'s layers. The sources register first '
+      '(the',
+    );
+    buffer.writeln(
+      '# strict https deb/deb-src lines into the preset\'s sources list), '
+      'then the',
+    );
+    buffer.writeln(
+      '# packages install on top of them (the base image\'s apt idiom). '
+      'Sources',
+    );
+    buffer.writeln(
+      '# alone register the list — the runtime\'s apt reads it when it '
+      'installs.',
     );
     buffer.writeln('RUN set -eux; \\');
-    for (var i = 0; i < checks.length; i++) {
-      // The shipped image's idiom: every check ends `; \` (the continuation)
+    final steps = <String>[];
+    for (var i = 0; i < sources.length; i++) {
+      // The first line creates the preset's sources list, the rest append
+      // to it — one file per preset, the shipped image's idiom.
+      final redirect = i == 0 ? '>' : '>>';
+      steps.add(
+        'echo "${sources[i]}" $redirect '
+        '/etc/apt/sources.list.d/orb-preset.list',
+      );
+    }
+    if (packages.isNotEmpty) {
+      steps.add('apt-get update');
+      steps.add(
+        'apt-get install -y --no-install-recommends ${packages.join(' ')}',
+      );
+      steps.add('rm -rf /var/lib/apt/lists/*');
+    }
+    for (var i = 0; i < steps.length; i++) {
+      // The shipped image's idiom: every step ends `; \` (the continuation)
       // except the last, which ends `;`.
-      final tail = i == checks.length - 1 ? ';' : '; \\';
-      buffer.writeln('    ${checks[i]}$tail');
+      final tail = i == steps.length - 1 ? ';' : '; \\';
+      buffer.writeln('    ${steps[i]}$tail');
     }
     return buffer.toString();
   }
@@ -235,6 +338,25 @@ abstract class OrbPresetDockerfile {
     return dir;
   }
 
+  /// A bare Debian package token (issue #891, spec §5.1): the descriptor's
+  /// free apt packages are bare Debian tokens — no pins, options or
+  /// metacharacters — the vocabulary of a Debian package name: a lowercase
+  /// letter or digit first, then lowercase letters, digits, `+`, `.` or
+  /// `-`. Anything else (`curl=8.5`, `-y`, a shell metacharacter) is a
+  /// named refusal ([OrbPresetInvalidError]), never a token riding into the
+  /// generated RUN's shell.
+  static final RegExp _barePackageToken = RegExp(r'^[a-z0-9][a-z0-9+.-]*$');
+
+  /// A free apt source line (issue #891, spec §5.1): the strict https
+  /// `deb`/`deb-src` shape — the type, an https URI (host, optional path),
+  /// then the suite and its components. Every token is free of shell
+  /// metacharacters (the line rides into the generated RUN's echo
+  /// verbatim): the charset is both apt-safe and shell-safe.
+  static final RegExp _aptSourceLine = RegExp(
+    r'^(deb|deb-src) https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~%+/-]*)*'
+    r'( [A-Za-z0-9.-]+)+$',
+  );
+
   /// The descriptor's preset name — the generated file's subject and the
   /// images-tier slug. A descriptor carrying no name is not a preset
   /// ([OrbPresetInvalidError], the store's family).
@@ -246,10 +368,11 @@ abstract class OrbPresetDockerfile {
     return name;
   }
 
-  /// One pick field of the descriptor: absent is an empty list (the field
-  /// is optional, issue #850); a field that is not a list of strings is an
-  /// invalid descriptor ([OrbPresetInvalidError]) — never a silently
-  /// dropped pick.
+  /// One list field of the descriptor — a pick field or a free apt
+  /// addition (issues #850/#891): absent is an empty list (the field is
+  /// optional); a field that is not a list of strings is an invalid
+  /// descriptor ([OrbPresetInvalidError]) — never a silently dropped pick
+  /// or addition.
   static List<String> _pickList(Map<String, Object?> descriptor, String key) {
     final value = descriptor[key];
     if (value == null) return const [];

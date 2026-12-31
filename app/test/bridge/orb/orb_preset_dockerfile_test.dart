@@ -214,6 +214,234 @@ void main() {
     });
   });
 
+  group('the apt layer (issue #891)', () {
+    // The descriptor carrying free apt additions on top of a node pick —
+    // the apt layer's subject in full: sources + packages + a catalogue
+    // layer to order them after.
+    const aptDescriptor = <String, Object?>{
+      'name': 'apt-dev',
+      'toolchains': ['node'],
+      'services': <String>[],
+      'packages': ['curl', 'jq'],
+      'sources': ['deb https://packages.sury.org/php/ noble main'],
+    };
+
+    test('the descriptor\'s packages and sources ride the generated '
+        'Dockerfile — the apt layer installs them after the catalogue '
+        'layers', () {
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: aptDescriptor,
+      );
+
+      // Criteria 1/4: the sources register first (the strict https deb
+      // line into the preset's sources list — the shipped image's
+      // sources.list.d idiom), then the packages install on top (the base
+      // image's apt idiom: update, install --no-install-recommends, clean
+      // the lists).
+      expect(
+        dockerfile,
+        contains(
+          'echo "deb https://packages.sury.org/php/ noble main" '
+          '> /etc/apt/sources.list.d/orb-preset.list',
+        ),
+      );
+      expect(dockerfile, contains('apt-get update'));
+      expect(
+        dockerfile,
+        contains('apt-get install -y --no-install-recommends curl jq'),
+      );
+      expect(dockerfile, contains('rm -rf /var/lib/apt/lists/*'));
+      // The apt layer is a proper RUN instruction — the continuations join
+      // (the harness's parse), the shell docker runs per instruction.
+      expect(
+        dockerfileRunInstructions(dockerfile)
+            .where((run) => run.contains('apt-get install')),
+        hasLength(1),
+      );
+      // Criterion 1: the catalogue recipe layers come first, then the apt
+      // additions — the node layer precedes the apt layer.
+      expect(
+        dockerfile.indexOf(r'node-v${NODE_VERSION}-linux-x64.tar.xz'),
+        lessThan(dockerfile.indexOf('apt-get install')),
+      );
+    });
+
+    test('the apt layer rides after the pin enforcement — the catalogue\'s '
+        'story closes before the additions', () {
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: aptDescriptor,
+      );
+      expect(
+        dockerfile.indexOf('grep -q'),
+        lessThan(dockerfile.indexOf('apt-get install')),
+      );
+    });
+
+    test('packages alone install — no sources list, no echo', () {
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: {
+          'name': 'pkg-only',
+          'packages': ['jq'],
+        },
+      );
+
+      expect(
+        dockerfile,
+        contains('apt-get install -y --no-install-recommends jq'),
+      );
+      expect(dockerfile, isNot(contains('sources.list.d')));
+      // No catalogue picks: no pin ARGs, no recipe layer, no enforcement —
+      // the apt layer rides the base alone (the additions are enough
+      // content for a layer of their own).
+      expect(dockerfile, isNot(contains('ARG ')));
+      expect(dockerfile, isNot(contains('grep -q')));
+    });
+
+    test('sources alone register the list — no install, no update', () {
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: {
+          'name': 'src-only',
+          'sources': ['deb-src https://deb.debian.org/debian noble main'],
+        },
+      );
+
+      expect(
+        dockerfile,
+        contains(
+          'echo "deb-src https://deb.debian.org/debian noble main" '
+          '> /etc/apt/sources.list.d/orb-preset.list',
+        ),
+      );
+      expect(dockerfile, isNot(contains('apt-get install')));
+      // Sources alone register the list without an update: the base
+      // carries no apt lists (every layer cleans them), and the runtime's
+      // apt reads the registration when it installs (spec §5.1).
+      expect(dockerfile, isNot(contains('apt-get update')));
+    });
+
+    test('multiple sources append to one list — the first creates it', () {
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: {
+          'name': 'multi-src',
+          'packages': ['php8.5-cli'],
+          'sources': [
+            'deb https://packages.sury.org/php/ noble main',
+            'deb https://deb.debian.org/debian noble main',
+          ],
+        },
+      );
+
+      expect(
+        dockerfile,
+        contains(
+          'echo "deb https://packages.sury.org/php/ noble main" '
+          '> /etc/apt/sources.list.d/orb-preset.list',
+        ),
+      );
+      expect(
+        dockerfile,
+        contains(
+          'echo "deb https://deb.debian.org/debian noble main" '
+          '>> /etc/apt/sources.list.d/orb-preset.list',
+        ),
+      );
+    });
+
+    test('the apt layer keeps the pure-function property — the same '
+        'descriptor generates the same bytes', () {
+      // Criterion 2 (§5.2): the apt additions are part of the descriptor,
+      // so the same descriptor generates the same bytes — the output stays
+      // verifiable without a build.
+      final first = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: aptDescriptor,
+      );
+      final second = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: aptDescriptor,
+      );
+      expect(first, second);
+    });
+
+    test('a package outside the bare Debian token rule is a named refusal', () {
+      // The content rules ride with the build that consumes them (the
+      // store's #850 contract): a pin, an option or a metacharacter is
+      // refused at generation — never a token riding into the RUN's shell
+      // nor a silently dropped package.
+      for (final token in [
+        'curl=8.5.0',
+        '--no-install-recommends',
+        'curl; rm -rf /',
+        'CURL',
+      ]) {
+        expect(
+          () => OrbPresetDockerfile.generate(
+            baseTag: 'orb:base-abc123def456',
+            descriptor: {
+              'name': 'bad-pkg',
+              'packages': [token],
+            },
+          ),
+          throwsA(
+            isA<OrbPresetInvalidError>().having(
+              (e) => e.message,
+              'message',
+              contains('bare Debian'),
+            ),
+          ),
+          reason: 'the token "$token"',
+        );
+      }
+    });
+
+    test('a source outside the strict https deb/deb-src shape is a named '
+        'refusal', () {
+      for (final line in [
+        'http://packages.sury.org/php/ noble main', // not https
+        'deb [signed-by=/usr/share/keyrings/x.gpg] https://x/ noble main',
+        'git https://x/ noble main', // not deb/deb-src
+        'garbage', // not a deb line
+        'deb https://x/\$(reboot) noble main', // a shell metacharacter
+      ]) {
+        expect(
+          () => OrbPresetDockerfile.generate(
+            baseTag: 'orb:base-abc123def456',
+            descriptor: {
+              'name': 'bad-src',
+              'sources': [line],
+            },
+          ),
+          throwsA(
+            isA<OrbPresetInvalidError>().having(
+              (e) => e.message,
+              'message',
+              contains('strict https'),
+            ),
+          ),
+          reason: 'the line "$line"',
+        );
+      }
+    });
+
+    test('a malformed packages field is an invalid preset', () {
+      // The descriptor's free-addition field is not a list: the descriptor
+      // is invalid (the store's family, #850), never a silently empty
+      // composition.
+      expect(
+        () => OrbPresetDockerfile.generate(
+          baseTag: 'orb:base-abc123def456',
+          descriptor: {'name': 'dev', 'packages': 'curl'},
+        ),
+        throwsA(isA<OrbPresetInvalidError>()),
+      );
+    });
+  });
+
   group('the mysql recipe (issue #859)', () {
     // The mysql pick: a service pick, nothing else — the recipe's layer in
     // isolation.
