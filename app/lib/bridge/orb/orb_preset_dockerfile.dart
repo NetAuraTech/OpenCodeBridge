@@ -52,8 +52,9 @@ import 'orb_preset_store.dart';
 /// with the pick named rather than silently dropping the pick (the image
 /// would carry a pick it does not install). The base image carries
 /// mechanism only, so there is no other carrier that could answer it. The
-/// recipe lands with the entry's recipe ticket (the seven land entry by
-/// entry after the slimming, flutter first); the refusal lifts with it.
+/// recipe lands with the entry's recipe ticket (flutter's landed with
+/// #912; the remaining six land entry by entry after the slimming); the
+/// refusal lifts with it.
 /// [OrbPresetStore] refuses the same pick with the same reason before an
 /// image is ever ensured — one rule, one code.
 class OrbPresetRecipeMissingError implements Exception {

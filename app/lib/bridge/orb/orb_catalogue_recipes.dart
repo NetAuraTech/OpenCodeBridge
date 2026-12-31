@@ -14,8 +14,11 @@
 /// the shipped one); **python** landed with issue #857 (the
 /// python-build-standalone install_only tarball — the second); **go**
 /// landed with issue #858 (the official dl.google.com/go tarball with its
-/// pinned sha256 — the third), and a pick whose entry carries no recipe yet
-/// is a named refusal, never a silently dropped layer.
+/// pinned sha256 — the third); **flutter** landed with issue #912 (the SDK
+/// pinned to a git tag — the first recipe after the base slimming,
+/// ADR-0017's sequencing: flutter first, the repo is a Flutter app), and a
+/// pick whose entry carries no recipe yet is a named refusal, never a
+/// silently dropped layer.
 ///
 /// The pins are **not** carried here: a recipe names the ARGs it pins
 /// ([OrbCatalogueRecipe.args]), and the generated Dockerfile resolves each
@@ -72,7 +75,8 @@ abstract class OrbCatalogueRecipes {
 
   /// The recipes — the entries whose mechanism the app ships. The node
   /// recipe is the first (issue #851's tracer bullet); mysql landed with
-  /// issue #859; python landed with issue #857; go landed with #858.
+  /// issue #859; python landed with issue #857; go landed with #858;
+  /// flutter landed with #912 (the first recipe after the base slimming).
   static const Map<String, OrbCatalogueRecipe> _recipes = {
     'node': OrbCatalogueRecipe(
       comment: 'node + npm (official tarball, exact version)',
@@ -217,6 +221,42 @@ abstract class OrbCatalogueRecipes {
       enforce: [
         r'go version | grep -q "go version go${GO_VERSION} linux/amd64"',
       ],
+    ),
+    // flutter — the SDK pinned to a git tag (issue #912, ADR-0017's first
+    // recipe ticket — flutter first, the repo is a Flutter app): the base's
+    // pre-slimming flutter layer, ported to the preset. The pin is the git
+    // tag the SDK clone answers — no rolling latest (spec §5.1) — cloned
+    // depth 1 under /opt/flutter. No ENV rides (the catalogue recipes'
+    // idiom — none carries a custom ENV): the SDK's own scripts resolve
+    // their location through the symlinks — bin/flutter and bin/dart
+    // follow_links through BASH_SOURCE — so bin/flutter + bin/dart
+    // symlinking into /usr/local/bin carries the SDK on PATH (the repo's
+    // install idiom — the other recipes land their binaries under
+    // /usr/local or symlink them in), and the first `flutter --version`
+    // bootstraps the SDK's cache (the Dart SDK download), exactly as the
+    // base's layer did. Provenance, verified against the pinned tag
+    // (2026-12-31): the depth-1 clone at tag 3.50.1 answers, both tools
+    // work through the /usr/local/bin symlinks with a clean PATH (no
+    // FLUTTER_ROOT — the SDK's own scripts resolving their location),
+    // `flutter --version` answers "Flutter 3.50.1 • channel …" — the
+    // version on the first line, exactly what the enforcement meets — and
+    // the grep passes on the match, misses on a drift.
+    'flutter': OrbCatalogueRecipe(
+      comment: 'flutter (SDK pinned to a git tag)',
+      args: ['FLUTTER_VERSION'],
+      install: r'''RUN set -eux; \
+    git clone --depth 1 --branch "${FLUTTER_VERSION}" \
+        https://github.com/flutter/flutter /opt/flutter; \
+    ln -s /opt/flutter/bin/flutter /usr/local/bin/flutter; \
+    ln -s /opt/flutter/bin/dart /usr/local/bin/dart; \
+    flutter --version; \
+    dart --version;''',
+      // The pin-check idiom (spec §5.1): the produced version is grepped
+      // against the pin — a drift fails the build. The first line of
+      // `flutter --version` carries the version ("Flutter 3.50.1 •
+      // channel …"), exactly what the base's layer's check met (verified
+      // against the pinned tag).
+      enforce: [r'flutter --version | grep -q "${FLUTTER_VERSION}"'],
     ),
   };
 }

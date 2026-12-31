@@ -785,7 +785,9 @@ void main() {
     // recipe for is refused with the generator's named reason
     // (`preset_recipe_missing`), the same rule the create/bind validation
     // applies. php carries no recipe yet (its recipe lands entry by entry
-    // after the base slim), so the real oracle refuses it — no seam needed.
+    // after the base slim), so the real oracle refuses it — no seam needed;
+    // flutter's recipe landed (#912, ADR-0017's first recipe ticket), so
+    // the same oracle accepts it — the acceptance twin below.
     late Directory dir;
     late OrbPresetStore store;
     late BridgeServer server;
@@ -863,6 +865,53 @@ void main() {
         'packages': <String>[],
         'sources': <String>[],
       });
+    });
+
+    test('a pick the app carries a recipe for is accepted — flutter (issue '
+        '#912)', () async {
+      // flutter's recipe landed (#912, ADR-0017's first recipe ticket —
+      // flutter first, the repo is a Flutter app): the real oracle says the
+      // pick resolves — no seam needed. The create accepts it, and an edit
+      // onto it replaces the stored descriptor (the same surfaces the
+      // recipe-less refusals above run through).
+      final (createStatus, createBody) = await _postRaw(
+        server.baseUri,
+        'api/orb/presets',
+        jsonEncode({
+          'name': 'dev',
+          'toolchains': ['flutter'],
+        }),
+      );
+
+      expect(createStatus, 201);
+      expect(jsonDecode(createBody), {
+        'name': 'dev',
+        'toolchains': ['flutter'],
+        'services': <String>[],
+        'packages': <String>[],
+        'sources': <String>[],
+      });
+
+      final (editStatus, editBody) = await _putRaw(
+        server.baseUri,
+        'api/orb/presets',
+        jsonEncode({
+          'name': 'dev',
+          'toolchains': ['flutter', 'node'],
+        }),
+      );
+
+      expect(editStatus, 200);
+      expect(jsonDecode(editBody), {
+        'name': 'dev',
+        'toolchains': ['flutter', 'node'],
+        'services': <String>[],
+        'packages': <String>[],
+        'sources': <String>[],
+      });
+      // The stored descriptor carries the edit.
+      final file = File('${dir.path}/presets/dev');
+      expect(jsonDecode(file.readAsStringSync()), jsonDecode(editBody));
     });
   });
 }

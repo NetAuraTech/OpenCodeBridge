@@ -1039,6 +1039,47 @@ void main() {
       }
     });
 
+    test('the create stamps the flutter pick\'s pin — the recipe\'s ARG at '
+        'the catalogue\'s Dart pin (issue #912)', () async {
+      // flutter's recipe landed (#912, ADR-0017's first recipe ticket): the
+      // store accepts the pick, the generation emits its layer under the
+      // real oracle, and the create's stamp carries the recipe's single ARG
+      // at the catalogue's Dart constant (issue #853's toolchainPins — the
+      // same wire shape the node stamp answers).
+      await store.create(name: 'dev', toolchains: ['flutter']);
+      // No orb yet: the spawn creates one on the preset's image.
+      orbs.listResult = const [];
+      orbs.createResult = _runningOrb();
+      backend.opencode.detailOf = (id) => _detail(id);
+      // Both images are missing: the ensure chain builds the base tier,
+      // then the generated preset context (issues #849/#852).
+      docker.runResult = _imageMissing;
+      docker.processes
+        ..add(_FakeProcess()..exit(0))
+        ..add(_FakeProcess()..exit(0));
+      final server = await serverWith(tasks: taskService());
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'session': 'ses_caller',
+            'image': 'dev',
+          }),
+        );
+        expect(status, 201);
+        // The answer stamps the flutter pick's pin: FLUTTER_VERSION at the
+        // catalogue's Dart constant (the single source — ADR-0017; the pin
+        // hardcoded here as the independent expectation, the catalogue
+        // endpoint test's arbiter role).
+        final row = jsonDecode(body);
+        expect(row['toolchain'], ['FLUTTER_VERSION=3.50.1']);
+      } finally {
+        await server.stop();
+      }
+    });
+
     test('the preset image is reused when it is present — no build, the '
         'create still carries the tag (issue #853)', () async {
       await store.create(name: 'dev', toolchains: ['node']);
