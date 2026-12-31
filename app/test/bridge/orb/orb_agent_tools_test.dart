@@ -82,7 +82,12 @@ class _FakeBridge {
 /// against the fake bridge, drives one tool call, and returns the `output`
 /// the tool answered with. The plugin imports only node builtins
 /// (fs/os/path) and fetches `bridgeUrl()` — forced to the fake bridge
-/// through OPENCODEBRIDGE_URL, the plugin's own env override.
+/// through OPENCODEBRIDGE_URL, the plugin's own env override. The output
+/// crosses the node→Dart boundary as base64 of its UTF-8 bytes — pure
+/// ASCII, immune to any console code page: on Windows cp1252 decoded
+/// node's UTF-8 bytes and mojibaked the em dash in the #863/#864 renders
+/// (the windows-CI failure); on a UTF-8 locale the round-trip is
+/// transparent and every caller keeps the same String.
 Future<String> _runPluginTool({
   required String source,
   required String tool,
@@ -109,7 +114,7 @@ const result = await target.execute(${jsonEncode(args)}, {
   sessionID: 'ses_test',
   directory: '/tmp',
 })
-process.stdout.write(String(result?.output ?? ''))
+process.stdout.write(Buffer.from(String(result?.output ?? ''), 'utf8').toString('base64'))
 ''');
     final result = await Process.run(
       'node',
@@ -132,7 +137,10 @@ process.stdout.write(String(result?.output ?? ''))
           '$scenario — the plugin run failed (node stderr: '
           '${result.stderr})',
     );
-    return result.stdout as String;
+    // The driver answered base64 of the UTF-8 output (the doc above):
+    // decode it back. .trim() strips any trailing newline so the strict
+    // base64 decoder never sees stray bytes.
+    return utf8.decode(base64.decode((result.stdout as String).trim()));
   } finally {
     await dir.delete(recursive: true);
   }
