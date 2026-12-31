@@ -224,6 +224,8 @@ enum AppStringKey {
   // Invitation section (spec #846, issue #872).
   imageDefaultInvitation,
   couldNotLoadImageDefaults,
+  // Invitation's action opening the preset wizard (spec #846, issue #892).
+  invitationOpenWizard,
   // Image preset tutorial carried by the invitation (spec #846, issue #873).
   imageDefaultInvitationParagraph,
   whatIsImagePreset,
@@ -716,6 +718,7 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.presetSaving: 'Saving…',
   AppStringKey.imageDefaultInvitation: 'Projects without an image default',
   AppStringKey.couldNotLoadImageDefaults: 'Could not load the image defaults.',
+  AppStringKey.invitationOpenWizard: 'Open the preset wizard',
   AppStringKey.imageDefaultInvitationParagraph:
       'These projects have no image default — the image preset a project '
       'uses when a spawn names none. The invitation stays until a default '
@@ -1415,6 +1418,7 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.imageDefaultInvitation: 'Projets sans défaut d’image',
   AppStringKey.couldNotLoadImageDefaults:
       'Impossible de charger les défauts d’image.',
+  AppStringKey.invitationOpenWizard: 'Ouvrir l’assistant de préréglage d’image',
   AppStringKey.imageDefaultInvitationParagraph:
       'Ces projets n’ont pas de défaut d’image — le préréglage d’image '
       'qu’un projet utilise lorsqu’un spawn n’en nomme aucun. '
