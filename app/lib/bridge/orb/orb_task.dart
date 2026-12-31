@@ -1,6 +1,6 @@
 // The spawn surface's task record (issue #99, spec §8.2/§8.3): one `orb_spawn`
-// dispatches a task onto an orb's opencode session; the record is what
-// `orb_wait` returns and what the completion injection reports. It is the
+// dispatches a task onto an orb's opencode session; the record is what the
+// spawn answer carries and what the completion injection reports. It is the
 // bridge's only durable state for the spawn surface — the file at
 // `~/.config/opencodebridge/tasks.json` is what survives a bridge restart
 // ("the result is persisted", spec §8.3).
@@ -36,7 +36,7 @@ class OrbTask {
     this.resumedAt,
   });
 
-  /// The task's technical id (`task_<token>`): what `orb_wait` takes.
+  /// The task's technical id (`task_<token>`): the record's reference key.
   final String id;
 
   /// The orb id the task runs on.

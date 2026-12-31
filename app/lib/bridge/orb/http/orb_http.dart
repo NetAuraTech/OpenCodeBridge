@@ -13,7 +13,7 @@
 /// the dispatch order; the order is pinned by the route shape test and is
 /// unchanged by the move.
 ///
-/// Issue #819: the management endpoints (`/api/orb/spawn`, `/api/orb/wait`,
+/// Issue #819: the management endpoints (`/api/orb/spawn`,
 /// `/api/orb/stop|delete|export`, `/api/orb/message`, `/api/orb/sessions`)
 /// refuse an **orb-hosted** caller with 403 `orb_host_only` — the in-orb
 /// surface is host-contact only (`orb_notify` + the question flow); the
@@ -126,7 +126,7 @@ const String orbStacksPath = '/api/orb/stacks';
 const String orbsPath = '/api/orbs';
 
 /// The spawn surface's dispatch (issue #99, spec §8.2): `POST` with the
-/// body `{"task": …, "model"?: …, "wait"?: bool, "session"?: …,
+/// body `{"task": …, "model"?: …, "session"?: …,
 /// "directory"?: …, "image"?: …}` — the wake-or-create + task dispatch
 /// behind the global `orb_spawn` tool. `image` (issue #853, spec #846) is
 /// the image preset's name the new orb is created on — the preset's image
@@ -135,11 +135,6 @@ const String orbsPath = '/api/orbs';
 /// `image_required` carrying the available preset list (issue #880,
 /// contract A — there is no implicit fallback image).
 const String orbSpawnPath = '/api/orb/spawn';
-
-/// The spawn surface's wait (issue #99, spec §8.3): `POST` with the body
-/// `{"id": "<task id>"}` — blocks until the task completes and answers the
-/// structured result (behind the global `orb_wait` tool).
-const String orbWaitPath = '/api/orb/wait';
 
 /// The spawn surface's recent tasks (issue #143): `POST` with the body
 /// `{"directory"?: "…", "project"?: "<project id>", "limit"?: <n>}` — the
@@ -230,7 +225,7 @@ const String orbSessionsPath = '/api/orb/sessions';
 /// image presets (create/list/edit/delete, issues #850/#864), the
 /// per-project image defaults (set/get, issue #855),
 /// the stack detection (issue #867), the orb create and list, the spawn
-/// surface (dispatch, wait,
+/// surface (dispatch,
 /// recent tasks, the fleet-health read, the model-availability probe), the
 /// agent-facing orb controls (stop, delete, export), the protected deletion,
 /// and the orb lifecycle actions, in dispatch order.
@@ -342,11 +337,6 @@ RouteTable orbRouteTable(
     'POST',
     orbSpawnPath,
     (request) => _handleOrbSpawn(request, tasks()),
-  ),
-  RouteEntry.fixed(
-    'POST',
-    orbWaitPath,
-    (request) => _handleOrbWait(request, tasks()),
   ),
   RouteEntry.fixed(
     'POST',
@@ -556,11 +546,6 @@ Future<void> _withOrbErrorMapping(
       'error': 'orb_host_only',
       'tool': e.tool,
       'details': e.message,
-    });
-  } on OrbTaskNotFoundError catch (e) {
-    _writeOrbError(response, HttpStatus.notFound, {
-      'error': 'not_found',
-      'id': e.id,
     });
   } on OrbNotFoundError {
     _writeOrbError(response, HttpStatus.notFound, {'error': 'not_found'});
@@ -1190,7 +1175,7 @@ Future<void> _handleOrbCreate(
 
 /// The spawn surface's dispatch (issue #99, spec §8.2): `POST` with the
 /// body `{"task": "free text", "model"?: {"id", "providerID", "variant"?},
-/// "wait"?: bool (default true), "session"?: the calling session id,
+/// "session"?: the calling session id,
 /// "directory"?: the calling working directory, "branch"?: the named
 /// branch the task's work lands on (issue #353 — the one branch contract;
 /// absent keeps the internal `orb/<id>` default), "image"?: the image
@@ -1202,9 +1187,10 @@ Future<void> _handleOrbCreate(
 /// a retry repeats it and returns the running task, a new id dispatches anew
 /// (issue #147)}. The session/directory pair identifies the caller (the tool's
 /// context): the project is resolved from them — never an argument — and the
-/// session is the completion-injection target. `wait: true` blocks until the
-/// task completes and answers the structured result; `wait: false` answers the
-/// dispatched task immediately. A failing image build refuses the spawn with
+/// session is the completion-injection target. The answer is always the
+/// dispatched task immediately (issue #887 — no blocking wait: the
+/// completion notification is the only wake path, spec §8.3). A failing
+/// image build refuses the spawn with
 /// the cause named (issue #854 — `docker_build_failed` carrying the failed
 /// build's tag and exit code; the build retries at the next spawn), distinct
 /// from a boot failure's `orb_boot_failed` (the entrypoint's verdict, spec
@@ -1222,8 +1208,6 @@ Future<void> _handleOrbSpawn(HttpRequest request, OrbTaskService? tasks) async {
     await _invalidBody(response);
     return;
   }
-  final waitField = body?['wait'];
-  final wait = waitField is bool ? waitField : true;
   await _withOrbErrorMapping(response, () async {
     // Issue #819: the management surface is host-only — an orb-hosted
     // caller is refused before any dispatch (no container, no session).
@@ -1234,7 +1218,6 @@ Future<void> _handleOrbSpawn(HttpRequest request, OrbTaskService? tasks) async {
     final dispatched = await tasks.spawn(
       task: task,
       model: _modelRef(body),
-      wait: wait,
       orb: _stringField(body, 'orb'),
       seed: _stringField(body, 'seed'),
       branch: _stringField(body, 'branch'),
@@ -1243,44 +1226,8 @@ Future<void> _handleOrbSpawn(HttpRequest request, OrbTaskService? tasks) async {
       callerDirectory: _stringField(body, 'directory'),
       dispatchId: _stringField(body, 'dispatchId'),
     );
-    response.statusCode = wait ? HttpStatus.ok : HttpStatus.created;
+    response.statusCode = HttpStatus.created;
     response.write(jsonEncode(dispatched.toJson()));
-    await response.close();
-  });
-}
-
-/// The spawn surface's wait (issue #99, spec §8.3): `POST` with the body
-/// `{"id": "<task id>"}` — holds briefly (the bounded grace, issue #169) and
-/// answers the structured result (status, summary, results, branch, PR once
-/// it exists), or the task as `running` when the hold ran out: never a
-/// response held past the caller's own transport timeout, which reads as an
-/// unreachable bridge. An unknown task id is a 404.
-Future<void> _handleOrbWait(HttpRequest request, OrbTaskService? tasks) async {
-  final response = request.response;
-  if (tasks == null) {
-    _unavailable(response);
-    await response.close();
-    return;
-  }
-  final body = await _jsonBody(request);
-  final id = _stringField(body, 'id');
-  if (id == null || id.isEmpty) {
-    await _invalidBody(response);
-    return;
-  }
-  await _withOrbErrorMapping(response, () async {
-    // Issue #819: host-only — an orb-hosted caller is refused before the
-    // wait (it monitors tasks it can no longer dispatch).
-    await tasks.refuseOrbHostedCaller(
-      _stringField(body, 'session'),
-      tool: 'orb_wait',
-    );
-    final settled = await tasks.wait(
-      id,
-      callerSession: _stringField(body, 'session'),
-    );
-    response.statusCode = HttpStatus.ok;
-    response.write(jsonEncode(settled.toJson()));
     await response.close();
   });
 }

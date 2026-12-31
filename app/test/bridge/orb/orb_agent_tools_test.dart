@@ -1,5 +1,6 @@
 // The spawn surface's global agent tools (issue #99, spec §8.1): the
-// embedded opencode v2 plugin registering orb_spawn/orb_wait, materialized
+// embedded opencode v2 plugin registering orb_spawn and the orb tools,
+// materialized
 // into the global opencode plugins dir (a stale untouched copy refreshed at
 // startup, a user-tuned copy left alone — issue #141).
 
@@ -176,9 +177,12 @@ void main() {
     expect(source, contains('from "fs"'));
     // The spawn surface's tools, calling only the bridge HTTP API (§8.1).
     expect(source, contains('name: "orb_spawn"'));
-    expect(source, contains('name: "orb_wait"'));
     expect(source, contains('/api/orb/spawn'));
-    expect(source, contains('/api/orb/wait'));
+    // Issue #887: the synchronous wait surface is gone — no orb_wait
+    // registration, no /api/orb/wait call; the completion notification is
+    // the only wake path.
+    expect(source, isNot(contains('name: "orb_wait"')));
+    expect(source, isNot(contains('/api/orb/wait')));
     // The issue #100 contract: the targeting/seed arguments and the
     // spawn-tree-scoped controls (spec §8.2/§3.3/§8.4).
     expect(source, contains('orb: args.orb'));
@@ -389,6 +393,23 @@ x''';
             'the base plugin (replaced by the #880 change) must stay a '
             'recognized stale copy so a startup refreshes it in place',
       );
+      // Issue #887: this change replaces the base's plugin (the #880-era
+      // surface — the ten tools, orb_wait included, the image_required
+      // rendering included — as the spec/846-orb-image-presets squash merge
+      // b006a27 puts it on main) with the one whose spawn answers
+      // immediately and whose wait surface is removed, so the SHA-256 of
+      // the replaced version's bytes (the base, b006a27) must be recorded —
+      // same contract, same convention (the digest the check re-derives
+      // from the named git reference).
+      expect(
+        OrbAgentTools.previousDigests['opencodebridge_orbs.ts']?.contains(
+          'b66a5c3d33c0675848a82bcdb5136d28d8f161b36134d05cb6d44d700e685932',
+        ),
+        isTrue,
+        reason:
+            'the base plugin (replaced by the #887 change) must stay a '
+            'recognized stale copy so a startup refreshes it in place',
+      );
       // Issue #615: the #588-era entry be9158c0 was computed over the
       // source span (the leading newline included) of the pre-#588 plugin —
       // the runtime value the pre-#588 bridges actually materialized has a
@@ -547,7 +568,12 @@ function bridgeUrl() {''';
         source,
         contains('recentTasks(context?.directory, context?.sessionID)'),
       );
-      expect(source, contains('orb_wait with the matching task_id'));
+      expect(
+        source,
+        contains(
+          'Do not call orb_spawn again for the same task: end your turn',
+        ),
+      );
     },
   );
 
@@ -579,8 +605,8 @@ function bridgeUrl() {''';
       expect(source, contains('no task was dispatched'));
       expect(source, contains('row.details || "no usable shell"'));
       expect(source, contains('cannot commit, push or open the PR'));
-      // And orb_wait surfaces the refused task as such: the summary it carries
-      // is the boot's reason.
+      // And the spawn's render surfaces the refused task as such: the summary
+      // it carries is the boot's reason.
       expect(source, contains('row.status === "refused"'));
       expect(source, contains('this orb cannot run commands'));
     },
@@ -623,24 +649,26 @@ function bridgeUrl() {''';
     expect(source, isNot(contains('keeps the default orb image')));
   });
 
-  test(
-    'the spawn answers async by default and the wait is bounded (issue #169)',
-    () async {
-      await OrbAgentTools.materialize(into: temp);
-      final source = File('${temp.path}/opencodebridge_orbs.ts')
-          .readAsStringSync();
-      // The dispatch returns as soon as it lands: the completion injection
-      // (spec §8.3) wakes the caller, so no tool call is ever held past the
-      // agent runtime's own fetch timeout.
-      expect(source, contains('wait: args.wait ?? false'));
-      // The caller is told not to poll, and a running orb_wait answer is a
-      // state, not a broken bridge.
-      expect(source, contains('do not poll'));
-      expect(source, contains('not that the bridge is down'));
-      // The running answer points at the same-turn check, not a blind retry.
-      expect(source, contains('no need to poll'));
-    },
-  );
+  test('the spawn answers immediately — the completion notification is the '
+      'only wake path (issue #887)', () async {
+    await OrbAgentTools.materialize(into: temp);
+    final source = File('${temp.path}/opencodebridge_orbs.ts')
+        .readAsStringSync();
+    // The dispatch returns as soon as it lands: the completion injection
+    // (spec §8.3) is the only wake path, so no tool call is ever held past
+    // the agent runtime's own fetch timeout — and the synchronous wait
+    // surface is gone entirely (issue #887).
+    expect(source, isNot(contains('args.wait')));
+    expect(source, isNot(contains('name: "orb_wait"')));
+    // The caller is told not to poll: end your turn and the completion
+    // wakes you.
+    expect(source, contains('do not poll'));
+    expect(source, contains('the completion will wake you'));
+    // The running answer is a state, not a broken bridge — and it points
+    // at ending the turn, not a same-turn check.
+    expect(source, contains('no need to poll'));
+    expect(source, isNot(contains('not that the bridge is down')));
+  });
 
   test('materialize never overwrites an edited copy (on-disk wins)', () async {
     final file = File('${temp.path}/opencodebridge_orbs.ts')
@@ -651,9 +679,9 @@ function bridgeUrl() {''';
 
   // Issue #141: opencode v2's tool registry defaults every registered tool
   // into Code Mode unless the registration opts out, so the plain names the
-  // model sees were guaranteed to fail their first direct call. The ten orb
+  // model sees were guaranteed to fail their first direct call. The nine orb
   // tools must each carry the opt-out.
-  test('the ten orb tools register as direct tools, outside Code Mode '
+  test('the nine orb tools register as direct tools, outside Code Mode '
       '(issue #141)', () async {
     await OrbAgentTools.materialize(into: temp);
     final source = File('${temp.path}/opencodebridge_orbs.ts')
@@ -663,9 +691,9 @@ function bridgeUrl() {''';
     // Code-Mode-only.
     expect(
       RegExp(r'options:\s*\{\s*codemode:\s*false\s*\}').allMatches(source),
-      hasLength(10),
+      hasLength(9),
       reason:
-          'one opt-out per orb_spawn / orb_wait / orb_stop / '
+          'one opt-out per orb_spawn / orb_stop / '
           'orb_delete / orb_export / orb_answer_question / '
           'orb_message / orb_notify / orb_sessions / orb_presets registration',
     );
@@ -673,7 +701,6 @@ function bridgeUrl() {''';
     // an orb tool carries one (each add block holds both strings).
     for (final name in const [
       'orb_spawn',
-      'orb_wait',
       'orb_stop',
       'orb_delete',
       'orb_export',
@@ -715,15 +742,15 @@ function bridgeUrl() {''';
     );
     // The refusal render: the shared helper (the bridge carries the
     // canonical task-steering reason in `details`) + one branch per
-    // management error ladder — orb_spawn, orb_wait, the shared control
+    // management error ladder — orb_spawn, the shared control
     // helper (orb_stop / orb_delete / orb_export), orb_message,
     // orb_sessions, orb_presets.
     expect(source, contains('function hostOnlyRefusal(row)'));
     expect(
       source.split('code === "orb_host_only"').length - 1,
-      6,
+      5,
       reason:
-          'one refusal branch per management ladder: orb_spawn, orb_wait, '
+          'one refusal branch per management ladder: orb_spawn, '
           'the control helper (orb_stop/orb_delete/orb_export), orb_message, '
           'orb_sessions, orb_presets',
     );
@@ -800,12 +827,11 @@ process.stdout.write(JSON.stringify(Object.keys(tools)))
     // and the image-preset management all behave exactly as before, plus
     // the new tool.
     final host = await registeredToolNames(source: source);
-    expect(host, hasLength(10));
+    expect(host, hasLength(9));
     expect(
       host,
       containsAll(const [
         'orb_spawn',
-        'orb_wait',
         'orb_stop',
         'orb_delete',
         'orb_export',
@@ -976,30 +1002,27 @@ process.stdout.write(JSON.stringify(Object.keys(tools)))
     },
   );
 
-  test(
-    'the spawn/wait answers render the task toolchain (issue #354)',
-    () async {
-      await OrbAgentTools.materialize(into: temp);
-      final source = File('${temp.path}/opencodebridge_orbs.ts')
-          .readAsStringSync();
-      // The driver reads the sandbox toolchain off the spawn answer — no
-      // probe orb. The render reads the row the bridge answers with
-      // (row.toolchain, stamped from the image definition at dispatch), so
-      // an image pin change moves the answer with it: the plugin must never
-      // hardcode a toolchain list of its own.
-      expect(source, contains('row.toolchain'));
-      expect(source, contains('Toolchain'));
-      // The plugin's own text carries no pinned version — no second,
-      // hand-maintained list to drift from the image definition.
-      expect(source, isNot(contains('3.50.1')));
-      expect(source, isNot(contains('2.103.3')));
-      // And the row the plugin renders from is what the bridge answers:
-      // the Dart task row must carry the field the plugin reads.
-      expect(OrbEmbedded.toolchain, isNotEmpty);
-    },
-  );
+  test('the spawn answer renders the task toolchain (issue #354)', () async {
+    await OrbAgentTools.materialize(into: temp);
+    final source = File('${temp.path}/opencodebridge_orbs.ts')
+        .readAsStringSync();
+    // The driver reads the sandbox toolchain off the spawn answer — no
+    // probe orb. The render reads the row the bridge answers with
+    // (row.toolchain, stamped from the image definition at dispatch), so
+    // an image pin change moves the answer with it: the plugin must never
+    // hardcode a toolchain list of its own.
+    expect(source, contains('row.toolchain'));
+    expect(source, contains('Toolchain'));
+    // The plugin's own text carries no pinned version — no second,
+    // hand-maintained list to drift from the image definition.
+    expect(source, isNot(contains('3.50.1')));
+    expect(source, isNot(contains('2.103.3')));
+    // And the row the plugin renders from is what the bridge answers:
+    // the Dart task row must carry the field the plugin reads.
+    expect(OrbEmbedded.toolchain, isNotEmpty);
+  });
 
-  test('the spawn/wait answers render the remote-verified branch sha '
+  test('the spawn answer renders the remote-verified branch sha '
       '(issue #352)', () async {
     await OrbAgentTools.materialize(into: temp);
     final source = File('${temp.path}/opencodebridge_orbs.ts')
@@ -1058,7 +1081,7 @@ process.stdout.write(JSON.stringify(Object.keys(tools)))
     expect(norm(dir.path), endsWith('/.config/opencode/plugins'));
   });
 
-  // Issue #588: the spawn/wait answers render a failed bridge result instead
+  // Issue #588: the spawn answer renders a failed bridge result instead
   // of crashing on a null row. These are behavior tests: the embedded plugin
   // source runs through node against a fake HTTP bridge, driving one tool
   // call and checking the `output` it answers with. The tests need node on
