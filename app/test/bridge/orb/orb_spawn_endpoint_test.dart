@@ -1371,6 +1371,93 @@ void main() {
     });
   });
 
+  group('POST /api/orb/spawn — recipe-less pick refusal (spec #846 §5.1, issue #851)', () {
+    // A pick whose catalogue entry carries no install recipe yet (php —
+    // node, python, mysql and go ship recipes; php's lands with its
+    // recipe ticket) is the family's NAMED refusal at the boundary: the
+    // generation refuses with the pick named — never a silently dropped
+    // layer, never the generic 500 — and the refusal is the caller's
+    // typed answer: no record settles (issue #841's window rule), and
+    // nothing spawns: the refusal strikes at generation, before any
+    // docker build (the ensure chain's head reuses the base, then the
+    // generated context refuses the pick).
+    late Directory dir;
+    late OrbBuildContext context;
+    late OrbPresetStore store;
+    late OrbImageBuilder builder;
+    late _FakeDocker docker;
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('orb-spawn-recipe-missing');
+      context = OrbBuildContext(dir: dir);
+      await context.materialize();
+      store = OrbPresetStore(dir: context.presetsDir);
+      docker = _FakeDocker();
+      final (run, spawn) = docker.bind();
+      builder = OrbImageBuilder(context: context, run: run, spawn: spawn);
+    });
+
+    tearDown(() async {
+      await dir.delete(recursive: true);
+    });
+
+    test('a recipe-less pick refuses the spawn with the named refusal, '
+        'settling no record (spec #846 §5.1, issue #851)', () async {
+      // php is a catalogue toolchain the app ships no recipe for yet:
+      // the store accepts the pick (#850 validates against the
+      // catalogue), the generation refuses it.
+      await store.create(name: 'dev', toolchains: ['php']);
+      orbs.listResult = const [];
+      backend.opencode.detailOf = (id) => _detail(id);
+      // The base is present: the ensure chain's head reuses it, and the
+      // generated context's refusal strikes before any preset build
+      // spawns.
+      docker.runResults.add(_presentImage);
+      final tasks = OrbTaskService(
+        orbs: orbs,
+        sessions: backend,
+        file: tasksFile,
+        modelService: modelClient,
+        presets: store,
+        presetImages: builder,
+      );
+      final server = await serverWith(tasks: tasks);
+      try {
+        final (status, body) = await _postRaw(
+          server.baseUri,
+          '/api/orb/spawn',
+          jsonEncode({
+            'task': 'do the thing',
+            'wait': false,
+            'session': 'ses_caller',
+            'image': 'dev',
+          }),
+        );
+        // The family's named refusal — never the generic 500.
+        expect(status, 400);
+        final refused = jsonDecode(body) as Map<String, Object?>;
+        expect(refused['error'], 'preset_recipe_missing');
+        expect(refused['error'], isNot('internal_error'));
+        // The offending pick is named, with the reason.
+        expect(refused['pick'], 'php');
+        final details = refused['details'] as String?;
+        expect(details, isNotNull);
+        expect(details, contains('php'));
+        expect(details, contains('recipe'));
+        // The refusal is the caller's typed answer — no record settles,
+        // no create runs, nothing dispatches, and no docker build
+        // spawns: the generation refused before the build (never a
+        // silently dropped layer, spec #846 §5.1).
+        expect(tasks.tasks, isEmpty);
+        expect(orbs.createName, isNull);
+        expect(docker.spawnArgs, isEmpty);
+        expect(backend.opencode.prompts, isEmpty);
+      } finally {
+        await server.stop();
+      }
+    });
+  });
+
   group('POST /api/orb/spawn — image default fallback (issue #856)', () {
     // A spawn that names no image falls back to the project's image default
     // (spec #846, GLOSSARY: Image default): the preset-name reference the

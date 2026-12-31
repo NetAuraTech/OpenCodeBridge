@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_service.dart';
 import 'package:opencodebridge/bridge/docker/docker_repository_contract.dart';
+import 'package:opencodebridge/bridge/orb/orb_preset_dockerfile.dart';
 import 'package:opencodebridge/bridge/orb/orb_service.dart';
 import 'package:opencodebridge/bridge/orb/orb_task_service.dart';
 import 'package:opencodebridge/bridge/sessions/order_store.dart';
@@ -342,6 +343,29 @@ void main() {
         // The cause is named: the failed build's tag and exit code.
         expect(body['details'], contains('tag'));
         expect(body['details'], contains('exited 1'));
+      });
+
+      test('OrbPresetRecipeMissingError maps to 400 preset_recipe_missing '
+          'naming the pick (spec #846 §5.1, issue #851)', () async {
+        // A pick whose catalogue entry carries no install recipe yet
+        // (php ships none — node, python, mysql and go do): the family's
+        // named refusal, never the generic 500.
+        orbs.createError = OrbPresetRecipeMissingError(
+          'php',
+          'the catalogue entry "php" carries no install recipe yet — its '
+              'recipe lands with the entry\'s recipe ticket',
+        );
+        final (status, body) = await send('POST', '/api/orbs', {
+          'project': 'p1',
+          'name': 'b3',
+        });
+        expect(status, 400);
+        expect(body['error'], 'preset_recipe_missing');
+        expect(body['error'], isNot('internal_error'));
+        // The offending pick is named, with the reason.
+        expect(body['pick'], 'php');
+        expect(body['details'], contains('php'));
+        expect(body['details'], contains('recipe'));
       });
 
       test(
