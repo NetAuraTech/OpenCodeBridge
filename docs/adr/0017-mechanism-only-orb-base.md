@@ -1,0 +1,42 @@
+# ADR-0017: The orb base image is mechanism-only — every catalogue entry installs through a preset-layer recipe
+
+- **Status**: accepted (2026-12-31, settled by a grilling session; recorded for the maintainer's review — no implementation ticket yet) — refines ADR-0015's two-tier chain (the base tier's content); amends spec §5.1/§5.2 (the preset image system)
+
+## Context
+
+ADR-0015 retired the all-in-one image and split the orb image into **two tiers**: a shared **mechanism base** (`orb:base-<hash>`), built once, and **thin per-preset images** (`orb:<slug>-<hash>`) `FROM` it. The split did not reach the base tier's content: beyond the mechanism, the base's Dockerfile still carries the layers the pre-preset image shipped — **eight catalogue entries as install layers** (node, php, flutter, rust + the Tauri 2 prerequisites, postgres, redis, typesense, mailhog), every one pinned through the Dockerfile's `ARG` defaults (#354). Every preset image `FROM`s that base, so **every orb carries all eight** whatever the project picked: a Dart/Flutter project's image carries rust, php, postgres, redis, typesense and mailhog whether it needs them or not. The all-in-one's weight survived inside the base tier, and the preset system's promise — "smaller images whose build dependencies ride the catalogue recipes that need them" (#829 decision 9) — was not yet realized, because most catalogue entries had no recipe at all: only node (#851), python (#857), mysql (#859) and go (#858) ship one. Issue #907 (PR #908) made the base's carrier explicit — `baseCarried` on the catalogue entry, `OrbCatalogue.isSatisfiable` answering a pick through either carrier (the base's layer or a recipe) — which is exactly the entanglement this ADR cuts: the satisfiability gate had to learn that the base carries installs, because the base really did.
+
+The grilling session settled the redesign: the base carries **mechanism only**, and every catalogue entry installs via a **preset-layer recipe**. This ADR is that record — for the maintainer's review before any implementation ticket.
+
+## Decision
+
+**The orb base image carries MECHANISM ONLY.** No toolchains, no services, no catalogue-entry install layers. Every catalogue entry installs via a preset-layer recipe. The two tiers separate as the preset system always intended: the base is the mandatory mechanism every orb image carries; everything pickable rides the preset's generated Dockerfile.
+
+1. **The base mechanism list — nothing else.** Debian slim + git + gh + curl + ca-certificates + ssh/ssh-keyscan + apt basics + the entrypoint script + the post-commit push hook. Nothing else. The Tauri prerequisites currently bundled with the rust layer move to the rust recipe; the service users/configs/data-dirs move to the service recipes.
+
+2. **Node stays solely as opencode's runtime.** opencode (the agent runtime) is an npm package served by `opencode serve`, so it runs on node. The base keeps node/npm SOLELY as opencode's execution runtime, pinned internally (a base Dockerfile ARG) — it is NOT a catalogue pick. The catalogue's `node` entry remains a project pick (its recipe, #851, installs it as a project toolchain). Divergence between opencode's runtime node and a project's picked node is acceptable: the agent runtime is independent of the project toolchain.
+
+3. **Pins — a single-source split.** The catalogue ENTRY pins (the eleven entries) move to Dart constants in the Catalogue (`OrbCatalogue`) as the single source; the preset Dockerfile generator emits the build `ARG`s from there. The base Dockerfile keeps ARGs ONLY for mechanism pins — the base's own implementation pins (the internal node version, the opencode version, the mechanism's git/gh pins), never catalogue entries. `OrbEmbedded.toolchain`'s ARG parse (#354) is deprecated for catalogue entries; the mechanism-pin ARGs remain.
+
+4. **Services at the preset layer — the entrypoint UNCHANGED.** The entrypoint already launches a service only when the project's `.env*` declares a local host, and fails boot with a named reason if a declared service is absent (#862). Service recipes install binaries/users/configs to the exact paths the entrypoint already probes; service data-dirs follow the current model (the recipe creates what the entrypoint expects). The entrypoint itself does not change.
+
+5. **Satisfiability reduces to recipe-only.** Post-slim, an entry is satisfiable iff a recipe exists — the base carries nothing pickable. Issue #907 (PR #908) delivers the gate: `isSatisfiable`, the catalogue-row `satisfiable` field, disabled chips + tooltip, detection pre-fill skip, create/edit/setImageDefault validation. #907's `baseCarried` path becomes vacuous post-slim (the empty set) — the slimming ticket removes it, and satisfiability reduces to recipe-only.
+
+6. **Transition + reset.** The recipe-less entries — php, flutter, rust, postgres, redis, typesense, mailhog (seven today; only node/python/mysql/go have recipes) — become unpickable until their recipe tickets land. The maintainer resets all presets and rebuilds the tier from zero, so no existing default breaks. Existing built images: lazy rebuild at the next ensure (no forced sweep), consistent with spec §2.8's no-migration.
+
+7. **Recipe sequencing — a planning note, not a ticket.** The seven recipe tickets land entry-by-entry post-ADR; flutter is the priority (the repo is a Flutter app).
+
+## Relationships
+
+- **ADR-0015 (the two-tier chain)** — refined, not reversed. The base tier survives as the preset chain's `FROM` tier, mechanism-only; the preset tags, the lazy ensure, the spawn's `image_required` refusal and the no-migration semantics are unchanged. What changes is the base's content: ADR-0015's retirement is completed at the base tier — the all-in-one's weight is gone from the tier chain for good.
+- **ADR-0001 (the HTTP boundary) / ADR-0010 (the two halves)** — the catalogue's pins, the recipes and the satisfiability gate are bridge-half code (`app/lib/bridge/orb/`); the client half reads the resolved rows (with `satisfiable`) over the bridge's HTTP API and mutates presets only through that one boundary (spec §5). Moving the pins to Dart constants keeps them in the bridge half — the boundary stands, no new path crosses it.
+- **The #862 coherence rule (spec §5.3/§6.4)** — unchanged. The entrypoint keeps probing the same paths and keeps failing the boot with the named reason when a declared service is absent; the carrier of a service's binaries moves from the base's layer to the preset's recipe. The coherence failure stands as the safety net.
+
+## Consequences
+
+- **Recipe-less entries are unpickable until their recipe lands.** The seven — php, flutter, rust, postgres, redis, typesense, mailhog — are unsatisfiable post-slim: the #907 gate surfaces it (disabled chips + tooltip, the detection pre-fill skip, the create/edit/setImageDefault validation) and the generator's named refusal (#851) is the backstop. Each becomes pickable when its recipe ticket lands; flutter first (the repo is a Flutter app).
+- **A slimming ticket + seven recipe tickets follow** the review: one ticket slims the base (the mechanism list, the pin split, the `baseCarried` removal), seven land the recipes entry-by-entry. No implementation ticket exists yet — this ADR is the review artifact.
+- **#907's `baseCarried` path is vacated.** The set is empty post-slim; the slimming ticket removes the field and the base-carried branch of `isSatisfiable` — satisfiability reduces to recipe-only.
+- **The base image shrinks.** The mechanism only; every preset image carries what its project picked and nothing else. Build dependencies ride the recipes that need them (#829 decision 9, realized at last).
+- **The spec carries it**: §5.1 amended (the catalogue's pins live as Dart constants; every entry installs through its recipe; recipe-less entries are unsatisfiable) and §5.2 amended to the mechanism-only base (this record); §5.3/§6.4's coherence carrier clause follows (services ride the preset's recipe). The GLOSSARY's terms stand — the catalogue entries stay; their install moves to preset-layer recipes and their pins to Dart constants.
+- If the base ever grows a catalogue entry's install again, it is a new decision with a new ADR; the mechanism-only base does not give way implicitly.
