@@ -1,0 +1,37 @@
+# ADR-0015: Retirement of the all-in-one image — every orb image is built from a named preset
+
+- **Status**: accepted (2026-12-31, ticket #884, spec #846)
+
+## Context
+
+The orb system shipped **one all-in-one image for all projects** (#81, #103): node, npm, php, flutter, redis, postgres, typesense, mailhog, opencode and git — every one pinned through the Dockerfile's `ARG` defaults — roughly 8.7 GB, whatever the project actually needs. A Dart/Flutter project, a PHP project and a Rust project all got the identical heavy image. There was no way to give a project an image matching its stack, no way to add python, go or mysql without editing the user's pinned Dockerfile and rebuilding everything, and no way for the spawning agent to pick an image at dispatch. The pinned-file workflow also entangled two kinds of content in one user-owned file — the app's mechanism code and the user's version choices.
+
+Spec #846 replaced it with the **preset image system**: every orb image is built from a **named image preset** — a catalogue-composed description (toolchain and service picks plus free apt packages and sources) — in **two tiers**: a shared **mechanism base** (`orb:base-<hash>`, the mandatory set every orb image carries) built once, and **thin per-preset images** (`orb:<slug>-<hash>`) `FROM` it. The human composes a preset in the wizard and binds one as the project's **image default**; the spawning agent names one at dispatch (`orb_spawn`'s `image` parameter). The spec flagged the all-in-one's removal as an **ADR candidate** — hard to reverse, surprising, real trade-off — proposed with the handoff (#846; #829's decision ticket hands the same ADR off with the spec). This ADR is that record.
+
+## Decision
+
+- **The app never builds the all-in-one image again.** Every orb image is built from exactly one named image preset; no orb is created on a non-preset image (GLOSSARY: Orb image — "no implicit all-in-one image exists"). The retired all-in-one tag `orb:<hash>` (#81/#103) is never built again; the base tier survives only as the preset chain's `FROM` tier, and the reserved `base` prefix keeps a preset tag from ever colliding with it (spec §5.3).
+- **The spawn's fallback to it is gone.** A spawn that names no image and whose project carries no image default is refused — the named `image_required` carrying the tier's available preset names — never silently fulfilled on a working image. There is **no implicit fallback image** (#880).
+- **The retirement ran expand–contract, consumer before producer.** The **expand** phase built the preset system until every need the all-in-one served had a preset path: per-project defaults configurable (the wizard and the persistent invitation), legacy orbs migrable, and the global Rebuild covering every preset. Only then did the **contract** flip — and within it the **consumer was retired first**: #880 cut the spawn fallback, so nothing lands on the all-in-one any more; the **producer was retired second**: #881 removed the build path, so the all-in-one is never built again. The order is the safety property: cutting the consumer first means no spawn can reach for an image the app is about to stop building; cutting the producer second means the fallback was already gone and no orb was ever created on a non-preset image.
+
+### The migration story
+
+- **Existing orbs keep their image — no automatic migration.** The map lock holds: migration is a human decision, never automatic. A **legacy** orb carries no `ocb.image` label and sits on the retired all-in-one image, which the app never builds again; the orb card names it `legacy image` (#875, #826). The legacy image simply stops being rebuilt — it stays on the host until a human removes it (no automatic garbage collection; images accumulate until a human deletes them, #829 decision 10).
+- **The per-orb update is the manual migration path** (#877; #829 Q11 — the human's own direct, explicit choice, human-confirmed; the #826 amendment):
+  - A legacy orb whose project has a configured image default **migrates onto it** — the default's preset image is ensured through the two-tier chain (the base tier first, then the preset, build-if-missing), the recreate lands on it, and `ocb.image` is stamped — the orb is no longer legacy.
+  - A legacy orb with **no default configured** is recreated on the container's own image, read as-is — never rebuilt, never replaced; the recreate stays legacy (no stamp). An unreadable image reference is the named `orb_image_unreadable` refusal, which settles nothing — the orb keeps its image until the fact reads again.
+  - A default naming a deleted preset refuses with the family's named `preset_not_found` — never a silent fallback.
+- This supersedes #826's delegated "no in-app migration" on that one edge: #826's Q2 was delegated by the human (the #826 orb chose "no migration" on the human's behalf), #829 Q11 is the human's direct choice on the same edge, and the durable reconciliation record lives on #829. Update stays explicit, never automatic, and per-orb — updating one legacy orb never touches another orb of the same project. Delete-and-recreate, or seeding a new orb from the branch tip, remain the other manual paths (#826).
+
+## The trade-off
+
+- **Hard to reverse.** The all-in-one's zero-config convenience is gone, and it does not come back implicitly: restoring it would mean re-adding a build path that produces a ~8.7 GB image for every project and re-opening the implicit-fallback hole. A future all-in-one would be a new decision with a new ADR.
+- **Surprising.** A spawn without an image is now refused, not silently fulfilled — a visible behaviour change at the agent's dispatch boundary: `orb_spawn` answers `image_required` with the preset list instead of landing on the all-in-one.
+- **A real trade-off, taken deliberately.** The preset system buys **explicitness** — a per-project image matching the stack, an image the agent picks at dispatch, smaller images whose build dependencies ride the catalogue recipes that need them (#829 decision 9) — and pays with **configuration**: every project must be composed and bound once (the wizard and the invitation), and a spawn that names nothing is a hard stop rather than a silent success. The project chose explicitness and mitigated the cost: the invitation is the migration UX, the refusal is recoverable (it carries the list), and legacy orbs keep working untouched until the human acts.
+
+## Consequences
+
+- The vocabulary is fixed in `GLOSSARY.md`: **Orb image** ("no implicit all-in-one image exists"), **Image preset**, **Image default**, **Legacy image**, **Invitation** — the retirement's terms, not synonyms.
+- The spec carries it: §5 amended to **The preset image system** (#882), §2.8 amended to the update semantics and the legacy manual migration (#883). This ADR is linked from §5's all-in-one-retirement reference.
+- The shipped behaviour matches: the builder exposes only the preset path (`ensurePresetImage` / `rebuildPresetImage`; the mechanism base a private head of the ensure chain — #881); the spawn endpoint refuses `image_required` with the preset list (#880); the update migrates a legacy orb onto the project's image default (#877/#881).
+- If the all-in-one is ever revived, it is a new decision with a new ADR; the spawn refusal and the retired build path do not come back implicitly.
