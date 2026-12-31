@@ -31,6 +31,12 @@
 // centered dialog (the PresetFormDialog's idiom) instead of a
 // bottom-anchored sheet.
 //
+// Issue #907: an entry the Catalogue marks **unsatisfiable** — neither the
+// base image nor an install recipe carries it — renders as a **disabled
+// chip** carrying the reason as its tooltip, and the detection pre-fill
+// never pre-selects one: the surface never proposes a pick the bridge
+// would refuse `preset_recipe_missing`.
+//
 // The surface is pumped through the `showDialog` route it will be opened
 // in (#901, the orb_detail_sheet_test idiom): the entry points are separate
 // tickets (#874's create-orb gate, the invitation's action, a later
@@ -105,6 +111,12 @@ const _detectedStacks = [
   OrbStackRow(name: 'node', kind: OrbCatalogueKind.toolchain),
   OrbStackRow(name: 'postgres', kind: OrbCatalogueKind.service),
 ];
+
+/// The unsatisfiable-chip hint copy (issue #907), pinned inline — the
+/// locale key's EN answer the disabled chip carries as its tooltip.
+const _unsatisfiableHint =
+    'The app cannot install this entry yet — neither the base image nor '
+    'an install recipe carries it.';
 
 /// The catalogue rows the coherence-alert tests read (issue #893): one
 /// toolchain plus **every** Catalogue service — the four **base-tier** ones
@@ -751,6 +763,75 @@ void main() {
         await tester.pump();
         expect(_chipSelected(tester, 'node'), isTrue);
         expect(_chipSelected(tester, 'postgres'), isTrue);
+      },
+    );
+
+    testWidgets(
+      'an unsatisfiable catalogue entry renders a disabled chip with the '
+      'reason (issue #907)',
+      (tester) async {
+        await _pumpWizard(
+          tester,
+          catalogue: [
+            ..._catalogueRows,
+            const OrbCatalogueRow(
+              name: 'future-db',
+              kind: OrbCatalogueKind.service,
+              version: '1.0',
+              satisfiable: false,
+            ),
+          ],
+        );
+        // #901's gate: the composition fields render for the new pick.
+        await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+        await tester.pump();
+
+        // The entry the app cannot install yet — neither the base image nor
+        // an install recipe carries it — renders as a disabled chip: no tap
+        // callback (`onSelected` null), the reason as its tooltip — the
+        // surface never proposes a pick the bridge would refuse.
+        final chip = find.byKey(const ValueKey('preset-wizard-chip-future-db'));
+        expect(chip, findsOneWidget);
+        expect(tester.widget<FilterChip>(chip).onSelected, isNull);
+        expect(find.byTooltip(_unsatisfiableHint), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'the detection pre-fill never pre-selects an unsatisfiable entry '
+      '(issue #907)',
+      (tester) async {
+        await _pumpWizard(
+          tester,
+          catalogue: [
+            ..._catalogueRows,
+            const OrbCatalogueRow(
+              name: 'future-tool',
+              kind: OrbCatalogueKind.toolchain,
+              version: '1.0',
+              satisfiable: false,
+            ),
+          ],
+          stacks: [
+            ..._detectedStacks,
+            const OrbStackRow(
+              name: 'future-tool',
+              kind: OrbCatalogueKind.toolchain,
+            ),
+          ],
+          projectId: 'prj_1',
+        );
+        // Picking "create a new one" activates the pre-fill (the reads
+        // already answered — the pick applies what landed).
+        await tester.tap(find.byKey(const ValueKey('preset-source-new')));
+        await tester.pump();
+
+        // The satisfiable detections light up; the unsatisfiable one is
+        // never pre-selected — the bridge would refuse the pick
+        // (`preset_recipe_missing`).
+        expect(_chipSelected(tester, 'node'), isTrue);
+        expect(_chipSelected(tester, 'postgres'), isTrue);
+        expect(_chipSelected(tester, 'future-tool'), isFalse);
       },
     );
 

@@ -38,7 +38,11 @@
 /// cause); the section shows it. The bridge half stays plain Dart and
 /// validates the descriptor authoritatively: the refusals
 /// (`preset_name_taken`, `invalid_preset`, `toolchain_unknown`,
-/// `preset_not_found`) arrive as the notifier's message.
+/// `preset_recipe_missing`, `preset_not_found`) arrive as the notifier's
+/// message — and the catalogue row carries the `satisfiable` statement
+/// (issue #907): an entry neither the base image nor an install recipe
+/// carries renders as a disabled chip with the reason, so the form cannot
+/// even propose a pick the bridge would refuse.
 ///
 /// Riverpod (ADR-0011): the client half's form — the locale comes from the
 /// app settings, the mutation from the tab-scoped notifier, the Catalogue
@@ -238,6 +242,7 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
                     _chipGroup(
                       key: 'preset-form-toolchains-group',
                       label: l10n.t(AppStringKey.presetToolchains),
+                      l10n: l10n,
                       entries: [
                         for (final entry in catalogue)
                           if (entry.kind == OrbCatalogueKind.toolchain) entry,
@@ -247,6 +252,7 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
                     _chipGroup(
                       key: 'preset-form-services-group',
                       label: l10n.t(AppStringKey.presetServices),
+                      l10n: l10n,
                       entries: [
                         for (final entry in catalogue)
                           if (entry.kind == OrbCatalogueKind.service) entry,
@@ -328,7 +334,13 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
   /// freezes one; the build installs the Catalogue's current pin, spec
   /// §5.1), and tapping toggles the entry's name in the descriptor's typed
   /// list. No free typing for these two fields: the `toolchain_unknown`
-  /// refusal is unreachable by typing here. The idiom is mirrored, not
+  /// refusal is unreachable by typing here. An **unsatisfiable** entry
+  /// (issue #907 — the row's `satisfiable` is false: neither the base image
+  /// nor an install recipe carries it) renders as a **disabled chip**
+  /// (`onSelected: null`) with the reason as its tooltip — the surface's
+  /// statement of what the bridge would refuse; the stored pick set cannot
+  /// hold one (the validation refuses), so the disabled chip's `selected`
+  /// stays honest either way. The idiom is mirrored, not
   /// extracted: the wizard's chips label by name alone and carry one shared
   /// pick set (the detection pre-fill, #869), the form's by name + version
   /// over two typed sets — the surfaces stay visually consistent without
@@ -336,6 +348,7 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
   Widget _chipGroup({
     required String key,
     required String label,
+    required AppLocalizations l10n,
     required List<OrbCatalogueRow> entries,
     required Set<String> picked,
   }) {
@@ -360,18 +373,34 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
             runSpacing: 8,
             children: [
               for (final entry in entries)
-                FilterChip(
-                  key: ValueKey('preset-form-chip-${entry.name}'),
-                  label: Text(_chipLabel(entry)),
-                  selected: picked.contains(entry.name),
-                  onSelected: (selected) => setState(() {
-                    if (selected) {
-                      picked.add(entry.name);
-                    } else {
-                      picked.remove(entry.name);
-                    }
-                  }),
-                ),
+                if (entry.satisfiable)
+                  FilterChip(
+                    key: ValueKey('preset-form-chip-${entry.name}'),
+                    label: Text(_chipLabel(entry)),
+                    selected: picked.contains(entry.name),
+                    onSelected: (selected) => setState(() {
+                      if (selected) {
+                        picked.add(entry.name);
+                      } else {
+                        picked.remove(entry.name);
+                      }
+                    }),
+                  )
+                else
+                  // Issue #907: the entry the app cannot install yet —
+                  // neither the base image nor an install recipe carries
+                  // it — is a disabled chip (no tap) carrying the reason
+                  // as its tooltip: the surface never proposes a pick the
+                  // bridge would refuse `preset_recipe_missing`.
+                  Tooltip(
+                    message: l10n.t(AppStringKey.presetChipUnsatisfiable),
+                    child: FilterChip(
+                      key: ValueKey('preset-form-chip-${entry.name}'),
+                      label: Text(_chipLabel(entry)),
+                      selected: picked.contains(entry.name),
+                      onSelected: null,
+                    ),
+                  ),
             ],
           ),
         ],

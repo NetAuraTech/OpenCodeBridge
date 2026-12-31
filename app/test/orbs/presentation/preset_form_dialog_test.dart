@@ -23,6 +23,12 @@
 // barrier and the dialog inside it are part of what the tests pin, not a
 // bare pump of the widget. The repository is the scripted fake the other
 // orbs-tab tests use (no real bridge).
+//
+// Issue #907: an entry the Catalogue marks **unsatisfiable** — neither the
+// base image nor an install recipe carries it — renders as a **disabled
+// chip** carrying the reason as its tooltip: the tap selects nothing, so
+// the surface never proposes a pick the bridge would refuse
+// `preset_recipe_missing`.
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -78,6 +84,12 @@ const _catalogueRows = [
     version: '7.4.0',
   ),
 ];
+
+/// The unsatisfiable-chip hint copy (issue #907), pinned inline — the
+/// locale key's EN answer the disabled chip carries as its tooltip.
+const _unsatisfiableHint =
+    'The app cannot install this entry yet — neither the base image nor '
+    'an install recipe carries it.';
 
 /// A scripted [OrbsRepository] for the form tests (no real bridge): the
 /// Catalogue rows the pick chips render from (issue #900 — the wizard's
@@ -592,6 +604,37 @@ void main() {
 
         expect(repo.createdPresets, [const OrbPresetRecord(name: 'bare')]);
         expect(find.byType(Dialog), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'an unsatisfiable catalogue entry renders a disabled chip with the '
+      'reason — the tap selects nothing (issue #907)',
+      (tester) async {
+        await _pumpForm(
+          tester,
+          catalogue: [
+            ..._catalogueRows,
+            const OrbCatalogueRow(
+              name: 'future-db',
+              kind: OrbCatalogueKind.service,
+              version: '1.0',
+              satisfiable: false,
+            ),
+          ],
+        );
+
+        // The entry the app cannot install yet — neither the base image nor
+        // an install recipe carries it — renders as a disabled chip: no tap
+        // callback (`onSelected` null), the reason as its tooltip, and the
+        // tap selects nothing (the surface never proposes a pick the bridge
+        // would refuse).
+        final chip = find.byKey(const ValueKey('preset-form-chip-future-db'));
+        expect(chip, findsOneWidget);
+        expect(tester.widget<FilterChip>(chip).onSelected, isNull);
+        expect(find.byTooltip(_unsatisfiableHint), findsOneWidget);
+        await _tapChip(tester, 'future-db');
+        expect(_chipSelected(tester, 'future-db'), isFalse);
       },
     );
 

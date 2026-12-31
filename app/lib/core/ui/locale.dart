@@ -207,6 +207,9 @@ enum AppStringKey {
   presetRowsAdd,
   presetRowsRemove,
   presetNoPicks,
+  // The catalogue chip an entry the app cannot install yet carries
+  // (issue #907): neither the base image nor an install recipe carries it.
+  presetChipUnsatisfiable,
   // Image preset CRUD (spec #846, issue #866).
   newImagePreset,
   editPreset,
@@ -700,6 +703,9 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.presetRowsAdd: '+ Add',
   AppStringKey.presetRowsRemove: 'Remove',
   AppStringKey.presetNoPicks: '(no picks)',
+  AppStringKey.presetChipUnsatisfiable:
+      'The app cannot install this entry yet — neither the base image nor '
+      'an install recipe carries it.',
   AppStringKey.newImagePreset: 'New image preset',
   AppStringKey.editPreset: 'Edit',
   AppStringKey.deletePreset: 'Delete',
@@ -1400,6 +1406,9 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.presetRowsAdd: '+ Ajouter',
   AppStringKey.presetRowsRemove: 'Retirer',
   AppStringKey.presetNoPicks: '(aucun choix)',
+  AppStringKey.presetChipUnsatisfiable:
+      'L’app ne peut pas encore installer cette entrée — ni l’image de '
+      'base ni une recette d’installation ne la porte.',
   AppStringKey.newImagePreset: 'Nouveau préréglage',
   AppStringKey.editPreset: 'Modifier',
   AppStringKey.deletePreset: 'Supprimer',

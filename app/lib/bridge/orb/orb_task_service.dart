@@ -799,8 +799,9 @@ class OrbTaskService {
     } catch (e) {
       // The typed answers are the caller's, never recorded (issue #841): a
       // refusal, an ambiguity, a project refusal, an unknown preset name
-      // (issue #853's `preset_not_found`), a recipe-less pick (spec #846
-      // §5.1's named `preset_recipe_missing`, issue #851), a missing image
+      // (issue #853's `preset_not_found`), a pick neither the base image nor
+      // an install recipe carries (spec #846 §5.1's named
+      // `preset_recipe_missing`, issues #851/#907), a missing image
       // (issue #880's `image_required`), or a failed image build (issue
       // #854's `docker_build_failed`) is the answer the caller acts on;
       // only a real failure (the spawn could not proceed — a boot failure,
@@ -1390,11 +1391,11 @@ class OrbTaskService {
   /// and the resolved tag is handed to the create. A failing ensure
   /// propagates as the ensure chain's named refusal — [OrbImageBuildError]
   /// (issue #854, the build retried at the next spawn) or
-  /// [OrbPresetRecipeMissingError] (spec #846 §5.1, issue #851: a pick
-  /// whose catalogue entry carries no recipe yet, the refusal lifting with
-  /// the entry's recipe ticket) — the spawn's typed refusal naming the
-  /// cause, settling no record. `null` is defensive-only — every spawn
-  /// resolves a descriptor up front since #880 — and the create resolves
+  /// [OrbPresetRecipeMissingError] (spec #846 §5.1, issues #851/#907: a
+  /// pick neither the base image nor an install recipe carries, the refusal
+  /// lifting with the entry's recipe ticket) — the spawn's typed refusal
+  /// naming the cause, settling no record. `null` is defensive-only — every
+  /// spawn resolves a descriptor up front since #880 — and the create resolves
   /// the project's image default bridge-side (issue #881, contract B).
   Future<OrbRecord> _createOrb(
     String projectId,

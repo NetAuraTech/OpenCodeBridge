@@ -37,7 +37,10 @@
 /// /api/orb/stacks` for the sheet's [projectId] (issue #867's read, fresh
 /// at open) — pre-selects every detected chip when the human creates a new
 /// one: the proposal is a review, not a research task, the human prunes.
-/// Without a project there is no detection and the composition starts
+/// An entry the catalogue marks unsatisfiable (issue #907 — neither the
+/// base image nor an install recipe carries it) is never pre-selected and
+/// renders as a disabled chip with the reason. Without a project there is
+/// no detection and the composition starts
 /// empty (stacks can be added manually); an existing pick binds as-is at
 /// the confirm (#871) — the COMPOSITION is the new flow's composition.
 ///
@@ -219,15 +222,25 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
   /// detection (the pre-fill — issue #867's read, fresh at open). Each read
   /// degrades on its own: a failed Catalogue leaves the chip area empty; a
   /// failed detection pre-selects nothing — the composition starts empty
-  /// and stacks can be added manually. The confirm's bridge-side
-  /// validation is the arbiter (#871).
+  /// and stacks can be added manually. The catalogue's `satisfiable`
+  /// statement (issue #907) prunes the pre-selected picks it marks
+  /// unsatisfiable — the detection landing before this read is not
+  /// guaranteed, so the prune runs when the read lands. The confirm's
+  /// bridge-side validation is the arbiter (#871).
   Future<void> _loadComposition() async {
     final repository = ref.read(orbsProvider);
     if (repository == null) return;
     try {
       final catalogue = await repository.listCatalogue();
       if (!mounted) return;
-      setState(() => _catalogue = catalogue);
+      setState(() {
+        _catalogue = catalogue;
+        // Issue #907: the catalogue's statement prunes any pre-selected
+        // pick it marks unsatisfiable (the detection may have landed before
+        // this read — the load order is not guaranteed): the pre-fill never
+        // proposes a pick the bridge would refuse `preset_recipe_missing`.
+        _picked.removeWhere((name) => !_isSatisfiable(name));
+      });
     } catch (_) {
       // The chip area stays empty — the read failed (see above).
     }
@@ -255,14 +268,32 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
 
   /// The detection pre-fill (issues #867/#868): every detected stack is
   /// proposed **pre-selected** — the proposal is a review, not a research
-  /// task, and the human prunes in the wizard. It applies to the new-
+  /// task, and the human prunes in the wizard — **except** an entry the
+  /// catalogue marks unsatisfiable (issue #907: neither the base image nor
+  /// an install recipe carries it — the bridge would refuse the pick). It
+  /// applies to the new-
   /// composition flow only (picking "create a new one" activates it — the
   /// existing pick binds as-is at the confirm, #871), whenever its trigger
   /// lands first: the pick or the read.
   void _applyDetection() {
     final detected = _detected;
     if (_source != newPresetSource || detected == null) return;
-    _picked.addAll(detected.keys);
+    _picked.addAll([
+      for (final name in detected.keys)
+        if (_isSatisfiable(name)) name,
+    ]);
+  }
+
+  /// Whether a catalogue name resolves (issue #907): the row's statement —
+  /// the base image carries its install or the app ships an install recipe.
+  /// `true` when the catalogue read has not landed or the row is absent —
+  /// the detection pre-fill degrades to proposing everything, and the
+  /// bridge's validation is the arbiter.
+  bool _isSatisfiable(String name) {
+    for (final row in _catalogue ?? const <OrbCatalogueRow>[]) {
+      if (row.name == name) return row.satisfiable;
+    }
+    return true;
   }
 
   @override
@@ -464,6 +495,7 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
           _chipGroup(
             key: 'preset-wizard-toolchains-group',
             label: l10n.t(AppStringKey.presetToolchains),
+            l10n: l10n,
             entries: [
               for (final entry in catalogue)
                 if (entry.kind == OrbCatalogueKind.toolchain) entry,
@@ -473,6 +505,7 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
           _chipGroup(
             key: 'preset-wizard-services-group',
             label: l10n.t(AppStringKey.presetServices),
+            l10n: l10n,
             entries: [
               for (final entry in catalogue)
                 if (entry.kind == OrbCatalogueKind.service) entry,
@@ -512,10 +545,17 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
   /// its word (Toolchains / Services), carrying the catalogue entries of
   /// that kind as chips — multi-select (the project picker's chip idiom,
   /// the create-orb sheet): a selected chip is a pick the preset carries,
-  /// and the human prunes.
+  /// and the human prunes. An **unsatisfiable** entry (issue #907 — the
+  /// row's `satisfiable` is false: neither the base image nor an install
+  /// recipe carries it) renders as a **disabled chip** (`onSelected: null`)
+  /// with the reason as its tooltip — the surface never proposes a pick the
+  /// bridge would refuse; the stored pick set cannot hold one (the
+  /// validation refuses), so the disabled chip's `selected` stays honest
+  /// either way.
   Widget _chipGroup({
     required String key,
     required String label,
+    required AppLocalizations l10n,
     required List<OrbCatalogueRow> entries,
   }) {
     return Column(
@@ -537,18 +577,33 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
           runSpacing: 8,
           children: [
             for (final entry in entries)
-              FilterChip(
-                key: ValueKey('preset-wizard-chip-${entry.name}'),
-                label: Text(entry.name),
-                selected: _picked.contains(entry.name),
-                onSelected: (selected) => setState(() {
-                  if (selected) {
-                    _picked.add(entry.name);
-                  } else {
-                    _picked.remove(entry.name);
-                  }
-                }),
-              ),
+              if (entry.satisfiable)
+                FilterChip(
+                  key: ValueKey('preset-wizard-chip-${entry.name}'),
+                  label: Text(entry.name),
+                  selected: _picked.contains(entry.name),
+                  onSelected: (selected) => setState(() {
+                    if (selected) {
+                      _picked.add(entry.name);
+                    } else {
+                      _picked.remove(entry.name);
+                    }
+                  }),
+                )
+              else
+                // Issue #907: the entry the app cannot install yet —
+                // neither the base image nor an install recipe carries it
+                // — is a disabled chip (no tap) carrying the reason as its
+                // tooltip.
+                Tooltip(
+                  message: l10n.t(AppStringKey.presetChipUnsatisfiable),
+                  child: FilterChip(
+                    key: ValueKey('preset-wizard-chip-${entry.name}'),
+                    label: Text(entry.name),
+                    selected: _picked.contains(entry.name),
+                    onSelected: null,
+                  ),
+                ),
           ],
         ),
       ],

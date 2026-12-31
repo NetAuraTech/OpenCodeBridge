@@ -10,7 +10,9 @@
 /// the whole descriptor — the name (globally-unique, path-safe lowercase
 /// slug, ≤64 chars, the `base` prefix reserved for the base tag) and the
 /// picks (an entry the catalogue does not carry is refused, an entry in the
-/// wrong catalogue-kind field with it) — and writes atomically: a sibling
+/// wrong catalogue-kind field with it, a pick neither the base image nor an
+/// install recipe carries is refused with the generator's named reason —
+/// issue #907) — and writes atomically: a sibling
 /// staging file renamed over the target (the staging contract,
 /// issue #418), so a reader mid-write sees either no descriptor or the
 /// complete one, never a torn file. [OrbPresetStore.list] answers the stored
@@ -22,12 +24,20 @@
 /// named after its preset is not a preset (the tier is API-mutated; a file
 /// that got there any other way is not the store's).
 ///
+/// [OrbPresetStore.validateDescriptor] applies the pick rule to a row the
+/// store did not itself validate (issue #907): the image-default set
+/// surface resolves a reference through [OrbPresetStore.require], which
+/// answers the stored row as-is, so the check runs on it before the
+/// reference binds — one rule, the same reason the generator and the
+/// create/bind validation refuse.
+///
 /// The failure family is the orb domain's named errors (the
 /// [OrbRefusalError]/[OrbImageBuildError] pattern): [OrbPresetNameTakenError],
 /// [OrbPresetInvalidError], [OrbToolchainUnknownError],
-/// [OrbPresetNotFoundError] — the HTTP surface renders each with its named
-/// error (issue #850's `preset_name_taken`, `invalid_preset`,
-/// `toolchain_unknown`, `preset_not_found`).
+/// [OrbPresetNotFoundError], [OrbPresetRecipeMissingError] — the HTTP
+/// surface renders each with its named error (issue #850's `preset_name_taken`,
+/// `invalid_preset`, `toolchain_unknown`, `preset_not_found`; #907's
+/// `preset_recipe_missing`).
 library;
 
 import 'dart:convert';
@@ -37,6 +47,7 @@ import '../../core/host/host_path_join.dart';
 import '../../core/host/host_platform_adapter.dart';
 import 'orb_build_context.dart';
 import 'orb_catalogue.dart';
+import 'orb_preset_dockerfile.dart';
 
 /// The preset name is already taken (issue #850): the name is the globally
 /// unique reference key — the descriptor filename — and a create against an
@@ -103,12 +114,23 @@ class OrbToolchainUnknownError implements Exception {
 /// name the filename. The store is the only writer — the bridge HTTP API is
 /// the one boundary, and this module is what sits behind it.
 class OrbPresetStore {
-  OrbPresetStore({required this.dir});
+  OrbPresetStore({
+    required this.dir,
+    bool Function(String pick)? pickSatisfiable,
+  }) : _pickSatisfiable = pickSatisfiable ?? OrbCatalogue.isSatisfiable;
 
   /// The preset tier — the descriptor files' directory: every descriptor
   /// lives directly under it, named after its preset (issue #848's
   /// two-tier layout's `presets/`).
   final Directory dir;
+
+  /// The satisfiability oracle (issue #907): whether a pick resolves —
+  /// the base image carries its install ([OrbCatalogueEntry.baseCarried])
+  /// or the app ships an install recipe ([OrbCatalogueRecipes]) —
+  /// [OrbCatalogue.isSatisfiable]. The seam replaces it: the tests' route
+  /// to the refusal (every catalogue entry is satisfiable today, so the
+  /// real oracle never refuses).
+  final bool Function(String pick) _pickSatisfiable;
 
   /// The host store: the preset tier of the app-owned config dir
   /// (`~/.config/opencodebridge/orb/presets/`, issue #848's two-tier
@@ -153,7 +175,11 @@ class OrbPresetStore {
   /// entry must be a catalogue toolchain and every [services] entry a
   /// catalogue service; a name the catalogue does not carry raises
   /// [OrbToolchainUnknownError], a catalogue entry in the wrong field raises
-  /// [OrbPresetInvalidError]. [packages] and [sources] are the user's free
+  /// [OrbPresetInvalidError], and a pick neither the base image nor an
+  /// install recipe carries raises [OrbPresetRecipeMissingError] (issue
+  /// #907 — the same reason the generator refuses, so a descriptor never
+  /// stores a pick no image could satisfy). [packages] and [sources] are
+  /// the user's free
   /// additions outside the catalogue (GLOSSARY: Catalogue) — stored as
   /// given; their content rules (bare Debian tokens, the https `deb` shape)
   /// ride with the build that consumes them.
@@ -309,19 +335,63 @@ class OrbPresetStore {
     }
   }
 
-  /// The catalogue validation (issue #850): every pick against the
-  /// Catalogue ([OrbCatalogue]) — the app's installable entries, the only
-  /// vocabulary a preset picks from.
+  /// The catalogue validation (issue #850, extended by #907): every pick
+  /// against the Catalogue ([OrbCatalogue]) — the app's installable
+  /// entries, the only vocabulary a preset picks from — and against the
+  /// carriers ([_validateSatisfiable]): a pick neither the base image nor
+  /// an install recipe resolves is refused with the generator's named
+  /// reason.
   void _validatePicks(List<String> toolchains, List<String> services) {
     final catalogue = {
       for (final entry in OrbCatalogue.entries) entry.name: entry,
     };
     for (final pick in toolchains) {
       _validatePick(pick, OrbCatalogueKind.toolchain, catalogue);
+      _validateSatisfiable(pick);
     }
     for (final pick in services) {
       _validatePick(pick, OrbCatalogueKind.service, catalogue);
+      _validateSatisfiable(pick);
     }
+  }
+
+  /// Validate a resolved descriptor's picks (issue #907): the rule
+  /// [create]/[edit]'s validation applies to a row the store did not
+  /// itself validate — the resolve-by-name surface ([require]) answers the
+  /// stored row as-is, so the image-default set surface runs the check
+  /// before the reference binds. A malformed pick field raises
+  /// [OrbPresetInvalidError] (the generator's pick-list rule, mirrored in
+  /// [_pickField]), a pick outside the catalogue [OrbToolchainUnknownError],
+  /// a pick in the wrong kind field [OrbPresetInvalidError], a pick
+  /// neither carrier resolves [OrbPresetRecipeMissingError] — one rule,
+  /// the same reason the generator and the create/bind validation refuse.
+  void validateDescriptor(Map<String, Object?> descriptor) {
+    final catalogue = {
+      for (final entry in OrbCatalogue.entries) entry.name: entry,
+    };
+    for (final pick in _pickField(descriptor, 'toolchains')) {
+      _validatePick(pick, OrbCatalogueKind.toolchain, catalogue);
+      _validateSatisfiable(pick);
+    }
+    for (final pick in _pickField(descriptor, 'services')) {
+      _validatePick(pick, OrbCatalogueKind.service, catalogue);
+      _validateSatisfiable(pick);
+    }
+  }
+
+  /// The satisfiability check (issue #907): the pick resolves through one
+  /// of the carriers — the base image installs it
+  /// ([OrbCatalogueEntry.baseCarried]) or the app ships an install recipe
+  /// ([OrbCatalogueRecipes]) — the same rule [OrbPresetDockerfile.generate]
+  /// applies at generation, refused here with the generator's named reason
+  /// so a descriptor can never store a pick no image could ever satisfy.
+  void _validateSatisfiable(String pick) {
+    if (_pickSatisfiable(pick)) return;
+    throw OrbPresetRecipeMissingError(
+      pick,
+      'the catalogue entry "$pick" is carried by neither the base image nor '
+      'an install recipe — its recipe lands with the entry\'s recipe ticket',
+    );
   }
 
   /// One pick against the catalogue: a name the catalogue does not carry is
@@ -341,6 +411,31 @@ class OrbPresetStore {
         '"$pick" is a ${entry.kind.wire}, not a ${kind.wire}',
       );
     }
+  }
+
+  /// One list field of the descriptor row — the generator's pick-list rule
+  /// (issue #850, mirrored for the row-shaped [validateDescriptor]):
+  /// absent is an empty list (the field is optional); a field that is not
+  /// a list of strings is an invalid descriptor ([OrbPresetInvalidError]) —
+  /// never a silently dropped pick.
+  static List<String> _pickField(Map<String, Object?> descriptor, String key) {
+    final value = descriptor[key];
+    if (value == null) return const [];
+    if (value is! List) {
+      throw OrbPresetInvalidError(
+        'the descriptor\'s "$key" field is not a list',
+      );
+    }
+    final items = <String>[];
+    for (final entry in value) {
+      if (entry is! String) {
+        throw OrbPresetInvalidError(
+          'the descriptor\'s "$key" field carries a non-string entry',
+        );
+      }
+      items.add(entry);
+    }
+    return items;
   }
 
   /// The descriptor row [file] holds, or `null` when it is not one: the file

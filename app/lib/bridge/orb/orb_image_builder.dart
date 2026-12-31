@@ -3,6 +3,7 @@ import '../docker/docker_repository_contract.dart';
 import '../events/bridge_event.dart';
 import '../events/event_publisher.dart';
 import 'orb_build_context.dart';
+import 'orb_catalogue.dart';
 import 'orb_move_contract.dart';
 import 'orb_preset_dockerfile.dart';
 
@@ -37,7 +38,8 @@ class OrbImageBuilder {
     required this.run,
     required this.spawn,
     this.emit,
-  });
+    bool Function(String pick)? pickSatisfiable,
+  }) : _pickSatisfiable = pickSatisfiable ?? OrbCatalogue.isSatisfiable;
 
   /// The orb build context (issue #848): the image is built from its base
   /// tier ([OrbBuildContext.baseDir]) — the on-disk base context is the
@@ -54,6 +56,16 @@ class OrbImageBuilder {
   /// this machine has no event hub, in which case the build output is only
   /// drained.
   final EventPublisher? emit;
+
+  /// The satisfiability oracle (issue #907), threaded into the generated
+  /// Dockerfile ([OrbPresetDockerfile.materialize] →
+  /// [OrbPresetDockerfile.generate]): whether a pick resolves through a
+  /// carrier — the base image's install or an install recipe
+  /// ([OrbCatalogue.isSatisfiable]). The seam replaces it for the tests'
+  /// route to the refusal (every catalogue entry is satisfiable today, so
+  /// the real oracle never refuses): a pick the oracle says is
+  /// unsatisfiable makes the generation refuse, before any build spawns.
+  final bool Function(String pick) _pickSatisfiable;
 
   /// The expected image tag for what is on disk right now:
   /// `orb:base-<hash>` — the mechanism base image's tag (issue #849;
@@ -101,10 +113,13 @@ class OrbImageBuilder {
     await _ensureBase();
     // The generated context (issue #851): the descriptor + the catalogue
     // recipes materialize under `images/<slug>/` — the `docker build`
-    // context the preset image builds from.
+    // context the preset image builds from. The satisfiability oracle
+    // rides along (issue #907): the generation refuses a pick neither
+    // carrier resolves before any build spawns.
     final dir = await OrbPresetDockerfile.materialize(
       context: context,
       descriptor: descriptor,
+      satisfiable: _pickSatisfiable,
     );
     // The tag's slug is the built context's slug — the store validates the
     // descriptor's name as a path-safe slug at create (#850), so the tag
@@ -129,10 +144,12 @@ class OrbImageBuilder {
     // it (issue #849) — built once, only when missing, never per preset.
     await _ensureBase();
     // The generated context (issue #851): re-materialized at every rebuild,
-    // so the sweep builds what the descriptor + the catalogue carry today.
+    // so the sweep builds what the descriptor + the catalogue carry today —
+    // the satisfiability oracle rides along (issue #907).
     final dir = await OrbPresetDockerfile.materialize(
       context: context,
       descriptor: descriptor,
+      satisfiable: _pickSatisfiable,
     );
     // The tag's slug is the built context's slug — the same derivation
     // [ensurePresetImage] rides, so the rebuild and the ensure agree on

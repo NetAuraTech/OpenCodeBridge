@@ -1372,16 +1372,17 @@ void main() {
     });
   });
 
-  group('POST /api/orb/spawn — recipe-less pick refusal (spec #846 §5.1, issue #851)', () {
-    // A pick whose catalogue entry carries no install recipe yet (php —
-    // node, python, mysql and go ship recipes; php's lands with its
-    // recipe ticket) is the family's NAMED refusal at the boundary: the
-    // generation refuses with the pick named — never a silently dropped
-    // layer, never the generic 500 — and the refusal is the caller's
-    // typed answer: no record settles (issue #841's window rule), and
-    // nothing spawns: the refusal strikes at generation, before any
-    // docker build (the ensure chain's head reuses the base, then the
-    // generated context refuses the pick).
+  group('POST /api/orb/spawn — the pick carriers (spec #846 §5.1, issues #851/#907)', () {
+    // A pick resolves through either carrier (issue #907): the base image
+    // installs the base-carried entries (php — the generated Dockerfile is
+    // FROM the base alone, no layer), the recipes install the rest. A pick
+    // neither carrier resolves is the family's NAMED refusal at the
+    // boundary — every catalogue entry is satisfiable today, so the
+    // refusal is reached through the builder's oracle seam: the generation
+    // refuses with the pick named, never a silently dropped layer, never
+    // the generic 500 — and the refusal is the caller's typed answer: no
+    // record settles (issue #841's window rule), and nothing spawns: the
+    // refusal strikes at generation, before any docker build.
     late Directory dir;
     late OrbBuildContext context;
     late OrbPresetStore store;
@@ -1389,7 +1390,7 @@ void main() {
     late _FakeDocker docker;
 
     setUp(() async {
-      dir = await Directory.systemTemp.createTemp('orb-spawn-recipe-missing');
+      dir = await Directory.systemTemp.createTemp('orb-spawn-pick-carriers');
       context = OrbBuildContext(dir: dir);
       await context.materialize();
       store = OrbPresetStore(dir: context.presetsDir);
@@ -1402,12 +1403,83 @@ void main() {
       await dir.delete(recursive: true);
     });
 
-    test('a recipe-less pick refuses the spawn with the named refusal, '
-        'settling no record (spec #846 §5.1, issue #851)', () async {
-      // php is a catalogue toolchain the app ships no recipe for yet:
-      // the store accepts the pick (#850 validates against the
+    test(
+      'a base-carried pick resolves through the base image — the spawn '
+      'proceeds on the FROM-base image, stamped with no pins (issue #907)',
+      () async {
+        // php is a catalogue toolchain the base image installs itself: the
+        // store accepts the pick, the generation emits no layer for it —
+        // the generated Dockerfile is FROM the base alone — and the spawn
+        // proceeds: the preset image builds (a bare context), the create
+        // carries the tag, and the answer stamps no toolchain pin (the
+        // php-only preset installs nothing through a recipe — the pins are
+        // the recipes' ARGs).
+        await store.create(name: 'dev', toolchains: ['php']);
+        orbs.listResult = const [];
+        orbs.createResult = _runningOrb();
+        backend.opencode.detailOf = (id) => _detail(id);
+        // The base is present: the ensure chain's head reuses it; the
+        // preset image is missing: one build spawns from the generated
+        // context.
+        docker.runResults.addAll([_presentImage, _imageMissing]);
+        docker.processes.add(_FakeProcess()..exit(0));
+        final server = await serverWith(
+          tasks: OrbTaskService(
+            orbs: orbs,
+            sessions: backend,
+            file: tasksFile,
+            modelService: modelClient,
+            presets: store,
+            presetImages: builder,
+          ),
+        );
+        try {
+          final (status, body) = await _postRaw(
+            server.baseUri,
+            '/api/orb/spawn',
+            jsonEncode({
+              'task': 'do the thing',
+              'session': 'ses_caller',
+              'image': 'dev',
+            }),
+          );
+          expect(status, 201);
+          // The generated context carries no layer for the base-carried
+          // pick — FROM the base alone (issue #907: the base installs it).
+          final generated = File(
+            joinUnderHome(context.imagesDir.path, 'dev/Dockerfile'),
+          ).readAsStringSync();
+          expect(generated, contains('FROM ${context.expectedTag()}'));
+          expect(generated, isNot(contains('ARG ')));
+          expect(generated, isNot(contains('RUN ')));
+          // The create carries the resolved preset tag, and the answer
+          // stamps no toolchain pin.
+          expect(orbs.createImage, context.expectedPresetTag('dev'));
+          final row = jsonDecode(body);
+          expect(row['status'], 'running');
+          expect(row['toolchain'], isEmpty);
+        } finally {
+          await server.stop();
+        }
+      },
+    );
+
+    test('a pick neither carrier resolves refuses the spawn with the named '
+        'refusal, settling no record (issue #907)', () async {
+      // The builder's oracle seam replaces the predicate: php (base-
+      // carried today) is unsatisfiable through it — the generation
+      // refuses with the pick named, never a silently dropped layer,
+      // never the generic 500. The store keeps the real oracle: it
+      // accepts the php pick at create (#850 validates against the
       // catalogue), the generation refuses it.
       await store.create(name: 'dev', toolchains: ['php']);
+      final (run, spawn) = docker.bind();
+      final refusing = OrbImageBuilder(
+        context: context,
+        run: run,
+        spawn: spawn,
+        pickSatisfiable: (name) => name != 'php',
+      );
       orbs.listResult = const [];
       backend.opencode.detailOf = (id) => _detail(id);
       // The base is present: the ensure chain's head reuses it, and the
@@ -1420,7 +1492,7 @@ void main() {
         file: tasksFile,
         modelService: modelClient,
         presets: store,
-        presetImages: builder,
+        presetImages: refusing,
       );
       final server = await serverWith(tasks: tasks);
       try {

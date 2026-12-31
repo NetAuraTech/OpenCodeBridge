@@ -608,14 +608,15 @@ Future<void> _withOrbErrorMapping(
       'details': e.message,
     });
   } on OrbPresetRecipeMissingError catch (e) {
-    // Spec #846 §5.1 / issue #851: a pick whose catalogue entry carries no
-    // install recipe yet is the family's named refusal — 400 naming the
-    // pick and the reason (the recipe lands with the entry's recipe
-    // ticket), never a silently dropped layer and never the generic 500.
-    // The generator's refusal trio beside `invalid_preset` /
-    // `toolchain_unknown` — the code is the family-consistent
+    // Spec #846 §5.1 / issue #851, extended by #907: a pick neither the
+    // base image nor an install recipe carries is the family's named
+    // refusal — 400 naming the pick and the reason (the recipe lands with
+    // the entry's recipe ticket), never a silently dropped layer and never
+    // the generic 500. The generator's refusal trio beside `invalid_preset`
+    // / `toolchain_unknown` — the code is the family-consistent
     // `preset_recipe_missing` (no code is promised for this edge in the
-    // spec, the glossary, or the ticket).
+    // spec, the glossary, or the ticket). The create/bind and image-default
+    // surfaces raise it too (issue #907) — one rule, one code.
     _writeOrbError(response, HttpStatus.badRequest, {
       'error': 'preset_recipe_missing',
       'pick': e.pick,
@@ -752,8 +753,11 @@ Future<void> _handleOrbImageRebuild(
 
 /// The catalogue read (spec #846, issue #847): `GET /api/orb/catalogue`
 /// answers 200 with `{"entries": [...]}` — every catalogue entry with its
-/// name, its kind (`toolchain` or `service`) and its resolved pinned
-/// version, resolved from the embedded Dockerfile's ARG defaults (the
+/// name, its kind (`toolchain` or `service`), its resolved pinned version,
+/// and the additive `satisfiable` field (issue #907: whether a pick of the
+/// entry resolves — the base image carries its install or the app ships an
+/// install recipe, [OrbCatalogue.isSatisfiable]) — resolved from the
+/// embedded Dockerfile's ARG defaults (the
 /// single source of truth — [OrbCatalogue], issue #354). A pure read of the
 /// app's shipped pins: no docker, no build, no mutation — the surface an
 /// image preset picks from. The error shape is the orb family's: the
@@ -784,7 +788,9 @@ Future<void> _handleOrbCatalogue(HttpRequest request) async {
 /// `name`, a non-string pick field, a non-string list entry), 400
 /// `invalid_preset` (an invalid descriptor — the name is not a valid slug,
 /// a catalogue entry in the wrong field), 400 `toolchain_unknown` (a pick
-/// the catalogue does not carry), 409 `preset_name_taken` (the name is
+/// the catalogue does not carry), 400 `preset_recipe_missing` (a pick
+/// neither the base image nor an install recipe carries — issue #907, the
+/// same refusal the generator answers), 409 `preset_name_taken` (the name is
 /// taken — the name is the globally-unique reference key).
 ///
 /// Issue #863's host-only management boundary: the `orb_presets` agent tool
@@ -898,9 +904,9 @@ Future<void> _handleOrbPresetList(
 /// `name`, a non-string pick field, a non-string list entry), 404
 /// `preset_not_found` (the name is not a stored preset — edit never
 /// creates, and a "rename" resolves under a name the tier does not carry),
-/// 400 `invalid_preset` / 400 `toolchain_unknown` (the same descriptor
-/// refusals the create answers; the stored descriptor stays untouched by a
-/// refused edit).
+/// 400 `invalid_preset` / 400 `toolchain_unknown` / 400
+/// `preset_recipe_missing` (the same descriptor refusals the create answers;
+/// the stored descriptor stays untouched by a refused edit).
 ///
 /// Issue #863's host-only management boundary: the `orb_presets` tool
 /// carries the caller's session in `session` — an orb-hosted caller is
@@ -1008,17 +1014,23 @@ Future<void> _handleOrbPresetDelete(
 /// reference must resolve to a **stored** preset
 /// ([OrbPresetStore.require]): a name the preset tier does not carry —
 /// unknown, malformed, the reserved `base` prefix — is the family's named
-/// 404 `preset_not_found`, never a dangling reference stored silently.
+/// 404 `preset_not_found`, never a dangling reference stored silently. The
+/// stored descriptor's picks run through the store's satisfiability rule
+/// (issue #907) before the reference binds — a pick neither the base image
+/// nor an install recipe carries is the family's named 400
+/// `preset_recipe_missing`, never a reference to a preset that could never
+/// build an image.
 ///
 /// Success is a 200 with the stored fact — `{"project": …, "preset": …}`;
 /// a set replaces the project's previous reference (one per project; there
 /// is no clear-default action, spec #846). The named errors: 400
 /// `invalid_body` (a malformed body — a missing, non-string, or empty
 /// `project`/`preset`), 404 `preset_not_found` (the name is not a stored
-/// preset). The project itself is **not** resolved here: the default is
-/// stored for the id as given (a reference of an unknown project is inert —
-/// no spawn resolves it), keeping the endpoints pure filesystem like the
-/// preset ones.
+/// preset), 400 `preset_recipe_missing` (the stored descriptor's picks
+/// resolve through no carrier, issue #907). The project itself is **not**
+/// resolved here: the default is stored for the id as given (a reference of
+/// an unknown project is inert — no spawn resolves it), keeping the
+/// endpoints pure filesystem like the preset ones.
 Future<void> _handleOrbImageDefaultSet(
   HttpRequest request,
   OrbPresetStore presets,
@@ -1035,7 +1047,13 @@ Future<void> _handleOrbImageDefaultSet(
   await _withOrbErrorMapping(response, () async {
     // The reference resolves against the preset tier before it is stored —
     // the named `preset_not_found` refusal, mapped by the family adapter.
-    await presets.require(preset);
+    final descriptor = await presets.require(preset);
+    // Issue #907: the reference cannot bind to a preset whose picks no
+    // image could satisfy — the stored descriptor's picks run through the
+    // store's satisfiability rule (the create/bind validation's), so the
+    // set refuses with the family's named `preset_recipe_missing` rather
+    // than storing a reference to an image that could never build.
+    presets.validateDescriptor(descriptor);
     await imageDefaults.set(project, preset);
     response.statusCode = HttpStatus.ok;
     response.write(jsonEncode({'project': project, 'preset': preset}));
