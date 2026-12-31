@@ -112,8 +112,9 @@ abstract class OrbCatalogue {
       arg: 'PHP_VERSION',
       pin: '8.5',
     ),
-    // flutter — the recipe lands first after the slimming (ADR-0017's
-    // sequencing): until it does, a flutter pick is the named refusal.
+    // flutter — recipe #912: the first recipe to land after the slimming
+    // (ADR-0017's sequencing — flutter first, the repo is a Flutter app);
+    // the SDK pinned to a git tag, shallow-cloned under /opt/flutter.
     OrbCatalogueEntry(
       name: 'flutter',
       kind: OrbCatalogueKind.toolchain,

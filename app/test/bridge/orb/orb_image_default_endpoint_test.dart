@@ -151,6 +151,31 @@ void main() {
       },
     );
 
+    test('a reference to a preset whose pick carries a recipe is accepted — '
+        'flutter (issue #912)', () async {
+      // flutter's recipe landed (#912, ADR-0017's first recipe ticket —
+      // flutter first, the repo is a Flutter app): the set surface's
+      // validation accepts the flutter pick — the reference binds (the
+      // acceptance twin of the recipe-less refusal below).
+      await _postRaw(
+        server.baseUri,
+        'api/orb/presets',
+        jsonEncode({
+          'name': 'dev',
+          'toolchains': ['flutter'],
+        }),
+      );
+
+      final (status, body) = await _postRaw(
+        server.baseUri,
+        'api/orb/image-defaults',
+        jsonEncode({'project': 'prj_1', 'preset': 'dev'}),
+      );
+
+      expect(status, 200);
+      expect(jsonDecode(body), {'project': 'prj_1', 'preset': 'dev'});
+    });
+
     test('an unknown preset name is 404 preset_not_found — and stores '
         'nothing', () async {
       final (status, body) = await _postRaw(

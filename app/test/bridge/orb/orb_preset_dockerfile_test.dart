@@ -149,9 +149,9 @@ void main() {
     test('a pick whose entry carries no install recipe is a named refusal '
         '(issue #907, narrowed by #910 / ADR-0017)', () {
       // The base image carries mechanism only — the recipe is the whole
-      // rule: every catalogue entry the app ships no recipe for (php,
-      // flutter, rust, postgres, redis, typesense, mailhog — their recipes
-      // land entry by entry after the slim, flutter first) is refused at
+      // rule: every catalogue entry the app ships no recipe for (php, rust,
+      // postgres, redis, typesense, mailhog — their recipes land entry by
+      // entry after the slim; flutter's landed with #912) is refused at
       // generation with the pick named, under the REAL oracle: never a
       // silently dropped pick, and the same reason the store's
       // create/bind validation refuses.
@@ -843,6 +843,110 @@ void main() {
         isNot(0),
       );
     });
+  });
+
+  group('the flutter recipe (issue #912)', () {
+    // The flutter pick: a toolchain pick, nothing else — the recipe's layer
+    // in isolation.
+    const flutterDescriptor = <String, Object?>{
+      'name': 'flutter-app',
+      'toolchains': ['flutter'],
+      'services': <String>[],
+      'packages': <String>[],
+      'sources': <String>[],
+    };
+
+    test('the flutter pick generates the SDK clone layer — the tag clone '
+        'under /opt/flutter, the symlinks onto PATH', () {
+      final dockerfile = OrbPresetDockerfile.generate(
+        baseTag: 'orb:base-abc123def456',
+        descriptor: flutterDescriptor,
+      );
+
+      // The catalogue's resolved pin (the entry's Dart constant — the
+      // single source, ADR-0017 / issue #910): the generated ARG carries
+      // exactly the version the Catalogue resolves for the entry — the git
+      // tag the clone answers, no rolling latest (spec §5.1).
+      final flutter = OrbCatalogue.resolved().firstWhere(
+        (row) => row['name'] == 'flutter',
+      );
+      expect(dockerfile, contains('FROM orb:base-abc123def456'));
+      expect(dockerfile, contains('ARG FLUTTER_VERSION=${flutter['version']}'));
+      // The base's pre-slimming flutter layer, ported: the shallow clone
+      // at the pinned tag under /opt/flutter.
+      expect(dockerfile, contains(r'--branch "${FLUTTER_VERSION}"'));
+      expect(
+        dockerfile,
+        contains('https://github.com/flutter/flutter /opt/flutter'),
+      );
+      // The repo's install idiom — no ENV: the SDK's own scripts resolve
+      // their location through the symlinks (verified against the pinned
+      // tag), so bin/flutter + bin/dart ride into /usr/local/bin (the
+      // other recipes' bin trees the same way), and both tools are
+      // exercised at build time.
+      expect(
+        dockerfile,
+        contains('ln -s /opt/flutter/bin/flutter /usr/local/bin/flutter'),
+      );
+      expect(
+        dockerfile,
+        contains('ln -s /opt/flutter/bin/dart /usr/local/bin/dart'),
+      );
+      expect(dockerfile, contains('flutter --version'));
+      expect(dockerfile, contains('dart --version'));
+      // No custom ENV rides — the catalogue recipes' idiom: the SDK's
+      // scripts resolve their own location, the symlinks carry it on PATH.
+      expect(dockerfile, isNot(contains('ENV ')));
+    });
+
+    test(
+      'the flutter pin enforcement fails the build on version drift',
+      () async {
+        // The enforcement mirrors the other recipes' idiom (spec §5.1):
+        // `flutter --version` is grepped against the pin — a drift makes
+        // the grep miss and the RUN (set -e) fail the build. The real tool
+        // answers "Flutter <the version> • channel …" (verified against
+        // the pinned tag — the version on the first line, exactly what the
+        // base's layer's check met). Verified without a build: under
+        // /bin/sh against a fake flutter answering what the real tool
+        // answers.
+        if (skipOnNonPosixHost()) return;
+        final dockerfile = OrbPresetDockerfile.generate(
+          baseTag: 'orb:base-abc123def456',
+          descriptor: flutterDescriptor,
+        );
+        // The enforcement RUN: the generated RUN carrying the pin-check
+        // idiom (the grep against the pin ARG) — exactly one.
+        final enforcement = dockerfileRunInstructions(dockerfile)
+            .where((run) => run.contains('grep -q'))
+            .toList();
+        expect(enforcement, hasLength(1));
+        // The ARG defaults the Dockerfile pins — the environment docker
+        // expands into the build (what the RUN sees).
+        final args = dockerfileArgDefaults(dockerfile);
+        final pin = args['FLUTTER_VERSION']!;
+
+        // The produced version matches the pin: the enforcement passes.
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {'flutter': 'Flutter $pin • channel stable'},
+          ),
+          0,
+        );
+        // A drift: the produced version differs from the pin — the build
+        // fails.
+        expect(
+          await runInstructionUnderShWithFakes(
+            script: enforcement.single,
+            env: args,
+            fakes: {'flutter': 'Flutter 99.0.0 • channel stable'},
+          ),
+          isNot(0),
+        );
+      },
+    );
   });
 
   group('the generated context materializes (issue #851)', () {

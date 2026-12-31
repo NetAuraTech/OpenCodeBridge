@@ -71,12 +71,17 @@ void main() {
       // version output — verified against the tarballs), and go (issue
       // #858), the toolchain whose recipe lands in a preset image: the
       // official dl.google.com/go tarball, pinned to the bare version (no
-      // `v` prefix) with its published sha256 verified before install.
+      // `v` prefix) with its published sha256 verified before install,
+      // and flutter (issue #912), the toolchain whose recipe lands first
+      // after the base slim: the SDK pinned to a git tag, shallow-cloned
+      // under /opt/flutter with its bin tree symlinked onto PATH.
       // The `satisfiable` field (issue #907, narrowed by #910): only the
       // entries the app carries an install recipe for resolve today —
-      // node (#851), python (#857), go (#858), mysql (#859); the other
-      // seven are unsatisfiable until their recipe tickets land (the
-      // recipes land entry by entry after the base slim, flutter first).
+      // node (#851), python (#857), go (#858), mysql (#859) and flutter
+      // (#912 — the first recipe to land after the base slim, ADR-0017's
+      // sequencing: flutter first, the repo is a Flutter app); the other
+      // six are unsatisfiable until their recipe tickets land (php, rust,
+      // postgres, redis, typesense, mailhog).
       const expected = [
         {
           'name': 'node',
@@ -94,7 +99,7 @@ void main() {
           'name': 'flutter',
           'kind': 'toolchain',
           'version': '3.50.1',
-          'satisfiable': false,
+          'satisfiable': true,
         },
         {
           'name': 'rust',
