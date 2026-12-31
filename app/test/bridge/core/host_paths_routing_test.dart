@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:opencodebridge/bridge/core/opencode/afk_skill.dart';
 import 'package:opencodebridge/bridge/core/opencode/opencode_binary.dart';
 import 'package:opencodebridge/bridge/orb/orb_agent_tools.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
@@ -90,6 +91,30 @@ void main() {
       expect(
         dir.path,
         '$linuxHome/.config/opencode/plugins',
+        reason: 'the historical \$HOME shape, now the adapter home',
+      );
+    });
+  });
+
+  group('issue #889: the afk skill routes through the adapter home', () {
+    test('the skills dir hangs off the Windows profile', () {
+      final adapter = FakeHostPlatformAdapter(home: windowsHome);
+      final dir = AfkSkill.hostDir(adapter);
+
+      expect(
+        norm(dir.path),
+        r'C:/Users/dev/.config/opencode/skills/afk',
+        reason: 'the skill dir lives under the profile',
+      );
+    });
+
+    test('the skills dir hangs off the Linux home', () {
+      final adapter = FakeHostPlatformAdapter(home: linuxHome);
+      final dir = AfkSkill.hostDir(adapter);
+
+      expect(
+        dir.path,
+        '$linuxHome/.config/opencode/skills/afk',
         reason: 'the historical \$HOME shape, now the adapter home',
       );
     });
@@ -187,6 +212,14 @@ void main() {
     test('the orb agent tools hang off the ambient adapter home', () {
       expect(
         OrbAgentTools.hostDir().path,
+        startsWith(trimmedHome()),
+        reason: 'the path hangs off the ambient adapter home',
+      );
+    });
+
+    test('the afk skill hangs off the ambient adapter home', () {
+      expect(
+        AfkSkill.hostDir().path,
         startsWith(trimmedHome()),
         reason: 'the path hangs off the ambient adapter home',
       );

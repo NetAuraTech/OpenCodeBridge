@@ -22,8 +22,11 @@
 /// asset lives outside it — in the shared core, consumed by injection at
 /// the composition root.
 ///
-/// This ticket is the content: on its own it changes no runtime behaviour —
-/// the materialization is wired at server-mode startup by issue #889.
+/// The materialization is wired at server-mode startup (issue #889): the
+/// bridge writes the skill into the host's global opencode config next to
+/// the agent tools, so an opencode session on the host discovers and
+/// invokes the `afk` skill — and every orb reaches it through the §6.2
+/// config copy.
 library;
 
 import 'dart:convert';
@@ -64,15 +67,18 @@ abstract class AfkSkill {
 
   /// The SHA-256 hex digests of the bytes of **every previous embedded
   /// version** of each skill file, keyed by file name (issue #141 — the same
-  /// contract [OrbAgentTools.previousDigests] carries). Empty at first
-  /// landing: the skill has never been materialized before issue #889, so
-  /// no install holds a stale copy of any version yet. Every commit that
-  /// edits [files] adds the digest of the version it replaces here — the
-  /// #141 convention — named with its git reference in the comment
-  /// preceding it (the form `tool/check_plugin_digests.dart` certifies for
-  /// the plugin).
+  /// contract [OrbAgentTools.previousDigests] carries): the digests of the
+  /// **materialized runtime values** — the bytes `materialize` writes — the
+  /// #624 newline rule (the runtime value starts at the first code unit; a
+  /// source-span digest matches no install). Every commit that edits [files]
+  /// adds the digest of the version it replaces here — the #141 convention —
+  /// named with its git reference in the comment preceding it.
   static const Map<String, Set<String>> previousDigests = {
-    'SKILL.md': <String>{},
+    // 86c6302 — the body-only SKILL.md issue #888 landed (no discovery
+    // frontmatter yet): the bytes every install materialized from it.
+    'SKILL.md': {
+      '696dc07dd125a222de664111f2dd9fb1cf262607141cbbcdd3df01263d38c11c',
+    },
   };
 
   /// Materialize the embedded skill into [into] (the skill directory,
@@ -88,8 +94,8 @@ abstract class AfkSkill {
   ///   next startup re-materializes it.
   ///
   /// A copy already at the embedded bytes is not rewritten (no churn). The
-  /// startup wiring that calls this lives in issue #889; until then nothing
-  /// calls it and no runtime behaviour changes.
+  /// startup wiring that calls this is in BridgeServer's start (issue
+  /// #889), next to the agent-tools materialization.
   static Future<void> materialize({
     Directory? into,
     HostPlatformAdapter? host,
@@ -118,12 +124,12 @@ abstract class AfkSkill {
   static String _digestOf(String content) =>
       sha256.convert(utf8.encode(content)).toString();
 
-  /// The skill body (issue #888): the standing operational rules of the
-  /// agent-side AFK operator, plain markdown. The discovery frontmatter
-  /// (`name` / `description` — required in practice for opencode to
-  /// advertise the skill to the model) rides the materialization change
-  /// (issue #889), which also records this body's digest as the first
-  /// [previousDigests] entry it replaces.
+  /// The skill source (issue #888; the discovery frontmatter added by issue
+  /// #889): the frontmatter — `name` / `description`, what opencode reads to
+  /// advertise the skill to the model — over the body, the standing
+  /// operational rules of the agent-side AFK operator. The body-only version
+  /// this change replaces (86c6302, issue #888's content-only landing) is
+  /// the first [previousDigests] entry.
   ///
   /// The rules are for the **agent-side** operator that runs the watch
   /// loop itself — not the bridge-resident-session model the retired
@@ -133,7 +139,11 @@ abstract class AfkSkill {
   /// dispatch-into-orbs discipline, the tracker conventions — and the
   /// watcher recipe, the seen state, and the wake-on-new-issue loop are
   /// new.
-  static const String _skill = r'''
+  static const String _skill = r'''---
+name: afk
+description: Work the project's tracker unattended as the AFK operator — invoke when the human wants the ready-for-agent issues worked while they are away. The session watches the label in the background, dispatches each new issue into an orb, and narrates the run on the issue.
+---
+
 You are the AFK operator: the agent-side watcher of the project's
 tracker. The human invoked this skill to have the tracker worked
 unattended — there is no bridge feeding you, no resident session, no

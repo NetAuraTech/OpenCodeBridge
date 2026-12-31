@@ -1,16 +1,22 @@
-// The `afk` skill's standing operational rules (issue #888): the embedded
-// asset — the watcher recipe, the wake-on-new-issue loop, the seen state,
-// the human boundary — pinned verbatim. The rules are the deliverable: a
-// dropped or reworded rule fails here, not just "a string exists". The
-// body wraps its lines, so the pins read the rule text whole through
-// [flat] (whitespace runs collapsed) — the wrapping does not matter, the
-// words do.
+// The `afk` skill asset (issues #888/#889): the embedded content — the
+// discovery frontmatter over the standing operational rules (the watcher
+// recipe, the wake-on-new-issue loop, the seen state, the human boundary)
+// — pinned verbatim. The rules are the deliverable: a dropped or reworded
+// rule fails here, not just "a string exists". The body wraps its lines, so
+// the pins read the rule text whole through [flat] (whitespace runs
+// collapsed) — the wrapping does not matter, the words do. The refresh
+// contract (issue #141, mirrored from [OrbAgentTools]) is pinned through
+// the stale v1 fixture: create / stale-refresh / hand-edited-wins /
+// no-churn.
 
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/core/opencode/afk_skill.dart';
+
+import 'stale_afk_skill_v1_fixture.dart';
 
 /// The content with every whitespace run collapsed to one space: the
 /// verbatim pins assert on the rule sentences whole.
@@ -22,6 +28,16 @@ void main() {
   // the full string).
   String digestOf(String content) =>
       sha256.convert(utf8.encode(content)).toString();
+
+  late Directory temp;
+
+  setUp(() async {
+    temp = await Directory.systemTemp.createTemp('afk-skill');
+  });
+
+  tearDown(() async {
+    await temp.delete(recursive: true);
+  });
 
   test('the asset carries exactly one file: SKILL.md (issue #888)', () {
     // The directory form: skills/afk/SKILL.md — the path yields the
@@ -275,19 +291,104 @@ void main() {
     );
   });
 
-  test('previousDigests records no version at first landing, and never the '
+  test('previousDigests records the version #889 replaces, and never the '
       'current one (issue #141)', () {
     final digests = AfkSkill.previousDigests['SKILL.md']!;
-    // The skill has never been materialized before issue #889: no
-    // install holds a stale copy of any version, so the set is empty.
-    // Every commit that edits `files` adds the replaced version's
-    // digest here (the #141 convention).
-    expect(digests, isEmpty);
+    // The body-only SKILL.md issue #888 landed (86c6302 — no discovery
+    // frontmatter yet): the bytes every install materialized from it. The
+    // recorded digest is the runtime value's SHA-256 — the #624 newline
+    // rule (the runtime value starts at the first code unit; a source-span
+    // digest matches no install). The fixture pins those bytes
+    // byte-for-byte, so the membership pin ties the recorded digest to
+    // them; the literal ties it to the known value.
+    expect(
+      digests,
+      contains(digestOf(staleAfkSkillV1)),
+      reason: 'the replaced version (86c6302, body-only) is recorded',
+    );
+    expect(
+      digests,
+      contains(
+        '696dc07dd125a222de664111f2dd9fb1cf262607141cbbcdd3df01263d38c11c',
+      ),
+      reason: 'the recorded digest is the #888 runtime value\'s SHA-256',
+    );
     // The convention's other direction: the current embedded version's
     // digest is not recorded — only replaced versions are.
     expect(
       digests.contains(digestOf(AfkSkill.files['SKILL.md']!)),
       isNot(isTrue),
+    );
+  });
+
+  test('the skill carries the discovery frontmatter (issue #889)', () {
+    final content = AfkSkill.files['SKILL.md']!;
+    // opencode advertises a skill from its frontmatter: `name` (matching
+    // the directory form's path-derived ID) and `description` — what the
+    // model reads to decide when to invoke it. The body alone is not
+    // advertised.
+    expect(content, startsWith('---\nname: afk\n'));
+    expect(
+      content,
+      contains(
+        "description: Work the project's tracker unattended as the AFK "
+        'operator — invoke when the human wants the ready-for-agent issues '
+        'worked while they are away.',
+      ),
+    );
+    // The frontmatter closes before the body's first rule.
+    final close = content.indexOf('\n---\n', 4);
+    expect(close, isPositive, reason: 'the frontmatter block closes');
+    expect(
+      content.substring(close + 5).trimLeft(),
+      startsWith('You are the AFK operator'),
+      reason: 'the body follows the frontmatter',
+    );
+  });
+
+  test('materialize creates the skill when absent (issue #141)', () async {
+    await AfkSkill.materialize(into: temp);
+
+    final file = File('${temp.path}/SKILL.md');
+    expect(file.existsSync(), isTrue);
+    expect(file.readAsStringSync(), AfkSkill.files['SKILL.md']);
+  });
+
+  test(
+    'materialize refreshes a stale untouched copy in place (issue #141)',
+    () async {
+      // The #888 landing materialized exactly the fixture's bytes (the
+      // body-only SKILL.md); the user never touched the file. The recorded
+      // digest recognizes them, so the frontmatter-riding version replaces
+      // it in place — otherwise every install holds the old body-only copy
+      // and never discovers the skill (#141's frozen-install class).
+      final file = File('${temp.path}/SKILL.md')
+        ..writeAsStringSync(staleAfkSkillV1);
+      await AfkSkill.materialize(into: temp);
+      expect(file.readAsStringSync(), AfkSkill.files['SKILL.md']);
+    },
+  );
+
+  test('materialize leaves a hand-edited copy alone (issue #141)', () async {
+    // User-tuned: the old materialization plus the user's own line.
+    // Refreshing it would overwrite the tuning — the on-disk copy wins.
+    final tuned = '$staleAfkSkillV1<!-- my tuning -->\n';
+    final file = File('${temp.path}/SKILL.md')..writeAsStringSync(tuned);
+    await AfkSkill.materialize(into: temp);
+    expect(file.readAsStringSync(), tuned);
+  });
+
+  test('materialize keeps the current copy byte-identical, without rewriting '
+      'it (issue #141)', () async {
+    final file = File('${temp.path}/SKILL.md')
+      ..writeAsStringSync(AfkSkill.files['SKILL.md']!)
+      ..setLastModifiedSync(DateTime(2026, 1, 1));
+    await AfkSkill.materialize(into: temp);
+    expect(file.readAsStringSync(), AfkSkill.files['SKILL.md']);
+    expect(
+      file.statSync().modified,
+      DateTime(2026, 1, 1), // No touch: the write is a no-op when the
+      // on-disk bytes already are the embedded ones.
     );
   });
 }

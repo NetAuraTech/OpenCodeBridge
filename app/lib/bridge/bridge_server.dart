@@ -36,6 +36,7 @@ import 'sessions/http/sessions_http.dart';
 import '../core/host/host_platform_adapter.dart';
 import '../core/host/host_platform_adapter_selector.dart';
 import '../core/host/host_path_join.dart';
+import 'core/opencode/afk_skill.dart';
 import 'core/opencode/opencode_cli.dart';
 import 'core/opencode/opencode_descriptor_bootstrap.dart';
 import 'core/opencode/opencode_http_service.dart';
@@ -475,6 +476,15 @@ class BridgeServer {
     // (§6.2). A failure degrades: the spawn endpoints still serve.
     try {
       await OrbAgentTools.materialize(host: hostAdapter);
+    } catch (_) {}
+    // The `afk` skill (issues #888/#889): materialized into the host's
+    // global opencode config skills dir (`~/.config/opencode/skills/afk`)
+    // at startup with the same refresh contract (issue #141), so a host
+    // opencode session discovers and invokes the skill — and every orb
+    // reaches it through the §6.2 config copy (which carries
+    // `~/.config/opencode`). A failure degrades: startup continues.
+    try {
+      await AfkSkill.materialize(host: hostAdapter);
     } catch (_) {}
     final orbBuilder =
         orb ??
