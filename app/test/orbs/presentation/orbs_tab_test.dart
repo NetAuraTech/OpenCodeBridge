@@ -336,6 +336,11 @@ class _FakeOrbsRepository extends OrbsRepository {
   List<OrbCatalogueRow> catalogue = const [];
   List<OrbStackRow> stacks = const [];
 
+  /// The (issue #892) wizard's detection project: the ids [listStacks]
+  /// was called with — the create-orb gate passes the create's pick
+  /// (#874), the invitation's row action passes its row's project (#892).
+  final List<String> stackProjectIds = [];
+
   var listCalls = 0;
   final List<bool> listIncludePr = [];
   final List<(String, String)> createdRequests = [];
@@ -578,6 +583,7 @@ class _FakeOrbsRepository extends OrbsRepository {
 
   @override
   Future<List<OrbStackRow>> listStacks(String projectId) async {
+    stackProjectIds.add(projectId);
     return stacks;
   }
 }
@@ -748,6 +754,19 @@ Future<void> _openWizard(WidgetTester tester) async {
 /// clock has to advance past it — the same pattern as [_openWizard].
 Future<void> _openTutorial(WidgetTester tester) async {
   await tester.tap(find.byKey(const ValueKey('invitation-tutorial-trigger')));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
+  await tester.pump();
+}
+
+/// The invitation row's wizard action (issue #892) opens the preset
+/// wizard over the row's project: the sheet slides in over the default
+/// 250 ms bottom-sheet animation — the same pattern as [_openWizard].
+Future<void> _openInvitationWizard(
+  WidgetTester tester,
+  String projectId,
+) async {
+  await tester.tap(find.byKey(ValueKey('invitation-wizard-$projectId')));
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
   await tester.pump();
@@ -2111,27 +2130,34 @@ void main() {
         (tester) async {
           final tab = await _pumpTab(tester, projects: [_projectNoDefault]);
 
-          // The section's controls are its fold toggle and the tutorial
-          // trigger (issue #873): no dismiss button, no snooze control —
-          // the invitation IS the migration UX (there is no "seen" state
-          // anywhere).
+          // The section's controls are its fold toggle, the tutorial
+          // trigger (issue #873) and the listed row's wizard action
+          // (issue #892): no dismiss button, no snooze control — the
+          // invitation IS the migration UX (there is no "seen" state
+          // anywhere). The controls are pinned by count: the one listed
+          // project carries exactly one button (the wizard action — a
+          // dismiss or a snooze would add another) and three InkWells
+          // (the fold toggle, the tutorial trigger and the row action's
+          // tap target).
           expect(
             find.descendant(
               of: find.byKey(const ValueKey('invitation-section')),
               matching: find.byType(TextButton),
             ),
-            findsNothing,
-            reason: 'the section carries no dismiss or snooze button',
+            findsNWidgets(1),
+            reason:
+                'the row carries its wizard action (issue #892) — the '
+                'section carries no dismiss or snooze button',
           );
           expect(
             find.descendant(
               of: find.byKey(const ValueKey('invitation-section')),
               matching: find.byType(InkWell),
             ),
-            findsNWidgets(2),
+            findsNWidgets(3),
             reason:
-                'the fold toggle and the tutorial trigger are the '
-                'section\'s controls',
+                'the fold toggle, the tutorial trigger and the row '
+                'wizard action are the section\'s controls',
           );
 
           // Persistence: giving the project a default hides the section on
@@ -2202,6 +2228,102 @@ void main() {
         );
         expect(find.text('Projets sans défaut d’image'), findsOneWidget);
         expect(find.text('Projects without an image default'), findsNothing);
+        // The row's wizard action (issue #892) renders in French too.
+        expect(
+          find.text('Ouvrir l’assistant de préréglage d’image'),
+          findsOneWidget,
+        );
+      });
+    });
+
+    group('invitation wizard action (issue #892)', () {
+      testWidgets(
+        'the row action opens the preset wizard over the row’s project',
+        (tester) async {
+          final tab = await _pumpTab(
+            tester,
+            projects: [_projectNoDefault],
+            presets: [_webStackPreset],
+          );
+
+          // The action stands on the row (issue #892, GLOSSARY:
+          // Invitation — the invitation's action opening the preset
+          // wizard), alongside the tutorial trigger…
+          expect(
+            find.byKey(const ValueKey('invitation-wizard-p2')),
+            findsOneWidget,
+          );
+          expect(find.text('Open the preset wizard'), findsOneWidget);
+
+          await _openInvitationWizard(tester, 'p2');
+          await tester.pumpAndSettle();
+
+          // …and it opens the SAME wizard surface (#868–#871) through
+          // the create-orb gate's idiom (#874): the sheet stands, and
+          // the detection read names the row's project — the wizard acts
+          // on it (the image default is the project's).
+          expect(
+            find.byKey(const ValueKey('preset-wizard-source-section')),
+            findsOneWidget,
+          );
+          expect(tab.orbs.stackProjectIds, contains('p2'));
+          // The invitation's action configures, it does not create: no
+          // orb was fired.
+          expect(tab.orbs.createdRequests, isEmpty);
+        },
+      );
+
+      testWidgets('configuring through the row action takes the row — the '
+          'invitation follows the data', (tester) async {
+        final tab = await _pumpTab(
+          tester,
+          projects: [_projectNoDefault],
+          presets: [_webStackPreset],
+        );
+
+        await _openInvitationWizard(tester, 'p2');
+        await tester.pumpAndSettle();
+
+        // The wizard confirms over the row's project (#871's output):
+        // the pick binds as the project's image default.
+        await tester.tap(find.byKey(const ValueKey('preset-source-web-stack')));
+        await tester.pump();
+        final confirm = find.byKey(const ValueKey('preset-wizard-confirm'));
+        await tester.ensureVisible(confirm);
+        await tester.tap(confirm);
+        await tester.pumpAndSettle();
+        expect(tab.orbs.binds, [('p2', 'web-stack')]);
+        expect(
+          find.byKey(const ValueKey('preset-wizard-bound')),
+          findsOneWidget,
+        );
+
+        // Closing the wizard: the invitation re-reads on the return
+        // (issue #872's contract — its presence follows the data): the
+        // project now carries a default, so its row and the section
+        // behind the sheet go.
+        await tester.tap(find.byKey(const ValueKey('preset-wizard-close')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('invitation-section')), findsNothing);
+      });
+
+      testWidgets('declining the row action leaves the invitation standing', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(tester, projects: [_projectNoDefault]);
+
+        await _openInvitationWizard(tester, 'p2');
+        await tester.pumpAndSettle();
+
+        // The human closes the wizard without configuring: nothing was
+        // bound, and the re-read keeps the row — the invitation is
+        // persistent (issue #872), the action is an entry point, not
+        // a dismissal.
+        expect(tab.orbs.binds, isEmpty);
+        expect(
+          find.byKey(const ValueKey('invitation-project-p2')),
+          findsOneWidget,
+        );
       });
     });
 
