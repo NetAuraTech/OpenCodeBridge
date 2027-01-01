@@ -7,6 +7,7 @@ import '../../bridge/events/bridge_event.dart';
 import '../../core/app/app_providers.dart';
 import '../../core/ui/centered_message.dart';
 import '../../core/ui/components/action_button.dart';
+import '../../core/ui/components/app_card.dart';
 import '../../core/ui/locale.dart';
 import '../../core/ui/theme.dart';
 import '../../settings/settings_providers.dart';
@@ -404,7 +405,7 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                 : maxWidth - 2 * gridPadding;
             final cellInnerWidth =
                 (zoneWidth - (columns - 1) * gridPadding) / columns -
-                2 * cardPadding;
+                2 * appCardPadding;
             final cardExtent = orbs.isEmpty
                 ? 0.0
                 : orbs

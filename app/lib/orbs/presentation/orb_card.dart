@@ -21,19 +21,13 @@ import 'orb_detail_sheet.dart';
 const double gridPadding = mockupSpacing;
 const double cardWidth = 280;
 
-/// The card's inner padding: the app's card padding ([appCardPadding]) — the
-/// one card padding every card in the app carries. The grid works the cell's
-/// inner width out of it when it sizes a cell from the card's content
-/// ([orbCardHeight]).
-const double cardPadding = appCardPadding;
-
 /// The card's deterministic row heights (the #917 follow-up): the grid
 /// sizes a card's cell to its content ([orbCardHeight]) instead of one
 /// fixed height that left a void under a stopped orb's buttons. Each row
 /// the card draws reports a fixed height here, each carrying slack over the
 /// rendered line (font metrics differ per platform); the slack lands in the
 /// actions row's Spacer, never as an overflow.
-const double cardPaddingHeight = 2 * cardPadding;
+const double cardPaddingHeight = 2 * appCardPadding;
 // The card's fixed rows, with slack over the rendered line in either font
 // environment (the test font's tap-target floor and the live font differ);
 // the slack lands as breathing room below the danger line, never as a void
@@ -116,6 +110,11 @@ class OrbCardState extends ConsumerState<OrbCard> {
       child: InkWell(
         onTap: () => _cardTap(orb),
         borderRadius: BorderRadius.circular(12),
+        // The card's tap ink stays off (issue #926's review): the shell
+        // Material would paint the splash where the opaque Container used
+        // to hide it — the card reads its tap through the highlight, not
+        // through ink.
+        splashFactory: NoSplash.splashFactory,
         child: AppCard(
           key: ValueKey('orb-${orb.id}'),
           // The card sits flush in its grid cell: the grid's spacing carries

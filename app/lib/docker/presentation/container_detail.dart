@@ -657,6 +657,10 @@ class _InspectExpandableState extends State<_InspectExpandable> {
         InkWell(
           onTap: () => setState(() => _open = !_open),
           borderRadius: BorderRadius.circular(mockupButtonRadius),
+          // The header's tap ink stays off (issue #926's review): the card
+          // shell Material would paint the splash where the opaque Container
+          // used to hide it — the header reads its tap through the chevron.
+          splashFactory: NoSplash.splashFactory,
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 4),
             child: Row(

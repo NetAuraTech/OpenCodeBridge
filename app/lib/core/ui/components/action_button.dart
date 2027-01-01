@@ -4,18 +4,19 @@ import '../theme.dart';
 
 /// The app's button family (issue #926): the one button widget every
 /// presentation surface renders through — the filled primary, the outlined
-/// secondaries, the danger pair (outlined in the error color for the routine
-/// destructive actions, plain text in it for the card's Force delete), and
-/// the plain text button — so the family's weight (the rounded rectangle
-/// shape, the label's padding, the compact minimum height) is carried once,
-/// here, instead of re-declared at every call site.
+/// secondaries, and the danger pair (outlined in the error color for the
+/// routine destructive actions, plain text in it for the card's Force
+/// delete) — so the family's weight (the rounded rectangle shape, the
+/// label's padding, the compact minimum height) is carried once, here,
+/// instead of re-declared at every call site.
 ///
-/// The geometry mirrors the theme's button-family tokens exactly (the
-/// [mockupButtonRadius] shape, the label padding, the compact height of the
-/// theme's button styles), so the themed app reads unchanged — the widget
-/// carries them explicitly because the widget tests pump a stock
-/// [MaterialApp], where the theme's tokens would not apply and the M3
-/// default 40px buttons would overflow the fixed card rows.
+/// The geometry reads the theme's button-family tokens ([mockupButtonRadius],
+/// [mockupButtonPadding], [mockupButtonMinimumSize]) — the one source of
+/// truth, so the widget family and the theme styles cannot silently diverge —
+/// and carries them on the widget rather than resolving them through
+/// [Theme.of], because the widget tests pump a stock [MaterialApp], where
+/// the theme's tokens would not apply and the M3 default 40px buttons would
+/// overflow the fixed card rows.
 ///
 /// [compact] carries the compact label size (12px) the dense surfaces use
 /// (the orb card's actions, the docker rows, the compose buttons, the
@@ -42,9 +43,9 @@ class ActionButton extends StatelessWidget {
   });
 
   /// Where the button sits in the family's hierarchy: the [filled] primary,
-  /// the [outlined] secondary, [danger] (outlined in the error color),
+  /// the [outlined] secondary, [danger] (outlined in the error color), and
   /// [dangerText] (plain text in the error color — the orb card's Force
-  /// delete), and the plain [text] button.
+  /// delete).
   final ActionButtonVariant variant;
 
   /// The button's content: the label [Text], or the busy spinner.
@@ -62,16 +63,12 @@ class ActionButton extends StatelessWidget {
   /// [ActionButton] itself).
   final Key? buttonKey;
 
-  // The family's geometry — the theme's button-family tokens, carried on the
-  // widget so the themed app and the stock-theme tests render it alike.
+  // The family's shape — the theme's [mockupButtonRadius] token; the padding
+  // and the minimum height read the theme's [mockupButtonPadding] /
+  // [mockupButtonMinimumSize] tokens straight in the styles below.
   static const RoundedRectangleBorder _shape = RoundedRectangleBorder(
     borderRadius: BorderRadius.all(Radius.circular(mockupButtonRadius)),
   );
-  static const EdgeInsets _padding = EdgeInsets.symmetric(
-    horizontal: 18,
-    vertical: 8,
-  );
-  static const Size _minimumSize = Size(0, 32);
 
   @override
   Widget build(BuildContext context) {
@@ -81,35 +78,29 @@ class ActionButton extends StatelessWidget {
       ActionButtonVariant.filled => FilledButton.styleFrom(
         textStyle: textStyle,
         shape: _shape,
-        padding: _padding,
-        minimumSize: _minimumSize,
+        padding: mockupButtonPadding,
+        minimumSize: mockupButtonMinimumSize,
       ),
       ActionButtonVariant.outlined => OutlinedButton.styleFrom(
         textStyle: textStyle,
         shape: _shape,
-        padding: _padding,
-        minimumSize: _minimumSize,
+        padding: mockupButtonPadding,
+        minimumSize: mockupButtonMinimumSize,
       ),
       ActionButtonVariant.danger => OutlinedButton.styleFrom(
         textStyle: textStyle,
         shape: _shape,
-        padding: _padding,
-        minimumSize: _minimumSize,
+        padding: mockupButtonPadding,
+        minimumSize: mockupButtonMinimumSize,
         foregroundColor: scheme.error,
         side: BorderSide(color: scheme.error),
       ),
       ActionButtonVariant.dangerText => TextButton.styleFrom(
         textStyle: textStyle,
         shape: _shape,
-        padding: _padding,
-        minimumSize: _minimumSize,
+        padding: mockupButtonPadding,
+        minimumSize: mockupButtonMinimumSize,
         foregroundColor: scheme.error,
-      ),
-      ActionButtonVariant.text => TextButton.styleFrom(
-        textStyle: textStyle,
-        shape: _shape,
-        padding: _padding,
-        minimumSize: _minimumSize,
       ),
     };
     final leading = icon;
@@ -129,22 +120,10 @@ class ActionButton extends StatelessWidget {
                 label: child,
                 style: style,
               ),
-      ActionButtonVariant.outlined =>
-        leading == null
-            ? OutlinedButton(
-                key: buttonKey,
-                onPressed: onPressed,
-                style: style,
-                child: child,
-              )
-            : OutlinedButton.icon(
-                key: buttonKey,
-                onPressed: onPressed,
-                icon: leading,
-                label: child,
-                style: style,
-              ),
-      ActionButtonVariant.danger =>
+      // The outlined secondary and the outlined danger render the same
+      // button kind — their difference is the style above (the error color
+      // and the side).
+      ActionButtonVariant.outlined || ActionButtonVariant.danger =>
         leading == null
             ? OutlinedButton(
                 key: buttonKey,
@@ -174,21 +153,6 @@ class ActionButton extends StatelessWidget {
                 label: child,
                 style: style,
               ),
-      ActionButtonVariant.text =>
-        leading == null
-            ? TextButton(
-                key: buttonKey,
-                onPressed: onPressed,
-                style: style,
-                child: child,
-              )
-            : TextButton.icon(
-                key: buttonKey,
-                onPressed: onPressed,
-                icon: leading,
-                label: child,
-                style: style,
-              ),
     };
   }
 }
@@ -197,7 +161,7 @@ class ActionButton extends StatelessWidget {
 /// [filled] primary (the one action the state makes meaningful), the
 /// [outlined] secondaries, [danger] (outlined in the error color — the
 /// destructive routine actions: the container detail's stop, the tunnel
-/// daemon stop, the profile and preset deletes), [dangerText] (plain text in
-/// the error color — the orb card's Force delete, which reads as a risk and
-/// not as a routine action), and the plain [text] button.
-enum ActionButtonVariant { filled, outlined, danger, dangerText, text }
+/// daemon stop, the profile and preset deletes), and [dangerText] (plain text
+/// in the error color — the orb card's Force delete, which reads as a risk
+/// and not as a routine action).
+enum ActionButtonVariant { filled, outlined, danger, dangerText }

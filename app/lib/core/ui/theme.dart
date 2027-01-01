@@ -16,6 +16,17 @@ final ThemeData darkTheme = _withMockupButtonFamily(ThemeData.dark());
 /// style), and the label keeps a comfortable margin inside every button.
 const double mockupButtonRadius = 8;
 
+/// The mockup's button family geometry (the #917 follow-up): the label's
+/// padding and the compact minimum height every button kind carries. The
+/// one source the button family widget (`ActionButton`) reads too — the
+/// theme styles and the widget family share the token, so neither can
+/// silently diverge when one is edited.
+const EdgeInsets mockupButtonPadding = EdgeInsets.symmetric(
+  horizontal: 18,
+  vertical: 8,
+);
+const Size mockupButtonMinimumSize = Size(0, 32);
+
 /// The app's **gap unit** (the #917 follow-up): the one spacing value between
 /// distinct elements — rows, sections, zones, a divider's breathing room —
 /// in every tab, so the whole app breathes at a single rhythm (the same 8 the
@@ -43,8 +54,6 @@ ThemeData _withMockupButtonFamily(ThemeData base) {
   final shape = RoundedRectangleBorder(
     borderRadius: BorderRadius.circular(mockupButtonRadius),
   );
-  const padding = EdgeInsets.symmetric(horizontal: 18, vertical: 8);
-  const minimumSize = Size(0, 32);
   // The input family token (the #917 follow-up, app-wide): every field
   // reads as the settings page's inputs — an outlined rounded box at the
   // button radius in the hairline outline color, filled with the app's
@@ -58,22 +67,22 @@ ThemeData _withMockupButtonFamily(ThemeData base) {
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         shape: shape,
-        padding: padding,
-        minimumSize: minimumSize,
+        padding: mockupButtonPadding,
+        minimumSize: mockupButtonMinimumSize,
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         shape: shape,
-        padding: padding,
-        minimumSize: minimumSize,
+        padding: mockupButtonPadding,
+        minimumSize: mockupButtonMinimumSize,
       ),
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
         shape: shape,
-        padding: padding,
-        minimumSize: minimumSize,
+        padding: mockupButtonPadding,
+        minimumSize: mockupButtonMinimumSize,
       ),
     ),
     inputDecorationTheme: InputDecorationThemeData(

@@ -110,6 +110,10 @@ class InvitationSection extends ConsumerWidget {
               key: const ValueKey('invitation-toggle'),
               onTap: () =>
                   ref.read(orbInvitationProvider.notifier).toggleCollapsed(),
+              // The section's tap ink stays off (issue #926's review): the
+              // shell Material would paint the splash where the opaque
+              // Container used to hide it.
+              splashFactory: NoSplash.splashFactory,
               child: Row(
                 children: [
                   Icon(
@@ -146,6 +150,9 @@ class InvitationSection extends ConsumerWidget {
             InkWell(
               key: const ValueKey('invitation-tutorial-trigger'),
               onTap: () => showImagePresetTutorial(context),
+              // The section's tap ink stays off (issue #926's review), as
+              // on the fold toggle above.
+              splashFactory: NoSplash.splashFactory,
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Text(

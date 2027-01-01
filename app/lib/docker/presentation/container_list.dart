@@ -118,6 +118,10 @@ class DockerContainerCard extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(12),
+        // The card's tap ink stays off (issue #926's review): the shell
+        // Material would paint the splash where the opaque Container used
+        // to hide it — the card reads its tap by opening the detail.
+        splashFactory: NoSplash.splashFactory,
         child: Padding(
           padding: const EdgeInsets.all(dockerGridPadding / 2),
           child: AppCard(

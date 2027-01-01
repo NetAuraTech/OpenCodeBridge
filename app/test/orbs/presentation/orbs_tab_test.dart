@@ -836,6 +836,23 @@ Future<void> _submitWizard(WidgetTester tester, String name) async {
   await tester.pump();
 }
 
+/// The card shell's rendered border side (issue #926's review): the AppCard
+/// paints its border through the shell Material's shape — the highlight
+/// swaps it for the amber hairline at twice the width, the look the
+/// Container's BoxDecoration border used to carry, so the rendered border
+/// stays pinned here as it was.
+BorderSide _shellBorder(WidgetTester tester) {
+  final shell = tester.widget<Material>(
+    find
+        .descendant(
+          of: find.byKey(const ValueKey('orb-orb_1')),
+          matching: find.byType(Material),
+        )
+        .first,
+  );
+  return (shell.shape! as RoundedRectangleBorder).side;
+}
+
 /// How many action buttons the card of [orbId] carries.
 int _actionsOf(WidgetTester tester, String orbId) => find
     .byWidgetPredicate(
@@ -3131,6 +3148,12 @@ void main() {
           find.byKey(const ValueKey('orb-orb_1')),
         );
         expect(card.highlighted, isTrue);
+        // The rendered look stays pinned: the amber border at twice the
+        // width (the BoxDecoration border the Container shell used to
+        // carry).
+        final border = _shellBorder(tester);
+        expect(border.color, Colors.amber);
+        expect(border.width, 2);
       });
 
       testWidgets(
@@ -3166,6 +3189,11 @@ void main() {
             find.byKey(const ValueKey('orb-orb_1')),
           );
           expect(card.highlighted, isTrue);
+          // The rendered look stays pinned: the amber border at twice the
+          // width.
+          final border = _shellBorder(tester);
+          expect(border.color, Colors.amber);
+          expect(border.width, 2);
           // The one-shot is consumed after the frame (the tab reported the
           // highlight applied).
           expect(container.read(homeNavigationProvider).orbHighlight, isNull);
@@ -3182,8 +3210,10 @@ void main() {
             find.byKey(const ValueKey('orb-orb_1')),
           );
           // At rest the card is not highlighted (issue #917) — the highlight
-          // only swaps the shell's border for the amber one.
+          // only swaps the shell's border for the amber one, and the rest
+          // border stays pinned as not-amber (the rendered look).
           expect(cleared.highlighted, isFalse);
+          expect(_shellBorder(tester).color, isNot(Colors.amber));
         },
       );
     });
