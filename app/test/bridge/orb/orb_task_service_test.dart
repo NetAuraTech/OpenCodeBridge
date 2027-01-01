@@ -543,6 +543,42 @@ void main() {
     }
   }
 
+  /// The scripted #928 sequence, up to the arm: a dispatch settles clean
+  /// (its completion landed, nothing owed) and the message on its session
+  /// mints the fresh lifecycle beside it — the sequence the two identity
+  /// tests below drive. The arm happens before the fresh lifecycle settles,
+  /// so a test can pin the armed record's shape or wait for its settle.
+  Future<(OrbTask, OrbTask)> scriptSettleAndArm() async {
+    scriptCompletedTask();
+    final dispatched = await service.spawn(
+      task: 'do the thing',
+      callerSession: 'ses_caller',
+      dispatchId: 'disp_1',
+    );
+    await until(() => dispatched.isDone);
+    await untilFacts(dispatched.id, owed: false, sent: false);
+    final armed = await service.startMessageLifecycle(
+      orbId: 'a1b2c3',
+      session: dispatched.session,
+      text: 'second turn',
+      callerSession: 'ses_caller',
+    );
+    return (dispatched, armed);
+  }
+
+  /// The identity facts a fresh lifecycle carries over from the settled
+  /// record — the message joins the same orb, session, and caller. The
+  /// comparison lives here once: the #928 tests compare against it, never
+  /// re-quote it.
+  void expectCarriedIdentity(OrbTask resumed, OrbTask dispatched) {
+    expect(resumed.orb, dispatched.orb);
+    expect(resumed.project, dispatched.project);
+    expect(resumed.orbName, dispatched.orbName);
+    expect(resumed.branch, dispatched.branch);
+    expect(resumed.session, dispatched.session);
+    expect(resumed.callerSession, dispatched.callerSession);
+  }
+
   group('wake-or-create', () {
     test('no orb in the project creates one named from the task', () async {
       orbs.listResult = const [];
@@ -2223,13 +2259,18 @@ void main() {
   // without a `completed` timestamp) holds the task back whatever the active
   // list says; the persisted-error settle carries the real failure; the
   // stalled valve unblocks an orphaned stream. Issue #928 retired #673's
-  // second gap (the resume re-arm): a settled task is never re-armed on its
-  // own — the session going active again is not a signal; a new lifecycle
-  // starts with a new message (pinned below, and in the issue #928 group).
-  // Issue #833's resume-watch crash test went with the watch: its crash
-  // site (the watch's detail read) is gone, and the settled branch's guard
-  // stays for the delivery retry (the same unawaited-pass shape is pinned
-  // at the composite level by issue #837's tests).
+  // second gap (the resume re-arm), by decision: a settled task is never
+  // re-armed on its own — the session going active again is not a signal;
+  // a new lifecycle starts with a new message (pinned below, and in the
+  // issue #928 group). The completion notification follows the
+  // message-driven lifecycle; a human-driven resume in the app UI is out of
+  // scope for orchestrator notification (the human is looking at the app
+  // directly). Issue #833's resume-watch crash test went with the watch:
+  // its crash site (the watch's detail read) is gone, and the settled
+  // branch's guard stays for the delivery retry (the same unawaited-pass
+  // shape is pinned at the composite level by issue #837's tests, and the
+  // guard's contract on the surviving path is pinned in the issue #928
+  // group).
   group('the premature settle (issue #673)', () {
     /// An assistant message mid-step: no `completed` timestamp (the step is
     /// streaming, or waiting out a scheduled retry).
@@ -2433,11 +2474,13 @@ void main() {
       expect(task.status, 'running');
     });
 
-    // Issue #928 retired issue #673's second gap (the resume watch): a
-    // settled task is never re-armed on its own — the session going active
-    // again is not a signal the watcher acts on. A new lifecycle starts
-    // with a new message ([OrbTaskService.armMessageTurn]; the issue #928
-    // group below pins the fresh lifecycle's settle facts).
+    // Issue #928 retired issue #673's second gap (the resume watch), by
+    // decision: the completion notification follows the message-driven
+    // lifecycle ([OrbTaskService.startMessageLifecycle]) — a human-driven
+    // resume in the app UI's sessions prompt is out of scope for
+    // orchestrator notification (the human is looking at the app directly).
+    // The pin below is the regression pinning the retired behavior; the
+    // issue #928 group pins the fresh lifecycle's settle facts.
     test(
       'a settled task whose session goes active again without a new '
       'message stays settled (issue #928 retired the resume watch)',
@@ -4097,7 +4140,7 @@ void main() {
 
   // Issue #798: orb_message arms a task record for the session so the
   // watcher settles the turn and delivers its completion.
-  group('armMessageTurn (issue #798)', () {
+  group('startMessageLifecycle (issue #798)', () {
     test('an idle session with no record gets a record that settles and '
         'delivers', () async {
       orbs.listResult = [_runningOrb()];
@@ -4110,7 +4153,7 @@ void main() {
         ),
       ];
 
-      final armed = await service.armMessageTurn(
+      final armed = await service.startMessageLifecycle(
         orbId: 'a1b2c3',
         session: 'ses_task',
         text: 'follow up',
@@ -4145,7 +4188,7 @@ void main() {
           callerSession: 'ses_caller',
         );
 
-        final armed = await service.armMessageTurn(
+        final armed = await service.startMessageLifecycle(
           orbId: 'a1b2c3',
           session: spawned.session,
           text: 'steer',
@@ -4164,21 +4207,7 @@ void main() {
     // its exactly-once completion).
     test('a settled record stays as it is; the message mints a fresh '
         'record beside it (issue #928)', () async {
-      scriptCompletedTask();
-      final spawned = await service.spawn(
-        task: 'do the thing',
-        callerSession: 'ses_caller',
-        dispatchId: 'disp_1',
-      );
-      await until(() => spawned.isDone);
-      await untilFacts(spawned.id, owed: false, sent: false);
-
-      final armed = await service.armMessageTurn(
-        orbId: 'a1b2c3',
-        session: spawned.session,
-        text: 'second turn',
-        callerSession: 'ses_caller',
-      );
+      final (spawned, armed) = await scriptSettleAndArm();
 
       // A fresh record: a new id, running, the message's text, clean
       // delivery facts — and the dispatch identity the settled record
@@ -4191,6 +4220,9 @@ void main() {
       expect(armed.dispatchId, isNull);
       expect(armed.deliveryOwed, isFalse);
       expect(armed.fallbackSent, isFalse);
+      // The identity facts carry over: the message joins the same orb,
+      // session, and caller.
+      expectCarriedIdentity(armed, spawned);
       // The settled record stays in the log untouched: its completion
       // history and its own delivery facts belong to the lifecycle that
       // finished it.
@@ -4225,7 +4257,7 @@ void main() {
       final landedBefore = backend.opencode.landed.length;
 
       // The message on the settled task: a fresh lifecycle beside it.
-      final resumed = await service.armMessageTurn(
+      final resumed = await service.startMessageLifecycle(
         orbId: 'a1b2c3',
         session: spawned.session,
         text: 'second turn',
@@ -4253,32 +4285,16 @@ void main() {
 
     test('a resumed lifecycle settles with the same facts as a fresh '
         'dispatch', () async {
-      scriptCompletedTask();
-      final dispatched = await service.spawn(
-        task: 'do the thing',
-        callerSession: 'ses_caller',
-        dispatchId: 'disp_1',
-      );
-      await until(() => dispatched.isDone);
-      await untilFacts(dispatched.id, owed: false, sent: false);
-
-      final resumed = await service.armMessageTurn(
-        orbId: 'a1b2c3',
-        session: dispatched.session,
-        text: 'second turn',
-        callerSession: 'ses_caller',
-      );
+      final (dispatched, resumed) = await scriptSettleAndArm();
+      // The fresh lifecycle's own settle: it settles under the
+      // fresh-dispatch rules and lands its completion clean.
       await until(() => resumed.isDone);
       await untilFacts(resumed.id, owed: false, sent: false);
 
       // The identity facts carry over from the settled record — the message
-      // joins the same orb, session, and caller.
-      expect(resumed.orb, dispatched.orb);
-      expect(resumed.project, dispatched.project);
-      expect(resumed.orbName, dispatched.orbName);
-      expect(resumed.branch, dispatched.branch);
-      expect(resumed.session, dispatched.session);
-      expect(resumed.callerSession, dispatched.callerSession);
+      // joins the same orb, session, and caller (the comparison is quoted
+      // once, in the helper).
+      expectCarriedIdentity(resumed, dispatched);
       // The settle facts match the fresh dispatch's exactly: the same
       // verified push, the same result shape, the same clean delivery facts
       // (the injection landed, the fallback never armed).
@@ -4289,18 +4305,173 @@ void main() {
       expect(resumed.deliveryOwed, isFalse);
       expect(resumed.fallbackSent, isFalse);
       expect(resumed.createdOrb, isFalse);
-      // The lifecycle facts do NOT carry over: a new id, a fresh stamp, no
-      // dispatch id (the settled record's identified the finished lifecycle)
-      // — and no resume marker: the persisted record carries neither the
-      // retired `resumed` nor `resumedAt` fact.
+      // The lifecycle facts do NOT carry over: a new id, a fresh stamp (the
+      // two records can be minted in the same millisecond — the stamp is
+      // never older), no dispatch id (the settled record's identified the
+      // finished lifecycle) — and no resume marker: the persisted record
+      // carries neither the retired `resumed` nor `resumedAt` fact.
       expect(resumed.id, isNot(dispatched.id));
-      expect(resumed.created, greaterThan(dispatched.created));
+      expect(resumed.created, greaterThanOrEqualTo(dispatched.created));
       expect(resumed.dispatchId, isNull);
       final persisted = (jsonDecode(tasksFile.readAsStringSync()) as List)
           .cast<Map<String, Object?>>()
           .firstWhere((row) => row['id'] == resumed.id);
       expect(persisted.containsKey('resumed'), isFalse);
       expect(persisted.containsKey('resumedAt'), isFalse);
+    });
+
+    // Issue #833's guard on the surviving path (issue #928): the watcher's
+    // settled branch guards the delivery retry — a per-task delivery failure
+    // is transient, the next pass retries. The #833 crash test went with the
+    // resume watch (its crash site is gone); this pins the guard's contract
+    // on what survives it: a transient delivery error keeps the delivery owed
+    // and the retry keeps attempting — with no session reads at all (the
+    // retired watch's read surface is gone; the retry drives the delivery
+    // plan, never the session).
+    test(
+      'a transient delivery error on a settled record keeps the delivery '
+      'owed: the surviving retry guard keeps attempting (issue #833, #928)',
+      () async {
+        scriptCompletedTask();
+        // The caller is unreachable when the completion lands: the injection
+        // fails — a transient delivery error on the settled record.
+        backend.opencode.failingPrompts.add('ses_caller');
+        wirePush(service);
+
+        final settled = await service.spawn(
+          task: 'do the thing',
+          callerSession: 'ses_caller',
+        );
+        await until(() => settled.isDone);
+        // The delivery error did not drop the delivery: the record stays owed
+        // (the push went out once as the fallback) and the watcher's settled
+        // branch keeps it on its retry surface.
+        await untilFacts(settled.id, owed: true, sent: true);
+        final readsAtFailure = backend.opencode.detailCalls;
+
+        // Several passes past the failure: still owed, still no landing (the
+        // caller is dead), the watcher alive — the retry keeps attempting, and
+        // none of it reads the session (the retired watch's reads are gone).
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        expect(service.task(settled.id)!.deliveryOwed, isTrue);
+        expect(
+          backend.opencode.landed.any((p) => p.$1 == 'ses_caller'),
+          isFalse,
+        );
+        expect(backend.opencode.detailCalls, readsAtFailure);
+
+        // The caller wakes: the retry lands — exactly once, the owed fact
+        // clears.
+        backend.opencode.failingPrompts.remove('ses_caller');
+        await until(() => service.task(settled.id)!.notified);
+        expect(
+          backend.opencode.landed.where((p) => p.$1 == 'ses_caller'),
+          hasLength(1),
+        );
+      },
+    );
+
+    // Issue #928's claim 1, pinned: the settled record's owed delivery keeps
+    // retrying on its own — arming a fresh lifecycle beside it does not
+    // cancel, absorb, or re-target the settled record's delivery.
+    test('a settled delivery-owed record keeps retrying its owed delivery '
+        'after a fresh lifecycle is armed beside it (issue #928)', () async {
+      scriptCompletedTask();
+      // The caller is unreachable when the completion lands: the settled
+      // record settles delivery-owed (the push went out once, unconfigured —
+      // recorded as sent).
+      backend.opencode.failingPrompts.add('ses_caller');
+      final settled = await service.spawn(
+        task: 'do the thing',
+        callerSession: 'ses_caller',
+      );
+      await until(() => settled.isDone);
+      await untilFacts(settled.id, owed: true, sent: true);
+
+      // The message on the settled record: a fresh lifecycle beside it (the
+      // caller is still unreachable, so the fresh lifecycle's own delivery
+      // owes too — both records retry independently).
+      final fresh = await service.startMessageLifecycle(
+        orbId: 'a1b2c3',
+        session: settled.session,
+        text: 'second turn',
+        callerSession: 'ses_caller',
+      );
+      await until(() => fresh.isDone);
+      await untilFacts(fresh.id, owed: true, sent: true);
+
+      // The caller wakes: the settled record's owed delivery still retries —
+      // its owed fact predates the arm, and the arm did not touch it.
+      backend.opencode.failingPrompts.remove('ses_caller');
+      await until(() => service.task(settled.id)!.notified);
+      // The fresh lifecycle's own delivery lands too.
+      await until(() => service.task(fresh.id)!.notified);
+
+      // The settled record's history is intact — the arm minted beside it,
+      // never over it.
+      expect(service.task(settled.id)!.status, 'succeeded');
+      expect(service.task(settled.id)!.completed, isNotNull);
+      expect(service.task(settled.id)!.sha, isNotNull);
+      // One landing per lifecycle — no duplicate delivery for either.
+      expect(
+        backend.opencode.landed.where((p) => p.$1 == 'ses_caller'),
+        hasLength(2),
+      );
+    });
+
+    // Issue #928's claim 3, pinned: the reader ignores the `resumed` /
+    // `resumedAt` markers a record written by the retired re-arm path
+    // carries — the fields are gone, the markers fabricate no state.
+    test('a legacy record carrying resumed/resumedAt loads without the '
+        'markers and stays settled (issue #928)', () async {
+      // A record written by the old path (issue #673's second gap, pre-#928):
+      // it carries the resume markers.
+      tasksFile.writeAsStringSync(
+        jsonEncode([
+          {
+            'id': 'task_legacy',
+            'orb': 'a1b2c3',
+            'project': 'prj_1',
+            'orbName': 'worker',
+            'branch': 'orb/a1b2c3',
+            'session': 'ses_task',
+            'caller': 'ses_caller',
+            'task': 'do the thing',
+            'created': 1000,
+            'status': 'succeeded',
+            'summary': 'All done.',
+            'completed': 2000,
+            'resumed': true,
+            'resumedAt': 1500,
+            'deliveryOwed': false,
+            'fallbackSent': false,
+          },
+        ]),
+      );
+
+      final restarted = newService();
+      expect(restarted.tasks, hasLength(1));
+      final legacy = restarted.task('task_legacy')!;
+      // The record loads with its facts — and the markers fabricate nothing:
+      // no resume state (the field is gone), still settled, owed nothing.
+      expect(legacy.status, 'succeeded');
+      expect(legacy.completed, 2000);
+      expect(legacy.deliveryOwed, isFalse);
+      expect(legacy.isDone, isTrue);
+
+      // The markers re-arm nothing: the record stays settled and still — no
+      // resume reads, no re-delivery, several passes past the load.
+      final readsAtLoad = backend.opencode.detailCalls;
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(backend.opencode.detailCalls, readsAtLoad);
+      expect(
+        backend.opencode.prompts.where((p) => p.$1 == 'ses_caller'),
+        isEmpty,
+      );
+      // And the record round-trips without them: the shape the file would
+      // carry again has neither marker.
+      expect(legacy.toJson().containsKey('resumed'), isFalse);
+      expect(legacy.toJson().containsKey('resumedAt'), isFalse);
     });
   });
 

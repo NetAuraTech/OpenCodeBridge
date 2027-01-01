@@ -1702,7 +1702,7 @@ Future<void> _handleOrbMessage(
     // task is kept unchanged (a steer); a settled one gets a fresh record
     // minted beside it (the settled record stays as it is); an idle session
     // with no record gets a fresh record bound to the caller.
-    await tasks.armMessageTurn(
+    await tasks.startMessageLifecycle(
       orbId: orbId,
       session: orbSession,
       text: text,

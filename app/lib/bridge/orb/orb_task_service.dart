@@ -945,8 +945,10 @@ class OrbTaskService {
         }
       }
 
-      final dispatched = OrbTask(
-        id: 'task_${_token()}',
+      // The fresh dispatch's lifecycle record (issue #928): minted through
+      // the one record-shaping [_mintLifecycle] — the same shape a
+      // message-driven lifecycle mints, structurally.
+      final dispatched = _mintLifecycle(
         orb: record.id,
         project: record.project,
         orbName: record.name,
@@ -962,9 +964,7 @@ class OrbTaskService {
         // is never fabricated over, a second spawn never duplicates it).
         createdOrb: created || adopted,
         task: task,
-        textHash: _textHash(task),
         dispatchId: dispatchId?.trim(),
-        created: DateTime.now().millisecondsSinceEpoch,
         // The sandbox image's toolchain (issue #354, acceptance #1): the
         // driver reads the toolchain off the spawn answer instead of spending
         // a probe orb. On a wake it is the base image's own pins —
@@ -974,10 +974,12 @@ class OrbTaskService {
         // preset's resolved Catalogue pins when this spawn created the orb
         // on a named preset (the stamp variable above).
         toolchain: toolchain,
+        // Not watched at mint: the watcher starts when the dispatch lands
+        // (below) — the spawn's own error path owns the record until then
+        // (issue #798's atomicity guard).
+        watch: false,
       );
       spawnedRecord = dispatched;
-      _tasks.insert(0, dispatched);
-      _persist();
 
       try {
         await sessions.service.prompt(session.id, task);
@@ -1671,18 +1673,75 @@ class OrbTaskService {
     return null;
   }
 
-  /// Arm the task record bound to [session] after an `orb_message` prompt
-  /// landed (issue #798, re-shaped by issue #928 — **new message = new spawn
-  /// lifecycle**): the prompt alone leaves an idle session with no watcher
-  /// surface — and a session never dispatched via `orb_spawn` has no record
-  /// at all — so the turn would never settle or deliver its completion.
+  /// Mint a fresh lifecycle record into the log — the one record-shaping a
+  /// fresh lifecycle goes through (issue #928): a fresh `orb_spawn` dispatch
+  /// mints its record here, and a message on a settled task (or an idle
+  /// session with no record) mints the same shape beside it. The fresh
+  /// record's identity is structural, not commented: fresh id (`task_…`),
+  /// fresh `created` stamp, clean delivery facts (nothing owed yet), the
+  /// task's text and its hash, the caller's dispatch id when one was sent,
+  /// and the identity facts (orb, project, branch, session, caller session /
+  /// directory / orb, the creating edge, the toolchain).
+  ///
+  /// [watch] starts the completion watcher on the minted record: a
+  /// message-driven lifecycle is watchable the moment it is minted; a
+  /// spawn's dispatch is not — its watcher starts when the prompt has
+  /// landed, because the spawn's own error path owns the record until then
+  /// (issue #798's atomicity guard: a record must never be watched while
+  /// the spawn can still settle it `failed`).
+  OrbTask _mintLifecycle({
+    required String orb,
+    required String project,
+    required String orbName,
+    required String branch,
+    required String session,
+    required String? callerSession,
+    String? callerDirectory,
+    required String? callerOrb,
+    required bool createdOrb,
+    required String task,
+    String? dispatchId,
+    required List<String>? toolchain,
+    required bool watch,
+  }) {
+    final record = OrbTask(
+      id: 'task_${_token()}',
+      orb: orb,
+      project: project,
+      orbName: orbName,
+      branch: branch,
+      session: session,
+      callerSession: callerSession,
+      callerDirectory: callerDirectory,
+      callerOrb: callerOrb,
+      createdOrb: createdOrb,
+      task: task,
+      textHash: _textHash(task),
+      dispatchId: dispatchId,
+      created: DateTime.now().millisecondsSinceEpoch,
+      toolchain: toolchain,
+    );
+    _tasks.insert(0, record);
+    _persist();
+    if (watch) _startWatching();
+    return record;
+  }
+
+  /// Start a fresh spawn lifecycle on the session an `orb_message` prompt
+  /// landed on (issue #798, re-shaped by issue #928 — **new message = new
+  /// spawn lifecycle**): the prompt alone leaves an idle session with no
+  /// watcher surface — and a session never dispatched via `orb_spawn` has no
+  /// record at all — so the turn would never settle or deliver its
+  /// completion.
   ///
   /// - A **running** task for the session is a steer: returned unchanged, no
   ///   duplicate record (the message joins the one in-flight lifecycle).
   /// - A **settled** task: the message starts a **fresh spawn lifecycle** —
   ///   a new record is minted exactly as a fresh `orb_spawn` dispatch mints
-  ///   one: fresh id, fresh `created` stamp, fresh delivery facts (nothing
-  ///   owed yet), this message's text / hash, and the task's identity facts
+  ///   one ([_mintLifecycle] is the one record-shaping — structural, not
+  ///   commented): fresh id, fresh `created` stamp, fresh delivery facts
+  ///   (nothing owed yet), this message's text / hash, and the task's
+  ///   identity facts
   ///   (orb, project, branch, the session it resumes, the caller facts, the
   ///   toolchain). The settled record stays in the log as it is: its
   ///   completion history and its own delivery facts (owed / fallback-sent)
@@ -1696,10 +1755,17 @@ class OrbTaskService {
   ///   the session and caller (orb row / caller-orb lookups best-effort) —
   ///   the same fresh-lifecycle shape.
   ///
-  /// The watcher is restarted on every arming, so the lifecycle settles
+  /// Issue #673's second gap (the no-message resume watch) is retired here,
+  /// by decision (issue #928): the completion notification follows the
+  /// **message-driven** lifecycle — a human-driven resume in the app UI's
+  /// sessions prompt is out of scope for orchestrator notification (the
+  /// human is looking at the app directly). The regression pinning the
+  /// retired behavior lives in the tests.
+  ///
+  /// The watcher is started on every arming, so the lifecycle settles
   /// through the same `_check` → `_settle` path and delivers its completion
   /// to the caller exactly once.
-  Future<OrbTask> armMessageTurn({
+  Future<OrbTask> startMessageLifecycle({
     required String orbId,
     required String session,
     required String text,
@@ -1715,8 +1781,7 @@ class OrbTaskService {
       // fresh `orb_spawn` dispatch has. The dispatch identity is the message
       // text (its hash) plus the caller: the settled record's dispatchId
       // identified the lifecycle that is finished, and is not carried over.
-      final fresh = OrbTask(
-        id: 'task_${_token()}',
+      return _mintLifecycle(
         orb: existing.orb,
         project: existing.project,
         orbName: existing.orbName,
@@ -1728,18 +1793,13 @@ class OrbTaskService {
         callerDirectory: existing.callerDirectory,
         callerOrb: existing.callerOrb,
         // The creating edge belongs to the lifecycle that created the orb —
-        // the settled record below keeps it; a resumed lifecycle did not
-        // create the orb (the spawn surface's adoption logic owns the edge).
+        // the settled record keeps it; a resumed lifecycle did not create
+        // the orb (the spawn surface's adoption logic owns the edge).
         createdOrb: false,
         task: text,
-        textHash: _textHash(text),
-        created: DateTime.now().millisecondsSinceEpoch,
         toolchain: existing.toolchain,
+        watch: true,
       );
-      _tasks.insert(0, fresh);
-      _persist();
-      _startWatching();
-      return fresh;
     }
     OrbRecord? row;
     try {
@@ -1758,8 +1818,7 @@ class OrbTaskService {
     } catch (_) {
       // Best-effort: an unknown caller orb never blocks the arm.
     }
-    final armed = OrbTask(
-      id: 'task_${_token()}',
+    return _mintLifecycle(
       orb: orbId,
       project: row?.project ?? '',
       orbName: row?.name ?? '',
@@ -1769,14 +1828,9 @@ class OrbTaskService {
       callerOrb: callerOrb,
       createdOrb: false,
       task: text,
-      textHash: _textHash(text),
-      created: DateTime.now().millisecondsSinceEpoch,
       toolchain: OrbEmbedded.toolchain,
+      watch: true,
     );
-    _tasks.insert(0, armed);
-    _persist();
-    _startWatching();
-    return armed;
   }
 
   /// The orb the session [session] runs inside, or `null` when it is a host
@@ -1821,8 +1875,9 @@ class OrbTaskService {
   ///
   /// A settled task owes nothing else (issue #928 retired the no-message
   /// resume watch, issue #673's second gap): a new lifecycle starts with a
-  /// new message ([armMessageTurn]), never with a session going active on
-  /// its own — the restart re-arms only what the watcher genuinely owes.
+  /// new message ([startMessageLifecycle]), never with a session going
+  /// active on its own — the restart re-arms only what the watcher genuinely
+  /// owes.
   Future<void> _resume() async {
     for (final task in _tasks) {
       if (task.isDone) {
@@ -1848,9 +1903,9 @@ class OrbTaskService {
   /// settled task with a reachable-in-principle caller that has not landed).
   /// A settled task owes nothing else (issue #928 retired the no-message
   /// resume watch — issue #673's second gap): a new lifecycle starts with a
-  /// new message ([armMessageTurn]), never with a session going active on
-  /// its own — otherwise one resumed task keeps re-entering settle/deliver
-  /// and surfaces repeated "Orb X done" completions.
+  /// new message ([startMessageLifecycle]), never with a session going
+  /// active on its own — otherwise one resumed task keeps re-entering
+  /// settle/deliver and surfaces repeated "Orb X done" completions.
   bool _owesWork(OrbTask task) => !task.isDone || task.deliveryOwed;
 
   /// The tasks the watcher still owes, for the loop's stop condition.
@@ -2297,7 +2352,7 @@ class OrbTaskService {
   /// Guarded: a concurrent pass may have settled the task across the event
   /// loop. One settle = one lifecycle's completion delivery — the record is
   /// terminal after it, and a new lifecycle starts only with a new message
-  /// ([armMessageTurn], issue #928) or a new spawn.
+  /// ([startMessageLifecycle], issue #928) or a new spawn.
   ///
   /// The settled state is persisted **before** the delivery (issue #212): a
   /// process that dies mid-delivery leaves a settled, still-owed record that
