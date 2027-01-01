@@ -521,7 +521,7 @@ void main() {
         await tester.pump();
       }
       final tile = tester
-          .widgetList<SwitchListTile>(
+          .widgetList<CheckboxListTile>(
             find.byKey(const ValueKey('sound-events')),
           )
           .single;
@@ -738,7 +738,11 @@ void main() {
       tester,
     ) async {
       SharedPreferences.setMockInitialValues({});
-      final settings = await pumpSettings(tester, mode: AppMode.client);
+      final settings = await pumpSettings(
+        tester,
+        mode: AppMode.client,
+        settingsTab: 'settings-tab-connection',
+      );
 
       expect(
         find.text('Tailscale is required for remote access'),
@@ -774,7 +778,11 @@ void main() {
       SharedPreferences.setMockInitialValues(const {
         'client.tailscaleExplainerDismissed': true,
       });
-      await pumpSettings(tester, mode: AppMode.client);
+      await pumpSettings(
+        tester,
+        mode: AppMode.client,
+        settingsTab: 'settings-tab-connection',
+      );
 
       expect(
         find.text('Tailscale is required for remote access'),
@@ -788,6 +796,7 @@ void main() {
         tester,
         mode: AppMode.server,
         localBridgeUri: Uri.parse('http://127.0.0.1:48201/'),
+        settingsTab: 'settings-tab-connection',
       );
 
       expect(

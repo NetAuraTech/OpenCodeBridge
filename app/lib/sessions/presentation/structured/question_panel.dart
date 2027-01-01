@@ -501,7 +501,6 @@ class _QuestionBody extends StatelessWidget {
               decoration: InputDecoration(
                 isDense: true,
                 hintText: l10n.t(AppStringKey.orTypeAnswer),
-                border: const OutlineInputBorder(),
               ),
             ),
           ),

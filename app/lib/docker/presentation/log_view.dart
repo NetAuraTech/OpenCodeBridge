@@ -137,7 +137,6 @@ class _DockerLogViewState extends State<DockerLogView> {
               hintText: widget.l10n.t(AppStringKey.dockerFilterLogs),
               prefixIcon: const Icon(Icons.filter_alt_outlined),
               isDense: true,
-              border: const OutlineInputBorder(),
             ),
           ),
         ),

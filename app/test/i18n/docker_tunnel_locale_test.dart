@@ -235,8 +235,11 @@ void main() {
       const Offset(0, -200),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Tunnel actif'), findsOneWidget);
-    expect(find.text('connecté au tailnet (100.100.100.100)'), findsOneWidget);
+    // The status is one combined colored line (the mockup).
+    expect(
+      find.text('Tunnel actif · connecté au tailnet (100.100.100.100)'),
+      findsOneWidget,
+    );
     expect(
       find.text('MagicDNS : test-host.tailnet-test.ts.net.'),
       findsOneWidget,

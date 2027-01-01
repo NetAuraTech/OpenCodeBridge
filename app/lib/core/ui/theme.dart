@@ -1,10 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
 /// The app's themes (issue #49): the stock Material light and dark themes,
-/// picked by the persisted theme choice, with one design token of our own
-/// (the #917/#918 mockup follow-up): the buttons read as rounded rectangles —
-/// the mockup's button family — instead of the M3 default stadium (capsule)
-/// shape, in both themes.
+/// picked by the persisted theme choice, with the #917/#918 mockup
+/// follow-up's design tokens: the buttons read as rounded rectangles (the
+/// mockup's button family) instead of the M3 default stadium (capsule)
+/// shape, and every input in the app reads as the mockup's outlined,
+/// page-colored rounded box — in both themes.
 final ThemeData lightTheme = _withMockupButtonFamily(ThemeData.light());
 final ThemeData darkTheme = _withMockupButtonFamily(ThemeData.dark());
 
@@ -44,6 +45,15 @@ ThemeData _withMockupButtonFamily(ThemeData base) {
   );
   const padding = EdgeInsets.symmetric(horizontal: 18, vertical: 8);
   const minimumSize = Size(0, 32);
+  // The input family token (the #917 follow-up, app-wide): every field
+  // reads as the settings page's inputs — an outlined rounded box at the
+  // button radius in the hairline outline color, filled with the app's
+  // background color (a well of the page, not the card's surface), compact
+  // like the mockup's fields.
+  final fieldBorder = OutlineInputBorder(
+    borderRadius: BorderRadius.circular(mockupButtonRadius),
+    borderSide: BorderSide(color: base.colorScheme.outlineVariant),
+  );
   return base.copyWith(
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
@@ -65,6 +75,14 @@ ThemeData _withMockupButtonFamily(ThemeData base) {
         padding: padding,
         minimumSize: minimumSize,
       ),
+    ),
+    inputDecorationTheme: InputDecorationThemeData(
+      filled: true,
+      fillColor: base.colorScheme.surface,
+      isDense: true,
+      border: fieldBorder,
+      enabledBorder: fieldBorder,
+      focusedBorder: fieldBorder,
     ),
   );
 }

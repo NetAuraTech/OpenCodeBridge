@@ -392,14 +392,32 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                 : rawColumns > orbs.length
                 ? orbs.length
                 : rawColumns;
-            // The grid zone's fixed height: the card rows it holds (the
-            // whole tab scrolls — the zone never scrolls inside itself).
+            // The grid's cell extent (the #917 follow-up): the tallest card
+            // shown's content height at the cell's inner width — a grid of
+            // stopped orbs is as compact as its content (the old fixed cell
+            // left a void under their buttons), and a running orb's extra
+            // rows still fit. The zone's height is the rows it holds: the
+            // whole tab scrolls, the zone never scrolls inside itself.
+            final zoneWidth = twoZones
+                ? cardZoneWidth
+                : maxWidth - 2 * gridPadding;
+            final cellInnerWidth =
+                (zoneWidth - (columns - 1) * gridPadding) / columns -
+                2 * cardPadding;
+            final cardExtent = orbs.isEmpty
+                ? 0.0
+                : orbs
+                      .map(
+                        (orb) =>
+                            orbCardHeight(orb, state, l10n, cellInnerWidth),
+                      )
+                      .reduce((a, b) => a > b ? a : b);
             final rows = orbs.isEmpty
                 ? 0
                 : (orbs.length + columns - 1) ~/ columns;
             final gridHeight = orbs.isEmpty
                 ? 0.0
-                : rows * cardHeight + (rows - 1) * gridPadding;
+                : rows * cardExtent + (rows - 1) * gridPadding;
             return CustomScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
@@ -484,7 +502,7 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                                     crossAxisCount: columns,
                                     crossAxisSpacing: gridPadding,
                                     mainAxisSpacing: gridPadding,
-                                    mainAxisExtent: cardHeight,
+                                    mainAxisExtent: cardExtent,
                                     children: [
                                       for (final orb in orbs)
                                         OrbCard(
@@ -521,7 +539,7 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                           crossAxisCount: columns,
                           crossAxisSpacing: gridPadding,
                           mainAxisSpacing: gridPadding,
-                          mainAxisExtent: cardHeight,
+                          mainAxisExtent: cardExtent,
                         ),
                         delegate: SliverChildBuilderDelegate(
                           (context, index) => OrbCard(

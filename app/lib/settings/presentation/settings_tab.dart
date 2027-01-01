@@ -12,6 +12,7 @@ import '../../tunnel/presentation/tunnel_section.dart';
 import '../settings_providers.dart';
 import '../settings_repository.dart';
 import 'bridge_profiles_section.dart';
+import 'settings_card.dart';
 
 /// The Settings tab (spec: section 13, reshaped for the Tailscale pivot —
 /// ADR-0014, issue #656), now the settings domain's presentation: the theme
@@ -86,31 +87,25 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
     final generalPage = _SettingsPage(
       key: const PageStorageKey<String>('settings-general'),
       children: [
-        if (showTailscaleExplainer)
-          _TailscaleExplainerCard(
+        SettingsCard(
+          title: l10n.t(AppStringKey.theme),
+          child: _ThemeSection(
+            settings: settings,
             l10n: l10n,
-            onDismiss: () {
-              setState(() => settings.tailscaleExplainerDismissed = true);
-            },
+            onChanged: actions.onThemeModeChanged,
           ),
-        _SectionLabel(l10n.t(AppStringKey.theme)),
-        _ThemeSection(
-          settings: settings,
-          l10n: l10n,
-          onChanged: actions.onThemeModeChanged,
         ),
-        const SizedBox(height: 8),
-        _SectionLabel(l10n.t(AppStringKey.language)),
-        _LanguageSection(
-          settings: settings,
-          l10n: l10n,
-          onChanged: actions.onLocaleChanged,
-          onRelaunchApp: actions.onRelaunchApp,
+        SettingsCard(
+          title: l10n.t(AppStringKey.language),
+          child: _LanguageSection(
+            settings: settings,
+            l10n: l10n,
+            onChanged: actions.onLocaleChanged,
+            onRelaunchApp: actions.onRelaunchApp,
+          ),
         ),
-        const SizedBox(height: 8),
-        _SectionLabel(l10n.t(AppStringKey.about)),
-        Padding(
-          padding: const EdgeInsets.all(2 * mockupPadding),
+        SettingsCard(
+          title: l10n.t(AppStringKey.about),
           child: Text('OpenCodeBridge v$kAppVersion'),
         ),
       ],
@@ -119,7 +114,17 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
     final connectionPage = _SettingsPage(
       key: const PageStorageKey<String>('settings-connection'),
       children: [
-        _SectionLabel(l10n.t(AppStringKey.hostConnection)),
+        // The first-launch explainer sits at the top of the connection tab
+        // (the mockup): it explains remote access, which lives here.
+        if (showTailscaleExplainer)
+          _TailscaleExplainerCard(
+            l10n: l10n,
+            onDismiss: () {
+              setState(() => settings.tailscaleExplainerDismissed = true);
+            },
+          ),
+        // The mockup's order: the tunnel card, then the host connection.
+        const TunnelSection(),
         // Bridge profiles (issue #774): client mode only, managed by the
         // settings domain's [BridgeProfilesSection]; server mode stays
         // loopback-only and shows the local bridge below.
@@ -136,18 +141,12 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
               '${l10n.t(AppStringKey.localBridge)}: ${entry.localBridgeUri}',
             ),
           ),
-        const SizedBox(height: 8),
-        _SectionLabel(l10n.t(AppStringKey.tunnel)),
-        const TunnelSection(),
       ],
     );
 
     final notificationsPage = _SettingsPage(
       key: const PageStorageKey<String>('settings-notifications'),
-      children: [
-        _SectionLabel(l10n.t(AppStringKey.notifications)),
-        NotifySection(serviceAccountPath: widget.serviceAccountPath),
-      ],
+      children: [NotifySection(serviceAccountPath: widget.serviceAccountPath)],
     );
 
     final tabs = <_SettingsTabSpec>[
@@ -171,18 +170,106 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
     return DefaultTabController(
       key: ValueKey('settings-tabs-${tabs.length}'),
       length: tabs.length,
-      child: Column(
-        children: [
-          // Scrollable tabs keep the labels readable on phone widths without
-          // overflowing the row (issue #804: responsive presentation).
-          TabBar(
-            isScrollable: true,
-            tabs: [for (final tab in tabs) Tab(key: tab.key, text: tab.label)],
+      // The [Builder] puts the tab row *under* the controller: the State's
+      // own build context sits above the returned widget, so a lookup from
+      // it finds no ancestor controller.
+      child: Builder(
+        builder: (context) => Column(
+          children: [
+            // The page header: the title over the tab pills, both at the
+            // page's left edge like the other tabs' headers.
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                2 * mockupPadding,
+                2 * mockupPadding,
+                2 * mockupPadding,
+                mockupSpacing,
+              ),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  l10n.t(AppStringKey.settings),
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
+            ),
+            _buildTabRow(context, tabs),
+            Expanded(
+              child: TabBarView(children: [for (final tab in tabs) tab.page]),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The mockup's tab row: the selected tab a tinted rounded rectangle
+  /// hugging its label, the others plain text. Built by hand — the
+  /// framework [TabBar]'s indicator renders as a stray blob under this
+  /// theme's tab styling. Scrollable so the labels stay readable on phone
+  /// widths (issue #804: responsive presentation). [context] must sit
+  /// below the [DefaultTabController] (the caller's [Builder]).
+  Widget _buildTabRow(BuildContext context, List<_SettingsTabSpec> tabs) {
+    final controller = DefaultTabController.of(context);
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) => SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 2 * mockupPadding),
+        child: Row(
+          children: [
+            for (var i = 0; i < tabs.length; i++) ...[
+              if (i > 0) const SizedBox(width: mockupSpacing),
+              _TabPill(
+                key: tabs[i].key,
+                label: tabs[i].label,
+                selected: controller.index == i,
+                onTap: () => controller.animateTo(i),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One tab pill of the settings tab row (the mockup): the selected tab a
+/// tinted rounded rectangle hugging its label, the others plain text.
+class _TabPill extends StatelessWidget {
+  const _TabPill({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: selected
+          ? scheme.primary.withValues(alpha: 0.25)
+          : Colors.transparent,
+      borderRadius: BorderRadius.circular(mockupButtonRadius),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(mockupButtonRadius),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
+              color: selected ? scheme.onSurface : scheme.outline,
+            ),
           ),
-          Expanded(
-            child: TabBarView(children: [for (final tab in tabs) tab.page]),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -200,16 +287,25 @@ class _SettingsTabSpec {
   final Widget page;
 }
 
-/// One settings tab page: the same scrollable padding the tab had when all
-/// sections shared a single ListView (issue #804).
+/// One settings tab page: the mockup's card stack — the cards separated by
+/// the page gap, inside the content column's edge padding.
 class _SettingsPage extends StatelessWidget {
   const _SettingsPage({super.key, required this.children});
 
   final List<Widget> children;
 
   @override
-  Widget build(BuildContext context) =>
-      ListView(padding: const EdgeInsets.all(8), children: children);
+  Widget build(BuildContext context) => ListView(
+    padding: const EdgeInsets.all(2 * mockupPadding),
+    children: [
+      for (var i = 0; i < children.length; i++) ...[
+        // The uniform layout gap between the cards — the same one every
+        // other tab uses between its elements.
+        if (i > 0) const SizedBox(height: mockupSpacing),
+        children[i],
+      ],
+    ],
+  );
 }
 
 /// The theme choice (issue #49): Light, Dark, or System (follow the OS).
@@ -352,22 +448,6 @@ class _LanguageSectionState extends State<_LanguageSection> {
   );
 }
 
-class _SectionLabel extends StatelessWidget {
-  const _SectionLabel(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-    child: Text(
-      text,
-      style: Theme.of(context).textTheme.labelLarge
-          ?.copyWith(color: Theme.of(context).colorScheme.primary),
-    ),
-  );
-}
-
 /// The mobile first-launch explanation (issue #656, spec #652): client
 /// mode only, shown at the top of Settings until dismissed — the phone
 /// cannot install Tailscale for the user; the host computer's tailnet is
@@ -380,36 +460,26 @@ class _TailscaleExplainerCard extends StatelessWidget {
   final VoidCallback onDismiss;
 
   @override
-  Widget build(BuildContext context) => Card(
+  Widget build(BuildContext context) => SettingsCard(
     key: const ValueKey('tailscale-explainer'),
-    margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-    child: Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            l10n.t(AppStringKey.tailscaleExplainerTitle),
-            style: Theme.of(context).textTheme.titleSmall,
+    title: l10n.t(AppStringKey.tailscaleExplainerTitle),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          l10n.t(AppStringKey.tailscaleExplainerBody),
+          style: TextStyle(
+            fontSize: 12,
+            color: Theme.of(context).colorScheme.outline,
           ),
-          const SizedBox(height: 4),
-          Text(
-            l10n.t(AppStringKey.tailscaleExplainerBody),
-            style: TextStyle(
-              fontSize: 12,
-              color: Theme.of(context).colorScheme.outline,
-            ),
-          ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton(
-              key: const ValueKey('tailscale-explainer-dismiss'),
-              onPressed: onDismiss,
-              child: Text(l10n.t(AppStringKey.tailscaleExplainerGotIt)),
-            ),
-          ),
-        ],
-      ),
+        ),
+        const SizedBox(height: mockupSpacing),
+        OutlinedButton(
+          key: const ValueKey('tailscale-explainer-dismiss'),
+          onPressed: onDismiss,
+          child: Text(l10n.t(AppStringKey.tailscaleExplainerGotIt)),
+        ),
+      ],
     ),
   );
 }

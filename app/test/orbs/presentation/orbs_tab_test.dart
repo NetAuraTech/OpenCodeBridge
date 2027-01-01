@@ -2113,11 +2113,12 @@ void main() {
         SharedPreferences.setMockInitialValues({});
         final settings = await SettingsRepository.load();
         settings.locale = AppLocale.french;
-        // The card renders here directly, not through the grid: the grid's
-        // fixed cardHeight overflows the FR card labels (a pre-existing
-        // card issue — the #865/#866 FR tests' note), and the FR card
-        // layout is the FR audit's surface. The cell is sized to the
-        // card's FR content, which is what lets the line render here.
+        // The card renders here directly, not through the grid: a fixed
+        // cell height used to overflow the FR card labels (a pre-existing
+        // card issue — the #865/#866 FR tests' note; the grid now sizes
+        // cells from the card's content), and the FR card layout is the
+        // FR audit's surface. The cell is sized to the card's FR content,
+        // which is what lets the line render here.
         await tester.pumpWidget(
           ProviderScope(
             overrides: [appSettingsProvider.overrideWithValue(settings)],

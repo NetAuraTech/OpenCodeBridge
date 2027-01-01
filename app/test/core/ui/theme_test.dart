@@ -25,13 +25,15 @@ void main() {
           theme.textButtonTheme.style,
         ]) {
           expect(
-            style!.padding?.resolve(const <WidgetState>{}),
+            style?.padding?.resolve(const <WidgetState>{}),
             const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
           );
-          final shape =
-              style!.shape?.resolve(const <WidgetState>{})!
-                  as RoundedRectangleBorder;
-          expect(shape.borderRadius, BorderRadius.circular(mockupButtonRadius));
+          final shape = style?.shape?.resolve(const <WidgetState>{});
+          expect(shape, isA<RoundedRectangleBorder>());
+          expect(
+            (shape as RoundedRectangleBorder).borderRadius,
+            BorderRadius.circular(mockupButtonRadius),
+          );
         }
       }
     });

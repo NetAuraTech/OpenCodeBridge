@@ -93,6 +93,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/locale.dart';
+import '../../settings/presentation/settings_card.dart';
 import '../../settings/settings_providers.dart';
 import '../model/orb_catalogue.dart';
 import '../orbs_providers.dart';
@@ -470,15 +471,15 @@ class _PresetWizardSheetState extends ConsumerState<PresetWizardSheet> {
       children: [
         _sectionHeader(l10n, AppStringKey.presetWizardComposition),
         const SizedBox(height: 8),
-        TextFormField(
-          key: const ValueKey('preset-wizard-name-field'),
-          controller: _name,
-          textCapitalization: TextCapitalization.none,
-          autocorrect: false,
-          decoration: InputDecoration(
-            labelText: l10n.t(AppStringKey.presetName),
+        SettingsField(
+          label: l10n.t(AppStringKey.presetName),
+          child: TextFormField(
+            key: const ValueKey('preset-wizard-name-field'),
+            controller: _name,
+            textCapitalization: TextCapitalization.none,
+            autocorrect: false,
+            onChanged: (_) => setState(() {}),
           ),
-          onChanged: (_) => setState(() {}),
         ),
         if (nameError != null)
           Padding(

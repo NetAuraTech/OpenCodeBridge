@@ -751,7 +751,6 @@ class PromptBarState extends State<PromptBar> {
                     textInputAction: _textInputAction,
                     decoration: InputDecoration(
                       hintText: widget.l10n.t(AppStringKey.promptHint),
-                      border: OutlineInputBorder(),
                     ),
                     onSubmitted: (_) => _onSubmitted(),
                   ),
