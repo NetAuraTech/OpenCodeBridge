@@ -40,6 +40,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/locale.dart';
+import '../../core/ui/theme.dart';
 import '../../settings/settings_providers.dart';
 import '../model/orb_preset.dart';
 import '../orbs_providers.dart';
@@ -60,7 +61,7 @@ class ImagePresetsSection extends ConsumerWidget {
     // surface — the right zone of the Orbs tab's two-zone layout.
     return Container(
       key: const ValueKey('image-presets-section'),
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(1.5 * mockupPadding),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(12),
@@ -97,7 +98,7 @@ class ImagePresetsSection extends ConsumerWidget {
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: mockupSpacing),
           if (state.error != null && presets == null)
             // The tier could not be read and nothing was fetched: the
             // section says so (the tab's own retry covers the list; the
@@ -118,62 +119,78 @@ class ImagePresetsSection extends ConsumerWidget {
           else
             for (var index = 0; index < presets.length; index++) ...[
               // The divider between the rows (issue #917): each preset
-              // stands under its own line.
+              // stands under its own line, and the divider's padding — the
+              // app's gap unit ([mockupSpacing]) — carries the breathing
+              // room, the one rhythm every gap in the app carries (the rows
+              // carry no vertical padding of their own, so the gap reads the
+              // same as the orb card's danger divider).
               if (index > 0)
-                Divider(height: 1, thickness: 1, color: scheme.outlineVariant),
-              Padding(
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: mockupSpacing),
+                  child: Divider(
+                    height: 1,
+                    thickness: 1,
+                    color: scheme.outlineVariant,
+                  ),
+                ),
+              Column(
                 key: ValueKey('image-preset-${presets[index].name}'),
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    presets[index].name,
+                    style: const TextStyle(fontWeight: FontWeight.w500),
+                  ),
+                  Text(
+                    presetCompositionSummary(presets[index], l10n),
+                    style: TextStyle(fontSize: 12, color: scheme.outline),
+                  ),
+                  if (presets[index].usedBy.isNotEmpty)
                     Text(
-                      presets[index].name,
-                      style: const TextStyle(fontWeight: FontWeight.w500),
-                    ),
-                    Text(
-                      presetCompositionSummary(presets[index], l10n),
+                      '${l10n.t(AppStringKey.presetUsedBy)}: '
+                      '${presets[index].usedBy.join(', ')}',
                       style: TextStyle(fontSize: 12, color: scheme.outline),
                     ),
-                    if (presets[index].usedBy.isNotEmpty)
-                      Text(
-                        '${l10n.t(AppStringKey.presetUsedBy)}: '
-                        '${presets[index].usedBy.join(', ')}',
-                        style: TextStyle(fontSize: 12, color: scheme.outline),
+                  // The row actions sit under the info (issue #917): the
+                  // two buttons side by side (FR `Modifier` + `Supprimer`
+                  // = 240px at the test font) exceed the panel's inner
+                  // width, and beside the name column they would starve
+                  // it — an end-aligned Wrap keeps them together and lets
+                  // them drop to their own line.
+                  const SizedBox(height: 4),
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: mockupSpacing,
+                    children: [
+                      OutlinedButton(
+                        key: ValueKey(
+                          'preset-action-${presets[index].name}-Edit',
+                        ),
+                        onPressed: () =>
+                            _openForm(context, ref, existing: presets[index]),
+                        style: _rowButtonStyle,
+                        child: Text(l10n.t(AppStringKey.editPreset)),
                       ),
-                    // The row actions sit under the info (issue #917): the
-                    // two buttons side by side (FR `Modifier` + `Supprimer`
-                    // = 240px at the test font) exceed the panel's inner
-                    // width, and beside the name column they would starve
-                    // it — an end-aligned Wrap keeps them together and lets
-                    // them drop to their own line.
-                    const SizedBox(height: 4),
-                    Wrap(
-                      alignment: WrapAlignment.end,
-                      spacing: 4,
-                      children: [
-                        OutlinedButton(
-                          key: ValueKey(
-                            'preset-action-${presets[index].name}-Edit',
-                          ),
-                          onPressed: () =>
-                              _openForm(context, ref, existing: presets[index]),
-                          style: _rowButtonStyle,
-                          child: Text(l10n.t(AppStringKey.editPreset)),
+                      // The delete action wears the danger color — the
+                      // error scheme the orb card's Force delete reads in
+                      // (the #917 follow-up) — while keeping the outlined
+                      // shape the row's routine actions carry.
+                      OutlinedButton(
+                        key: ValueKey(
+                          'preset-action-${presets[index].name}-Delete',
                         ),
-                        OutlinedButton(
-                          key: ValueKey(
-                            'preset-action-${presets[index].name}-Delete',
-                          ),
-                          onPressed: () =>
-                              _confirmDelete(context, ref, presets[index]),
-                          style: _rowButtonStyle,
-                          child: Text(l10n.t(AppStringKey.deletePreset)),
+                        onPressed: () =>
+                            _confirmDelete(context, ref, presets[index]),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: scheme.error,
+                          side: BorderSide(color: scheme.error),
+                          textStyle: const TextStyle(fontSize: 12),
                         ),
-                      ],
-                    ),
-                  ],
-                ),
+                        child: Text(l10n.t(AppStringKey.deletePreset)),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ],
         ],
@@ -256,8 +273,6 @@ class ImagePresetsSection extends ConsumerWidget {
 /// not to crowd the panel's narrow zone.
 final ButtonStyle _rowButtonStyle = OutlinedButton.styleFrom(
   textStyle: const TextStyle(fontSize: 12),
-  minimumSize: const Size(0, 30),
-  padding: const EdgeInsets.symmetric(horizontal: 8),
 );
 
 /// The row's composition summary (issue #865): the Catalogue toolchains

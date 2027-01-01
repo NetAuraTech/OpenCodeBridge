@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/ui/locale.dart';
+import '../../core/ui/theme.dart';
 import '../../settings/settings_providers.dart';
 import '../../sessions/model/session.dart';
 import '../model/orb.dart';
@@ -11,10 +12,37 @@ import '../orbs_providers.dart';
 import 'orb_detail_sheet.dart';
 
 /// The grid layout of the Orbs tab's presentation (the card and the grid
-/// agree on it): the cell size and the spacing.
-const double gridPadding = 12;
+/// agree on it): the cell size and the spacing — the spacing is the app's
+/// gap unit ([mockupSpacing]), the one rhythm every gap carries.
+const double gridPadding = mockupSpacing;
 const double cardWidth = 280;
-const double cardHeight = 224;
+
+/// The card's inner padding (the app's padding unit at 1.5x, the same card
+/// padding every card in the app carries): the grid works the cell's inner
+/// width out of it when it sizes a cell from the card's content
+/// ([orbCardHeight]).
+const double cardPadding = 1.5 * mockupPadding;
+
+/// The card's deterministic row heights (the #917 follow-up): the grid
+/// sizes a card's cell to its content ([orbCardHeight]) instead of one
+/// fixed height that left a void under a stopped orb's buttons. Each row
+/// the card draws reports a fixed height here, each carrying slack over the
+/// rendered line (font metrics differ per platform); the slack lands in the
+/// actions row's Spacer, never as an overflow.
+const double cardPaddingHeight = 2 * cardPadding;
+// The card's fixed rows, with slack over the rendered line in either font
+// environment (the test font's tap-target floor and the live font differ);
+// the slack lands as breathing room below the danger line, never as a void
+// between the buttons and the divider.
+const double cardHeaderHeight = 28;
+const double cardMetaLineHeight = 26; // the 4px gap + the 12px meta line
+// The button family's line, forced: the compact padding and the 12px text
+// render at different heights per environment, so the card forces the
+// line's height — the model ([orbCardHeight]) then knows it exactly and the
+// card stays compact in both.
+const double cardActionLineHeight = 36;
+const double cardActionLineGap = 4;
+const double cardDangerHeight = 17 + 36; // the divider block + the button line
 
 /// The stage prefix of the entrypoint's log lines (spec §9.3): a line carrying
 /// it changed the card's state word.
@@ -31,7 +59,8 @@ const String orbStagePrefix = '[orb] stage: ';
 /// missing part, the push/gh causes), the PR badge when the PR is open, and
 /// the lifecycle actions in their hierarchy: the **filled primary** (New
 /// session while running, Wake while stopped), the **outlined secondaries**
-/// (Stop, Update, …), and **Force delete** as the danger action bottom-right.
+/// (Update, Stop, … — the mockup's reading order), and **Force delete** as
+/// the danger action bottom-right.
 /// The card is the view of the orb — there is no detail screen.
 ///
 /// One piece of the Orbs tab's presentation (issue #466's decomposition): a
@@ -85,8 +114,11 @@ class OrbCardState extends ConsumerState<OrbCard> {
         borderRadius: BorderRadius.circular(12),
         child: Container(
           key: ValueKey('orb-${orb.id}'),
-          margin: const EdgeInsets.all(gridPadding / 2),
-          padding: const EdgeInsets.all(12),
+          // The card sits flush in its grid cell: the grid's spacing carries
+          // the gap between cards (the app's gap unit, [mockupSpacing]) — a
+          // margin here would stack on the spacing and double the visible
+          // gap (the #917 follow-up: one rhythm, every gap reading the same).
+          padding: const EdgeInsets.all(cardPadding),
           decoration: BoxDecoration(
             color: scheme.surfaceContainerLow,
             borderRadius: BorderRadius.circular(12),
@@ -162,12 +194,19 @@ class OrbCardState extends ConsumerState<OrbCard> {
                   style: TextStyle(fontSize: 12, color: scheme.outline),
                 ),
               ],
-              const Spacer(),
               // The action hierarchy (issue #917): the filled primary and the
-              // outlined secondaries wrap on top, the danger action sits
-              // bottom-right on its own line. The gating is untouched —
+              // outlined secondaries sit right under the header (the card's
+              // gap unit), the danger action stays pinned bottom-right on its
+              // own line — [_ActionsRow]'s Spacer carries the leftover height
+              // between them, so a short card no longer opens a big void
+              // between its header and its buttons. The gating is untouched —
               // `_actions` decides, this only styles.
-              if (actions.isNotEmpty) _ActionsRow(actions: actions, orb: orb),
+              if (actions.isNotEmpty) ...[
+                const SizedBox(height: mockupSpacing),
+                Expanded(
+                  child: _ActionsRow(actions: actions, orb: orb),
+                ),
+              ],
             ],
           ),
         ),
@@ -366,101 +405,34 @@ class OrbCardState extends ConsumerState<OrbCard> {
   ///
   /// The gating is the tickets' — issue #917's redesign only adds each action's
   /// place in the hierarchy ([_ActionStyle]): the filled primary (New session
-  /// while running, Wake while stopped), the outlined secondaries, and Force
+  /// while running, Wake while stopped), the outlined secondaries — Update
+  /// before Stop, the mockup's reading order (the #917 follow-up) — and Force
   /// delete as the danger action.
   List<_CardAction> _actions(OrbRecord orb, OrbsTabState state) {
-    final stopping = state.stopping.contains(orb.id);
-    final waking = state.waking.contains(orb.id);
-    final creatingSession = state.creatingSession.contains(orb.id);
-    final updating = state.updating.contains(orb.id);
-    final deleting = state.deleting.contains(orb.id);
-    final freshStating = state.freshStating.contains(orb.id);
-    final update = _CardAction(
-      label: updating
-          ? _l10n.t(AppStringKey.updating)
-          : _l10n.t(AppStringKey.update),
-      style: _ActionStyle.outlined,
-      enabled: true,
-      onPressed: () => _update(orb),
-    );
-    final forceDelete = _CardAction(
-      label: deleting
-          ? _l10n.t(AppStringKey.deleting)
-          : _l10n.t(AppStringKey.forceDelete),
-      style: _ActionStyle.danger,
-      enabled: true,
-      onPressed: () => _confirmForceDelete(orb),
-    );
-    final freshState = _CardAction(
-      label: freshStating
-          ? _l10n.t(AppStringKey.starting)
-          : _l10n.t(AppStringKey.freshState),
-      style: _ActionStyle.outlined,
-      enabled: !freshStating,
-      onPressed: () => _confirmFreshState(orb),
-    );
-    // A cleanup-pending orb (`cleanup_pending:<reason>`) is a stopped orb
-    // under the badge (issue #101): the same actions, including the human's
-    // force-delete — the documented exit for a leaked variant (§2.10.4).
-    final s = OrbState.parse(orb.state);
-    if (s.isStoppedLike) {
-      return [
+    return [
+      for (final spec in _cardActionSpecs(orb, state, _l10n))
         _CardAction(
-          label: waking
-              ? _l10n.t(AppStringKey.waking)
-              : _l10n.t(AppStringKey.wake),
-          style: _ActionStyle.filled,
-          enabled: true,
-          onPressed: () => _wake(orb),
+          label: spec.label,
+          style: spec.style,
+          enabled: spec.kind == _ActionKind.freshState
+              ? !state.freshStating.contains(orb.id)
+              : true,
+          onPressed: _handlerFor(spec.kind, orb),
         ),
-        update,
-        forceDelete,
-      ];
-    }
-    if (s.isRunning) {
-      return [
-        _CardAction(
-          label: stopping
-              ? _l10n.t(AppStringKey.stopping)
-              : _l10n.t(AppStringKey.stop),
-          style: _ActionStyle.outlined,
-          enabled: true,
-          onPressed: () => _confirmStop(orb),
-        ),
-        _CardAction(
-          label: creatingSession
-              ? _l10n.t(AppStringKey.creating)
-              : _l10n.t(AppStringKey.newSession),
-          style: _ActionStyle.filled,
-          enabled: true,
-          onPressed: () => _newSession(orb),
-        ),
-        update,
-        forceDelete,
-      ];
-    }
-    if (s.isBrokenState) {
-      return [forceDelete, freshState];
-    }
-    if (s.isBroken) {
-      // broken:workspace and broken:shell (issue #149, §6.8): the
-      // broken:shell orb's volumes and state dir are intact, so there is
-      // nothing to freshen — force-delete is the exit for both, and the
-      // human re-creates on a fixed image.
-      return [forceDelete];
-    }
-    if (s.isOrphan) {
-      return [
-        _CardAction(
-          label: _l10n.t(AppStringKey.cleanup),
-          style: _ActionStyle.outlined,
-          enabled: true,
-          onPressed: () => _confirmCleanOrphan(orb),
-        ),
-      ];
-    }
-    return const []; // preparing and anything else: no actions
+    ];
   }
+
+  /// The handler behind an action kind — the wiring stays on the card: the
+  /// specs the grid sizes cells from ([_cardActionSpecs]) carry no handler.
+  VoidCallback _handlerFor(_ActionKind kind, OrbRecord orb) => switch (kind) {
+    _ActionKind.wake => () => _wake(orb),
+    _ActionKind.update => () => _update(orb),
+    _ActionKind.forceDelete => () => _confirmForceDelete(orb),
+    _ActionKind.freshState => () => _confirmFreshState(orb),
+    _ActionKind.newSession => () => _newSession(orb),
+    _ActionKind.stop => () => _confirmStop(orb),
+    _ActionKind.clean => () => _confirmCleanOrphan(orb),
+  };
 }
 
 /// Where an action sits in the card's hierarchy (issue #917): the **filled
@@ -486,6 +458,243 @@ class _CardAction {
   final VoidCallback? onPressed;
 }
 
+/// What an action does when pressed (the card's wiring): the specs carry the
+/// kind, the card maps it to its methods ([OrbCardState._handlerFor]).
+enum _ActionKind {
+  wake,
+  update,
+  forceDelete,
+  freshState,
+  newSession,
+  stop,
+  clean,
+}
+
+/// One lifecycle action before its handler: the label, the hierarchy place
+/// ([_ActionStyle]), and the kind. The specs exist so the grid can size a
+/// card's cell from its content alone ([orbCardHeight]).
+class _CardActionSpec {
+  const _CardActionSpec(this.kind, this.label, this.style);
+
+  final _ActionKind kind;
+  final String label;
+  final _ActionStyle style;
+}
+
+/// The card's lifecycle actions (spec §9.5), gated by state: Stop and New
+/// session while running, Wake while stopped (issue #97); the per-orb Update
+/// on a running or stopped orb (issue #98, spec §2.8) and the Force delete
+/// on a running, stopped, or broken orb (issue #98, spec §2.7); the Fresh
+/// state on a `broken:state` orb (issue #102, spec §9.4 — with the stated
+/// confirmation). A cleanup-pending orb (issue #101, spec §2.10.2) is a
+/// stopped orb under the badge: it carries the stopped card's actions — the
+/// human's force-delete is the documented exit for a leaked variant
+/// (§2.10.4). A re-issued action in the same state is a safe no-op (the
+/// controller guards on the in-flight set).
+List<_CardActionSpec> _cardActionSpecs(
+  OrbRecord orb,
+  OrbsTabState state,
+  AppLocalizations l10n,
+) {
+  final s = OrbState.parse(orb.state);
+  if (s.isStoppedLike) {
+    return [
+      _CardActionSpec(
+        _ActionKind.wake,
+        state.waking.contains(orb.id)
+            ? l10n.t(AppStringKey.waking)
+            : l10n.t(AppStringKey.wake),
+        _ActionStyle.filled,
+      ),
+      _CardActionSpec(
+        _ActionKind.update,
+        state.updating.contains(orb.id)
+            ? l10n.t(AppStringKey.updating)
+            : l10n.t(AppStringKey.update),
+        _ActionStyle.outlined,
+      ),
+      _CardActionSpec(
+        _ActionKind.forceDelete,
+        state.deleting.contains(orb.id)
+            ? l10n.t(AppStringKey.deleting)
+            : l10n.t(AppStringKey.forceDelete),
+        _ActionStyle.danger,
+      ),
+    ];
+  }
+  if (s.isRunning) {
+    // The mockup's reading order (the #917 follow-up): the filled primary
+    // first (New session), then the outlined secondaries — Update before
+    // Stop. `_ActionsRow` keeps the list's order within the styles.
+    return [
+      _CardActionSpec(
+        _ActionKind.update,
+        state.updating.contains(orb.id)
+            ? l10n.t(AppStringKey.updating)
+            : l10n.t(AppStringKey.update),
+        _ActionStyle.outlined,
+      ),
+      _CardActionSpec(
+        _ActionKind.newSession,
+        state.creatingSession.contains(orb.id)
+            ? l10n.t(AppStringKey.creating)
+            : l10n.t(AppStringKey.newSession),
+        _ActionStyle.filled,
+      ),
+      _CardActionSpec(
+        _ActionKind.stop,
+        state.stopping.contains(orb.id)
+            ? l10n.t(AppStringKey.stopping)
+            : l10n.t(AppStringKey.stop),
+        _ActionStyle.outlined,
+      ),
+      _CardActionSpec(
+        _ActionKind.forceDelete,
+        state.deleting.contains(orb.id)
+            ? l10n.t(AppStringKey.deleting)
+            : l10n.t(AppStringKey.forceDelete),
+        _ActionStyle.danger,
+      ),
+    ];
+  }
+  if (s.isBrokenState) {
+    return [
+      _CardActionSpec(
+        _ActionKind.forceDelete,
+        state.deleting.contains(orb.id)
+            ? l10n.t(AppStringKey.deleting)
+            : l10n.t(AppStringKey.forceDelete),
+        _ActionStyle.danger,
+      ),
+      _CardActionSpec(
+        _ActionKind.freshState,
+        state.freshStating.contains(orb.id)
+            ? l10n.t(AppStringKey.starting)
+            : l10n.t(AppStringKey.freshState),
+        _ActionStyle.outlined,
+      ),
+    ];
+  }
+  if (s.isBroken) {
+    // broken:workspace and broken:shell (issue #149, §6.8): the
+    // broken:shell orb's volumes and state dir are intact, so there is
+    // nothing to freshen — force-delete is the exit for both, and the
+    // human re-creates on a fixed image.
+    return [
+      _CardActionSpec(
+        _ActionKind.forceDelete,
+        state.deleting.contains(orb.id)
+            ? l10n.t(AppStringKey.deleting)
+            : l10n.t(AppStringKey.forceDelete),
+        _ActionStyle.danger,
+      ),
+    ];
+  }
+  if (s.isOrphan) {
+    return [
+      _CardActionSpec(
+        _ActionKind.clean,
+        l10n.t(AppStringKey.cleanup),
+        _ActionStyle.outlined,
+      ),
+    ];
+  }
+  return const []; // preparing and anything else: no actions
+}
+
+/// The card's content height at [innerWidth] (the grid cell's width minus
+/// the card's padding): the grid sizes its cell to the tallest card it shows
+/// — a grid of stopped orbs is as compact as their content (the #917
+/// follow-up: the old fixed cell left a void under their buttons), and a
+/// running orb's extra rows still fit. Deterministic by construction: the
+/// card's rows are the fixed-height boxes above and the button lines are
+/// chunked here with the same measurement [_ActionsRow] lays out.
+double orbCardHeight(
+  OrbRecord orb,
+  OrbsTabState state,
+  AppLocalizations l10n,
+  double innerWidth,
+) {
+  var h = cardPaddingHeight + cardHeaderHeight;
+  if (state.sessionIds[orb.id] != null) h += cardMetaLineHeight;
+  h += cardMetaLineHeight; // the provenance · sessions line, always drawn
+  if (stateDetail(
+        orb.state,
+        pushFailing: orb.pushFailing,
+        ghAuthFailed: orb.ghAuthFailed,
+        bootReason: orb.bootReason,
+        l10n: l10n,
+      ) !=
+      null) {
+    h += cardMetaLineHeight;
+  }
+  final specs = _cardActionSpecs(orb, state, l10n);
+  if (specs.isNotEmpty) {
+    h += mockupSpacing; // the gap under the header
+    final primary = specs
+        .where((spec) => spec.style != _ActionStyle.danger)
+        .toList();
+    final lines = _actionLines(primary, innerWidth).length;
+    if (lines > 0) {
+      h += lines * cardActionLineHeight + (lines - 1) * cardActionLineGap;
+    }
+    if (specs.any((spec) => spec.style == _ActionStyle.danger)) {
+      h += cardDangerHeight;
+    }
+  }
+  return h;
+}
+
+/// The primary actions chunked into button lines at [innerWidth]: each
+/// button measures its label at the button family's text size plus its
+/// horizontal padding, border, and slack — an overestimate only costs a
+/// line, never an overflow. The app's locales are LTR; the model measures
+/// LTR like the layout does.
+List<List<_CardActionSpec>> _actionLines(
+  List<_CardActionSpec> primary,
+  double innerWidth,
+) {
+  return _chunkByWidth(primary, innerWidth, (spec) => _buttonWidth(spec.label));
+}
+
+/// [items] chunked into rows no wider than [width], by [widthOf].
+List<List<T>> _chunkByWidth<T>(
+  List<T> items,
+  double width,
+  double Function(T) widthOf,
+) {
+  final lines = <List<T>>[];
+  var line = <T>[];
+  var used = 0.0;
+  for (final item in items) {
+    final itemWidth = widthOf(item);
+    final gap = line.isEmpty ? 0.0 : mockupSpacing;
+    if (line.isNotEmpty && used + gap + itemWidth > width) {
+      lines.add(line);
+      line = [item];
+      used = itemWidth;
+    } else {
+      line.add(item);
+      used += gap + itemWidth;
+    }
+  }
+  if (line.isNotEmpty) lines.add(line);
+  return lines;
+}
+
+double _buttonWidth(String label) {
+  final painter = TextPainter(
+    text: TextSpan(text: label, style: cardButtonTextStyle),
+    textDirection: TextDirection.ltr,
+  )..layout();
+  // 36px of horizontal padding, the outlined border, and slack for the
+  // font's rounding: the buttons the row lays out measure the same.
+  return painter.width + 40;
+}
+
+/// The button family's text (the #917 follow-up): 12px on every card button.
+const TextStyle cardButtonTextStyle = TextStyle(fontSize: 12);
+
 /// The card's action row (issue #917): the filled primary and the outlined
 /// secondaries wrap on top (the filled first), the danger action sits on its
 /// own line bottom-right. The danger sits alone below rather than beside the
@@ -502,6 +711,7 @@ class _ActionsRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     final primary = <_CardAction>[
       ...actions.where((a) => a.style == _ActionStyle.filled),
       ...actions.where((a) => a.style == _ActionStyle.outlined),
@@ -509,28 +719,65 @@ class _ActionsRow extends StatelessWidget {
     final danger = actions
         .where((a) => a.style == _ActionStyle.danger)
         .toList();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Wrap(
-          spacing: 6,
-          runSpacing: 4,
-          crossAxisAlignment: WrapCrossAlignment.center,
+    // The primary buttons are chunked into fixed-height lines at the
+    // card's inner width (the constraints this row is given): the same
+    // measurement the grid's height model uses ([orbCardHeight]), so the
+    // laid-out lines and the sized cell agree by construction.
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final lines = _chunkByWidth(
+          primary,
+          constraints.maxWidth,
+          (action) => _buttonWidth(action.label),
+        );
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            for (final action in primary)
-              _ActionButton(action: action, orb: orb),
+            for (var i = 0; i < lines.length; i++) ...[
+              if (i > 0) const SizedBox(height: cardActionLineGap),
+              SizedBox(
+                height: cardActionLineHeight,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    for (var j = 0; j < lines[i].length; j++) ...[
+                      if (j > 0) const SizedBox(width: mockupSpacing),
+                      _ActionButton(action: lines[i][j], orb: orb),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+            // The danger action follows the button lines (the #917 mockup's
+            // reading order): the divider and the bottom-right line sit right
+            // under the buttons. Any leftover cell height lands below this
+            // line, reading as the card's breathing room — the card no longer
+            // opens a void between its header and its buttons.
+            // `_actions` carries at most one danger action (Force delete), so the
+            // bottom-right line renders it alone — under the same divider the
+            // Image presets section draws between its rows (the #917 follow-up,
+            // the mockup). The divider breathes at the app's gap unit
+            // ([mockupSpacing]), the one rhythm every gap in the app carries.
+            if (danger.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: mockupSpacing),
+                child: Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: scheme.outlineVariant,
+                ),
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: SizedBox(
+                  height: cardActionLineHeight,
+                  child: _DangerButton(action: danger.first, orb: orb),
+                ),
+              ),
+            ],
           ],
-        ),
-        // `_actions` carries at most one danger action (Force delete), so the
-        // bottom-right line renders it alone.
-        if (danger.isNotEmpty) ...[
-          const SizedBox(height: 4),
-          Align(
-            alignment: Alignment.centerRight,
-            child: _DangerButton(action: danger.first, orb: orb),
-          ),
-        ],
-      ],
+        );
+      },
     );
   }
 }
@@ -546,14 +793,17 @@ class _ActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const textStyle = TextStyle(fontSize: 12);
-    const minimumSize = Size(0, 30);
-    const padding = EdgeInsets.symmetric(horizontal: 10);
+    // The card's button family is explicit here (compact height, roomy label
+    // margin — the #917 follow-up's mockup weight): the widget test pumps a
+    // stock MaterialApp, where the theme's token would not apply and the
+    // M3 default 40px buttons would overflow the fixed card height.
+    const minimumSize = Size(0, 32);
+    const padding = EdgeInsets.symmetric(horizontal: 18, vertical: 8);
     if (action.style == _ActionStyle.filled) {
       return FilledButton(
         key: ValueKey('orb-action-${orb.id}-${action.label}'),
         style: FilledButton.styleFrom(
-          textStyle: textStyle,
+          textStyle: cardButtonTextStyle,
           minimumSize: minimumSize,
           padding: padding,
         ),
@@ -564,7 +814,7 @@ class _ActionButton extends StatelessWidget {
     return OutlinedButton(
       key: ValueKey('orb-action-${orb.id}-${action.label}'),
       style: OutlinedButton.styleFrom(
-        textStyle: textStyle,
+        textStyle: cardButtonTextStyle,
         minimumSize: minimumSize,
         padding: padding,
       ),
@@ -589,9 +839,9 @@ class _DangerButton extends StatelessWidget {
       key: ValueKey('orb-action-${orb.id}-${action.label}'),
       style: TextButton.styleFrom(
         foregroundColor: Theme.of(context).colorScheme.error,
-        textStyle: const TextStyle(fontSize: 12),
-        minimumSize: const Size(0, 30),
-        padding: const EdgeInsets.symmetric(horizontal: 8),
+        textStyle: cardButtonTextStyle,
+        minimumSize: const Size(0, 32),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
       ),
       onPressed: action.enabled ? action.onPressed : null,
       child: Text(action.label),

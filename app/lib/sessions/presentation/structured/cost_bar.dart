@@ -10,6 +10,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/ui/locale.dart';
+import '../../../core/ui/theme.dart';
 
 import '../../model/session_detail.dart';
 import 'live_session.dart';
@@ -81,7 +82,7 @@ class CostBar extends StatelessWidget {
           // phone width the bar wraps to a second line instead of
           // overflowing; at desktop width it lays out on one line, as before.
           Wrap(
-            spacing: 8,
+            spacing: mockupSpacing,
             runSpacing: 4,
             children: [
               Text(

@@ -12,11 +12,13 @@
 /// dismissing the section.
 ///
 /// The section (issue #917) stands below the card grid as its own bordered
-/// card: the invited projects wrap into fixed-width mini-cards, each
-/// carrying the GLOSSARY's promise (Invitation) — the card's action opens
-/// the preset wizard over its project (issue #892). The controls are the
-/// fold toggle, the tutorial trigger and the mini-cards' actions: folding
-/// hides the mini-cards, never the section.
+/// card: the invited projects wrap into mini-cards about three per row —
+/// wide enough for the name and the canonical path to read (the #917
+/// follow-up, the mockup), each carrying the GLOSSARY's promise
+/// (Invitation) — the card's action opens the preset wizard over its
+/// project (issue #892). The controls are the fold toggle, the tutorial
+/// trigger and the mini-cards' actions: folding hides the mini-cards,
+/// never the section.
 ///
 /// The read (issue #872): one image-default fetch per project over the
 /// sessions API's project list — the #855 store's client-side read answers
@@ -36,6 +38,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/locale.dart';
+import '../../core/ui/theme.dart';
 import '../../settings/settings_providers.dart';
 import '../model/project.dart';
 import '../orbs_providers.dart';
@@ -66,7 +69,12 @@ class InvitationSection extends ConsumerWidget {
       return error == null
           ? const SizedBox.shrink()
           : Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              padding: const EdgeInsets.fromLTRB(
+                2 * mockupPadding,
+                mockupSpacing,
+                2 * mockupPadding,
+                0,
+              ),
               child: Text(
                 error,
                 style: TextStyle(fontSize: 13, color: scheme.error),
@@ -78,12 +86,17 @@ class InvitationSection extends ConsumerWidget {
     // The section owns its padding, so hidden means zero footprint below
     // the grid (issue #917).
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+      padding: const EdgeInsets.fromLTRB(
+        2 * mockupPadding,
+        mockupSpacing,
+        2 * mockupPadding,
+        2 * mockupPadding,
+      ),
       // The bordered card (issue #917): the invitation stands in its own
       // surface below the card grid.
       child: Container(
         key: const ValueKey('invitation-section'),
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(1.5 * mockupPadding),
         decoration: BoxDecoration(
           color: scheme.surfaceContainerLow,
           borderRadius: BorderRadius.circular(12),
@@ -150,20 +163,36 @@ class InvitationSection extends ConsumerWidget {
               ),
             ),
             if (!state.collapsed) ...[
-              const SizedBox(height: 8),
-              // The invited projects as mini-cards (issue #917), wrapping
-              // into fixed-width cards below the section's explanation.
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final project in invited)
-                    _InvitationMiniCard(
-                      project: project,
-                      l10n: l10n,
-                      onOpenWizard: () => _openWizard(context, ref, project.id),
-                    ),
-                ],
+              const SizedBox(height: mockupSpacing),
+              // The invited projects as mini-cards (issue #917's follow-up,
+              // the mockup): about three per row at most — wide enough for
+              // the project name and its canonical path to read — flowing
+              // below the section's explanation.
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  const spacing = mockupSpacing;
+                  final fitWidth = _miniCardWidth + spacing;
+                  final fitted = (constraints.maxWidth + spacing) ~/ fitWidth;
+                  final columns = fitted < 1 ? 1 : (fitted > 3 ? 3 : fitted);
+                  final gaps = spacing * (columns - 1);
+                  final cardWidth = (constraints.maxWidth - gaps) / columns;
+                  return Wrap(
+                    spacing: spacing,
+                    runSpacing: spacing,
+                    children: [
+                      for (final project in invited)
+                        SizedBox(
+                          width: cardWidth,
+                          child: _InvitationMiniCard(
+                            project: project,
+                            l10n: l10n,
+                            onOpenWizard: () =>
+                                _openWizard(context, ref, project.id),
+                          ),
+                        ),
+                    ],
+                  );
+                },
               ),
             ],
           ],
@@ -194,8 +223,10 @@ class InvitationSection extends ConsumerWidget {
   }
 }
 
-/// The width of an invitation mini-card (issue #917): the invited projects
-/// wrap into fixed-width cards rather than stretching to the section's width.
+/// The width an invitation mini-card reads best at (issue #917): the
+/// three-per-row cap flows from it — the cards stretch to fill their row's
+/// columns rather than sitting at a fixed width (the #917 follow-up, the
+/// mockup's readable paths).
 const double _miniCardWidth = 240;
 
 /// One invited project's mini-card (issue #917): the project's name and its
@@ -220,15 +251,22 @@ class _InvitationMiniCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return Container(
       key: ValueKey('invitation-project-${project.id}'),
-      width: _miniCardWidth,
-      padding: const EdgeInsets.all(10),
+      padding: const EdgeInsets.all(1.5 * mockupPadding),
       decoration: BoxDecoration(
-        color: scheme.surfaceContainerLowest,
+        // The same grey as the section card around it (the #917 follow-up,
+        // the mockup): the border carries the card's outline, the fill
+        // blends into the section's surface.
+        color: scheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: scheme.outlineVariant),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        // The children read left-aligned and size to their content (the
+        // #917 follow-up): the name, the path and the action sit at the
+        // card's left edge — the button keeps the family's content size
+        // instead of stretching across the card, so the label's padding
+        // reads exactly like every other button's.
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             project.name,
@@ -243,10 +281,17 @@ class _InvitationMiniCard extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 12, color: scheme.outline),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: mockupSpacing),
           OutlinedButton(
             key: ValueKey('invitation-wizard-${project.id}'),
             onPressed: onOpenWizard,
+            // The same small style as the panel's row buttons (issue
+            // #917): the theme carries the shape, padding and compact
+            // height, the widget the text size — the button reads like the
+            // rest of the app's button family (the #917 follow-up).
+            style: OutlinedButton.styleFrom(
+              textStyle: const TextStyle(fontSize: 12),
+            ),
             child: Text(l10n.t(AppStringKey.invitationOpenWizard)),
           ),
         ],

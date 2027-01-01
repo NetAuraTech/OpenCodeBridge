@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/locale.dart';
+import '../../core/ui/theme.dart';
+import '../../settings/presentation/settings_card.dart';
 import '../../settings/settings_providers.dart';
 import '../../sessions/sessions_repository.dart';
 import '../../orbs/model/project.dart';
@@ -281,21 +283,23 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
             ),
           ],
           const SizedBox(height: 16),
-          TextFormField(
-            key: const ValueKey('orb-name'),
-            controller: _nameController,
-            textCapitalization: TextCapitalization.none,
-            autocorrect: false,
-            decoration: InputDecoration(
-              labelText: _l10n.t(AppStringKey.orbName),
+          SettingsField(
+            label: _l10n.t(AppStringKey.orbName),
+            child: TextFormField(
+              key: const ValueKey('orb-name'),
+              controller: _nameController,
+              textCapitalization: TextCapitalization.none,
+              autocorrect: false,
+              onChanged: notifier.setName,
+              validator: (value) {
+                final name = (value ?? '').trim();
+                if (name.isEmpty) return _l10n.t(AppStringKey.orbNameRequired);
+                if (name.length > 40) {
+                  return _l10n.t(AppStringKey.orbNameTooLong);
+                }
+                return null;
+              },
             ),
-            onChanged: notifier.setName,
-            validator: (value) {
-              final name = (value ?? '').trim();
-              if (name.isEmpty) return _l10n.t(AppStringKey.orbNameRequired);
-              if (name.length > 40) return _l10n.t(AppStringKey.orbNameTooLong);
-              return null;
-            },
           ),
           const SizedBox(height: 20),
           Align(
@@ -484,7 +488,7 @@ class _LogConsoleState extends State<LogConsole> {
       ),
       child: lines.isEmpty
           ? Padding(
-              padding: EdgeInsets.all(12),
+              padding: EdgeInsets.all(1.5 * mockupPadding),
               child: Text(
                 widget.l10n.t(AppStringKey.waitingBoot),
                 style: TextStyle(fontSize: 12, color: Colors.white54),

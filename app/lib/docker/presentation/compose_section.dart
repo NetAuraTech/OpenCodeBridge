@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/locale.dart';
+import '../../core/ui/theme.dart';
 import '../../settings/settings_providers.dart';
 import '../docker_providers.dart';
 import '../docker_repository.dart';
@@ -246,7 +247,7 @@ class _DockerComposeSectionState extends ConsumerState<DockerComposeSection> {
     final projects = widget.projects;
     if (widget.loading && projects == null) {
       return Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(2 * mockupPadding),
         child: Center(child: Text(_l10n.t(AppStringKey.dockerLoadingCompose))),
       );
     }
@@ -254,11 +255,14 @@ class _DockerComposeSectionState extends ConsumerState<DockerComposeSection> {
       final error = widget.error;
       return error == null
           ? const SizedBox.shrink()
-          : Padding(padding: const EdgeInsets.all(16), child: Text(error));
+          : Padding(
+              padding: const EdgeInsets.all(2 * mockupPadding),
+              child: Text(error),
+            );
     }
     if (projects.isEmpty) {
       return Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(2 * mockupPadding),
         child: Center(
           child: Text(_l10n.t(AppStringKey.dockerNoComposeProjects)),
         ),
@@ -334,7 +338,7 @@ class _ComposeProjectCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
       ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+        padding: const EdgeInsets.all(1.5 * mockupPadding),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -369,12 +373,12 @@ class _ComposeProjectCard extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: mockupSpacing),
             // The action hierarchy (issue #918): the filled primary, the
             // outlined pull, and the More… menu for the rest. The buttons
             // wrap on a narrow card instead of overflowing.
             Wrap(
-              spacing: 8,
+              spacing: mockupSpacing,
               runSpacing: 6,
               children: [
                 _ComposeButton(
@@ -404,14 +408,14 @@ class _ComposeProjectCard extends StatelessWidget {
               ],
             ),
             if (resourcesError != null) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: mockupSpacing),
               Text(
                 resourcesError!,
                 style: TextStyle(fontSize: 12, color: scheme.error),
               ),
             ],
             if (resources != null) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: mockupSpacing),
               _ComposeResourceRow(
                 key: ValueKey('compose-resources-volumes-${project.id}'),
                 label: l10n.t(AppStringKey.dockerVolumes),
@@ -423,15 +427,29 @@ class _ComposeProjectCard extends StatelessWidget {
                 value: l10n.formatInspectList(resources!.networks),
               ),
             ],
-            const SizedBox(height: 6),
-            for (final service in project.services)
+            const SizedBox(height: mockupSpacing),
+            // One divider between the services (the #918 follow-up): each
+            // service stands under its own line, the divider breathing at
+            // the app's gap unit ([mockupSpacing]) — the same idiom the orb
+            // card's danger divider and the preset rows carry.
+            for (var index = 0; index < project.services.length; index++) ...[
+              if (index > 0)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: mockupSpacing),
+                  child: Divider(
+                    height: 1,
+                    thickness: 1,
+                    color: scheme.outlineVariant,
+                  ),
+                ),
               _ComposeServiceRow(
                 l10n: l10n,
                 project: project,
-                service: service,
+                service: project.services[index],
                 busy: busy,
                 onAction: onAction,
               ),
+            ],
           ],
         ),
       ),
@@ -539,11 +557,14 @@ class _ComposeServiceRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    // A never-created service has no state; the dot reads it as `created`
+    // (the idiom the compose rows always used).
+    final state = service.state ?? DockerState.created;
     return Padding(
       padding: const EdgeInsets.only(left: 4, top: 2, bottom: 2),
       child: Row(
         children: [
-          _StateDot(state: service.state ?? DockerState.created),
+          StateDot(key: ValueKey('state-${state.wire}'), state: state),
           const SizedBox(width: 8),
           Expanded(
             child: Column(
@@ -702,31 +723,3 @@ class _ComposeResourceRow extends StatelessWidget {
     ),
   );
 }
-
-/// The compose service's state as a color dot (the container list's card
-/// carries a status pill instead — issue #918; the compose service's state
-/// may be `null` for a never-created service, which is shown as `created`).
-class _StateDot extends StatelessWidget {
-  const _StateDot({required this.state});
-
-  final DockerState state;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    key: ValueKey('state-${state.wire}'),
-    width: 8,
-    height: 8,
-    decoration: BoxDecoration(
-      color: _stateColor(state),
-      shape: BoxShape.circle,
-    ),
-  );
-}
-
-Color _stateColor(DockerState state) => switch (state) {
-  DockerState.running => Colors.green,
-  DockerState.paused => Colors.orange,
-  DockerState.restarting => Colors.blue,
-  DockerState.dead => Colors.red,
-  _ => Colors.grey,
-};

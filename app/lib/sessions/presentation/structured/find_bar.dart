@@ -67,7 +67,6 @@ class FindBar extends StatelessWidget {
                 textInputAction: TextInputAction.search,
                 decoration: InputDecoration(
                   hintText: l10n.t(AppStringKey.findInLoaded),
-                  border: OutlineInputBorder(),
                 ),
                 onChanged: onChanged,
               ),

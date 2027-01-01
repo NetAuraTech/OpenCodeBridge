@@ -67,12 +67,13 @@ void main() {
     'SettingsTab French client mode: explainer, profiles, notify, Firebase',
     (tester) async {
       await _pumpSettings(tester, mode: AppMode.client);
+      // The explainer sits at the top of the connection tab (the mockup).
+      await _openTab(tester, 'settings-tab-connection');
       expect(
         find.text('Tailscale est requis pour l’accès distant'),
         findsOneWidget,
       );
       expect(find.text('Compris'), findsOneWidget);
-      await _openTab(tester, 'settings-tab-connection');
       await _scroll(tester, find.byKey(const ValueKey('bridge-profile-add')));
       expect(find.text('Nom du profil'), findsOneWidget);
       expect(find.text('URL du tailnet'), findsOneWidget);
@@ -87,10 +88,7 @@ void main() {
       expect(find.text('Permission demandée'), findsOneWidget);
       expect(find.text('Tour terminé'), findsOneWidget);
       expect(find.text('Conteneur Docker arrêté ou en échec'), findsOneWidget);
-      expect(
-        find.text('Heures de silence (supprimer les push)'),
-        findsOneWidget,
-      );
+      expect(find.text('Supprimer les push'), findsOneWidget);
       expect(find.text('De (HH:mm)'), findsOneWidget);
       expect(find.text('À (HH:mm)'), findsOneWidget);
       expect(

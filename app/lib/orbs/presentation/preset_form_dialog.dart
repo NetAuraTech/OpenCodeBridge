@@ -55,6 +55,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/locale.dart';
+import '../../settings/presentation/settings_card.dart';
 import '../../settings/settings_providers.dart';
 import '../model/orb_catalogue.dart';
 import '../model/orb_preset.dart';
@@ -220,18 +221,18 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
                         ?.copyWith(fontWeight: FontWeight.w600),
                   ),
                   const SizedBox(height: 16),
-                  TextFormField(
-                    key: const ValueKey('preset-name-field'),
-                    controller: _name,
-                    readOnly: editing,
-                    textCapitalization: TextCapitalization.none,
-                    autocorrect: false,
-                    decoration: InputDecoration(
-                      labelText: l10n.t(AppStringKey.presetName),
+                  SettingsField(
+                    label: l10n.t(AppStringKey.presetName),
+                    child: TextFormField(
+                      key: const ValueKey('preset-name-field'),
+                      controller: _name,
+                      readOnly: editing,
+                      textCapitalization: TextCapitalization.none,
+                      autocorrect: false,
+                      validator: (value) => (value ?? '').trim().isEmpty
+                          ? l10n.t(AppStringKey.presetNameRequired)
+                          : null,
                     ),
-                    validator: (value) => (value ?? '').trim().isEmpty
-                        ? l10n.t(AppStringKey.presetNameRequired)
-                        : null,
                   ),
                   const SizedBox(height: 12),
                   // The Catalogue picks as checkable chips (issue #900):

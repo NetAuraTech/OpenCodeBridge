@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/ui/locale.dart';
+import '../../../core/ui/theme.dart';
 import '../../model/question.dart';
 
 /// The TUI-style question panel for the agent's `question` tool (issue #50).
@@ -56,7 +57,12 @@ class QuestionPanel extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return Container(
       key: const ValueKey('question-banner'),
-      margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      margin: const EdgeInsets.fromLTRB(
+        2 * mockupPadding,
+        mockupSpacing,
+        2 * mockupPadding,
+        mockupSpacing,
+      ),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerHighest,
@@ -243,7 +249,7 @@ class _QuestionFormCardState extends State<_QuestionFormCard> {
               enabled: !widget.busy,
               onSelect: (i) => setState(() => _tab = i),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: mockupSpacing),
           ],
           if (_recap)
             _RecapColumn(
@@ -343,7 +349,7 @@ class _TabStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Wrap(
-      spacing: 8,
+      spacing: mockupSpacing,
       runSpacing: 4,
       children: [
         for (var i = 0; i < labels.length; i++)
@@ -401,7 +407,7 @@ class _RecapColumn extends StatelessWidget {
           l10n.t(AppStringKey.recap),
           style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: mockupSpacing),
         for (var i = 0; i < questions.length; i++)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 4),
@@ -495,7 +501,6 @@ class _QuestionBody extends StatelessWidget {
               decoration: InputDecoration(
                 isDense: true,
                 hintText: l10n.t(AppStringKey.orTypeAnswer),
-                border: const OutlineInputBorder(),
               ),
             ),
           ),

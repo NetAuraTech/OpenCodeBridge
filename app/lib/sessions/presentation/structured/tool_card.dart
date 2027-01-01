@@ -10,6 +10,7 @@
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/ui/theme.dart';
 import '../../model/message.dart';
 import 'diff_view.dart';
 import 'tool_card_content.dart';
@@ -110,7 +111,8 @@ class ToolCard extends StatelessWidget {
                           ),
                         ),
                       ),
-                    if (i + 1 < questions.length) const SizedBox(height: 8),
+                    if (i + 1 < questions.length)
+                      const SizedBox(height: mockupSpacing),
                   ],
                 ],
               ),

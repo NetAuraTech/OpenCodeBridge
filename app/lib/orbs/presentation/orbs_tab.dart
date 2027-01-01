@@ -7,6 +7,7 @@ import '../../bridge/events/bridge_event.dart';
 import '../../core/app/app_providers.dart';
 import '../../core/ui/centered_message.dart';
 import '../../core/ui/locale.dart';
+import '../../core/ui/theme.dart';
 import '../../settings/settings_providers.dart';
 import '../../sessions/events_client.dart';
 import '../../sessions/sessions_providers.dart';
@@ -26,12 +27,20 @@ import 'orb_card.dart';
 /// side (cards left ~2/3, panel right ~1/3); below it the two stack.
 const double twoZoneMinWidth = 720;
 
-/// The gap between the two zones (issue #917).
-const double zoneGap = 16;
+/// The gap between the two zones (issue #917) — the app's gap unit
+/// ([mockupSpacing]), the one rhythm every gap in the app carries.
+const double zoneGap = mockupSpacing;
+
+/// The card grid's column ceiling (the #917 follow-up, the mockup's
+/// density): the orb cards read about two per row on a wide surface — the
+/// grid never exceeds two columns, whatever the window is wide; the card
+/// width still decides one-vs-two on a narrow surface (mobile untouched).
+const int maxGridColumns = 2;
 
 /// The page's horizontal padding (issue #917): the header, the zones and
-/// the invitation all sit inside it.
-const double pagePadding = 16;
+/// the invitation all sit inside it — twice the app's padding unit
+/// ([mockupPadding]), the edge every surface's padding derives from.
+const double pagePadding = 2 * mockupPadding;
 
 /// The height of the empty card zone (issue #917): the "no orbs yet"
 /// message stands in a zone the size of the empty grid.
@@ -367,11 +376,15 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
             // The grid's column count: the wide layout sizes it against
             // the card zone's width, the stacked one against the whole
             // window (the formula the grid always used) — never fewer than
-            // one column, never more columns than cards (an empty column
-            // is dead space).
-            final rawColumns = twoZones
+            // one column, never more than the mockup's two-per-row ceiling
+            // (the #917 follow-up), and never more columns than cards (an
+            // empty column is dead space).
+            final fitted = twoZones
                 ? _gridColumns(cardZoneWidth)
                 : (maxWidth - gridPadding * 3) ~/ cardWidth;
+            final rawColumns = fitted > maxGridColumns
+                ? maxGridColumns
+                : fitted;
             final columns = rawColumns < 1
                 ? 1
                 : orbs.isEmpty
@@ -379,14 +392,32 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                 : rawColumns > orbs.length
                 ? orbs.length
                 : rawColumns;
-            // The grid zone's fixed height: the card rows it holds (the
-            // whole tab scrolls — the zone never scrolls inside itself).
+            // The grid's cell extent (the #917 follow-up): the tallest card
+            // shown's content height at the cell's inner width — a grid of
+            // stopped orbs is as compact as its content (the old fixed cell
+            // left a void under their buttons), and a running orb's extra
+            // rows still fit. The zone's height is the rows it holds: the
+            // whole tab scrolls, the zone never scrolls inside itself.
+            final zoneWidth = twoZones
+                ? cardZoneWidth
+                : maxWidth - 2 * gridPadding;
+            final cellInnerWidth =
+                (zoneWidth - (columns - 1) * gridPadding) / columns -
+                2 * cardPadding;
+            final cardExtent = orbs.isEmpty
+                ? 0.0
+                : orbs
+                      .map(
+                        (orb) =>
+                            orbCardHeight(orb, state, l10n, cellInnerWidth),
+                      )
+                      .reduce((a, b) => a > b ? a : b);
             final rows = orbs.isEmpty
                 ? 0
                 : (orbs.length + columns - 1) ~/ columns;
             final gridHeight = orbs.isEmpty
                 ? 0.0
-                : rows * cardHeight + (rows - 1) * gridPadding;
+                : rows * cardExtent + (rows - 1) * gridPadding;
             return CustomScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
@@ -403,7 +434,7 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                       pagePadding,
                       pagePadding,
                       pagePadding,
-                      8,
+                      mockupSpacing,
                     ),
                     child: Row(
                       children: [
@@ -439,8 +470,6 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                           ),
                           style: OutlinedButton.styleFrom(
                             textStyle: const TextStyle(fontSize: 12),
-                            minimumSize: const Size(0, 30),
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
                           ),
                         ),
                       ],
@@ -473,7 +502,7 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                                     crossAxisCount: columns,
                                     crossAxisSpacing: gridPadding,
                                     mainAxisSpacing: gridPadding,
-                                    mainAxisExtent: cardHeight,
+                                    mainAxisExtent: cardExtent,
                                     children: [
                                       for (final orb in orbs)
                                         OrbCard(
@@ -510,7 +539,7 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                           crossAxisCount: columns,
                           crossAxisSpacing: gridPadding,
                           mainAxisSpacing: gridPadding,
-                          mainAxisExtent: cardHeight,
+                          mainAxisExtent: cardExtent,
                         ),
                         delegate: SliverChildBuilderDelegate(
                           (context, index) => OrbCard(
@@ -525,7 +554,7 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(
                         pagePadding,
-                        8,
+                        mockupSpacing,
                         pagePadding,
                         0,
                       ),

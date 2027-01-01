@@ -177,9 +177,16 @@ void main() {
 
       await scrollSettings(tester, find.byKey(const ValueKey('tunnel-status')));
       expect(find.byKey(const ValueKey('tunnel-status')), findsOneWidget);
-      expect(find.text('Tunnel up'), findsOneWidget);
-      // The connected node's MagicDNS name (the serve-URL raw material).
-      expect(find.text('test-host.tailnet-test.ts.net.'), findsOneWidget);
+      expect(
+        find.text('Tunnel up · connected to the tailnet (100.100.100.100)'),
+        findsOneWidget,
+      );
+      // The connected node's MagicDNS name (the serve-URL raw material)
+      // rides the MagicDNS diagnostic line now (the status is one line).
+      expect(
+        find.textContaining('test-host.tailnet-test.ts.net.'),
+        findsOneWidget,
+      );
       expect(find.textContaining('connected to the tailnet'), findsOneWidget);
       // An up tunnel carries the explicit refresh (#777: available in
       // every state), no daemon start, the daemon stop (issue #656) and
@@ -204,7 +211,10 @@ void main() {
 
       await scrollSettings(tester, find.byKey(const ValueKey('tunnel-status')));
       expect(
-        find.text('Tailscale installed, daemon not running'),
+        find.text(
+          'Tailscale installed, daemon not running · '
+          'start the Tailscale daemon to enable remote access',
+        ),
         findsOneWidget,
       );
       expect(find.textContaining('start the Tailscale daemon'), findsOneWidget);
@@ -234,7 +244,10 @@ void main() {
       await tester.pump();
 
       expect(tunnel.actions, ['daemon-start']);
-      expect(find.text('Tunnel up'), findsOneWidget);
+      expect(
+        find.text('Tunnel up · connected to the tailnet (100.100.100.100)'),
+        findsOneWidget,
+      );
       // The explicit refresh stays available after the action (#777).
       expect(find.text('Check now'), findsOneWidget);
     });
@@ -277,7 +290,10 @@ void main() {
 
       expect(tunnel.actions, ['daemon-stop']);
       expect(
-        find.text('Tailscale installed, daemon not running'),
+        find.text(
+          'Tailscale installed, daemon not running · '
+          'start the Tailscale daemon to enable remote access',
+        ),
         findsOneWidget,
       );
     });
@@ -301,7 +317,10 @@ void main() {
       await tester.pump();
 
       expect(tunnel.actions, isEmpty);
-      expect(find.text('Tunnel up'), findsOneWidget);
+      expect(
+        find.text('Tunnel up · connected to the tailnet (100.100.100.100)'),
+        findsOneWidget,
+      );
     });
 
     testWidgets('the serve state renders the remote-access URL when active '
@@ -430,7 +449,13 @@ void main() {
         tunnelClient: tunnel,
       );
       await scrollSettings(tester, find.byKey(const ValueKey('tunnel-status')));
-      expect(find.text('Tailscale running, not connected'), findsOneWidget);
+      expect(
+        find.text(
+          'Tailscale running, not connected · '
+          'sign in to the tailnet to enable remote access',
+        ),
+        findsOneWidget,
+      );
       expect(find.text('MagicDNS: —'), findsOneWidget);
       expect(find.text('Tailnet IP: —'), findsOneWidget);
       expect(find.text('Serve: inactive'), findsOneWidget);
@@ -485,7 +510,10 @@ void main() {
       await tester.pump();
       expect(tunnel.reportCalls, 2);
       expect(
-        find.text('Tailscale installed, daemon not running'),
+        find.text(
+          'Tailscale installed, daemon not running · '
+          'start the Tailscale daemon to enable remote access',
+        ),
         findsOneWidget,
       );
     });
@@ -565,7 +593,10 @@ void main() {
       tunnel.reportValue = _kUpReport;
       await tester.tap(find.byKey(const ValueKey('tunnel-retry')));
       await tester.pump();
-      expect(find.text('Tunnel up'), findsOneWidget);
+      expect(
+        find.text('Tunnel up · connected to the tailnet (100.100.100.100)'),
+        findsOneWidget,
+      );
     });
 
     testWidgets('client mode without a tunnel url has no tunnel section', (
@@ -744,7 +775,10 @@ void main() {
       // mode-agnostic — it drives the bridge's endpoints through the seeded
       // repository).
       expect(
-        find.text('Tailscale installed, daemon not running'),
+        find.text(
+          'Tailscale installed, daemon not running · '
+          'start the Tailscale daemon to enable remote access',
+        ),
         findsOneWidget,
       );
       expect(find.byKey(const ValueKey('tunnel-daemon-start')), findsOneWidget);

@@ -17,8 +17,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/app/app_mode.dart';
 import '../../core/ui/locale.dart';
+import '../../core/ui/theme.dart';
 // Hide the `AppMode` notifier class: this file only wants the enum.
 import '../../core/app/app_providers.dart' hide AppMode;
+import '../../settings/presentation/settings_card.dart';
 import '../../settings/settings_providers.dart';
 import '../../settings/settings_repository.dart';
 import '../firebase_project.dart';
@@ -73,68 +75,89 @@ class _NotifySectionState extends ConsumerState<NotifySection> {
     final mode = ref.watch(appModeProvider).mode;
     final actions = ref.watch(appActionsProvider);
     final l10n = AppLocalizations(settings.locale);
+    // The mockup's card stack: the toggles, the quiet-hours schedule and the
+    // push setup each stand in their own settings card, separated by the
+    // page's uniform gap. The toggles are checkboxes (the mockup's control).
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SwitchListTile(
-          key: const ValueKey('notify-permission-asked'),
-          title: Text(l10n.t(AppStringKey.notifyPermissionAsked)),
-          value: settings.notifyPermissionAsked,
-          onChanged: (value) {
-            setState(() => settings.notifyPermissionAsked = value);
-            actions.onNotifyToggled?.call();
-          },
+        SettingsCard(
+          title: l10n.t(AppStringKey.notifications),
+          child: Column(
+            children: [
+              CheckboxListTile(
+                key: const ValueKey('notify-permission-asked'),
+                title: Text(l10n.t(AppStringKey.notifyPermissionAsked)),
+                value: settings.notifyPermissionAsked,
+                onChanged: (value) {
+                  if (value == null) return;
+                  setState(() => settings.notifyPermissionAsked = value);
+                  actions.onNotifyToggled?.call();
+                },
+              ),
+              CheckboxListTile(
+                key: const ValueKey('notify-turn-ended'),
+                title: Text(l10n.t(AppStringKey.notifyTurnEnded)),
+                value: settings.notifyTurnEnded,
+                onChanged: (value) {
+                  if (value == null) return;
+                  setState(() => settings.notifyTurnEnded = value);
+                  actions.onNotifyToggled?.call();
+                },
+              ),
+              CheckboxListTile(
+                key: const ValueKey('notify-docker-container'),
+                title: Text(l10n.t(AppStringKey.notifyDockerContainer)),
+                value: settings.notifyDockerContainer,
+                onChanged: (value) {
+                  if (value == null) return;
+                  setState(() => settings.notifyDockerContainer = value);
+                  actions.onNotifyToggled?.call();
+                },
+              ),
+              // The desktop session-sound toggle (issue #246): on by default.
+              // It is in the Notifications family like the push toggles above,
+              // but it drives the local sounds only — the change needs no push
+              // re-registration (the sound service reads the setting live).
+              CheckboxListTile(
+                key: const ValueKey('sound-events'),
+                title: Text(l10n.t(AppStringKey.soundEvents)),
+                value: settings.soundEvents,
+                onChanged: (value) {
+                  if (value == null) return;
+                  setState(() => settings.soundEvents = value);
+                },
+              ),
+            ],
+          ),
         ),
-        SwitchListTile(
-          key: const ValueKey('notify-turn-ended'),
-          title: Text(l10n.t(AppStringKey.notifyTurnEnded)),
-          value: settings.notifyTurnEnded,
-          onChanged: (value) {
-            setState(() => settings.notifyTurnEnded = value);
-            actions.onNotifyToggled?.call();
-          },
-        ),
-        SwitchListTile(
-          key: const ValueKey('notify-docker-container'),
-          title: Text(l10n.t(AppStringKey.notifyDockerContainer)),
-          value: settings.notifyDockerContainer,
-          onChanged: (value) {
-            setState(() => settings.notifyDockerContainer = value);
-            actions.onNotifyToggled?.call();
-          },
-        ),
+        const SizedBox(height: mockupSpacing),
         // Quiet hours (issue #783): an explicit interval and timezone,
         // persisted and re-registered like the push toggles — the bridge's
         // fan-out then suppresses this device's push during the interval.
-        _QuietHoursSection(
-          settings: settings,
-          l10n: l10n,
-          onChanged: actions.onNotifyToggled,
-        ),
-        // The desktop session-sound toggle (issue #246): on by default. It is
-        // in the Notifications family like the push toggles above, but it
-        // drives the local sounds only — the change needs no push
-        // re-registration (the sound service reads the setting live).
-        SwitchListTile(
-          key: const ValueKey('sound-events'),
-          title: Text(l10n.t(AppStringKey.soundEvents)),
-          value: settings.soundEvents,
-          onChanged: (value) {
-            setState(() => settings.soundEvents = value);
-          },
-        ),
-        if (mode == AppMode.client)
-          _FirebaseProjectSection(
+        SettingsCard(
+          title: l10n.t(AppStringKey.quietHoursTitle),
+          child: _QuietHoursSection(
             settings: settings,
             l10n: l10n,
-            onCommitted: actions.onPushProjectCommitted,
-          )
-        else
-          _ServiceAccountSection(
-            l10n: l10n,
-            onCommitted: actions.onServiceAccountCommitted,
-            path: widget.serviceAccountPath,
+            onChanged: actions.onNotifyToggled,
           ),
+        ),
+        const SizedBox(height: mockupSpacing),
+        SettingsCard(
+          title: l10n.t(AppStringKey.pushSetupTitle),
+          child: mode == AppMode.client
+              ? _FirebaseProjectSection(
+                  settings: settings,
+                  l10n: l10n,
+                  onCommitted: actions.onPushProjectCommitted,
+                )
+              : _ServiceAccountSection(
+                  l10n: l10n,
+                  onCommitted: actions.onServiceAccountCommitted,
+                  path: widget.serviceAccountPath,
+                ),
+        ),
       ],
     );
   }
@@ -204,57 +227,111 @@ class _QuietHoursSectionState extends State<_QuietHoursSection> {
   @override
   Widget build(BuildContext context) {
     final quiet = widget.settings.quietHours;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SwitchListTile(
-            key: const ValueKey('quiet-hours-enabled'),
-            title: Text(widget.l10n.t(AppStringKey.quietHoursEnabled)),
-            value: quiet.enabled,
-            onChanged: (value) => _commit(quiet.copyWith(enabled: value)),
-          ),
-          Row(
+    final scheme = Theme.of(context).colorScheme;
+    // The card carries the padding; the schedule fields share one row (the
+    // mockup): start, end and timezone side by side, each with its label
+    // above and an outlined box (the settings field idiom).
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        CheckboxListTile(
+          key: const ValueKey('quiet-hours-enabled'),
+          title: Text(widget.l10n.t(AppStringKey.quietHoursEnabled)),
+          value: quiet.enabled,
+          onChanged: (value) => _commit(quiet.copyWith(enabled: value)),
+        ),
+        const SizedBox(height: mockupSpacing),
+        // The three fields share one height: an intrinsic-height row with
+        // stretched columns, each field expanded to the row's height (the
+        // text fields' natural dense height), so the dropdown's box matches
+        // the text fields instead of sitting at its own height.
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Expanded(
-                child: TextField(
-                  controller: _startController,
-                  key: const ValueKey('quiet-hours-start'),
-                  decoration: InputDecoration(
-                    labelText: widget.l10n.t(AppStringKey.quietHoursFrom),
+                child: SettingsField(
+                  fill: true,
+                  label: widget.l10n.t(AppStringKey.quietHoursFrom),
+                  child: TextField(
+                    controller: _startController,
+                    key: const ValueKey('quiet-hours-start'),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      filled: true,
+                      fillColor: settingsFieldFill(context),
+                      border: settingsFieldBorder(context),
+                      enabledBorder: settingsFieldBorder(context),
+                      focusedBorder: settingsFieldBorder(context),
+                    ),
+                    onSubmitted: _submitStart,
                   ),
-                  onSubmitted: _submitStart,
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: mockupSpacing),
               Expanded(
-                child: TextField(
-                  controller: _endController,
-                  key: const ValueKey('quiet-hours-end'),
-                  decoration: InputDecoration(
-                    labelText: widget.l10n.t(AppStringKey.quietHoursTo),
+                child: SettingsField(
+                  fill: true,
+                  label: widget.l10n.t(AppStringKey.quietHoursTo),
+                  child: TextField(
+                    controller: _endController,
+                    key: const ValueKey('quiet-hours-end'),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      filled: true,
+                      fillColor: settingsFieldFill(context),
+                      border: settingsFieldBorder(context),
+                      enabledBorder: settingsFieldBorder(context),
+                      focusedBorder: settingsFieldBorder(context),
+                    ),
+                    onSubmitted: _submitEnd,
                   ),
-                  onSubmitted: _submitEnd,
+                ),
+              ),
+              const SizedBox(width: mockupSpacing),
+              Expanded(
+                child: SettingsField(
+                  fill: true,
+                  label: widget.l10n.t(AppStringKey.quietHoursTimezone),
+                  // The dropdown stands in the same outlined box as the text
+                  // fields: a bordered container around the button (its own
+                  // underline removed), filled with the page color, the
+                  // button centered in the stretched box.
+                  child: Container(
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: mockupPadding,
+                    ),
+                    decoration: BoxDecoration(
+                      color: settingsFieldFill(context),
+                      borderRadius: BorderRadius.circular(mockupButtonRadius),
+                      border: Border.all(color: scheme.outlineVariant),
+                    ),
+                    child: DropdownButton<String>(
+                      key: const ValueKey('quiet-hours-timezone'),
+                      isExpanded: true,
+                      isDense: true,
+                      underline: const SizedBox.shrink(),
+                      value: quiet.timezone,
+                      items: [
+                        for (final zone in QuietHours.knownTimezones)
+                          DropdownMenuItem<String>(
+                            value: zone,
+                            child: Text(zone),
+                          ),
+                      ],
+                      onChanged: (zone) {
+                        if (zone == null) return;
+                        _commit(quiet.copyWith(timezone: zone));
+                      },
+                    ),
+                  ),
                 ),
               ),
             ],
           ),
-          DropdownButton<String>(
-            key: const ValueKey('quiet-hours-timezone'),
-            isExpanded: true,
-            value: quiet.timezone,
-            items: [
-              for (final zone in QuietHours.knownTimezones)
-                DropdownMenuItem<String>(value: zone, child: Text(zone)),
-            ],
-            onChanged: (zone) {
-              if (zone == null) return;
-              _commit(quiet.copyWith(timezone: zone));
-            },
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
@@ -312,28 +389,35 @@ class _FirebaseProjectSectionState extends State<_FirebaseProjectSection> {
   Widget build(BuildContext context) {
     final stored = widget.settings.firebaseProjectJson;
     final storedProject = stored.isEmpty ? null : FirebaseProject.parse(stored);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            storedProject == null
-                ? (stored.isEmpty
-                      ? widget.l10n.t(AppStringKey.firebaseNotConfigured)
-                      : widget.l10n.t(AppStringKey.firebaseInvalid))
-                : widget.l10n.fmt(AppStringKey.firebaseConfigured, {
-                    'projectId': storedProject.options.projectId,
-                  }),
-            key: const ValueKey('push-project-status'),
-            style: const TextStyle(fontSize: 12),
-          ),
-          TextField(
+    // The card carries the padding; the save sits left (the mockup).
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          storedProject == null
+              ? (stored.isEmpty
+                    ? widget.l10n.t(AppStringKey.firebaseNotConfigured)
+                    : widget.l10n.t(AppStringKey.firebaseInvalid))
+              : widget.l10n.fmt(AppStringKey.firebaseConfigured, {
+                  'projectId': storedProject.options.projectId,
+                }),
+          key: const ValueKey('push-project-status'),
+          style: const TextStyle(fontSize: 12),
+        ),
+        const SizedBox(height: mockupSpacing),
+        // The field idiom: label above, outlined box (the mockup).
+        SettingsField(
+          label: 'google-services.json',
+          child: TextField(
             controller: _controller,
             key: const ValueKey('push-project-field'),
             maxLines: 4,
             decoration: InputDecoration(
-              labelText: 'google-services.json',
+              filled: true,
+              fillColor: settingsFieldFill(context),
+              border: settingsFieldBorder(context),
+              enabledBorder: settingsFieldBorder(context),
+              focusedBorder: settingsFieldBorder(context),
               // Without helperMaxLines the SDK truncates a helperText wider
               // than the field with an ellipsis (one line, cropped on a
               // phone); 4 lines keeps the whole sentence with text-scale
@@ -342,27 +426,25 @@ class _FirebaseProjectSectionState extends State<_FirebaseProjectSection> {
               helperText: widget.l10n.t(AppStringKey.firebaseHelper),
             ),
           ),
-          if (_problem != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                _problem!,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.error,
-                ),
+        ),
+        if (_problem != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              _problem!,
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.error,
               ),
             ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: FilledButton(
-              key: const ValueKey('push-project-save'),
-              onPressed: _commit,
-              child: Text(widget.l10n.t(AppStringKey.save)),
-            ),
           ),
-        ],
-      ),
+        const SizedBox(height: mockupSpacing),
+        FilledButton(
+          key: const ValueKey('push-project-save'),
+          onPressed: _commit,
+          child: Text(widget.l10n.t(AppStringKey.save)),
+        ),
+      ],
     );
   }
 }
@@ -445,26 +527,33 @@ class _ServiceAccountSectionState extends State<_ServiceAccountSection> {
   @override
   Widget build(BuildContext context) {
     final account = _account;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            account == null
-                ? widget.l10n.t(AppStringKey.serviceAccountNotConfigured)
-                : widget.l10n.fmt(AppStringKey.serviceAccountConfigured, {
-                    'email': account.email,
-                  }),
-            key: const ValueKey('service-account-status'),
-            style: const TextStyle(fontSize: 12),
-          ),
-          TextField(
+    // The card carries the padding; the save sits left (the mockup).
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          account == null
+              ? widget.l10n.t(AppStringKey.serviceAccountNotConfigured)
+              : widget.l10n.fmt(AppStringKey.serviceAccountConfigured, {
+                  'email': account.email,
+                }),
+          key: const ValueKey('service-account-status'),
+          style: const TextStyle(fontSize: 12),
+        ),
+        const SizedBox(height: mockupSpacing),
+        // The field idiom: label above, outlined box (the mockup).
+        SettingsField(
+          label: 'service-account.json',
+          child: TextField(
             controller: _controller,
             key: const ValueKey('service-account-field'),
             maxLines: 4,
             decoration: InputDecoration(
-              labelText: 'service-account.json',
+              filled: true,
+              fillColor: settingsFieldFill(context),
+              border: settingsFieldBorder(context),
+              enabledBorder: settingsFieldBorder(context),
+              focusedBorder: settingsFieldBorder(context),
               // Without helperMaxLines the SDK truncates a helperText wider
               // than the field with an ellipsis (one line, cropped on a
               // phone); 4 lines keeps the whole sentence with text-scale
@@ -473,27 +562,25 @@ class _ServiceAccountSectionState extends State<_ServiceAccountSection> {
               helperText: widget.l10n.t(AppStringKey.serviceAccountHelper),
             ),
           ),
-          if (_problem != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                _problem!,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.error,
-                ),
+        ),
+        if (_problem != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              _problem!,
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.error,
               ),
             ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: FilledButton(
-              key: const ValueKey('service-account-save'),
-              onPressed: _commit,
-              child: Text(widget.l10n.t(AppStringKey.save)),
-            ),
           ),
-        ],
-      ),
+        const SizedBox(height: mockupSpacing),
+        FilledButton(
+          key: const ValueKey('service-account-save'),
+          onPressed: _commit,
+          child: Text(widget.l10n.t(AppStringKey.save)),
+        ),
+      ],
     );
   }
 }

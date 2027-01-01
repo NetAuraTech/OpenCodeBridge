@@ -1,10 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/core/net/connection_monitor.dart';
 import 'package:opencodebridge/core/ui/locale.dart';
+import 'package:opencodebridge/core/ui/theme.dart';
 
 import '../bridge_profile_switcher.dart';
 import '../model/bridge_profile.dart';
 import '../settings_repository.dart';
+import 'settings_card.dart';
 
 /// The rename dialog: owns its controller and disposes it in [dispose],
 /// so the dialog's field never outlives its controller.
@@ -32,11 +34,11 @@ class _RenameProfileDialogState extends State<_RenameProfileDialog> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text(widget.l10n.t(AppStringKey.profileRenameTitle)),
-    content: TextField(
-      key: const ValueKey('bridge-profile-rename-field'),
-      controller: _controller,
-      decoration: InputDecoration(
-        labelText: widget.l10n.t(AppStringKey.profileNameLabel),
+    content: SettingsField(
+      label: widget.l10n.t(AppStringKey.profileNameLabel),
+      child: TextField(
+        key: const ValueKey('bridge-profile-rename-field'),
+        controller: _controller,
       ),
     ),
     actions: [
@@ -172,38 +174,15 @@ class _BridgeProfilesSectionState extends State<BridgeProfilesSection> {
   Widget build(BuildContext context) {
     final profiles = widget.settings.bridgeProfiles;
     final lastUsed = widget.settings.lastUsedBridgeProfile;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8),
+    final scheme = Theme.of(context).colorScheme;
+    // The mockup's card: the profile list first, then the divider and the
+    // add form below it — the list is what the user reads, the form is what
+    // they edit.
+    return SettingsCard(
+      title: _l10n.t(AppStringKey.hostConnection),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          TextField(
-            key: const ValueKey('bridge-profile-name-field'),
-            controller: _nameController,
-            decoration: InputDecoration(
-              labelText: _l10n.t(AppStringKey.profileNameFieldLabel),
-            ),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            key: const ValueKey('bridge-profile-url-field'),
-            controller: _urlController,
-            decoration: InputDecoration(
-              labelText: _l10n.t(AppStringKey.profileUrlFieldLabel),
-              hintText: 'https://test-host.tailnet-test.ts.net',
-              helperMaxLines: 4,
-              helperText: _l10n.t(AppStringKey.profileUrlHelper),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.centerRight,
-            child: FilledButton(
-              key: const ValueKey('bridge-profile-add'),
-              onPressed: _add,
-              child: Text(_l10n.t(AppStringKey.profileAdd)),
-            ),
-          ),
           if (profiles.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
@@ -213,53 +192,121 @@ class _BridgeProfilesSectionState extends State<BridgeProfilesSection> {
             for (final profile in profiles)
               ListTile(
                 key: ValueKey('bridge-profile:${profile.name}'),
-                title: Text(profile.name),
-                subtitle: Text(profile.url),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
+                contentPadding: EdgeInsets.zero,
+                title: Row(
                   children: [
-                    if (lastUsed?.name == profile.name)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: Text(
-                          _l10n.t(AppStringKey.profileLastUsed),
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
+                    // The name yields (ellipsizes) when the action buttons
+                    // take the row's width — the row never overflows.
+                    Flexible(
+                      child: Text(
+                        profile.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                    IconButton(
-                      key: ValueKey('bridge-profile-switch:${profile.name}'),
-                      tooltip: _l10n.t(AppStringKey.profileSwitchTooltip),
-                      icon: const Icon(Icons.swap_horiz),
-                      onPressed: _switching ? null : () => _switch(profile),
                     ),
-                    IconButton(
+                    if (lastUsed?.name == profile.name) ...[
+                      const SizedBox(width: 6),
+                      Text(
+                        _l10n.t(AppStringKey.profileLastUsed),
+                        key: ValueKey(
+                          'bridge-profile-last-used:${profile.name}',
+                        ),
+                        style: TextStyle(fontSize: 12, color: scheme.outline),
+                      ),
+                    ],
+                  ],
+                ),
+                subtitle: Text(profile.url),
+                // The mockup's action buttons: bordered (outlined), the
+                // delete outlined in the error color — the same danger
+                // idiom as the container detail's stop/delete actions.
+                trailing: Wrap(
+                  spacing: mockupSpacing,
+                  alignment: WrapAlignment.end,
+                  children: [
+                    OutlinedButton(
+                      key: ValueKey('bridge-profile-switch:${profile.name}'),
+                      onPressed: _switching ? null : () => _switch(profile),
+                      child: Text(_l10n.t(AppStringKey.profileSwitchAction)),
+                    ),
+                    OutlinedButton(
                       key: ValueKey(
                         'bridge-profile-mark-last-used:${profile.name}',
                       ),
-                      tooltip: _l10n.t(AppStringKey.profileMarkLastUsed),
-                      icon: const Icon(Icons.history),
                       onPressed: () {
                         widget.settings.markBridgeProfileAsLastUsed(
                           profile.name,
                         );
                         setState(() {});
                       },
+                      child: Text(_l10n.t(AppStringKey.profileHistoryAction)),
                     ),
-                    IconButton(
+                    OutlinedButton(
                       key: ValueKey('bridge-profile-rename:${profile.name}'),
-                      tooltip: _l10n.t(AppStringKey.profileRename),
-                      icon: const Icon(Icons.edit),
                       onPressed: () => _rename(profile),
+                      child: Text(_l10n.t(AppStringKey.profileEditAction)),
                     ),
-                    IconButton(
+                    OutlinedButton(
                       key: ValueKey('bridge-profile-delete:${profile.name}'),
-                      tooltip: _l10n.t(AppStringKey.profileDelete),
-                      icon: const Icon(Icons.delete),
                       onPressed: () => _delete(profile),
+                      // The danger action: outlined in the error color.
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: scheme.error,
+                        side: BorderSide(color: scheme.error),
+                      ),
+                      child: Text(_l10n.t(AppStringKey.profileDelete)),
                     ),
                   ],
                 ),
               ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: mockupSpacing),
+            child: Divider(
+              height: 1,
+              thickness: 1,
+              color: scheme.outlineVariant,
+            ),
+          ),
+          // The field idiom: label above, outlined box (the mockup).
+          SettingsField(
+            label: _l10n.t(AppStringKey.profileNameFieldLabel),
+            child: TextField(
+              key: const ValueKey('bridge-profile-name-field'),
+              controller: _nameController,
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: settingsFieldFill(context),
+                border: settingsFieldBorder(context),
+                enabledBorder: settingsFieldBorder(context),
+                focusedBorder: settingsFieldBorder(context),
+              ),
+            ),
+          ),
+          const SizedBox(height: mockupSpacing),
+          SettingsField(
+            label: _l10n.t(AppStringKey.profileUrlFieldLabel),
+            child: TextField(
+              key: const ValueKey('bridge-profile-url-field'),
+              controller: _urlController,
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: settingsFieldFill(context),
+                border: settingsFieldBorder(context),
+                enabledBorder: settingsFieldBorder(context),
+                focusedBorder: settingsFieldBorder(context),
+                helperMaxLines: 4,
+                helperText: _l10n.t(AppStringKey.profileUrlHelper),
+              ),
+            ),
+          ),
+          const SizedBox(height: mockupSpacing),
+          FilledButton(
+            key: const ValueKey('bridge-profile-add'),
+            onPressed: _add,
+            child: Text(_l10n.t(AppStringKey.profileAdd)),
+          ),
         ],
       ),
     );

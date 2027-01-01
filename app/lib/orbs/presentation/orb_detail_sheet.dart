@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/locale.dart';
+import '../../core/ui/theme.dart';
 import '../../settings/settings_providers.dart';
 import '../model/orb.dart';
 import '../orbs_providers.dart';
@@ -72,7 +73,7 @@ class _OrbDetailSheetState extends ConsumerState<OrbDetailSheet> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(2 * mockupPadding),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -113,7 +114,7 @@ class _OrbDetailSheetState extends ConsumerState<OrbDetailSheet> {
         constraints: const BoxConstraints(minHeight: 96),
         child: Center(
           child: Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(2 * mockupPadding),
             child: Text(
               _l10n.fmt(AppStringKey.couldNotLoadOrbSessions, {
                 'status': status,
@@ -138,7 +139,7 @@ class _OrbDetailSheetState extends ConsumerState<OrbDetailSheet> {
     }
     if (rows.isEmpty) {
       return Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(2 * mockupPadding),
         child: Center(child: Text(_l10n.t(AppStringKey.noSessionsOnOrb))),
       );
     }

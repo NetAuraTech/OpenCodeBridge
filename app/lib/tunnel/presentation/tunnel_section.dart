@@ -22,6 +22,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/app/app_providers.dart' hide AppMode;
 import '../../core/ui/locale.dart';
+import '../../core/ui/theme.dart';
+import '../../settings/presentation/settings_card.dart';
 import '../../settings/settings_providers.dart';
 import '../model/tunnel_report.dart';
 import '../tunnel_providers.dart';
@@ -279,7 +281,13 @@ class _TunnelSectionState extends ConsumerState<TunnelSection> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      SettingsCard(title: _l10n.t(AppStringKey.tunnel), child: _body(context));
+
+  /// The section's content inside its card: the state branches (no bridge,
+  /// loading, load error, not configured) and the fetched report. The card
+  /// carries the padding, so the branches return their content bare.
+  Widget _body(BuildContext context) {
     // The bridge's tunnel repository, from the app-level kept-alive provider
     // (ADR-0011): `null` when there is no bridge to point at. Watching it
     // also re-points the section when a re-entry moves the base (a new tunnel
@@ -298,147 +306,33 @@ class _TunnelSectionState extends ConsumerState<TunnelSection> {
       });
     }
     if (repository == null) {
-      return Padding(
-        padding: const EdgeInsets.all(16),
-        child: Text(_l10n.t(AppStringKey.tunnelNoBridge)),
-      );
+      return Text(_l10n.t(AppStringKey.tunnelNoBridge));
     }
     if (_loading && _report == null) {
-      return Padding(
-        padding: const EdgeInsets.all(16),
-        child: Center(child: Text(_l10n.t(AppStringKey.tunnelLoading))),
-      );
+      return Center(child: Text(_l10n.t(AppStringKey.tunnelLoading)));
     }
     final report = _report;
     if (report == null) {
-      return Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(_error ?? _l10n.t(AppStringKey.tunnelCouldNotLoad)),
-            const SizedBox(height: 8),
-            OutlinedButton(
-              key: const ValueKey('tunnel-retry'),
-              onPressed: _load,
-              child: Text(_l10n.t(AppStringKey.retry)),
-            ),
-          ],
-        ),
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(_error ?? _l10n.t(AppStringKey.tunnelCouldNotLoad)),
+          const SizedBox(height: mockupSpacing),
+          OutlinedButton(
+            key: const ValueKey('tunnel-retry'),
+            onPressed: _load,
+            child: Text(_l10n.t(AppStringKey.retry)),
+          ),
+        ],
       );
     }
     if (report.status == TunnelStatus.notConfigured) {
-      return Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(_l10n.t(AppStringKey.tunnelNotConfigured)),
-            if (report.bridgeVersion != null) ...[
-              const SizedBox(height: 4),
-              Text(
-                _l10n.fmt(AppStringKey.tunnelBridgeVersion, {
-                  'version': report.bridgeVersion,
-                }),
-                key: const ValueKey('tunnel-bridge-version'),
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.outline,
-                ),
-              ),
-            ],
-          ],
-        ),
-      );
-    }
-    // The tailnet lifecycle state (ADR-0014, ticket #654): the states along
-    // the Tailscale lifecycle, the MagicDNS name when connected, and the
-    // `tailscale serve` state (ticket #655, rendered here per ticket
-    // #656): the remote-access URL when serve is active, the one-time-fix
-    // guidance when the serve config was denied, or the not-fronted note.
-    final connected = report.status == TunnelStatus.connected;
-    final hostname = report.magicDnsName;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      child: Column(
+      return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  color: connected ? Colors.green : Colors.red,
-                  shape: BoxShape.circle,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                _l10n.tunnelStatusLabel(report.status),
-                key: const ValueKey('tunnel-status'),
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-              if (hostname != null) ...[
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    hostname,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Theme.of(context).colorScheme.outline,
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            _l10n.tunnelHint(report.status, report.tailnetIp),
-            style: TextStyle(
-              fontSize: 12,
-              color: Theme.of(context).colorScheme.outline,
-            ),
-          ),
-          // Diagnostics (#776): every lifecycle state shows the same
-          // diagnostic fields — MagicDNS name and tailnet IP (when the node
-          // is connected, `—` otherwise), the serve state, and the serving
-          // bridge version (when the bridge reported one).
-          const SizedBox(height: 4),
-          Text(
-            _l10n.fmt(AppStringKey.tunnelMagicDns, {
-              'value': report.magicDnsName ?? '—',
-            }),
-            key: const ValueKey('tunnel-magic-dns'),
-            style: TextStyle(
-              fontSize: 12,
-              color: Theme.of(context).colorScheme.outline,
-            ),
-          ),
-          Text(
-            _l10n.fmt(AppStringKey.tunnelTailnetIp, {
-              'value': report.tailnetIp ?? '—',
-            }),
-            key: const ValueKey('tunnel-tailnet-ip'),
-            style: TextStyle(
-              fontSize: 12,
-              color: Theme.of(context).colorScheme.outline,
-            ),
-          ),
-          Text(
-            _l10n.fmt(AppStringKey.tunnelServe, {
-              'state': report.serve.toWire(),
-            }),
-            key: const ValueKey('tunnel-serve-state'),
-            style: TextStyle(
-              fontSize: 12,
-              color: Theme.of(context).colorScheme.outline,
-            ),
-          ),
-          if (report.bridgeVersion != null)
+          Text(_l10n.t(AppStringKey.tunnelNotConfigured)),
+          if (report.bridgeVersion != null) ...[
+            const SizedBox(height: 4),
             Text(
               _l10n.fmt(AppStringKey.tunnelBridgeVersion, {
                 'version': report.bridgeVersion,
@@ -449,122 +343,203 @@ class _TunnelSectionState extends ConsumerState<TunnelSection> {
                 color: Theme.of(context).colorScheme.outline,
               ),
             ),
-          // Diagnostics (#777): the bounded, sanitized guidance for a
-          // failing probe (a fixed sentence per category — never raw CLI
-          // output), when the report carries one.
-          if (report.diagnosticGuidance != null ||
-              report.diagnosticCategory != null) ...[
-            const SizedBox(height: 4),
-            Text(
-              report.diagnosticCategory != null
-                  ? _l10n.diagnosticGuidance(report.diagnosticCategory!)
-                  : report.diagnosticGuidance!,
-              key: const ValueKey('tunnel-diagnostic-guidance'),
-              style: TextStyle(
-                fontSize: 12,
-                color: Theme.of(context).colorScheme.error,
-              ),
-            ),
           ],
-          // The serve state (ADR-0014, ticket #655): the remote-access URL
-          // when serve fronts the bridge's port, the one-time-fix guidance
-          // when the Linux operator gating denied the config, or the
-          // not-fronted note when there is no serve config yet.
-          if (report.serve == TunnelServeState.active &&
-              report.serveUrl != null) ...[
-            const SizedBox(height: 4),
-            Text(
-              _l10n.fmt(AppStringKey.tunnelRemoteAccess, {
-                'url': report.serveUrl,
-              }),
-              key: const ValueKey('tunnel-serve-url'),
-              style: TextStyle(
-                fontSize: 12,
-                color: Theme.of(context).colorScheme.primary,
-              ),
+        ],
+      );
+    }
+    // The tailnet lifecycle state (ADR-0014, ticket #654): the states along
+    // the Tailscale lifecycle, the MagicDNS name when connected, and the
+    // `tailscale serve` state (ticket #655, rendered here per ticket
+    // #656): the remote-access URL when serve is active, the one-time-fix
+    // guidance when the serve config was denied, or the not-fronted note.
+    final connected = report.status == TunnelStatus.connected;
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // The mockup's status presentation: one colored line joining the
+        // state and its hint (« Tunnel actif · connecté au tailnet (IP) »),
+        // green when connected, error red otherwise — no dot, no separate
+        // hostname or hint line.
+        Text(
+          _l10n.fmt(AppStringKey.tunnelStatusLine, {
+            'status': _l10n.tunnelStatusLabel(report.status),
+            'hint': _l10n.tunnelHint(report.status, report.tailnetIp),
+          }),
+          key: const ValueKey('tunnel-status'),
+          style: TextStyle(
+            fontWeight: FontWeight.w600,
+            color: connected ? Colors.green : scheme.error,
+          ),
+        ),
+        // Diagnostics (#776): every lifecycle state shows the same
+        // diagnostic fields — MagicDNS name and tailnet IP (when the node
+        // is connected, `—` otherwise), the serve state, and the serving
+        // bridge version (when the bridge reported one).
+        const SizedBox(height: 4),
+        Text(
+          _l10n.fmt(AppStringKey.tunnelMagicDns, {
+            'value': report.magicDnsName ?? '—',
+          }),
+          key: const ValueKey('tunnel-magic-dns'),
+          style: TextStyle(
+            fontSize: 12,
+            color: Theme.of(context).colorScheme.outline,
+          ),
+        ),
+        Text(
+          _l10n.fmt(AppStringKey.tunnelTailnetIp, {
+            'value': report.tailnetIp ?? '—',
+          }),
+          key: const ValueKey('tunnel-tailnet-ip'),
+          style: TextStyle(
+            fontSize: 12,
+            color: Theme.of(context).colorScheme.outline,
+          ),
+        ),
+        Text(
+          _l10n.fmt(AppStringKey.tunnelServe, {'state': report.serve.toWire()}),
+          key: const ValueKey('tunnel-serve-state'),
+          style: TextStyle(
+            fontSize: 12,
+            color: Theme.of(context).colorScheme.outline,
+          ),
+        ),
+        if (report.bridgeVersion != null)
+          Text(
+            _l10n.fmt(AppStringKey.tunnelBridgeVersion, {
+              'version': report.bridgeVersion,
+            }),
+            key: const ValueKey('tunnel-bridge-version'),
+            style: TextStyle(
+              fontSize: 12,
+              color: Theme.of(context).colorScheme.outline,
             ),
-          ] else if (report.serve == TunnelServeState.denied &&
-              report.serveGuidance != null) ...[
-            const SizedBox(height: 4),
-            Text(
-              report.serveGuidance!,
-              key: const ValueKey('tunnel-serve-guidance'),
-              style: TextStyle(
-                fontSize: 12,
-                color: Theme.of(context).colorScheme.error,
-              ),
+          ),
+        // Diagnostics (#777): the bounded, sanitized guidance for a
+        // failing probe (a fixed sentence per category — never raw CLI
+        // output), when the report carries one.
+        if (report.diagnosticGuidance != null ||
+            report.diagnosticCategory != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            report.diagnosticCategory != null
+                ? _l10n.diagnosticGuidance(report.diagnosticCategory!)
+                : report.diagnosticGuidance!,
+            key: const ValueKey('tunnel-diagnostic-guidance'),
+            style: TextStyle(
+              fontSize: 12,
+              color: Theme.of(context).colorScheme.error,
             ),
-          ] else if (connected) ...[
-            const SizedBox(height: 4),
-            Text(
-              _l10n.t(AppStringKey.tunnelServeInactive),
-              key: const ValueKey('tunnel-serve-inactive'),
-              style: TextStyle(
-                fontSize: 12,
-                color: Theme.of(context).colorScheme.outline,
-              ),
+          ),
+        ],
+        // The serve state (ADR-0014, ticket #655): the remote-access URL
+        // when serve fronts the bridge's port, the one-time-fix guidance
+        // when the Linux operator gating denied the config, or the
+        // not-fronted note when there is no serve config yet.
+        if (report.serve == TunnelServeState.active &&
+            report.serveUrl != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            _l10n.fmt(AppStringKey.tunnelRemoteAccess, {
+              'url': report.serveUrl,
+            }),
+            key: const ValueKey('tunnel-serve-url'),
+            style: TextStyle(
+              fontSize: 12,
+              color: Theme.of(context).colorScheme.primary,
             ),
-          ],
-          // Explicit refresh (#777): "Check now" is available in every
-          // lifecycle state (connected included); the daemon control follows
-          // the state (start when down, stop when up). No polling: the
-          // report re-fetches only on this tap or after a lifecycle action.
-          Row(
-            children: [
+          ),
+        ] else if (report.serve == TunnelServeState.denied &&
+            report.serveGuidance != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            report.serveGuidance!,
+            key: const ValueKey('tunnel-serve-guidance'),
+            style: TextStyle(
+              fontSize: 12,
+              color: Theme.of(context).colorScheme.error,
+            ),
+          ),
+        ] else if (connected) ...[
+          const SizedBox(height: 4),
+          Text(
+            _l10n.t(AppStringKey.tunnelServeInactive),
+            key: const ValueKey('tunnel-serve-inactive'),
+            style: TextStyle(
+              fontSize: 12,
+              color: Theme.of(context).colorScheme.outline,
+            ),
+          ),
+        ],
+        // Explicit refresh (#777): "Check now" is available in every
+        // lifecycle state (connected included); the daemon control follows
+        // the state (start when down, stop when up). No polling: the
+        // report re-fetches only on this tap or after a lifecycle action.
+        // The mockup's order: check, re-configure, then the daemon control,
+        // with the page's uniform gap under the status lines.
+        const SizedBox(height: mockupSpacing),
+        Wrap(
+          spacing: mockupSpacing,
+          runSpacing: mockupSpacing,
+          children: [
+            OutlinedButton(
+              key: const ValueKey('tunnel-check'),
+              onPressed: _checking || _daemonBusy ? null : _act,
+              child: _checking
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Text(_l10n.t(AppStringKey.tunnelCheckNow)),
+            ),
+            // The re-configure control (issue #670): available in both
+            // modes — the flow drives the bridge's endpoints through the
+            // seeded repository, mode-agnostic (a client device re-runs it
+            // when the host's tailnet changed or the serve config broke).
+            OutlinedButton(
+              key: const ValueKey('tunnel-reconfigure'),
+              onPressed: _checking || _daemonBusy ? null : _reconfigure,
+              child: Text(_l10n.t(AppStringKey.tunnelReconfigure)),
+            ),
+            if (!connected)
               OutlinedButton(
-                key: const ValueKey('tunnel-check'),
-                onPressed: _checking || _daemonBusy ? null : _act,
-                child: _checking
+                key: const ValueKey('tunnel-daemon-start'),
+                onPressed: _checking || _daemonBusy
+                    ? null
+                    : () => _daemon(true),
+                child: _daemonBusy
                     ? const SizedBox(
                         width: 14,
                         height: 14,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : Text(_l10n.t(AppStringKey.tunnelCheckNow)),
+                    : Text(_l10n.t(AppStringKey.tunnelStart)),
               ),
-              const SizedBox(width: 8),
-              if (!connected)
-                OutlinedButton(
-                  key: const ValueKey('tunnel-daemon-start'),
-                  onPressed: _checking || _daemonBusy
-                      ? null
-                      : () => _daemon(true),
-                  child: _daemonBusy
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : Text(_l10n.t(AppStringKey.tunnelStart)),
+            if (connected)
+              OutlinedButton(
+                key: const ValueKey('tunnel-daemon-stop'),
+                onPressed: _checking || _daemonBusy
+                    ? null
+                    : () => _daemon(false),
+                // The danger action (the mockup): outlined in the error
+                // color, like the delete actions elsewhere.
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: scheme.error,
+                  side: BorderSide(color: scheme.error),
                 ),
-              if (connected)
-                OutlinedButton(
-                  key: const ValueKey('tunnel-daemon-stop'),
-                  onPressed: _checking || _daemonBusy
-                      ? null
-                      : () => _daemon(false),
-                  child: _daemonBusy
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : Text(_l10n.t(AppStringKey.tunnelStop)),
-                ),
-            ],
-          ),
-          // The re-configure control (issue #670): available in both modes —
-          // the flow drives the bridge's endpoints through the seeded
-          // repository, mode-agnostic (a client device re-runs it when the
-          // host's tailnet changed or the serve config broke).
-          const SizedBox(height: 8),
-          OutlinedButton(
-            key: const ValueKey('tunnel-reconfigure'),
-            onPressed: _checking || _daemonBusy ? null : _reconfigure,
-            child: Text(_l10n.t(AppStringKey.tunnelReconfigure)),
-          ),
-        ],
-      ),
+                child: _daemonBusy
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Text(_l10n.t(AppStringKey.tunnelStop)),
+              ),
+          ],
+        ),
+      ],
     );
   }
 }

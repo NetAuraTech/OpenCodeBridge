@@ -116,9 +116,14 @@ void main() {
         ),
       ),
     );
-    // The state word shows in the status pill and in the right-hand slot
-    // (the card keeps the old row's uptime-or-state fallback, issue #918).
-    expect(find.text('arrêté'), findsNWidgets(2));
+    // The state word leads the « state · image » line — the mockup's
+    // prefix (the #918 follow-up) — and the state dot carries the wire
+    // state on its own key.
+    expect(find.text('arrêté · nginx:latest'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('container-state-web-exited')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('DockerContainerDetailScreen renders French labels', (
@@ -230,8 +235,11 @@ void main() {
       const Offset(0, -200),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Tunnel actif'), findsOneWidget);
-    expect(find.text('connecté au tailnet (100.100.100.100)'), findsOneWidget);
+    // The status is one combined colored line (the mockup).
+    expect(
+      find.text('Tunnel actif · connecté au tailnet (100.100.100.100)'),
+      findsOneWidget,
+    );
     expect(
       find.text('MagicDNS : test-host.tailnet-test.ts.net.'),
       findsOneWidget,

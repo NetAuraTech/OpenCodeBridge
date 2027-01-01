@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/locale.dart';
+import '../../settings/presentation/settings_card.dart';
 
 /// The "Move to orb…" name prompt (issue #97): the target orb's name —
 /// created with the full boot when absent, since the bridge blocks for the
@@ -44,13 +45,15 @@ class _MoveToOrbDialogState extends State<MoveToOrbDialog> {
             }),
           ),
           const SizedBox(height: 12),
-          TextField(
-            key: const ValueKey('move-to-orb-name'),
-            controller: _controller,
-            autofocus: true,
-            decoration: InputDecoration(
-              labelText: widget.l10n.t(AppStringKey.orbName),
-              hintText: widget.l10n.t(AppStringKey.orbNameExample),
+          SettingsField(
+            label: widget.l10n.t(AppStringKey.orbName),
+            child: TextField(
+              key: const ValueKey('move-to-orb-name'),
+              controller: _controller,
+              autofocus: true,
+              decoration: InputDecoration(
+                hintText: widget.l10n.t(AppStringKey.orbNameExample),
+              ),
             ),
           ),
         ],

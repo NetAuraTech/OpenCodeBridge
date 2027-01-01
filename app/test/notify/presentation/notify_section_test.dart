@@ -182,7 +182,7 @@ void main() {
         await tester.pump();
       }
       final tile = tester
-          .widgetList<SwitchListTile>(
+          .widgetList<CheckboxListTile>(
             find.byKey(const ValueKey('sound-events')),
           )
           .single;

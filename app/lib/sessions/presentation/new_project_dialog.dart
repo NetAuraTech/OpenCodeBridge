@@ -265,7 +265,6 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                       autofocus: true,
                       decoration: InputDecoration(
                         hintText: widget.l10n.t(AppStringKey.folderName),
-                        border: OutlineInputBorder(),
                       ),
                       onSubmitted: (_) => _createFolder(),
                     ),
