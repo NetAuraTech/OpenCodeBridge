@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/components/app_card.dart';
+import '../../core/ui/components/status_pill.dart';
 import '../../core/ui/locale.dart';
 import '../../core/ui/theme.dart';
 import '../model/container.dart';
@@ -116,82 +118,60 @@ class DockerContainerCard extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(12),
-        child: Container(
-          key: ValueKey('container-${container.name}'),
-          margin: const EdgeInsets.all(dockerGridPadding / 2),
-          padding: const EdgeInsets.all(1.5 * mockupPadding),
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainerLow,
-            border: Border.all(color: scheme.outlineVariant),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Row 1 (the mockup): the state dot + the name on the left,
-              // the uptime on the right.
-              Row(
-                children: [
-                  StateDot(
-                    key: ValueKey(
-                      'container-state-${container.name}-${container.state.wire}',
+        child: Padding(
+          padding: const EdgeInsets.all(dockerGridPadding / 2),
+          child: AppCard(
+            key: ValueKey('container-${container.name}'),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Row 1 (the mockup): the state dot + the name on the left,
+                // the uptime on the right.
+                Row(
+                  children: [
+                    StatusDot(
+                      key: ValueKey(
+                        'container-state-${container.name}-${container.state.wire}',
+                      ),
+                      color: stateColor(container.state),
                     ),
-                    state: container.state,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      container.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        container.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
                     ),
-                  ),
-                  if (container.uptime != null) ...[
-                    const SizedBox(width: 8),
-                    Text(
-                      container.uptime!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: scheme.outline),
-                    ),
+                    if (container.uptime != null) ...[
+                      const SizedBox(width: 8),
+                      Text(
+                        container.uptime!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: scheme.outline),
+                      ),
+                    ],
                   ],
-                ],
-              ),
-              const SizedBox(height: 4),
-              // Row 2 (the mockup): the state word as the state · image
-              // prefix — one outline line, ellipsis. The state word carries
-              // the state the pill used to; the dot carries its color.
-              Text(
-                '${l10n.dockerState(container.state)} · ${container.image}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12, color: scheme.outline),
-              ),
-            ],
+                ),
+                const SizedBox(height: 4),
+                // Row 2 (the mockup): the state word as the state · image
+                // prefix — one outline line, ellipsis. The state word carries
+                // the state the pill used to; the dot carries its color.
+                Text(
+                  '${l10n.dockerState(container.state)} · ${container.image}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: scheme.outline),
+                ),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
-}
-
-/// The state color as an 8px dot — the compose service rows' idiom (issue
-/// #918), now shared with the container card's (the #918 follow-up: the
-/// mockup's card leads with the dot, the state word moves to the
-/// state · image line). The color reads in both themes through the shared
-/// [stateColor] mapping.
-class StateDot extends StatelessWidget {
-  const StateDot({super.key, required this.state});
-
-  final DockerState state;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    width: 8,
-    height: 8,
-    decoration: BoxDecoration(color: stateColor(state), shape: BoxShape.circle),
-  );
 }
 
 /// The shared state→color mapping of the Docker tab's presentation (the

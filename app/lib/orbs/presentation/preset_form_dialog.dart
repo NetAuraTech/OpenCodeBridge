@@ -54,8 +54,8 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/components/labeled_field.dart';
 import '../../core/ui/locale.dart';
-import '../../settings/presentation/settings_card.dart';
 import '../../settings/settings_providers.dart';
 import '../model/orb_catalogue.dart';
 import '../model/orb_preset.dart';
@@ -221,7 +221,7 @@ class _PresetFormDialogState extends ConsumerState<PresetFormDialog> {
                         ?.copyWith(fontWeight: FontWeight.w600),
                   ),
                   const SizedBox(height: 16),
-                  SettingsField(
+                  LabeledField(
                     label: l10n.t(AppStringKey.presetName),
                     child: TextFormField(
                       key: const ValueKey('preset-name-field'),

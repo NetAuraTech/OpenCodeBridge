@@ -21,9 +21,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/app/app_providers.dart' hide AppMode;
+import '../../core/ui/components/action_button.dart';
+import '../../core/ui/components/app_card.dart';
 import '../../core/ui/locale.dart';
 import '../../core/ui/theme.dart';
-import '../../settings/presentation/settings_card.dart';
 import '../../settings/settings_providers.dart';
 import '../model/tunnel_report.dart';
 import '../tunnel_providers.dart';
@@ -282,7 +283,7 @@ class _TunnelSectionState extends ConsumerState<TunnelSection> {
 
   @override
   Widget build(BuildContext context) =>
-      SettingsCard(title: _l10n.t(AppStringKey.tunnel), child: _body(context));
+      AppCard(title: _l10n.t(AppStringKey.tunnel), child: _body(context));
 
   /// The section's content inside its card: the state branches (no bridge,
   /// loading, load error, not configured) and the fetched report. The card
@@ -518,17 +519,14 @@ class _TunnelSectionState extends ConsumerState<TunnelSection> {
                     : Text(_l10n.t(AppStringKey.tunnelStart)),
               ),
             if (connected)
-              OutlinedButton(
-                key: const ValueKey('tunnel-daemon-stop'),
+              // The danger action (the mockup): outlined in the error color,
+              // like the delete actions elsewhere.
+              ActionButton(
+                variant: ActionButtonVariant.danger,
+                buttonKey: const ValueKey('tunnel-daemon-stop'),
                 onPressed: _checking || _daemonBusy
                     ? null
                     : () => _daemon(false),
-                // The danger action (the mockup): outlined in the error
-                // color, like the delete actions elsewhere.
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: scheme.error,
-                  side: BorderSide(color: scheme.error),
-                ),
                 child: _daemonBusy
                     ? const SizedBox(
                         width: 14,

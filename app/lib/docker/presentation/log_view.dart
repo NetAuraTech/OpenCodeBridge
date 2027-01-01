@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/components/action_button.dart';
 import '../../core/ui/locale.dart';
 import '../../core/ui/theme.dart';
 import '../docker_repository.dart';
@@ -189,12 +190,11 @@ class _DockerLogViewState extends State<DockerLogView> {
           const SizedBox(height: mockupSpacing),
           Align(
             alignment: Alignment.centerLeft,
-            child: OutlinedButton(
-              key: const ValueKey('docker-password-toggle'),
+            child: ActionButton(
+              variant: ActionButtonVariant.outlined,
+              compact: true,
+              buttonKey: const ValueKey('docker-password-toggle'),
               onPressed: () => setState(() => _revealed = !_revealed),
-              style: OutlinedButton.styleFrom(
-                textStyle: const TextStyle(fontSize: 12),
-              ),
               child: Text(
                 _revealed
                     ? widget.l10n.t(AppStringKey.dockerHidePassword)

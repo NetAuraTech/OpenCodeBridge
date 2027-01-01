@@ -1,12 +1,15 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/core/net/connection_monitor.dart';
+import 'package:opencodebridge/core/ui/components/action_button.dart';
+import 'package:opencodebridge/core/ui/components/app_card.dart';
+import 'package:opencodebridge/core/ui/components/labeled_field.dart';
+import 'package:opencodebridge/core/ui/components/section_divider.dart';
 import 'package:opencodebridge/core/ui/locale.dart';
 import 'package:opencodebridge/core/ui/theme.dart';
 
 import '../bridge_profile_switcher.dart';
 import '../model/bridge_profile.dart';
 import '../settings_repository.dart';
-import 'settings_card.dart';
 
 /// The rename dialog: owns its controller and disposes it in [dispose],
 /// so the dialog's field never outlives its controller.
@@ -34,7 +37,7 @@ class _RenameProfileDialogState extends State<_RenameProfileDialog> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text(widget.l10n.t(AppStringKey.profileRenameTitle)),
-    content: SettingsField(
+    content: LabeledField(
       label: widget.l10n.t(AppStringKey.profileNameLabel),
       child: TextField(
         key: const ValueKey('bridge-profile-rename-field'),
@@ -178,7 +181,7 @@ class _BridgeProfilesSectionState extends State<BridgeProfilesSection> {
     // The mockup's card: the profile list first, then the divider and the
     // add form below it — the list is what the user reads, the form is what
     // they edit.
-    return SettingsCard(
+    return AppCard(
       title: _l10n.t(AppStringKey.hostConnection),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -246,56 +249,36 @@ class _BridgeProfilesSectionState extends State<BridgeProfilesSection> {
                       onPressed: () => _rename(profile),
                       child: Text(_l10n.t(AppStringKey.profileEditAction)),
                     ),
-                    OutlinedButton(
-                      key: ValueKey('bridge-profile-delete:${profile.name}'),
-                      onPressed: () => _delete(profile),
-                      // The danger action: outlined in the error color.
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: scheme.error,
-                        side: BorderSide(color: scheme.error),
+                    // The danger action: outlined in the error color.
+                    ActionButton(
+                      variant: ActionButtonVariant.danger,
+                      buttonKey: ValueKey(
+                        'bridge-profile-delete:${profile.name}',
                       ),
+                      onPressed: () => _delete(profile),
                       child: Text(_l10n.t(AppStringKey.profileDelete)),
                     ),
                   ],
                 ),
               ),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: mockupSpacing),
-            child: Divider(
-              height: 1,
-              thickness: 1,
-              color: scheme.outlineVariant,
-            ),
-          ),
+          const SectionDivider(),
           // The field idiom: label above, outlined box (the mockup).
-          SettingsField(
+          LabeledField(
             label: _l10n.t(AppStringKey.profileNameFieldLabel),
             child: TextField(
               key: const ValueKey('bridge-profile-name-field'),
               controller: _nameController,
-              decoration: InputDecoration(
-                isDense: true,
-                filled: true,
-                fillColor: settingsFieldFill(context),
-                border: settingsFieldBorder(context),
-                enabledBorder: settingsFieldBorder(context),
-                focusedBorder: settingsFieldBorder(context),
-              ),
+              decoration: appFieldDecoration(context),
             ),
           ),
           const SizedBox(height: mockupSpacing),
-          SettingsField(
+          LabeledField(
             label: _l10n.t(AppStringKey.profileUrlFieldLabel),
             child: TextField(
               key: const ValueKey('bridge-profile-url-field'),
               controller: _urlController,
-              decoration: InputDecoration(
-                isDense: true,
-                filled: true,
-                fillColor: settingsFieldFill(context),
-                border: settingsFieldBorder(context),
-                enabledBorder: settingsFieldBorder(context),
-                focusedBorder: settingsFieldBorder(context),
+              decoration: appFieldDecoration(
+                context,
                 helperMaxLines: 4,
                 helperText: _l10n.t(AppStringKey.profileUrlHelper),
               ),

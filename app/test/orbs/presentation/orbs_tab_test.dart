@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/core/app/app_providers.dart';
+import 'package:opencodebridge/core/ui/components/app_card.dart';
 import 'package:opencodebridge/core/ui/locale.dart';
 import 'package:opencodebridge/settings/settings_providers.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
@@ -3126,12 +3127,10 @@ void main() {
         // By now the tab listens, so the check keeps the provider alive.
         await tester.pumpAndSettle();
 
-        final card = tester.widget<Container>(
+        final card = tester.widget<AppCard>(
           find.byKey(const ValueKey('orb-orb_1')),
         );
-        final border = (card.decoration as BoxDecoration).border as Border;
-        expect(border.top.color, Colors.amber);
-        expect(border.top.width, 2);
+        expect(card.highlighted, isTrue);
       });
 
       testWidgets(
@@ -3163,12 +3162,10 @@ void main() {
               .orbChipTapped('orb_1');
           await tester.pump();
 
-          final card = tester.widget<Container>(
+          final card = tester.widget<AppCard>(
             find.byKey(const ValueKey('orb-orb_1')),
           );
-          final border = (card.decoration as BoxDecoration).border as Border;
-          expect(border.top.color, Colors.amber);
-          expect(border.top.width, 2);
+          expect(card.highlighted, isTrue);
           // The one-shot is consumed after the frame (the tab reported the
           // highlight applied).
           expect(container.read(homeNavigationProvider).orbHighlight, isNull);
@@ -3181,15 +3178,12 @@ void main() {
                 const Offset(24, 24),
           );
           await tester.pump();
-          final cleared = tester.widget<Container>(
+          final cleared = tester.widget<AppCard>(
             find.byKey(const ValueKey('orb-orb_1')),
           );
-          // At rest the card keeps its outline border (issue #917) — the
-          // highlight only swaps it for the amber one.
-          final restBorder =
-              (cleared.decoration as BoxDecoration).border as Border;
-          expect(restBorder.top.width, 1);
-          expect(restBorder.top.color, isNot(Colors.amber));
+          // At rest the card is not highlighted (issue #917) — the highlight
+          // only swaps the shell's border for the amber one.
+          expect(cleared.highlighted, isFalse);
         },
       );
     });

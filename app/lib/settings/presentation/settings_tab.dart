@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/app/app_info.dart';
 import '../../core/app/app_mode.dart';
+import '../../core/ui/components/app_card.dart';
 import '../../core/ui/locale.dart';
 import '../../core/ui/theme.dart';
 // Hide the `AppMode` notifier class: this file only wants the enum.
@@ -12,7 +13,6 @@ import '../../tunnel/presentation/tunnel_section.dart';
 import '../settings_providers.dart';
 import '../settings_repository.dart';
 import 'bridge_profiles_section.dart';
-import 'settings_card.dart';
 
 /// The Settings tab (spec: section 13, reshaped for the Tailscale pivot —
 /// ADR-0014, issue #656), now the settings domain's presentation: the theme
@@ -87,7 +87,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
     final generalPage = _SettingsPage(
       key: const PageStorageKey<String>('settings-general'),
       children: [
-        SettingsCard(
+        AppCard(
           title: l10n.t(AppStringKey.theme),
           child: _ThemeSection(
             settings: settings,
@@ -95,7 +95,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
             onChanged: actions.onThemeModeChanged,
           ),
         ),
-        SettingsCard(
+        AppCard(
           title: l10n.t(AppStringKey.language),
           child: _LanguageSection(
             settings: settings,
@@ -104,7 +104,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
             onRelaunchApp: actions.onRelaunchApp,
           ),
         ),
-        SettingsCard(
+        AppCard(
           title: l10n.t(AppStringKey.about),
           child: Text('OpenCodeBridge v$kAppVersion'),
         ),
@@ -460,7 +460,7 @@ class _TailscaleExplainerCard extends StatelessWidget {
   final VoidCallback onDismiss;
 
   @override
-  Widget build(BuildContext context) => SettingsCard(
+  Widget build(BuildContext context) => AppCard(
     key: const ValueKey('tailscale-explainer'),
     title: l10n.t(AppStringKey.tailscaleExplainerTitle),
     child: Column(

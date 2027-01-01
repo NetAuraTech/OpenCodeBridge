@@ -1,6 +1,10 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/components/action_button.dart';
+import '../../core/ui/components/app_card.dart';
+import '../../core/ui/components/section_divider.dart';
+import '../../core/ui/components/status_pill.dart';
 import '../../core/ui/locale.dart';
 import '../../core/ui/theme.dart';
 import '../../settings/settings_providers.dart';
@@ -330,15 +334,9 @@ class _ComposeProjectCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final running = project.services.where((s) => s.isRunning).length;
     final total = project.services.length;
-    return Container(
-      margin: const EdgeInsets.all(dockerGridPadding / 2),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        border: Border.all(color: scheme.outlineVariant),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(1.5 * mockupPadding),
+    return Padding(
+      padding: const EdgeInsets.all(dockerGridPadding / 2),
+      child: AppCard(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -433,15 +431,7 @@ class _ComposeProjectCard extends StatelessWidget {
             // the app's gap unit ([mockupSpacing]) — the same idiom the orb
             // card's danger divider and the preset rows carry.
             for (var index = 0; index < project.services.length; index++) ...[
-              if (index > 0)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: mockupSpacing),
-                  child: Divider(
-                    height: 1,
-                    thickness: 1,
-                    color: scheme.outlineVariant,
-                  ),
-                ),
+              if (index > 0) const SectionDivider(),
               _ComposeServiceRow(
                 l10n: l10n,
                 project: project,
@@ -564,7 +554,10 @@ class _ComposeServiceRow extends StatelessWidget {
       padding: const EdgeInsets.only(left: 4, top: 2, bottom: 2),
       child: Row(
         children: [
-          StateDot(key: ValueKey('state-${state.wire}'), state: state),
+          StatusDot(
+            key: ValueKey('state-${state.wire}'),
+            color: stateColor(state),
+          ),
           const SizedBox(width: 8),
           Expanded(
             child: Column(
@@ -669,24 +662,21 @@ class _ComposeButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final inFlight = actionKey == busy;
     final active = enabled && busy == null;
-    final child = inFlight
-        ? const SizedBox(
-            width: 14,
-            height: 14,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          )
-        : Text(label, style: const TextStyle(fontSize: 12));
-    return filled
-        ? FilledButton(
-            key: ValueKey('compose-btn-$actionKey'),
-            onPressed: active ? onPressed : null,
-            child: child,
-          )
-        : OutlinedButton(
-            key: ValueKey('compose-btn-$actionKey'),
-            onPressed: active ? onPressed : null,
-            child: child,
-          );
+    return ActionButton(
+      variant: filled
+          ? ActionButtonVariant.filled
+          : ActionButtonVariant.outlined,
+      compact: true,
+      buttonKey: ValueKey('compose-btn-$actionKey'),
+      onPressed: active ? onPressed : null,
+      child: inFlight
+          ? const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : Text(label),
+    );
   }
 }
 
