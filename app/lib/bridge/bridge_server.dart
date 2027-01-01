@@ -308,9 +308,9 @@ class BridgeServer {
   /// `not_configured`, the honest scaffold default.
   /// [orb], when provided, serves the explicit image-rebuild endpoint
   /// (issue #92, tests); the default materializes the embedded build context
-  /// into the app-owned dir (the app's code re-written, the user's pins
-  /// create-if-missing — issue #145) and builds an [OrbImageBuilder] over
-  /// the host docker CLI.
+  /// into the app-owned dir (every embedded file is the app's code and is
+  /// re-written whenever it differs — issues #145/#932) and builds an
+  /// [OrbImageBuilder] over the host docker CLI.
   /// [orbs], when provided, serves the orbs create/list endpoints (issue
   /// #93, tests); the default builds an [OrbService] over the host docker
   /// and git CLIs, the orb state under `~/.config/opencodebridge/orbs`.

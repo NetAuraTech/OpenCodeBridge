@@ -22,14 +22,17 @@ import 'orb_embedded.dart';
 ///
 /// The app is a built binary — there is no OpenCodeBridge checkout on the
 /// host — so the base tier's files ride in the binary ([OrbEmbedded]) and are
-/// materialized at every startup, under two contracts (issue #145, see
-/// [materialize]): the app's code (the boot scripts) follows the app and is
-/// re-written from the embedded copy, the user's pins ([OrbEmbedded.pinnedFiles])
-/// are create-if-missing and never overwritten. The on-disk base tier is the
-/// single source of truth for image content *at build time*:
+/// materialized at every startup under one contract (issue #932, extending
+/// #145, see [materialize]): every embedded file — the Dockerfile included —
+/// is the app's artefact and is re-written from the embedded copy whenever
+/// the on-disk copy differs, so the host's base tier tracks the app's
+/// current definition instead of stranding on the version that first
+/// materialized it. The on-disk base tier is the single source of truth for
+/// image content *at build time*:
 ///
-/// - an app upgrade never overwrites the user's pin edits, so the pinned
-///   versions are under the user's control, never under the running app's;
+/// - an app upgrade that changes the embedded content moves the tag: the
+///   current base builds under the new tag, the stranded old image stays
+///   untouched — it is the FROM tier of the images already built from it;
 /// - the tag derives from a content hash of the on-disk base tier, so the
 ///   image is in sync with the files by construction (no stale state);
 /// - reset = the user deletes the files, and the next startup re-materializes
@@ -101,25 +104,27 @@ class OrbBuildContext {
   /// [dir], [baseDir], [presetsDir] and [imagesDir] if they are missing.
   /// Safe to call at every startup.
   ///
-  /// **Two classes of files, two contracts** (issue #145):
+  /// **One contract for every file** (issue #932, extending #145's lesson to
+  /// the whole base tier): the embedded copy is the app's artefact — the
+  /// Dockerfile included — and is re-written whenever the on-disk copy
+  /// differs (or is missing). A frozen older copy is a stale binary the
+  /// user never chose: #145 retired the blanket create-if-missing for the
+  /// entrypoint (it froze the 2026-11-05 entrypoint forever — no
+  /// `GH_CONFIG_DIR` — so every merged boot fix, #94's services, #120's
+  /// staged gh credentials, #149's shell probe, silently never reached an
+  /// orb), and #932 retires the last create-if-missing pin, the Dockerfile:
+  /// a host whose base tier predates an app update (the slimming, ADR-0017)
+  /// built its base image from the stranded pre-update content, and a
+  /// preset recipe whose toolchain the stale base already carries failed to
+  /// build (the `/opt/flutter` collision). No preservation of user edits:
+  /// the maintainer never hand-edits the base Dockerfile, every preset pick
+  /// is editable through the bridge, and [OrbEmbedded.pinnedFiles] is empty.
   ///
-  /// - The **app's code** ([OrbEmbedded.files] minus [OrbEmbedded.pinnedFiles]
-  ///   — here the entrypoint) is
-  ///   re-written from the embedded copy on every startup. It is the
-  ///   running app's artefact, not the user's: a copy left from an older
-  ///   install is a stale binary the user never chose and cannot see. The
-  ///   former create-if-missing froze the 2026-11-05 entrypoint forever
-  ///   (60 lines, no `GH_CONFIG_DIR`), so every merged boot fix — #94's
-  ///   services, #120's staged gh credentials, #149's shell probe —
-  ///   silently never reached an orb, and the image stayed in sync with
-  ///   that frozen file by construction.
-  /// - The **user's pins** ([OrbEmbedded.pinnedFiles] — the Dockerfile)
-  ///   stay **create-if-missing, never overwritten**: the ARG defaults are
-  ///   the user's to edit, never the running app's. Reset = delete a file;
-  ///   the next startup re-materializes the embedded copy.
-  ///
-  /// An app rewritten file whose on-disk bytes are the embedded ones writes
-  /// nothing, so the tag (and the image) is stable across startups.
+  /// A file already current writes nothing, so the tag (and the image) is
+  /// stable across startups — and an app upgrade that changes the embedded
+  /// content moves the tag: the current base builds under the new tag, the
+  /// stranded old image stays untouched (the FROM tier of the images built
+  /// from it — its cleanup is #934).
   Future<void> materialize() async {
     await dir.create(recursive: true);
     // The two-tier layout (issue #848): the preset tiers are created empty —
@@ -131,12 +136,9 @@ class OrbBuildContext {
     await imagesDir.create(recursive: true);
     for (final entry in OrbEmbedded.files.entries) {
       final file = File(joinUnderHome(baseDir.path, entry.key));
-      if (OrbEmbedded.pinnedFiles.contains(entry.key)) {
-        // The user's pins: the on-disk copy wins.
-        if (file.existsSync()) continue;
-      } else if (file.existsSync() && file.readAsStringSync() == entry.value) {
-        // The app's code, already current: keep the bytes (and mtime) as they
-        // are, so the content hash is the same.
+      if (file.existsSync() && file.readAsStringSync() == entry.value) {
+        // Already current: keep the bytes (and mtime) as they are, so the
+        // content hash is the same.
         continue;
       }
       await file.parent.create(recursive: true);
