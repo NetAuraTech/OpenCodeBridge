@@ -1696,11 +1696,13 @@ Future<void> _handleOrbMessage(
       throw OrbPermissionError(orbId);
     }
     await sessions.service.prompt(orbSession, text);
-    // The prompt landed: arm (or re-arm) the session's task record so the
-    // watcher settles this turn and delivers its completion (issue #798).
-    // A running task is kept unchanged (a steer); a settled one re-arms; an
-    // idle session with no record gets a fresh record bound to the caller.
-    await tasks.armMessageTurn(
+    // The prompt landed: arm the session's task record so the watcher
+    // settles this turn and delivers its completion (issue #798, re-shaped
+    // by issue #928 — a new message is a new spawn lifecycle). A running
+    // task is kept unchanged (a steer); a settled one gets a fresh record
+    // minted beside it (the settled record stays as it is); an idle session
+    // with no record gets a fresh record bound to the caller.
+    await tasks.startMessageLifecycle(
       orbId: orbId,
       session: orbSession,
       text: text,

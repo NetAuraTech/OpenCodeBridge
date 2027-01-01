@@ -32,8 +32,6 @@ class OrbTask {
     this.toolchain,
     this.lastKnown,
     this.lastKnownAt,
-    this.resumed = false,
-    this.resumedAt,
   });
 
   /// The task's technical id (`task_<token>`): the record's reference key.
@@ -117,25 +115,6 @@ class OrbTask {
   /// Epoch millis of the [lastKnown] read (issue #496): when the last-known
   /// container state was observed. `null` with [lastKnown].
   int? lastKnownAt;
-
-  /// Whether this task was **re-armed** after a settle (issue #673's second
-  /// gap): its orb's session went active again after the task had settled
-  /// (a new turn — resumed via `orb_message`, a steer, anything), so the
-  /// record is back to `running` and the watcher re-enters its surface to
-  /// settle the resumed turn through the same push gate. The re-arm is
-  /// **single-shot per resume burst**: once re-armed, the record stays
-  /// running until the resumed turn settles again — the watcher never
-  /// re-arms on every pass while the turn is in flight. `false` on a record
-  /// that never resumed (or written before the field existed).
-  bool resumed;
-
-  /// Epoch millis of the resume that re-armed the task (issue #673): when
-  /// the orb's session was first observed active again after the settle.
-  /// `null` on a record that never resumed. The burst marker: a second
-  /// resume burst (the session goes active again after the re-settle)
-  /// re-arms again — each burst is one re-arm, the marker dates the current
-  /// one.
-  int? resumedAt;
 
   /// `running` until the orb session's turn ends, then the service's
   /// outcome: `succeeded`, `failed`, or `interrupted` — or `push_unverified`
@@ -289,11 +268,6 @@ class OrbTask {
     // existed) carries neither, and the reader sees `null` for both.
     if (lastKnown != null) 'lastKnown': lastKnown,
     if (lastKnownAt != null) 'lastKnownAt': lastKnownAt,
-    // Only-when-present (issue #673): the resume-re-arm marker. A record
-    // that never resumed (or written before the field existed) carries
-    // neither, and the reader sees `false` / `null` for both.
-    if (resumed) 'resumed': true,
-    if (resumedAt != null) 'resumedAt': resumedAt,
   };
 
   factory OrbTask.fromJson(Object? json) {
@@ -330,10 +304,11 @@ class OrbTask {
       // `null` on a record that never died (or predates the stamp).
       lastKnown: map['lastKnown'] as String?,
       lastKnownAt: (map['lastKnownAt'] as num?)?.toInt(),
-      // The resume re-arm marker (issue #673): read back on reload, `false`
-      // / `null` on a record that never resumed (or predates the field).
-      resumed: map['resumed'] == true,
-      resumedAt: (map['resumedAt'] as num?)?.toInt(),
+      // The resume markers of the retired re-arm path (issue #673's second
+      // gap, retired by issue #928: a new message is a new spawn lifecycle,
+      // not a re-arm of the settled record) — a record written by the old
+      // path may carry `resumed`/`resumedAt`; the reader ignores them (the
+      // field is gone: the new lifecycle needs no resume fact).
       // The explicit delivery facts (issue #260); a new record carries them.
       // A record written before they existed carries only the old `notified`
       // fact (issue #212) — or neither (a pre-#212 one): a settled
