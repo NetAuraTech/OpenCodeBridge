@@ -135,14 +135,9 @@ class _FakeOpencode extends OpencodeService {
   /// Script `getDetail` to throw (issue #169's missing/transient paths).
   Object? detailError;
 
-  /// A **one-shot** `getDetail` error (issue #833): thrown once, then
-  /// cleared — the transient failure the watcher must survive and retry
-  /// past (the reset is what makes "the loop kept polling" observable).
-  Object? detailErrorOnce;
-
-  /// Every `getDetail` read the fake served (issue #833: the watcher's
-  /// resume poll reads it through the backend's detailWithActive — the
-  /// count is how a test observes the loop still running past a failure).
+  /// Every `getDetail` read the fake served: the count is how a test
+  /// observes the watcher's reads (issue #928: a settled task owes no
+  /// reads at all — the retired resume watch is gone).
   int detailCalls = 0;
 
   /// Every `prompt` the fake received: (session id, text).
@@ -191,11 +186,6 @@ class _FakeOpencode extends OpencodeService {
   @override
   Future<SessionDetail> getDetail(String id) async {
     detailCalls++;
-    final once = detailErrorOnce;
-    if (once != null) {
-      detailErrorOnce = null; // The transient lands once, then clears.
-      throw once;
-    }
     final error = detailError;
     if (error != null) throw error;
     return detailOf(id);
@@ -343,7 +333,6 @@ void main() {
   late Duration settleIdleWindow;
   late Duration settleMissingWindow;
   late Duration settleStalledWindow;
-  late Duration settleResumeIdleWindow;
   late _FakePushSender pushSender;
 
   // The image pipeline every service here wires (issue #880): the 'dev'
@@ -404,7 +393,6 @@ void main() {
       settleIdleWindow: settleIdleWindow,
       settleMissingWindow: settleMissingWindow,
       settleStalledWindow: settleStalledWindow,
-      settleResumeIdleWindow: settleResumeIdleWindow,
       notifyProvider: holder.provider,
       // The per-orb model registry the probe reads (ticket #495): the test
       // default captures the (url, password) the per-orb client was built
@@ -439,7 +427,6 @@ void main() {
     settleIdleWindow = const Duration(seconds: 30);
     settleMissingWindow = const Duration(seconds: 30);
     settleStalledWindow = const Duration(seconds: 30);
-    settleResumeIdleWindow = const Duration(seconds: 30);
     modelServiceArgs = null;
     // Issue #880: the image pipeline, built before the service — every
     // spawn here names no image, so the 'dev' default answers it exactly
@@ -2235,8 +2222,14 @@ void main() {
   // check (the newest non-compaction history row is an assistant message
   // without a `completed` timestamp) holds the task back whatever the active
   // list says; the persisted-error settle carries the real failure; the
-  // stalled valve unblocks an orphaned stream; and the resume re-arm
-  // re-notifies a settled task whose orb goes active again.
+  // stalled valve unblocks an orphaned stream. Issue #928 retired #673's
+  // second gap (the resume re-arm): a settled task is never re-armed on its
+  // own — the session going active again is not a signal; a new lifecycle
+  // starts with a new message (pinned below, and in the issue #928 group).
+  // Issue #833's resume-watch crash test went with the watch: its crash
+  // site (the watch's detail read) is gone, and the settled branch's guard
+  // stays for the delivery retry (the same unawaited-pass shape is pinned
+  // at the composite level by issue #837's tests).
   group('the premature settle (issue #673)', () {
     /// An assistant message mid-step: no `completed` timestamp (the step is
     /// streaming, or waiting out a scheduled retry).
@@ -2440,137 +2433,53 @@ void main() {
       expect(task.status, 'running');
     });
 
+    // Issue #928 retired issue #673's second gap (the resume watch): a
+    // settled task is never re-armed on its own — the session going active
+    // again is not a signal the watcher acts on. A new lifecycle starts
+    // with a new message ([OrbTaskService.armMessageTurn]; the issue #928
+    // group below pins the fresh lifecycle's settle facts).
     test(
-      'a resumed session (active again after the settle) re-arms the '
-      'task and re-settles through the push gate (issue #673, second gap)',
+      'a settled task whose session goes active again without a new '
+      'message stays settled (issue #928 retired the resume watch)',
       () async {
         orbs.listResult = [_runningOrb()];
         scriptDispatch();
         settleIdleWindow = const Duration(milliseconds: 30);
-        settleResumeIdleWindow = const Duration(milliseconds: 30);
         // The task settles the honest premature-end shape first (the turn
         // ended without an outcome).
         backend.opencode.messagesResult = const [];
 
         final tasks = newService();
         final task = await tasks.spawn(
-          task: 'resumed work',
+          task: 'quiet after the settle',
           callerSession: 'ses_caller',
         );
         await until(() => task.isDone);
         expect(task.status, 'ended_prematurely');
-        expect(task.resumed, isFalse);
+        // The settle is fully persisted (the injection landed: nothing owed) —
+        // the watcher's surface has left the task.
+        await untilFacts(task.id, owed: false, sent: false);
+        final readsAfterSettle = backend.opencode.detailCalls;
+        final landedAfterSettle = backend.opencode.landed.length;
 
-        // The operator resumes the orb: the session goes active again (a new
-        // turn — resumed via orb_message, a steer, anything). The active fact
-        // rides the service's active list (the composer folds it into the
-        // detail read), so the test arms the list, not the detail's field.
+        // The operator "resumes" the orb: the session goes active again (the
+        // active fact rides the service's active list, folded into the detail
+        // read by the composite, so the test arms the list). The old resume
+        // watch re-armed the record here and surfaced a second, faster settle
+        // — a repeated "Orb X done". The retired watch must leave the task
+        // exactly where it settled: no re-arm, no resume reads, no second
+        // completion.
         backend.opencode.activeIds = {'ses_task'};
-        await until(() => task.resumed);
+        // Several polls past every window: the task stays settled.
+        await Future<void>.delayed(const Duration(milliseconds: 200));
 
-        // Re-armed: back to running, the resume marker stamped, the watcher's
-        // surface re-entered.
-        expect(task.isDone, isFalse);
-        expect(task.status, 'running');
-        expect(task.resumed, isTrue);
-        expect(task.resumedAt, isNotNull);
-        expect(task.summary, contains('went active again'));
-
-        // The resumed turn finishes for real: the task settles again through
-        // the same push gate (issue #352) — a fresh verification, not the old
-        // settle's.
-        backend.opencode.detailOf = (id) => _detail(id, outcome: 'succeeded');
-        backend.opencode.messagesResult = [
-          const SessionMessage(id: 'u1', role: 'user', text: 'do the thing'),
-          doneStep(),
-        ];
-        await until(() => task.isDone);
-
-        expect(task.status, 'succeeded');
-        expect(task.sha, _remoteTip);
-        expect(task.results, ['branch: orb/a1b2c3 @ $_remoteTip']);
-        // The re-arm is single-shot per burst: the record stays running until
-        // the resumed turn settles (it did — above), and the resume window
-        // cleared.
-        expect(task.resumed, isTrue);
+        expect(task.isDone, isTrue);
+        expect(task.status, 'ended_prematurely');
+        expect(backend.opencode.detailCalls, readsAfterSettle);
+        expect(backend.opencode.landed.length, landedAfterSettle);
+        expect(tasks.tasks, hasLength(1));
       },
     );
-
-    test('a settled task whose session does NOT go active again is never '
-        're-armed (the re-arm is not a permanent watch)', () async {
-      orbs.listResult = [_runningOrb()];
-      scriptDispatch();
-      settleIdleWindow = const Duration(milliseconds: 30);
-      settleResumeIdleWindow = const Duration(milliseconds: 30);
-      backend.opencode.messagesResult = const [];
-
-      final tasks = newService();
-      final task = await tasks.spawn(
-        task: 'quiet work',
-        callerSession: 'ses_caller',
-      );
-      await until(() => task.isDone);
-      expect(task.status, 'ended_prematurely');
-
-      // The session stays idle (no new turn): several polls past the resume
-      // window — the task must NOT be re-armed.
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-
-      expect(task.isDone, isTrue);
-      expect(task.status, 'ended_prematurely');
-      expect(task.resumed, isFalse);
-    });
-
-    test('a non-service error from the resume watch does not kill the '
-        'watcher (issue #833): the settled branch survives the pass, the '
-        'task stays watched, and the next pass retries', () async {
-      orbs.listResult = [_runningOrb()];
-      scriptDispatch();
-      settleIdleWindow = const Duration(milliseconds: 30);
-      settleResumeIdleWindow = const Duration(milliseconds: 30);
-      backend.opencode.messagesResult = const [];
-
-      final tasks = newService();
-      final task = await tasks.spawn(
-        task: 'crash-proof watch',
-        callerSession: 'ses_caller',
-      );
-      await until(() => task.isDone);
-      expect(task.status, 'ended_prematurely');
-
-      // The #833 crash shape, armed once: the resume watch's detail read
-      // dies on a **non-service** error — the composite's
-      // ConcurrentModificationError from a reconcile racing the read (the
-      // exact error that killed the bridge child: the trace's
-      // `_Map len:0`). _rearmIfResumed catches only OpencodeServiceError,
-      // so this is not its kind — and _watch's settled branch guarded
-      // neither it nor the delivery retry, while the watcher runs
-      // `unawaited`: the error reached the zone's unhandled-error handler
-      // and the isolate died (the lifecycle pass and the host boot with it).
-      backend.opencode.detailErrorOnce = ConcurrentModificationError(
-        'Concurrent modification during iteration: _Map len:0.',
-      );
-      // Count the reads from the arming on: every read past the first is a
-      // pass the loop ran **after** the failure.
-      backend.opencode.detailCalls = 0;
-
-      // The operator resumes the orb: the session goes active again. The
-      // first read after the arming dies on the crash; the watcher must
-      // survive the pass and the next one retries — the task re-arms.
-      backend.opencode.activeIds = {'ses_task'};
-
-      // Red before the fix: the watcher died on the first erroring pass —
-      // the re-arm never fired (the deadline below is the timeout), and the
-      // crash leaked as an unhandled error in the test's zone.
-      await until(() => task.resumed);
-
-      // The watcher survived: the task re-armed on a pass after the
-      // erroring one, and the loop kept polling past the crash (the reads
-      // continued — the settled branch is guarded like the running one's).
-      expect(task.isDone, isFalse);
-      expect(task.status, 'running');
-      expect(backend.opencode.detailCalls, greaterThanOrEqualTo(2));
-    });
   });
 
   // The 404-conclusiveness agreement, task-service side (issue #277): the
@@ -4249,14 +4158,20 @@ void main() {
       },
     );
 
-    test('a settled record re-arms in place and settles again', () async {
+    // Issue #928: the settled branch of the message arming no longer re-arms
+    // in place — the message mints a fresh lifecycle beside the settled
+    // record (the issue #928 group pins the lifecycle's settle facts and
+    // its exactly-once completion).
+    test('a settled record stays as it is; the message mints a fresh '
+        'record beside it (issue #928)', () async {
       scriptCompletedTask();
       final spawned = await service.spawn(
         task: 'do the thing',
         callerSession: 'ses_caller',
+        dispatchId: 'disp_1',
       );
       await until(() => spawned.isDone);
-      final landedBefore = backend.opencode.landed.length;
+      await untilFacts(spawned.id, owed: false, sent: false);
 
       final armed = await service.armMessageTurn(
         orbId: 'a1b2c3',
@@ -4265,16 +4180,127 @@ void main() {
         callerSession: 'ses_caller',
       );
 
-      expect(armed.id, spawned.id);
+      // A fresh record: a new id, running, the message's text, clean
+      // delivery facts — and the dispatch identity the settled record
+      // carried is NOT carried over (it identified the finished lifecycle).
+      expect(armed.id, isNot(spawned.id));
       expect(armed.status, 'running');
       expect(armed.completed, isNull);
-      expect(armed.resumed, isTrue);
       expect(armed.task, 'second turn');
-      expect(service.tasks, hasLength(1));
+      expect(armed.createdOrb, isFalse);
+      expect(armed.dispatchId, isNull);
+      expect(armed.deliveryOwed, isFalse);
+      expect(armed.fallbackSent, isFalse);
+      // The settled record stays in the log untouched: its completion
+      // history and its own delivery facts belong to the lifecycle that
+      // finished it.
+      expect(service.tasks, hasLength(2));
+      expect(service.task(spawned.id)!.status, 'succeeded');
+      expect(service.task(spawned.id)!.completed, isNotNull);
 
+      // The fresh lifecycle settles under the fresh-dispatch rules and
+      // delivers its own completion.
       await until(() => armed.isDone);
       expect(armed.status, 'succeeded');
-      expect(backend.opencode.landed.length, greaterThan(landedBefore));
+      expect(service.task(spawned.id)!.sha, isNotNull);
+    });
+  });
+
+  // Issue #928: an `orb_message` prompt on a settled task is a fresh spawn
+  // lifecycle — not a re-arm of the settled record, and not a separate,
+  // faster, self-re-arming settle path: the new record settles under
+  // exactly the rules a fresh dispatch has (the standard idle window, fresh
+  // window stamps — a fresh id carries none, so its clocks start on its
+  // first check — and one completion delivery at the turn's real end).
+  group('a resumed message is a fresh lifecycle (issue #928)', () {
+    test('settle → orb_message → turn-end delivers exactly one completion '
+        'to the caller', () async {
+      scriptCompletedTask();
+      final spawned = await service.spawn(
+        task: 'do the thing',
+        callerSession: 'ses_caller',
+      );
+      await until(() => spawned.isDone);
+      await untilFacts(spawned.id, owed: false, sent: false);
+      final landedBefore = backend.opencode.landed.length;
+
+      // The message on the settled task: a fresh lifecycle beside it.
+      final resumed = await service.armMessageTurn(
+        orbId: 'a1b2c3',
+        session: spawned.session,
+        text: 'second turn',
+        callerSession: 'ses_caller',
+      );
+      expect(resumed.id, isNot(spawned.id));
+      expect(service.tasks, hasLength(2));
+
+      // The turn ends (the scripted outcome): the fresh lifecycle settles
+      // once and delivers its completion once.
+      await until(() => resumed.isDone);
+      expect(resumed.status, 'succeeded');
+      await until(() => backend.opencode.landed.length > landedBefore);
+      // Well past every settle window and the delivery retry's pace: the
+      // completion is exactly one — the resumed lifecycle never re-enters
+      // settle/deliver on its own (the repeated "Orb X done" #928 kills).
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(backend.opencode.landed.length, landedBefore + 1);
+      // Both records' delivery facts are clean: the settled record does not
+      // owe the resumed lifecycle's completion, and the resumed record owes
+      // nothing once its own landed.
+      expect(service.task(spawned.id)!.deliveryOwed, isFalse);
+      expect(resumed.deliveryOwed, isFalse);
+    });
+
+    test('a resumed lifecycle settles with the same facts as a fresh '
+        'dispatch', () async {
+      scriptCompletedTask();
+      final dispatched = await service.spawn(
+        task: 'do the thing',
+        callerSession: 'ses_caller',
+        dispatchId: 'disp_1',
+      );
+      await until(() => dispatched.isDone);
+      await untilFacts(dispatched.id, owed: false, sent: false);
+
+      final resumed = await service.armMessageTurn(
+        orbId: 'a1b2c3',
+        session: dispatched.session,
+        text: 'second turn',
+        callerSession: 'ses_caller',
+      );
+      await until(() => resumed.isDone);
+      await untilFacts(resumed.id, owed: false, sent: false);
+
+      // The identity facts carry over from the settled record — the message
+      // joins the same orb, session, and caller.
+      expect(resumed.orb, dispatched.orb);
+      expect(resumed.project, dispatched.project);
+      expect(resumed.orbName, dispatched.orbName);
+      expect(resumed.branch, dispatched.branch);
+      expect(resumed.session, dispatched.session);
+      expect(resumed.callerSession, dispatched.callerSession);
+      // The settle facts match the fresh dispatch's exactly: the same
+      // verified push, the same result shape, the same clean delivery facts
+      // (the injection landed, the fallback never armed).
+      expect(resumed.status, dispatched.status);
+      expect(resumed.sha, _remoteTip);
+      expect(resumed.results, dispatched.results);
+      expect(resumed.completed, isNotNull);
+      expect(resumed.deliveryOwed, isFalse);
+      expect(resumed.fallbackSent, isFalse);
+      expect(resumed.createdOrb, isFalse);
+      // The lifecycle facts do NOT carry over: a new id, a fresh stamp, no
+      // dispatch id (the settled record's identified the finished lifecycle)
+      // — and no resume marker: the persisted record carries neither the
+      // retired `resumed` nor `resumedAt` fact.
+      expect(resumed.id, isNot(dispatched.id));
+      expect(resumed.created, greaterThan(dispatched.created));
+      expect(resumed.dispatchId, isNull);
+      final persisted = (jsonDecode(tasksFile.readAsStringSync()) as List)
+          .cast<Map<String, Object?>>()
+          .firstWhere((row) => row['id'] == resumed.id);
+      expect(persisted.containsKey('resumed'), isFalse);
+      expect(persisted.containsKey('resumedAt'), isFalse);
     });
   });
 

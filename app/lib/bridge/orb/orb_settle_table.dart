@@ -28,7 +28,7 @@
 // service's existing seams (`OrbTaskContract`, `SessionsRepositoryContract`,
 // `OrbUpstreamSource`) and handed to the table as `SettleFacts`; the table
 // resolves nothing itself. The settle's own effects (the push gate #352,
-// the record's terminal fields, the persistence, the delivery, the re-arm)
+// the record's terminal fields, the persistence, the delivery)
 // are the driver's too: the table answers a verdict, applying it is one
 // call in the service.
 //

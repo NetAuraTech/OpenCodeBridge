@@ -270,7 +270,6 @@ class OrbTaskService {
     this.settleIdleWindow = defaultSettleIdleWindow,
     this.settleMissingWindow = defaultSettleMissingWindow,
     this.settleStalledWindow = defaultSettleStalledWindow,
-    this.settleResumeIdleWindow = defaultSettleResumeIdleWindow,
     this.notifyProvider = _noNotify,
     this.presets,
     this.presetImages,
@@ -450,26 +449,6 @@ class OrbTaskService {
   /// the life of the bridge.
   static const Duration defaultSettleStalledWindow = Duration(minutes: 10);
 
-  /// How long a **settled** task's orb session must stay active again before
-  /// the re-arm fires (issue #673's second gap): a settled task whose session
-  /// goes active again (a new turn — resumed via `orb_message`, a steer,
-  /// anything) is re-armed back to `running` and re-enters the watcher's
-  /// surface, so the resumed turn settles again through the same push gate
-  /// when the orb genuinely finishes. The window absorbs the read races
-  /// around the settle (a detail read that lands just after the session was
-  /// listed active, a restart that reloads a just-settled record): only a
-  /// session that stays active for the full window is a real new turn. The
-  /// re-arm is **single-shot per resume burst** — once re-armed the record
-  /// stays running (the watcher's surface keeps it), and a second burst
-  /// (active again after the re-settle) re-arms again.
-  final Duration settleResumeIdleWindow;
-
-  /// [settleResumeIdleWindow]'s default: a short window — the resume burst
-  /// is a live signal (the session is active), not a slow one; the window
-  /// only needs to outlast the settle's own read races, which are on the
-  /// order of one or two polls.
-  static const Duration defaultSettleResumeIdleWindow = Duration(seconds: 5);
-
   final Random _random;
 
   /// The settle verdict decision table (issue #715, spec #698 candidate 12):
@@ -494,27 +473,6 @@ class OrbTaskService {
   /// (a completed step, an idle marker, an error) clears the entry, so the
   /// window only ever measures one continuous incomplete step.
   final Map<String, DateTime> _stalledSince = {};
-
-  /// When each **settled** task's session was first read active again after
-  /// the settle (issue #673's resume re-arm): the wall time the new turn was
-  /// first seen, measured against [settleResumeIdleWindow]. Any non-active
-  /// read clears the entry, so only a session that stays active for the full
-  /// window re-arms — a read race around the settle (or a restart reloading
-  /// a just-settled record) never does.
-  final Map<String, DateTime> _resumeActiveSince = {};
-
-  /// The settled tasks under **resume watch** (issue #673's second gap): a
-  /// settled task whose orb session may still go active again (a new turn —
-  /// resumed via `orb_message`, a steer, anything). The watcher keeps these
-  /// on its surface ([_owesWork]) and polls them through [_rearmIfResumed],
-  /// so the re-arm fires automatically instead of the host never learning
-  /// the orb resumed and finished. A task leaves the watch when its session
-  /// is confirmed **gone** (a 404 — the orb was deleted or the session
-  /// cleaned up, so no new turn can ever start), or when it is re-armed (the
-  /// record is running again — the ordinary surface takes over). The watch
-  /// is bounded by the session's own life, not by the bridge's: a deleted
-  /// orb's task drops out on the first 404 read.
-  final Set<String> _resumeWatched = {};
 
   /// The retention policy's recency bound (approved behavior change #2,
   /// ticket #449's resolution finding #3, ticket #460): how many **settled**
@@ -1713,22 +1671,34 @@ class OrbTaskService {
     return null;
   }
 
-  /// Arm (or re-arm) the task record bound to [session] after an
-  /// `orb_message` prompt landed (issue #798): the prompt alone leaves an
-  /// idle session with no watcher surface — a settled record's re-arm only
-  /// fires on a live active read, and a session never dispatched via
-  /// `orb_spawn` has no record at all — so the turn would never settle or
-  /// deliver its completion.
+  /// Arm the task record bound to [session] after an `orb_message` prompt
+  /// landed (issue #798, re-shaped by issue #928 — **new message = new spawn
+  /// lifecycle**): the prompt alone leaves an idle session with no watcher
+  /// surface — and a session never dispatched via `orb_spawn` has no record
+  /// at all — so the turn would never settle or deliver its completion.
   ///
   /// - A **running** task for the session is a steer: returned unchanged, no
-  ///   duplicate record.
-  /// - A **settled** task is re-armed in place: back to `running`, the resume
-  ///   marker stamped, the caller / text / text-hash updated to this message,
-  ///   the window stamps cleared, and the watcher restarted.
+  ///   duplicate record (the message joins the one in-flight lifecycle).
+  /// - A **settled** task: the message starts a **fresh spawn lifecycle** —
+  ///   a new record is minted exactly as a fresh `orb_spawn` dispatch mints
+  ///   one: fresh id, fresh `created` stamp, fresh delivery facts (nothing
+  ///   owed yet), this message's text / hash, and the task's identity facts
+  ///   (orb, project, branch, the session it resumes, the caller facts, the
+  ///   toolchain). The settled record stays in the log as it is: its
+  ///   completion history and its own delivery facts (owed / fallback-sent)
+  ///   belong to the lifecycle that finished it, and its owed delivery keeps
+  ///   retrying on its own. The new record settles under exactly the rules a
+  ///   fresh dispatch has — the standard idle window, fresh window stamps (a
+  ///   fresh id carries none, so its clocks start on its first check), one
+  ///   completion delivery at the turn's real end — and carries no resume
+  ///   marker (issue #928 retired them: the lifecycle needs no resume fact).
   /// - **No task** for the session: a fresh running record is written bound to
-  ///   the session and caller (orb row / caller-orb lookups best-effort), so
-  ///   the watcher settles the turn through the same `_check` → `_settle`
-  ///   path and delivers its completion to the caller.
+  ///   the session and caller (orb row / caller-orb lookups best-effort) —
+  ///   the same fresh-lifecycle shape.
+  ///
+  /// The watcher is restarted on every arming, so the lifecycle settles
+  /// through the same `_check` → `_settle` path and delivers its completion
+  /// to the caller exactly once.
   Future<OrbTask> armMessageTurn({
     required String orbId,
     required String session,
@@ -1738,12 +1708,15 @@ class OrbTaskService {
     for (final existing in _tasks) {
       if (existing.session != session) continue;
       if (!existing.isDone) return existing;
-      // Re-arm by replacing the record with the same id (the dispatch
-      // identity fields are final): the new turn's text / hash / caller ride
-      // on the replacement, the delivery facts carry over, and the id — the
-      // caller's handle — does not change.
-      final reArmed = OrbTask(
-        id: existing.id,
+      // The fresh lifecycle (issue #928): a new record — new id (the settled
+      // record keeps the one the caller holds), fresh stamps, clean delivery
+      // facts. No window stamps to clear: a fresh id carries none, so the
+      // lifecycle's clocks start on its first check — exactly the state a
+      // fresh `orb_spawn` dispatch has. The dispatch identity is the message
+      // text (its hash) plus the caller: the settled record's dispatchId
+      // identified the lifecycle that is finished, and is not carried over.
+      final fresh = OrbTask(
+        id: 'task_${_token()}',
         orb: existing.orb,
         project: existing.project,
         orbName: existing.orbName,
@@ -1754,32 +1727,19 @@ class OrbTaskService {
             : existing.callerSession,
         callerDirectory: existing.callerDirectory,
         callerOrb: existing.callerOrb,
-        createdOrb: existing.createdOrb,
+        // The creating edge belongs to the lifecycle that created the orb —
+        // the settled record below keeps it; a resumed lifecycle did not
+        // create the orb (the spawn surface's adoption logic owns the edge).
+        createdOrb: false,
         task: text,
         textHash: _textHash(text),
-        dispatchId: existing.dispatchId,
-        created: existing.created,
-        status: 'running',
-        summary: '',
-        pr: null,
-        sha: null,
-        completed: null,
-        deliveryOwed: existing.deliveryOwed,
-        fallbackSent: existing.fallbackSent,
+        created: DateTime.now().millisecondsSinceEpoch,
         toolchain: existing.toolchain,
-        resumed: true,
-        resumedAt: DateTime.now().millisecondsSinceEpoch,
       );
-      _tasks.remove(existing);
-      _tasks.insert(0, reArmed);
-      _idleSince.remove(reArmed.id);
-      _missingSince.remove(reArmed.id);
-      _stalledSince.remove(reArmed.id);
-      _resumeActiveSince.remove(reArmed.id);
-      _resumeWatched.remove(reArmed.id);
+      _tasks.insert(0, fresh);
       _persist();
       _startWatching();
-      return reArmed;
+      return fresh;
     }
     OrbRecord? row;
     try {
@@ -1859,19 +1819,14 @@ class OrbTaskService {
   /// fallback is never re-sent (issue #260, the policy's **durable**
   /// decision).
   ///
-  /// A settled task whose orb session went active again after the settle is
-  /// re-armed through [_rearmIfResumed] on the watcher's own pace (issue
-  /// #673's second gap): the restart reloads the settled record, the watcher
-  /// re-enters its surface, and the resume window (fresh after the restart —
-  /// [_resumeActiveSince] is not persisted) measures the new turn from the
-  /// first active read. Every settled task with a session re-enters the
-  /// resume watch here (the watch set is not persisted — it is rebuilt from
-  /// the records), so a restart never loses the re-arm.
+  /// A settled task owes nothing else (issue #928 retired the no-message
+  /// resume watch, issue #673's second gap): a new lifecycle starts with a
+  /// new message ([armMessageTurn]), never with a session going active on
+  /// its own — the restart re-arms only what the watcher genuinely owes.
   Future<void> _resume() async {
     for (final task in _tasks) {
       if (task.isDone) {
         planFor(task);
-        if (task.session.isNotEmpty) _resumeWatched.add(task.id);
       }
     }
     if (_tasks.any(_owesWork)) _startWatching();
@@ -1887,15 +1842,16 @@ class OrbTaskService {
   void close() => _closed = true;
 
   /// Whether the watcher still owes [task] work (issue #212, #260): it is
-  /// running (its completion is not yet detected), it settled while its
+  /// running (its completion is not yet detected), or it settled while its
   /// caller was unreachable and still owes the completion delivery — the
   /// record's explicit **owed** fact ([OrbTask.deliveryOwed], true only for a
-  /// settled task with a reachable-in-principle caller that has not landed)
-  /// — or it is a **settled task under resume watch** (issue #673's second
-  /// gap: its orb session may still go active again, so the watcher keeps
-  /// polling it through [_rearmIfResumed] to catch the re-arm).
-  bool _owesWork(OrbTask task) =>
-      !task.isDone || task.deliveryOwed || _resumeWatched.contains(task.id);
+  /// settled task with a reachable-in-principle caller that has not landed).
+  /// A settled task owes nothing else (issue #928 retired the no-message
+  /// resume watch — issue #673's second gap): a new lifecycle starts with a
+  /// new message ([armMessageTurn]), never with a session going active on
+  /// its own — otherwise one resumed task keeps re-entering settle/deliver
+  /// and surfaces repeated "Orb X done" completions.
+  bool _owesWork(OrbTask task) => !task.isDone || task.deliveryOwed;
 
   /// The tasks the watcher still owes, for the loop's stop condition.
   List<OrbTask> _owed() => _tasks.where(_owesWork).toList();
@@ -1943,10 +1899,8 @@ class OrbTaskService {
     final alive = _knownAliveOrbs;
     // The keep predicate, shared by the keep-set and the window's skip: a
     // record is kept when it is still owed work (bucket a — running or
-    // delivery-owed, the **retention** sense of owed: the resume watch is a
-    // watcher concern, not a retention one, so it does not keep the old tail
-    // alive) or it is the creating-task edge of an orb the liveness fact says
-    // is still alive (bucket b; unknown liveness keeps every edge).
+    // delivery-owed) or it is the creating-task edge of an orb the liveness
+    // fact says is still alive (bucket b; unknown liveness keeps every edge).
     bool keep(OrbTask task) {
       if (!task.isDone || task.deliveryOwed) return true;
       if (!task.createdOrb) return false;
@@ -1983,35 +1937,27 @@ class OrbTaskService {
           // pass through the delivery plan (the once-sent fallback is never
           // re-sent; the policy owns that, not the retry step).
           //
-          // Issue #833: both settled-branch calls are guarded like the
-          // running branch's `_check` below — a per-task failure is
+          // Issue #833: the call is guarded — a per-task failure is
           // transient, the next pass retries. The watcher runs `unawaited`
           // ([_startWatching]), so an escape here reached the zone's
           // unhandled-error handler and killed the whole bridge child (the
-          // #833 crash: the resume watch's detail read died on the
-          // composite's ConcurrentModificationError — not an
-          // OpencodeServiceError, so [_rearmIfResumed]'s own catch did not
-          // cover it — and the settled branch guarded neither call). No
+          // #833 crash: the lifecycle pass and the host boot with it). No
           // per-task failure may ever reach the process boundary from an
           // unawaited loop.
+          //
+          // Issue #928 retired the no-message resume watch (issue #673's
+          // second gap): a settled task whose session goes active again
+          // without a new message is NOT re-armed — a lifecycle must not
+          // re-enter settle/deliver on its own (that is the repeated
+          // "Orb X done" the resume used to surface). The resume read that
+          // died in the #833 crash is gone with the watch; the guard stays
+          // for the delivery retry.
           if (_owesWork(task)) {
             try {
               await _retryDelivery(task);
             } catch (_) {
               // A transient failure: the next pass retries.
             }
-          }
-          // Issue #673's second gap: a settled task whose orb session goes
-          // active again (a new turn — resumed via orb_message, a steer,
-          // anything) is re-armed back to running and re-settled through the
-          // same push gate. The resume watch runs on the settled task's own
-          // pace (its own window, its own read), independent of the delivery
-          // retry above — so its guard is its own: a delivery failure must
-          // not suppress the resume read on this pass, nor vice versa.
-          try {
-            await _rearmIfResumed(task);
-          } catch (_) {
-            // A transient failure: the next pass retries.
           }
         } else {
           try {
@@ -2155,7 +2101,7 @@ class OrbTaskService {
   /// 3. Apply the [SettleDecision]: the window stamps (start = create if
   ///    absent, clear = remove), the `died` record stamp, and — when the
   ///    verdict settles — the task's terminal fields through [_settle] (the
-  ///    push gate #352, the persistence, the delivery, the re-arm).
+  ///    push gate #352, the persistence, the delivery).
   ///
   /// A detail read that fails with a non-[OpencodeServiceError] (a
   /// programming error, a torn fake) **propagates**, exactly as the original
@@ -2346,89 +2292,12 @@ class OrbTaskService {
     }
   }
 
-  /// The resume re-arm (issue #673's second gap): a **settled** task whose
-  /// orb session goes **active again** after the settle (a new turn — resumed
-  /// via `orb_message`, a steer, anything) is re-armed back to `running` and
-  /// re-enters the watcher's surface, so the resumed turn settles again
-  /// through the same push gate when the orb genuinely finishes.
-  ///
-  /// This is the t672 recovery made automatic: the task settled prematurely
-  /// (or stalled, or failed), the operator resumed the orb, the orb finished
-  /// and pushed — and nothing re-notified the host, because a settled task
-  /// left the watcher's surface (`_owesWork` covered only `!isDone ||
-  /// deliveryOwed`). The re-arm closes that: the session going active again
-  /// is the signal that work resumed, and the record comes back.
-  ///
-  /// The re-arm is **single-shot per resume burst**: once re-armed the record
-  /// is `running` again (the watcher's surface keeps it through `_check`), so
-  /// it is never re-armed on every pass while the turn is in flight. A
-  /// **second** burst (the session goes active again after the re-settle)
-  /// re-arms again — each burst is one re-arm, dated by [OrbTask.resumedAt].
-  ///
-  /// The window ([settleResumeIdleWindow]) absorbs the read races around the
-  /// settle (a detail read that lands just after the session was listed
-  /// active, a restart reloading a just-settled record): only a session that
-  /// stays active for the full window re-arms. A session that cannot be read
-  /// (a transient failure, a 404) is "cannot conclude" — the window restarts
-  /// and the next pass retries.
-  Future<void> _rearmIfResumed(OrbTask target) async {
-    if (!target.isDone) return; // Only a settled task can be re-armed.
-    final now = DateTime.now();
-    final SessionDetail detail;
-    try {
-      detail = await sessions.detailWithActive(target.session);
-    } on OpencodeServiceError catch (e) {
-      if (e.statusCode == HttpStatus.notFound) {
-        // The session is gone (the orb was deleted, or the session was
-        // cleaned up): no new turn can ever start — the task leaves the
-        // resume watch. A transient read (a transport failure, a degraded
-        // orb pass) is "cannot conclude": the watch stays, the next pass
-        // retries.
-        _resumeWatched.remove(target.id);
-        _resumeActiveSince.remove(target.id);
-        return;
-      }
-      _resumeActiveSince.remove(target.id);
-      return;
-    }
-    if (!detail.active) {
-      // Not active: no new turn. The window clears — a later burst starts
-      // fresh.
-      _resumeActiveSince.remove(target.id);
-      return;
-    }
-    // Active again: a new turn is in flight (or starting). Single-shot per
-    // burst: the window measures how long the session has stayed active;
-    // only the full window re-arms (absorbing the settle's read races).
-    final since = _resumeActiveSince.putIfAbsent(target.id, () => now);
-    if (now.difference(since) < settleResumeIdleWindow) return;
-    _resumeActiveSince.remove(target.id);
-    // Re-arm: back to running, the resume marker stamped, the watcher's
-    // surface re-entered. The resumed turn then settles through the same
-    // `_check` → `_settle` path (and the same push gate, #352) when the orb
-    // genuinely finishes. The delivery facts are left as they stand: a
-    // re-armed task that still owed its first settle's delivery keeps owing
-    // it (the re-settle's delivery policy re-decides from the record).
-    target.status = 'running';
-    target.summary =
-        'the orb session went active again after the task settled — the '
-        'resumed turn is being watched; the task will settle again through '
-        'the same push gate when the orb finishes.';
-    target.sha = null;
-    target.completed = null;
-    target.resumed = true;
-    target.resumedAt = now.millisecondsSinceEpoch;
-    // The task leaves the resume watch: it is running again, and the
-    // ordinary surface (`!isDone`) keeps it watched.
-    _resumeWatched.remove(target.id);
-    _persist();
-    _startWatching();
-  }
-
   /// The single settle path (issue #169, decomposed by issue #260): the
-  /// terminal fields, a persist, **one named delivery step**, a persist, and
-  /// the re-arm. Guarded: a concurrent pass may have settled the task across
-  /// the event loop.
+  /// terminal fields, a persist, **one named delivery step**, and a persist.
+  /// Guarded: a concurrent pass may have settled the task across the event
+  /// loop. One settle = one lifecycle's completion delivery — the record is
+  /// terminal after it, and a new lifecycle starts only with a new message
+  /// ([armMessageTurn], issue #928) or a new spawn.
   ///
   /// The settled state is persisted **before** the delivery (issue #212): a
   /// process that dies mid-delivery leaves a settled, still-owed record that
@@ -2439,15 +2308,6 @@ class OrbTaskService {
     _idleSince.remove(target.id);
     _missingSince.remove(target.id);
     _stalledSince.remove(target.id);
-    _resumeActiveSince.remove(target.id);
-    // Issue #673's second gap: a settled task whose orb session may still
-    // go active again (a new turn — resumed via orb_message, a steer,
-    // anything) enters the resume watch, so the watcher keeps polling it
-    // through [_rearmIfResumed] and the re-arm fires automatically instead
-    // of the host never learning the orb resumed and finished. The watch is
-    // bounded by the session's own life: a 404 read (the orb was deleted,
-    // or the session was cleaned up) drops the task out of it.
-    _resumeWatched.add(target.id);
     if (target.isDone) return;
     // (a) The terminal fields: the status, the summary (or the settle's own
     // reason when there is none to report), and the PR.
@@ -2504,10 +2364,10 @@ class OrbTaskService {
     // (d) Persist the delivery facts (owed / fallback-sent): a restart reads
     // them back and resumes the retry without re-sending the fallback.
     _persist();
-    // (e) Re-arm: the delivery is still owed (the record's explicit fact) —
-    // make sure the watcher is alive to retry the injection on the next
-    // chance the caller is reachable (issue #212). A no-op when the watcher
-    // already runs.
+    // (e) Keep the watcher alive for the owed retry: the delivery is still
+    // owed (the record's explicit fact) — make sure the watcher runs to retry
+    // the injection on the next chance the caller is reachable (issue #212).
+    // A no-op when the watcher already runs.
     if (target.deliveryOwed) _startWatching();
   }
 
