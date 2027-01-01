@@ -451,7 +451,7 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                         ),
                         // The control keeps its right alignment with a small
                         // style (issue #917): the longest label (FR
-                        // `Reconstruire l'image`, 284px at the test font)
+                        // `Reconstruire les images`, 336px at the test font)
                         // still fits a narrow window.
                         ActionButton(
                           buttonKey: const ValueKey('orbs-rebuild'),
