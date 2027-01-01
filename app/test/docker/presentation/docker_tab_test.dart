@@ -226,6 +226,18 @@ const _db = DockerContainer(
 
 void main() {
   group('DockerTab', () {
+    group('tab chrome (issue #918)', () {
+      testWidgets('the header and the section titles render', (tester) async {
+        await _pumpTab(tester, rows: [_web]);
+
+        // The tab header (the #917 pattern) atop the tab, and the two
+        // section titles over the card grids.
+        expect(find.text('Docker'), findsOneWidget);
+        expect(find.text('Containers'), findsOneWidget);
+        expect(find.text('Compose projects'), findsOneWidget);
+      });
+    });
+
     group('container list', () {
       testWidgets('shows every container with its state and uptime', (
         tester,
@@ -248,8 +260,10 @@ void main() {
         expect(find.text('nginx:latest'), findsOneWidget);
         // The running container shows its uptime…
         expect(find.text('2 hours ago'), findsOneWidget);
-        // …the stopped one shows its state instead.
-        expect(find.text('exited'), findsOneWidget);
+        // …the stopped one shows its state instead — in the status pill and
+        // in the right-hand slot (the card keeps the old row's
+        // uptime-or-state fallback, issue #918).
+        expect(find.text('exited'), findsNWidgets(2));
       });
 
       testWidgets('an empty list says there are no containers', (tester) async {
@@ -771,7 +785,11 @@ void main() {
         expect(find.text('nginx:latest'), findsOneWidget);
         // …the never-created one shows only its name.
         expect(find.text('db'), findsOneWidget);
+        // Start all is the card's filled primary action; Stop all moved to
+        // the More… menu (issue #918's action hierarchy).
         expect(find.text('Start all'), findsOneWidget);
+        await tester.tap(find.byKey(ValueKey('compose-more-${demo.id}')));
+        await tester.pumpAndSettle();
         expect(find.text('Stop all'), findsOneWidget);
       });
 
@@ -811,6 +829,9 @@ void main() {
       ) async {
         final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
 
+        // Down all lives in the More… menu (issue #918).
+        await tester.tap(find.byKey(ValueKey('compose-more-${demo.id}')));
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(ValueKey('compose-btn-proj|${demo.id}|down')),
         );
@@ -831,6 +852,8 @@ void main() {
       ) async {
         final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
 
+        await tester.tap(find.byKey(ValueKey('compose-more-${demo.id}')));
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(ValueKey('compose-btn-proj|${demo.id}|down')),
         );
@@ -846,6 +869,11 @@ void main() {
       ) async {
         final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
 
+        // The service's Down lives in its … menu (issue #918).
+        await tester.tap(
+          find.byKey(ValueKey('compose-more-svc|${demo.id}|web')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(ValueKey('compose-btn-svc|${demo.id}|web|down')),
         );
@@ -864,6 +892,11 @@ void main() {
       ) async {
         final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
 
+        // The service's Recreate lives in its … menu (issue #918).
+        await tester.tap(
+          find.byKey(ValueKey('compose-more-svc|${demo.id}|web')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(ValueKey('compose-btn-svc|${demo.id}|web|recreate')),
         );
@@ -879,7 +912,11 @@ void main() {
       ) async {
         final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
 
-        // db has never been created, so its Recreate button is disabled.
+        // db has never been created, so its Recreate menu entry is disabled.
+        await tester.tap(
+          find.byKey(ValueKey('compose-more-svc|${demo.id}|db')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(ValueKey('compose-btn-svc|${demo.id}|db|recreate')),
         );
@@ -906,6 +943,9 @@ void main() {
       ) async {
         final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
 
+        // Prune lives in the More… menu (issue #918).
+        await tester.tap(find.byKey(ValueKey('compose-more-${demo.id}')));
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(ValueKey('compose-btn-proj|${demo.id}|prune')),
         );
@@ -926,6 +966,8 @@ void main() {
       ) async {
         final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
 
+        await tester.tap(find.byKey(ValueKey('compose-more-${demo.id}')));
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(ValueKey('compose-btn-proj|${demo.id}|prune')),
         );
@@ -941,10 +983,20 @@ void main() {
       ) async {
         await _pumpTab(tester, composeProjects: [demo]);
 
+        // The service's … menu carries no prune…
+        await tester.tap(
+          find.byKey(ValueKey('compose-more-svc|${demo.id}|web')),
+        );
+        await tester.pumpAndSettle();
         expect(
           find.byKey(ValueKey('compose-btn-svc|${demo.id}|web|prune')),
           findsNothing,
         );
+        // …dismiss it, and the project's More… menu does.
+        await tester.tapAt(const Offset(8, 8));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(ValueKey('compose-more-${demo.id}')));
+        await tester.pumpAndSettle();
         expect(
           find.byKey(ValueKey('compose-btn-proj|${demo.id}|prune')),
           findsOneWidget,
@@ -960,10 +1012,16 @@ void main() {
           networks: ['demo_default'],
         );
 
+        // The volumes/networks listing is fetched from the More… menu
+        // (issue #918).
+        await tester.tap(find.byKey(ValueKey('compose-more-${demo.id}')));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(ValueKey('compose-resources-${demo.id}')));
         await tester.pumpAndSettle();
         expect(client.composeResourcesCalls, 1);
 
+        await tester.tap(find.byKey(ValueKey('compose-more-${demo.id}')));
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(ValueKey('compose-btn-proj|${demo.id}|prune')),
         );
@@ -972,6 +1030,8 @@ void main() {
         await tester.pumpAndSettle();
 
         // The cached listing was pruned away: loading again re-fetches.
+        await tester.tap(find.byKey(ValueKey('compose-more-${demo.id}')));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(ValueKey('compose-resources-${demo.id}')));
         await tester.pumpAndSettle();
         expect(client.composeResourcesCalls, 2);
@@ -982,7 +1042,11 @@ void main() {
       ) async {
         final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
 
-        // db has never been created, so its Down button is disabled.
+        // db has never been created, so its Down menu entry is disabled.
+        await tester.tap(
+          find.byKey(ValueKey('compose-more-svc|${demo.id}|db')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(ValueKey('compose-btn-svc|${demo.id}|db|down')),
         );
@@ -1013,6 +1077,9 @@ void main() {
           );
 
           expect(client.composeResourcesCalls, 0);
+          // The listing is fetched from the More… menu (issue #918).
+          await tester.tap(find.byKey(ValueKey('compose-more-${demo.id}')));
+          await tester.pumpAndSettle();
           await tester.tap(
             find.byKey(ValueKey('compose-resources-${demo.id}')),
           );
@@ -1033,6 +1100,8 @@ void main() {
         final (client, _) = await _pumpTab(tester, composeProjects: [demo]);
         client.composeResourcesResult = const ComposeResources();
 
+        await tester.tap(find.byKey(ValueKey('compose-more-${demo.id}')));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(ValueKey('compose-resources-${demo.id}')));
         await tester.pumpAndSettle();
 
@@ -1056,6 +1125,8 @@ void main() {
           'unreachable',
         );
 
+        await tester.tap(find.byKey(ValueKey('compose-more-${demo.id}')));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(ValueKey('compose-resources-${demo.id}')));
         await tester.pumpAndSettle();
 

@@ -8,6 +8,7 @@ import '../docker_repository.dart';
 import '../model/compose_project.dart';
 import '../model/compose_resources.dart';
 import '../model/container.dart';
+import 'container_list.dart';
 
 /// One compose up/stop/down/recreate/pull/prune decision (the project's, or
 /// one service's; prune is project-only).
@@ -263,21 +264,26 @@ class _DockerComposeSectionState extends ConsumerState<DockerComposeSection> {
         ),
       );
     }
-    return Column(
-      children: [
-        for (final project in projects)
-          _ComposeProjectCard(
-            l10n: _l10n,
-            project: project,
-            busy: _busy,
-            resources: _resources[project.id],
-            resourcesLoading: _resourcesLoading.contains(project.id),
-            resourcesError: _resourcesErrors[project.id],
-            onLoadResources: () => _loadResources(project),
-            onAction: (action, {service}) =>
-                _act(project, action, service: service),
-          ),
-      ],
+    // The project cards in the tab's responsive grid (issue #918): two
+    // columns on a wide surface, one when narrow.
+    return LayoutBuilder(
+      builder: (context, constraints) => dockerCardGrid(
+        maxWidth: constraints.maxWidth,
+        cards: [
+          for (final project in projects)
+            _ComposeProjectCard(
+              l10n: _l10n,
+              project: project,
+              busy: _busy,
+              resources: _resources[project.id],
+              resourcesLoading: _resourcesLoading.contains(project.id),
+              resourcesError: _resourcesErrors[project.id],
+              onLoadResources: () => _loadResources(project),
+              onAction: (action, {service}) =>
+                  _act(project, action, service: service),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -288,8 +294,12 @@ String _actionKey(String projectId, ComposeAction action, String? service) =>
     ? 'proj|$projectId|${action.wire}'
     : 'svc|$projectId|$service|${action.wire}';
 
-/// One compose project: its directory, a per-project start-all / stop-all,
-/// and one row per creatable service.
+/// One compose project card (issue #918's mockup): the project name and its
+/// path with the "N/M up" count on the right, the action hierarchy — **Start
+/// all** as the filled primary button, **Pull all** outlined, and a **More…**
+/// menu carrying the remaining actions (stop-all, down-all, prune,
+/// volumes/networks) — the volumes/networks listing where its menu action
+/// lands it, and one row per creatable service.
 class _ComposeProjectCard extends StatelessWidget {
   const _ComposeProjectCard({
     required this.l10n,
@@ -317,16 +327,19 @@ class _ComposeProjectCard extends StatelessWidget {
     final running = project.services.where((s) => s.isRunning).length;
     final total = project.services.length;
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      margin: const EdgeInsets.all(dockerGridPadding / 2),
       decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
         border: Border.all(color: scheme.outlineVariant),
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(12),
       ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // The card header: the project name and its path, with the up
+            // count on the right.
             Row(
               children: [
                 Expanded(
@@ -349,31 +362,28 @@ class _ComposeProjectCard extends StatelessWidget {
                     ],
                   ),
                 ),
+                const SizedBox(width: 8),
                 Text(
                   l10n.composeUpCount(running, total),
                   style: TextStyle(fontSize: 12, color: scheme.outline),
                 ),
-                const SizedBox(width: 8),
+              ],
+            ),
+            const SizedBox(height: 10),
+            // The action hierarchy (issue #918): the filled primary, the
+            // outlined pull, and the More… menu for the rest. The buttons
+            // wrap on a narrow card instead of overflowing.
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
                 _ComposeButton(
                   actionKey: _actionKey(project.id, ComposeAction.up, null),
                   busy: busy,
                   label: l10n.t(AppStringKey.composeStartAll),
                   enabled: project.anyNotRunning,
                   onPressed: () => onAction(ComposeAction.up),
-                ),
-                _ComposeButton(
-                  actionKey: _actionKey(project.id, ComposeAction.stop, null),
-                  busy: busy,
-                  label: l10n.t(AppStringKey.composeStopAll),
-                  enabled: project.anyRunning,
-                  onPressed: () => onAction(ComposeAction.stop),
-                ),
-                _ComposeButton(
-                  actionKey: _actionKey(project.id, ComposeAction.down, null),
-                  busy: busy,
-                  label: l10n.t(AppStringKey.composeDownAll),
-                  enabled: project.anyCreated,
-                  onPressed: () => onAction(ComposeAction.down),
+                  filled: true,
                 ),
                 _ComposeButton(
                   actionKey: _actionKey(project.id, ComposeAction.pull, null),
@@ -382,47 +392,26 @@ class _ComposeProjectCard extends StatelessWidget {
                   enabled: project.services.isNotEmpty,
                   onPressed: () => onAction(ComposeAction.pull),
                 ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Row(
-              children: [
-                OutlinedButton(
-                  key: ValueKey('compose-resources-${project.id}'),
-                  onPressed: resourcesLoading ? null : onLoadResources,
-                  child: resourcesLoading
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : Text(
-                          resources == null
-                              ? l10n.t(AppStringKey.composeVolumesNetworks)
-                              : l10n.t(
-                                  AppStringKey.composeRefreshVolumesNetworks,
-                                ),
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                ),
-                _ComposeButton(
-                  actionKey: _actionKey(project.id, ComposeAction.prune, null),
+                _ComposeMoreMenu(
+                  l10n: l10n,
+                  project: project,
                   busy: busy,
-                  label: l10n.composeActionLabel(ComposeAction.prune),
-                  enabled: true,
-                  onPressed: () => onAction(ComposeAction.prune),
+                  resources: resources,
+                  resourcesLoading: resourcesLoading,
+                  onLoadResources: onLoadResources,
+                  onAction: onAction,
                 ),
               ],
             ),
             if (resourcesError != null) ...[
-              const SizedBox(height: 4),
+              const SizedBox(height: 8),
               Text(
                 resourcesError!,
                 style: TextStyle(fontSize: 12, color: scheme.error),
               ),
             ],
             if (resources != null) ...[
-              const SizedBox(height: 4),
+              const SizedBox(height: 8),
               _ComposeResourceRow(
                 key: ValueKey('compose-resources-volumes-${project.id}'),
                 label: l10n.t(AppStringKey.dockerVolumes),
@@ -434,7 +423,7 @@ class _ComposeProjectCard extends StatelessWidget {
                 value: l10n.formatInspectList(resources!.networks),
               ),
             ],
-            const SizedBox(height: 4),
+            const SizedBox(height: 6),
             for (final service in project.services)
               _ComposeServiceRow(
                 l10n: l10n,
@@ -450,8 +439,88 @@ class _ComposeProjectCard extends StatelessWidget {
   }
 }
 
-/// One creatable service of a compose project: the state dot, the name, the
-/// image (when known), and its own start / stop / down / recreate.
+/// The project's More… menu (issue #918's action hierarchy): the remaining
+/// project actions — stop-all, down-all, prune, and the volumes/networks
+/// listing — regrouped behind one outlined button. The same actions and the
+/// same gating as the flat row they replace, none removed; the menu stays
+/// closed while any compose action is in flight (one compose action at a
+/// time, like the rest of the buttons).
+class _ComposeMoreMenu extends StatelessWidget {
+  const _ComposeMoreMenu({
+    required this.l10n,
+    required this.project,
+    required this.busy,
+    required this.resources,
+    required this.resourcesLoading,
+    required this.onLoadResources,
+    required this.onAction,
+  });
+
+  final AppLocalizations l10n;
+  final ComposeProject project;
+  final String? busy;
+  final ComposeResources? resources;
+  final bool resourcesLoading;
+  final VoidCallback onLoadResources;
+  final ComposeOnAction onAction;
+
+  @override
+  Widget build(BuildContext context) => MenuAnchor(
+    key: ValueKey('compose-more-${project.id}'),
+    semanticLabel: l10n.t(AppStringKey.composeMore),
+    menuChildren: [
+      MenuItemButton(
+        key: ValueKey('compose-btn-proj|${project.id}|stop'),
+        onPressed: project.anyRunning
+            ? () => onAction(ComposeAction.stop)
+            : null,
+        child: Text(l10n.t(AppStringKey.composeStopAll)),
+      ),
+      MenuItemButton(
+        key: ValueKey('compose-btn-proj|${project.id}|down'),
+        onPressed: project.anyCreated
+            ? () => onAction(ComposeAction.down)
+            : null,
+        child: Text(l10n.t(AppStringKey.composeDownAll)),
+      ),
+      MenuItemButton(
+        key: ValueKey('compose-btn-proj|${project.id}|prune'),
+        onPressed: () => onAction(ComposeAction.prune),
+        child: Text(l10n.composeActionLabel(ComposeAction.prune)),
+      ),
+      MenuItemButton(
+        key: ValueKey('compose-resources-${project.id}'),
+        onPressed: resourcesLoading ? null : onLoadResources,
+        child: Text(
+          resources == null
+              ? l10n.t(AppStringKey.composeVolumesNetworks)
+              : l10n.t(AppStringKey.composeRefreshVolumesNetworks),
+        ),
+      ),
+    ],
+    builder: (context, controller, child) => OutlinedButton(
+      onPressed: busy != null
+          ? null
+          : () {
+              if (controller.isOpen) {
+                controller.close();
+              } else {
+                controller.open();
+              }
+            },
+      child: Text(
+        l10n.t(AppStringKey.composeMore),
+        style: const TextStyle(fontSize: 12),
+      ),
+    ),
+  );
+}
+
+/// One creatable service of a compose project (issue #918's rows): the state
+/// dot, the name, the image (when known), an outlined **Start** (enabled when
+/// the service is not running), and the **…** menu for the rest — stop /
+/// down / recreate, the same actions and the same gating as the flat buttons
+/// they replace, regrouped.
 class _ComposeServiceRow extends StatelessWidget {
   const _ComposeServiceRow({
     required this.l10n,
@@ -495,6 +564,7 @@ class _ComposeServiceRow extends StatelessWidget {
               ],
             ),
           ),
+          const SizedBox(width: 8),
           _ComposeButton(
             actionKey: _actionKey(project.id, ComposeAction.up, service.name),
             busy: busy,
@@ -502,33 +572,49 @@ class _ComposeServiceRow extends StatelessWidget {
             enabled: !service.isRunning,
             onPressed: () => onAction(ComposeAction.up, service: service.name),
           ),
-          _ComposeButton(
-            actionKey: _actionKey(project.id, ComposeAction.stop, service.name),
-            busy: busy,
-            label: l10n.composeActionLabel(ComposeAction.stop),
-            enabled: service.isRunning,
-            onPressed: () =>
-                onAction(ComposeAction.stop, service: service.name),
-          ),
-          _ComposeButton(
-            actionKey: _actionKey(project.id, ComposeAction.down, service.name),
-            busy: busy,
-            label: l10n.composeActionLabel(ComposeAction.down),
-            enabled: service.isCreated,
-            onPressed: () =>
-                onAction(ComposeAction.down, service: service.name),
-          ),
-          _ComposeButton(
-            actionKey: _actionKey(
-              project.id,
-              ComposeAction.recreate,
-              service.name,
-            ),
-            busy: busy,
-            label: l10n.composeActionLabel(ComposeAction.recreate),
-            enabled: service.isCreated,
-            onPressed: () =>
-                onAction(ComposeAction.recreate, service: service.name),
+          // The service's remaining actions (stop / down / recreate) live in
+          // its … menu; the menu stays closed while any compose action is in
+          // flight (one compose action at a time).
+          PopupMenuButton<String>(
+            key: ValueKey('compose-more-svc|${project.id}|${service.name}'),
+            enabled: busy == null,
+            tooltip: l10n.t(AppStringKey.composeMore),
+            onSelected: (action) {
+              switch (action) {
+                case 'stop':
+                  onAction(ComposeAction.stop, service: service.name);
+                case 'down':
+                  onAction(ComposeAction.down, service: service.name);
+                case 'recreate':
+                  onAction(ComposeAction.recreate, service: service.name);
+              }
+            },
+            itemBuilder: (context) => [
+              PopupMenuItem(
+                key: ValueKey(
+                  'compose-btn-svc|${project.id}|${service.name}|stop',
+                ),
+                value: 'stop',
+                enabled: service.isRunning,
+                child: Text(l10n.composeActionLabel(ComposeAction.stop)),
+              ),
+              PopupMenuItem(
+                key: ValueKey(
+                  'compose-btn-svc|${project.id}|${service.name}|down',
+                ),
+                value: 'down',
+                enabled: service.isCreated,
+                child: Text(l10n.composeActionLabel(ComposeAction.down)),
+              ),
+              PopupMenuItem(
+                key: ValueKey(
+                  'compose-btn-svc|${project.id}|${service.name}|recreate',
+                ),
+                value: 'recreate',
+                enabled: service.isCreated,
+                child: Text(l10n.composeActionLabel(ComposeAction.recreate)),
+              ),
+            ],
           ),
         ],
       ),
@@ -536,9 +622,11 @@ class _ComposeServiceRow extends StatelessWidget {
   }
 }
 
-/// One compose action button. Disabled while its action is inadmissible
-/// or while any compose action is in flight; shows progress while it is the
-/// in-flight action.
+/// One compose action button. Disabled while its action is inadmissible or
+/// while any compose action is in flight; shows progress while it is the
+/// in-flight action. [filled] renders the filled primary variant (the
+/// project's Start all — issue #918's action hierarchy); the rest stay
+/// outlined.
 class _ComposeButton extends StatelessWidget {
   const _ComposeButton({
     required this.actionKey,
@@ -546,6 +634,7 @@ class _ComposeButton extends StatelessWidget {
     required this.label,
     required this.enabled,
     required this.onPressed,
+    this.filled = false,
   });
 
   final String actionKey;
@@ -553,25 +642,30 @@ class _ComposeButton extends StatelessWidget {
   final String label;
   final bool enabled;
   final VoidCallback onPressed;
+  final bool filled;
 
   @override
   Widget build(BuildContext context) {
     final inFlight = actionKey == busy;
     final active = enabled && busy == null;
-    return Padding(
-      padding: const EdgeInsets.only(left: 6),
-      child: OutlinedButton(
-        key: ValueKey('compose-btn-$actionKey'),
-        onPressed: active ? onPressed : null,
-        child: inFlight
-            ? const SizedBox(
-                width: 14,
-                height: 14,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : Text(label, style: const TextStyle(fontSize: 12)),
-      ),
-    );
+    final child = inFlight
+        ? const SizedBox(
+            width: 14,
+            height: 14,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        : Text(label, style: const TextStyle(fontSize: 12));
+    return filled
+        ? FilledButton(
+            key: ValueKey('compose-btn-$actionKey'),
+            onPressed: active ? onPressed : null,
+            child: child,
+          )
+        : OutlinedButton(
+            key: ValueKey('compose-btn-$actionKey'),
+            onPressed: active ? onPressed : null,
+            child: child,
+          );
   }
 }
 
@@ -609,9 +703,9 @@ class _ComposeResourceRow extends StatelessWidget {
   );
 }
 
-/// The compose service's state as a color dot (mirrors the container list's
-/// [StateDot]; the compose service's state may be `null` for a never-created
-/// service, which is shown as `created`).
+/// The compose service's state as a color dot (the container list's card
+/// carries a status pill instead — issue #918; the compose service's state
+/// may be `null` for a never-created service, which is shown as `created`).
 class _StateDot extends StatelessWidget {
   const _StateDot({required this.state});
 

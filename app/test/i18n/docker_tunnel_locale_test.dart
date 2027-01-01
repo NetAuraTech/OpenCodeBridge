@@ -99,11 +99,11 @@ void main() {
     });
   });
 
-  testWidgets('DockerContainerRow renders French state', (tester) async {
+  testWidgets('DockerContainerCard renders French state', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: DockerContainerRow(
+          body: DockerContainerCard(
             container: const DockerContainer(
               name: 'web',
               image: 'nginx:latest',
@@ -116,7 +116,9 @@ void main() {
         ),
       ),
     );
-    expect(find.text('arrêté'), findsOneWidget);
+    // The state word shows in the status pill and in the right-hand slot
+    // (the card keeps the old row's uptime-or-state fallback, issue #918).
+    expect(find.text('arrêté'), findsNWidgets(2));
   });
 
   testWidgets('DockerContainerDetailScreen renders French labels', (
@@ -182,6 +184,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('1/2 démarrés'), findsOneWidget);
     expect(find.text('Tout démarrer'), findsOneWidget);
+    // Volumes et réseaux lives in the More… menu (issue #918's hierarchy).
+    await tester.tap(find.byKey(const ValueKey('compose-more-proj')));
+    await tester.pumpAndSettle();
     expect(find.text('Volumes et réseaux'), findsOneWidget);
   });
 
