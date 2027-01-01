@@ -78,33 +78,49 @@ void main() {
       },
     );
 
-    test('never overwrites an existing file (the on-disk copy is the source '
-        'of truth)', () async {
+    test('replaces an existing file when it differs from the embedded copy '
+        '(issue #932)', () async {
+      // The un-pin: the Dockerfile is the app's artefact like every other
+      // embedded file — a stale on-disk copy is replaced whenever the
+      // embedded content differs, so an app update's base definition reaches
+      // every host instead of stranding it on the version that first
+      // materialized the file. No preservation of user edits: the maintainer
+      // never hand-edits the base Dockerfile.
       final context = OrbBuildContext(dir: dir);
       await context.materialize();
+      final embeddedTag = context.expectedTag();
       final file = File('${dir.path}/base/Dockerfile');
       await file.writeAsString('ARG OPENCODE_VERSION=9.9.9\n');
       await context.materialize();
-      expect(file.readAsStringSync(), 'ARG OPENCODE_VERSION=9.9.9\n');
+      expect(
+        file.readAsStringSync(),
+        OrbEmbedded.files['Dockerfile'],
+        reason: 'the embedded copy replaces the stale on-disk one',
+      );
+      // The replacement restores the embedded content's hash: the tag moves
+      // back to it (the stranded copy's tag goes with the copy).
+      expect(context.expectedTag(), embeddedTag);
     });
 
-    test('a stale boot script is replaced on the next startup, its user pins '
-        'kept (issue #145)', () async {
+    test('a stale boot script and a stale Dockerfile are both replaced on '
+        'the next startup (issues #145, #932)', () async {
       // The defect: the app's own code (the entrypoint) was written
       // create-if-missing like the user's Dockerfile, so an install created
       // at 2026-11-05 froze a 60-line entrypoint forever — #94's services,
       // #120's GH_CONFIG_DIR export and #149's shell probe never reached any
       // orb, and the image tag stayed in sync with that frozen file by
-      // construction. The app's code must follow the app; the pins are the
-      // user's.
+      // construction. The app's code must follow the app — and since #932
+      // the Dockerfile is the app's code too: the last create-if-missing pin
+      // stranded hosts on a stale base whose toolchains collided with the
+      // preset recipes.
       final stale =
           '#!/bin/sh\n'
           '# Orb container entrypoint (issue #93),\n'
           'exec opencode serve --hostname 0.0.0.0 --port 4096\n';
       Directory('${dir.path}/base').createSync(recursive: true);
       File('${dir.path}/base/orb-entrypoint.sh').writeAsStringSync(stale);
-      final pin = 'ARG OPENCODE_VERSION=9.9.9\n';
-      File('${dir.path}/base/Dockerfile').writeAsStringSync(pin);
+      final staleDockerfile = 'ARG OPENCODE_VERSION=9.9.9\n';
+      File('${dir.path}/base/Dockerfile').writeAsStringSync(staleDockerfile);
 
       final context = OrbBuildContext(dir: dir);
       await context.materialize();
@@ -128,8 +144,16 @@ void main() {
         File('${dir.path}/base/orb-entrypoint.sh').readAsStringSync(),
         contains('stage: shell'),
       );
-      // ... the user's pins stay theirs.
-      expect(File('${dir.path}/base/Dockerfile').readAsStringSync(), pin);
+      // ... and so does the Dockerfile (#932): the stale copy is replaced
+      // by the embedded one, not kept — the base tier tracks the app.
+      expect(
+        File('${dir.path}/base/Dockerfile').readAsStringSync(),
+        OrbEmbedded.files['Dockerfile'],
+      );
+      expect(
+        File('${dir.path}/base/Dockerfile').readAsStringSync(),
+        isNot(staleDockerfile),
+      );
     });
 
     test('is stable across startups: the tag does not change', () async {
@@ -303,6 +327,24 @@ void main() {
   });
 
   group('OrbEmbedded (issue #92)', () {
+    test('the Dockerfile is not pinned — the app owns the whole base tier '
+        '(issue #932)', () {
+      // The un-pin's vocabulary half: no user-owned carve-out remains, so
+      // every embedded file is re-written whenever it differs from the
+      // embedded copy — a hand-edit of the on-disk Dockerfile is replaced
+      // at the next startup, never preserved.
+      expect(
+        OrbEmbedded.pinnedFiles,
+        isNot(contains('Dockerfile')),
+        reason: 'the Dockerfile belongs to the app, not the user',
+      );
+      expect(
+        OrbEmbedded.pinnedFiles,
+        isEmpty,
+        reason: 'the Dockerfile was the only pin — #932 un-pinned it',
+      );
+    });
+
     test('the Dockerfile pins the mechanism as ARGs with defaults — and '
         'carries no catalogue-entry ARG (ADR-0017, issue #910)', () {
       final dockerfile = OrbEmbedded.files['Dockerfile']!;

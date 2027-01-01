@@ -4,11 +4,14 @@
 /// host — so the Dockerfile and the boot scripts ride in the binary as these
 /// string constants. [OrbBuildContext.materialize] writes them out into the
 /// base tier (`orb/base/`) of the app-owned two-tier build context
-/// `~/.config/opencodebridge/orb/` (issue #848) at bridge startup: the app's
-/// code (the boot scripts, [OrbEmbedded.files] minus [OrbEmbedded.pinnedFiles])
-/// re-written on every startup so an app upgrade always ships the current
-/// boot path, the user's pins ([pinnedFiles]) written create-if-missing and
-/// never overwritten.
+/// `~/.config/opencodebridge/orb/` (issue #848) at bridge startup: every
+/// embedded file is the app's code ([OrbEmbedded.files] — [pinnedFiles] has
+/// been empty since issue #932 un-pinned the Dockerfile) and is re-written
+/// whenever it differs from the embedded copy, so an app upgrade always
+/// ships the current base definition — the host's base tier tracks the app
+/// instead of stranding on the version that first materialized it (#932: a
+/// stranded pre-slimming Dockerfile made the preset builds collide with the
+/// toolchains it still carried).
 ///
 /// The repo copies of these files stay the reviewed source at app-build time.
 abstract class OrbEmbedded {
@@ -22,10 +25,15 @@ abstract class OrbEmbedded {
   };
 
   /// The build-context files that are the **user's**, not the app's: written
-  /// create-if-missing and never overwritten (the user's pin edits). Every
-  /// file of [files] not listed here is the app's code and is re-written
-  /// from the embedded copy at every startup (issue #145).
-  static const Set<String> pinnedFiles = {'Dockerfile'};
+  /// create-if-missing and never overwritten (the user's pin edits).
+  /// **Empty since issue #932** — the Dockerfile was the only entry and is
+  /// un-pinned: the app owns it, the maintainer never hand-edits it, every
+  /// preset pick is editable through the bridge, and post-slim (ADR-0017)
+  /// the base carries mechanism pins that must track the app's runtime.
+  /// Every file of [files] is therefore the app's code and is re-written
+  /// from the embedded copy whenever it differs (issue #145's contract,
+  /// extended to the whole base tier).
+  static const Set<String> pinnedFiles = <String>{};
 
   /// The mechanism pins the base image carries (issue #354's parse, content
   /// settled by ADR-0017 / issue #910): parsed from the image definition —
