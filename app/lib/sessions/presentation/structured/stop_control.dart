@@ -1,13 +1,15 @@
 // The structured view's the prompt bar's Stop control (issues #160/#163/#165, relocated to the prompt
-// bar in #199): the single Stop affordance - enabled on an active turn the
-// service can cancel, busy while the cancel POST is in flight, visible but
-// disabled otherwise.
+// bar in #199, reshaped by #919's mockup): the single Stop affordance - a
+// square outlined button right of the message field, enabled on an active
+// turn the service can cancel, busy while the cancel POST is in flight,
+// visible but disabled otherwise.
 //
-// Extracted VERBATIM from the old `ui/structured_view.dart` (issue #468, the
+// Extracted from the old `ui/structured_view.dart` (issue #468, the
 // client track's P12b decomposition into the sessions domain's
 // presentation): the old file's _StopControl - only the class names lost
 // their leading underscore (the host and the extracted siblings reference them
-// across files); nothing else changed.
+// across files); issue #919 then reshaped the control itself (the square
+// outlined button).
 
 import 'package:material_ui/material_ui.dart';
 
@@ -38,12 +40,13 @@ import '../../../core/ui/locale.dart';
 /// and Ctrl+T cycles the current model's variant (the TUI's
 /// `variant.cycle`); both are reported through the screen's handlers.
 /// The turn's Stop control (issue #160/#163/#165, relocated to the prompt
-/// bar in #199): the single Stop affordance. [enabled] keeps it actionable —
-/// a turn Active on a service that can cancel; it stays visible but disabled
-/// otherwise (a service without the interrupt route would refuse every cancel
-/// with a 502, so offering it there would only be a trap). [busy] is set while
-/// the cancel POST is in flight: the spinner shows and further presses are
-/// ignored, so one turn sends at most one cancel request.
+/// bar in #199, reshaped by #919's mockup): the single Stop affordance, a
+/// **square outlined button** right of the message field. [enabled] keeps it
+/// actionable — a turn Active on a service that can cancel; it stays visible
+/// but disabled otherwise (a service without the interrupt route would refuse
+/// every cancel with a 502, so offering it there would only be a trap).
+/// [busy] is set while the cancel POST is in flight: the spinner shows and
+/// further presses are ignored, so one turn sends at most one cancel request.
 class StopControl extends StatelessWidget {
   const StopControl({
     super.key,
@@ -61,16 +64,25 @@ class StopControl extends StatelessWidget {
   final AppLocalizations l10n;
 
   @override
-  Widget build(BuildContext context) => IconButton(
-    key: const ValueKey('structured-stop'),
-    icon: busy
-        ? const SizedBox(
-            width: 16,
-            height: 16,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          )
-        : const Icon(Icons.stop),
-    tooltip: l10n.t(AppStringKey.stopTurn),
-    onPressed: enabled && !busy ? onStop : null,
+  Widget build(BuildContext context) => Tooltip(
+    message: l10n.t(AppStringKey.stopTurn),
+    child: OutlinedButton(
+      key: const ValueKey('structured-stop'),
+      // Square (issue #919's mockup): the button hugs its icon — no text
+      // padding, a 40x40 footprint, the outlined shape of the scheme.
+      style: OutlinedButton.styleFrom(
+        padding: EdgeInsets.zero,
+        minimumSize: const Size(40, 40),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      ),
+      onPressed: enabled && !busy ? onStop : null,
+      child: busy
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.stop, size: 18),
+    ),
   );
 }

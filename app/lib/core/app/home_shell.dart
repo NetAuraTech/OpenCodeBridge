@@ -128,31 +128,15 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         // The bar keeps its full width; the indicator is centred on its right
         // edge, inside the bar — never floating off it.
         children: [
-          NavigationBar(
+          HomeBottomBar(
             selectedIndex: nav.tab,
             onDestinationSelected: (index) =>
                 ref.read(homeNavigationProvider.notifier).selectTab(index),
-            destinations: [
-              NavigationDestination(
-                icon: Icon(Icons.chat_bubble_outline),
-                selectedIcon: Icon(Icons.chat_bubble),
-                label: l10n.t(AppStringKey.sessions),
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.public_outlined),
-                selectedIcon: Icon(Icons.public),
-                label: l10n.t(AppStringKey.orbs),
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.inventory_2_outlined),
-                selectedIcon: Icon(Icons.inventory_2),
-                label: l10n.t(AppStringKey.docker),
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.settings_outlined),
-                selectedIcon: Icon(Icons.settings),
-                label: l10n.t(AppStringKey.settings),
-              ),
+            labels: [
+              l10n.t(AppStringKey.sessions),
+              l10n.t(AppStringKey.orbs),
+              l10n.t(AppStringKey.docker),
+              l10n.t(AppStringKey.settings),
             ],
           ),
           // The bridge status indicator, out of the app bar: right of the
@@ -172,6 +156,127 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// The shell's bottom bar (issue #919's mockup): the four destinations in a
+/// row, the selected one wearing a **filled pill** — the scheme's primary
+/// (the mockup's violet under the stock Material themes, light and dark
+/// alike) — the others transparent. Same geometry as the stock
+/// NavigationBar it replaces (80 px tall on the scheme's `surfaceContainer`),
+/// so the connection indicator on the right edge keeps its spot; the same
+/// four icon pairs (outlined unselected, filled selected) and labels.
+///
+/// [labels] carries exactly the shell's four tabs, in tab order (Sessions,
+/// Orbs, Docker, Settings) — the icon pairs below are indexed by it.
+class HomeBottomBar extends StatelessWidget {
+  const HomeBottomBar({
+    super.key,
+    required this.selectedIndex,
+    required this.onDestinationSelected,
+    required this.labels,
+  });
+
+  /// The selected tab's index (0..3).
+  final int selectedIndex;
+
+  /// A destination's tap: reports its index (0..3).
+  final ValueChanged<int> onDestinationSelected;
+
+  /// The four destination labels, in tab order (Sessions, Orbs, Docker,
+  /// Settings).
+  final List<String> labels;
+
+  /// The destinations' icons, unselected (outlined) and selected (filled) —
+  /// the pairs the stock bar carried (issue #919 keeps the icon set).
+  static const List<IconData> _icons = [
+    Icons.chat_bubble_outline,
+    Icons.public_outlined,
+    Icons.inventory_2_outlined,
+    Icons.settings_outlined,
+  ];
+  static const List<IconData> _selectedIcons = [
+    Icons.chat_bubble,
+    Icons.public,
+    Icons.inventory_2,
+    Icons.settings,
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      height: 80,
+      color: scheme.surfaceContainer,
+      child: Row(
+        children: [
+          for (var index = 0; index < labels.length; index++)
+            Expanded(
+              child: _BottomBarDestination(
+                label: labels[index],
+                icon: index == selectedIndex
+                    ? _selectedIcons[index]
+                    : _icons[index],
+                selected: index == selectedIndex,
+                onTap: () => onDestinationSelected(index),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One destination of [HomeBottomBar]: the whole cell is the tap target; the
+/// pill around its icon and label is the visual — filled with the scheme's
+/// primary when selected, transparent otherwise (issue #919's mockup). The
+/// selected state is announced (button + selected), like the stock bar's.
+class _BottomBarDestination extends StatelessWidget {
+  const _BottomBarDestination({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final foreground = selected ? scheme.onPrimary : scheme.onSurfaceVariant;
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: InkWell(
+        onTap: onTap,
+        child: Center(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            decoration: BoxDecoration(
+              color: selected ? scheme.primary : Colors.transparent,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 24, color: foreground),
+                const SizedBox(height: 2),
+                Text(
+                  label,
+                  style: TextStyle(fontSize: 12, color: foreground),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

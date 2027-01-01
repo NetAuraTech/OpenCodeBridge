@@ -68,7 +68,9 @@ void main() {
       expect(find.byKey(const ValueKey('structured-stop')), findsOneWidget);
       expect(
         tester
-            .widget<IconButton>(find.byKey(const ValueKey('structured-stop')))
+            .widget<OutlinedButton>(
+              find.byKey(const ValueKey('structured-stop')),
+            )
             .onPressed,
         isNotNull,
       );
@@ -92,7 +94,9 @@ void main() {
       expect(find.byKey(const ValueKey('structured-stop')), findsOneWidget);
       expect(
         tester
-            .widget<IconButton>(find.byKey(const ValueKey('structured-stop')))
+            .widget<OutlinedButton>(
+              find.byKey(const ValueKey('structured-stop')),
+            )
             .onPressed,
         isNull,
       );
@@ -194,7 +198,9 @@ void main() {
       expect(find.byKey(const ValueKey('structured-stop')), findsOneWidget);
       expect(
         tester
-            .widget<IconButton>(find.byKey(const ValueKey('structured-stop')))
+            .widget<OutlinedButton>(
+              find.byKey(const ValueKey('structured-stop')),
+            )
             .onPressed,
         isNotNull,
       );
@@ -208,7 +214,9 @@ void main() {
       expect(find.byKey(const ValueKey('structured-stop')), findsOneWidget);
       expect(
         tester
-            .widget<IconButton>(find.byKey(const ValueKey('structured-stop')))
+            .widget<OutlinedButton>(
+              find.byKey(const ValueKey('structured-stop')),
+            )
             .onPressed,
         isNotNull,
       );

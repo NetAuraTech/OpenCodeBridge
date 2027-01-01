@@ -554,9 +554,11 @@ Future<_FakeSessionsRepository> _pumpTab(
   return client;
 }
 
-/// Pumps the tab on a narrow (phone-sized) surface (issue #133), below the
-/// responsive breakpoint, and returns the client. The surface is reset by the
-/// caller's `addTearDown(tester.view.reset)` — a bare `reset()` (no argument)
+/// Pumps the tab on a narrow (phone-sized) surface, below the responsive
+/// breakpoint, and returns the client. Below it the tab is list-first (issue
+/// #919): the list fills the screen, a row tap pushes the dedicated
+/// full-screen view. The surface is reset by the caller's
+/// `addTearDown(tester.view.reset)` — a bare `reset()` (no argument)
 /// is safe whether or not the surface was actually changed.
 Future<_FakeSessionsRepository> _pumpTabNarrow(
   WidgetTester tester, {
@@ -657,9 +659,17 @@ void main() {
           // No "App-launched" captions anywhere.
           expect(find.textContaining('App-launched'), findsNothing);
 
-          // Each group carries its own New session action.
+          // Each group carries its own New session action — the compact "+"
+          // in the group's header (issue #919), right of the title.
           expect(find.byKey(const ValueKey('session-new-p1')), findsOneWidget);
           expect(find.byKey(const ValueKey('session-new-p2')), findsOneWidget);
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('project-p1')),
+              matching: find.byKey(const ValueKey('session-new-p1')),
+            ),
+            findsOneWidget,
+          );
         },
       );
 
@@ -2274,153 +2284,111 @@ void main() {
       });
     });
 
-    group('responsive drawer (issue #133)', () {
+    group('list-first narrow layout (issue #919)', () {
       final toggle = find.byKey(const ValueKey('sessions-sidebar-toggle'));
-      final drawer = find.byKey(const ValueKey('sessions-drawer'));
-      final scrim = find.byKey(const ValueKey('sessions-drawer-scrim'));
       final detailPane = find.byKey(const ValueKey('sessions-detail-pane'));
       final listPane = find.byKey(const ValueKey('sessions-list-pane'));
 
       testWidgets(
-        'below the breakpoint the detail fills the screen and no persistent '
-        'sidebar is shown',
+        'below the breakpoint the list fills the screen — no top bar, no '
+        'drawer, no detail pane',
         (tester) async {
           tester.view.physicalSize = const Size(390, 844);
           tester.view.devicePixelRatio = 1.0;
           addTearDown(tester.view.reset);
           await _pumpTabNarrow(tester, rows: [_one, _three]);
 
-          // No persistent sidebar: the wide rail and list column are gone.
+          // The list IS the layout: it fills the screen, flush to the edges.
+          final list = tester.getRect(
+            find.byKey(const ValueKey('sessions-list')),
+          );
+          expect(list.left, 0);
+          expect(list.right, 390);
+          // Issue #919 replaced the #133 overlay drawer (and its top bar):
+          // no persistent sidebar, no toggle, no drawer, no scrim, no detail
+          // pane — the list is the screen until a row is tapped.
           expect(listPane, findsNothing);
-          // No scrim until opened. The drawer itself is already built —
-          // parked off-screen to the left (the list stays warm so the open
-          // is a slide, not a cold rebuild).
-          expect(scrim, findsNothing);
-          final parked = tester.getRect(drawer);
-          expect(parked.right, lessThanOrEqualTo(0));
-          expect(find.byKey(const ValueKey('sessions-list')), findsOneWidget);
-
-          // The detail fills the screen (no selection yet, so the empty hint),
-          // flush to the left edge — nothing to the left of it.
-          final detail = tester.getRect(detailPane);
-          expect(detail.left, 0);
-          expect(detail.right, 390);
+          expect(toggle, findsNothing);
+          expect(find.byKey(const ValueKey('sessions-drawer')), findsNothing);
+          expect(
+            find.byKey(const ValueKey('sessions-drawer-scrim')),
+            findsNothing,
+          );
+          expect(detailPane, findsNothing);
           expect(
             find.byKey(const ValueKey('sessions-detail-empty')),
-            findsOneWidget,
+            findsNothing,
           );
-          // The top bar carries the drawer's toggle.
-          expect(toggle, findsOneWidget);
         },
       );
 
       testWidgets(
-        'a toggle in the top bar opens the sidebar as an overlay drawer with '
-        'a scrim',
+        'a row tap pushes the session\'s dedicated full-screen view over the '
+        'list, and its back button returns',
         (tester) async {
           tester.view.physicalSize = const Size(390, 844);
           tester.view.devicePixelRatio = 1.0;
           addTearDown(tester.view.reset);
           await _pumpTabNarrow(tester, rows: [_one, _three]);
 
-          // The toggle sits in the top bar, at the left edge.
-          expect(tester.getTopLeft(toggle).dx, 0);
-
-          await tester.tap(toggle);
-          await tester.pumpAndSettle();
-
-          // The drawer is up, from the left edge over the detail, and below
-          // the top bar (which stays on top so the toggle is still reachable).
-          final drawerRect = tester.getRect(drawer);
-          expect(drawerRect.left, 0);
-          expect(drawerRect.right, 320);
-          expect(drawerRect.top, kToolbarHeight);
-          // A scrim behind it (a tap target across the whole width, below the
-          // top bar).
-          expect(scrim, findsOneWidget);
-          final scrimRect = tester.getRect(scrim);
-          expect(scrimRect.left, 0);
-          expect(scrimRect.top, kToolbarHeight);
-          expect(scrimRect.right, 390);
-          // The list (and its rows) is inside the drawer, not a persistent
-          // column.
-          expect(find.byKey(const ValueKey('sessions-list')), findsOneWidget);
-          expect(find.byKey(const ValueKey('session-ses_1')), findsOneWidget);
-          expect(listPane, findsNothing);
-          // The detail still fills the screen underneath (its left edge stays
-          // at 0 — the drawer does not push it).
-          expect(tester.getRect(detailPane).left, 0);
-          expect(tester.getRect(detailPane).right, 390);
-        },
-      );
-
-      testWidgets(
-        'tapping outside the drawer closes it without changing the selected '
-        'session',
-        (tester) async {
-          tester.view.physicalSize = const Size(390, 844);
-          tester.view.devicePixelRatio = 1.0;
-          addTearDown(tester.view.reset);
-          await _pumpTabNarrow(tester, rows: [_one, _three]);
-
-          // Select a session first (from the drawer).
-          await tester.tap(toggle);
-          await tester.pumpAndSettle();
           await tester.tap(find.byKey(const ValueKey('session-ses_1')));
           await tester.pumpAndSettle();
-          // The selection closed the drawer (parked off-screen) and shows the
-          // detail underneath.
-          expect(tester.getRect(drawer).right, lessThanOrEqualTo(0));
-          expect(scrim, findsNothing);
-          expect(find.byType(StructuredSessionPanel), findsOneWidget);
-          expect(find.text('fix the flaky test'), findsWidgets);
 
-          // Re-open the drawer and tap the scrim (the visible part, right of
-          // the drawer): it closes, and the selection is untouched (the same
-          // session's detail remains).
-          await tester.tap(toggle);
-          await tester.pumpAndSettle();
-          expect(drawer, findsOneWidget);
-          await tester.tapAt(const Offset(350, 400));
-          await tester.pumpAndSettle();
-          expect(tester.getRect(drawer).right, lessThanOrEqualTo(0));
-          expect(scrim, findsNothing);
-          // Still on the session that was selected, not reset.
+          // The dedicated view is up, full screen: the panel's own header
+          // carries the back button (its tooltip localized), not the
+          // wide pane's close control.
           expect(find.byType(StructuredSessionPanel), findsOneWidget);
-          expect(find.text('fix the flaky test'), findsWidgets);
+          expect(find.byType(StructuredSessionScreen), findsNothing);
+          expect(find.byTooltip('Back'), findsOneWidget);
+          final panel = tester.getRect(find.byType(StructuredSessionPanel));
+          expect(panel.left, 0);
+          expect(panel.right, 390);
+
+          // Back pops the route: the list is the screen again, rows intact.
+          await tester.tap(find.byTooltip('Back'));
+          await tester.pumpAndSettle();
+          expect(find.byType(StructuredSessionPanel), findsNothing);
+          expect(find.byKey(const ValueKey('sessions-list')), findsOneWidget);
+          expect(find.byKey(const ValueKey('session-ses_1')), findsOneWidget);
         },
       );
 
-      testWidgets('selecting a session in the drawer closes it and shows that '
-          "session's detail underneath", (tester) async {
+      testWidgets('a deep-link open on narrow pushes the dedicated view too', (
+        tester,
+      ) async {
         tester.view.physicalSize = const Size(390, 844);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
-        await _pumpTabNarrow(tester, rows: [_one, _three]);
-
-        await tester.tap(toggle);
-        await tester.pumpAndSettle();
-        expect(drawer, findsOneWidget);
-
-        // Pick a session from the drawer (the other project's session).
-        await tester.tap(find.byKey(const ValueKey('session-ses_3')));
-        await tester.pumpAndSettle();
-
-        // The drawer is parked off-screen and the detail underneath shows that
-        // session.
-        expect(tester.getRect(drawer).right, lessThanOrEqualTo(0));
-        expect(scrim, findsNothing);
-        expect(find.byType(StructuredSessionPanel), findsOneWidget);
-        expect(
-          find.byKey(const ValueKey('sessions-detail-empty')),
-          findsNothing,
+        final client = _FakeSessionsRepository(rows: [_one, _three]);
+        final container = ProviderContainer(
+          overrides: [
+            sessionsProvider.overrideWithValue(client),
+            eventsSourceProvider.overrideWithValue(_FakeEventsSource()),
+            fsProvider.overrideWithValue(_FakeFsClient()),
+            orbsProvider.overrideWithValue(_FakeOrbsRepository()),
+          ],
         );
-        expect(find.text('docker logs'), findsWidgets);
+        addTearDown(container.dispose);
+        final target = container.read(deepLinkTargetProvider.notifier);
+        // The target is on the provider before the mount (the cold-start
+        // shape): the load lands, the open follows on the frame after.
+        target.apply(DeepLink.session('ses_3'));
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(home: Scaffold(body: SessionsTab())),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // The dedicated view is pushed full screen, and the target is
+        // consumed (the open ran through the same selection flow).
+        expect(find.byType(StructuredSessionPanel), findsOneWidget);
+        expect(container.read(deepLinkTargetProvider), isNull);
       });
 
       testWidgets(
-        'the drawer toggle does not persist the wide-screen collapsed '
-        'setting (it is transient)',
+        'the narrow layout never touches the wide-screen collapse setting',
         (tester) async {
           SharedPreferences.setMockInitialValues({});
           final settings = await SettingsRepository.load();
@@ -2429,30 +2397,24 @@ void main() {
           addTearDown(tester.view.reset);
           await _pumpTabNarrow(tester, rows: [_one], settings: settings);
 
-          // Opening the drawer is an overlay action: it must not touch the
-          // wide-screen collapse setting (which stays for wide layouts only).
-          await tester.tap(toggle);
-          await tester.pumpAndSettle();
-          expect(settings.sessionsSidebarCollapsed, isFalse);
-          await tester.tap(toggle);
-          await tester.pumpAndSettle();
+          // Issue #919: the narrow layout has no sidebar toggle at all —
+          // the list is the screen — so the wide-screen collapse setting
+          // (a wide-layout concern, issue #132) is never read or written.
+          expect(toggle, findsNothing);
           expect(settings.sessionsSidebarCollapsed, isFalse);
         },
       );
 
       testWidgets(
-        'at a wide size the existing persistent collapsible layout is '
-        'unchanged (no top bar, no drawer)',
+        'at a wide size the persistent collapsible layout is unchanged',
         (tester) async {
           // The default 800x600 surface is wide. Re-assert the #131/#132
-          // layout passes with the new breakpoint in place.
+          // layout passes with the narrow layout reshaped (#919).
           await _pumpTab(tester, rows: [_one, _three]);
           await tester.tap(find.byKey(const ValueKey('session-ses_1')));
           await tester.pumpAndSettle();
 
           expect(listPane, findsOneWidget);
-          expect(drawer, findsNothing);
-          expect(scrim, findsNothing);
           // The detail sits right of the rail, not full width.
           final detail = tester.getRect(detailPane);
           expect(detail.left, greaterThan(0));
@@ -3058,8 +3020,8 @@ void main() {
       );
 
       testWidgets(
-        'opening an unread session clears the dot: wide row tap, narrow drawer '
-        'row tap, and a tapped-notification deep link',
+        'opening an unread session clears the dot: wide row tap, narrow '
+        'row tap (the pushed view), and a tapped-notification deep link',
         (tester) async {
           // Wide layout: a row tap clears it.
           {
@@ -3075,7 +3037,8 @@ void main() {
             expect(find.byKey(const ValueKey('unread-ses_1')), findsNothing);
           }
 
-          // Narrow drawer: a row tap inside the drawer clears it.
+          // Narrow (issue #919): a row tap pushes the dedicated view, and
+          // the selection clears the row's mark with it.
           {
             // A fresh tab (the wide block's State would otherwise be reused).
             await tester.pumpWidget(const SizedBox());
@@ -3086,23 +3049,12 @@ void main() {
             await _pumpTabNarrow(tester, rows: [_one], events: events);
             events.emit(sessionEvent('session.execution.succeeded', 'ses_1'));
             await tester.pumpAndSettle();
-
-            await tester.tap(
-              find.byKey(const ValueKey('sessions-sidebar-toggle')),
-            );
-            await tester.pumpAndSettle();
             expect(find.byKey(const ValueKey('unread-ses_1')), findsOneWidget);
 
             await tester.tap(find.byKey(const ValueKey('session-ses_1')));
             await tester.pumpAndSettle();
-            // The drawer is parked off-screen again (the list stays warm in
-            // the tree — it is never destroyed on close).
-            expect(
-              tester
-                  .getRect(find.byKey(const ValueKey('sessions-drawer')))
-                  .right,
-              lessThanOrEqualTo(0),
-            );
+            // The dedicated view is pushed over the list, and the unread
+            // mark is cleared with the selection (issue #207).
             expect(find.byType(StructuredSessionPanel), findsOneWidget);
             expect(find.byKey(const ValueKey('unread-ses_1')), findsNothing);
           }

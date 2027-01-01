@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/core/app/app.dart';
 import 'package:opencodebridge/core/app/bridge_launcher.dart';
+import 'package:opencodebridge/core/app/home_shell.dart';
 import 'package:opencodebridge/core/net/bridge_base_providers.dart';
 import 'package:opencodebridge/core/net/client_pool.dart';
 import 'package:opencodebridge/sessions/events_client.dart';
@@ -64,7 +65,7 @@ void main() {
           // renders its buttons, server mode).
           await tester.tap(
             find.descendant(
-              of: find.byType(NavigationBar),
+              of: find.byType(HomeBottomBar),
               matching: find.text('Settings'),
             ),
           );
@@ -176,7 +177,7 @@ void main() {
         // orbCreationProvider (the same crash shape as the wizard).
         await tester.tap(
           find.descendant(
-            of: find.byType(NavigationBar),
+            of: find.byType(HomeBottomBar),
             matching: find.text('Orbs'),
           ),
         );
