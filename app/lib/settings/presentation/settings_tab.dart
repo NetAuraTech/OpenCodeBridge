@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/app/app_info.dart';
 import '../../core/app/app_mode.dart';
 import '../../core/ui/locale.dart';
+import '../../core/ui/theme.dart';
 // Hide the `AppMode` notifier class: this file only wants the enum.
 import '../../core/app/app_providers.dart' hide AppMode;
 import '../../notify/presentation/notify_section.dart';
@@ -61,7 +62,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
     final settings = ref.watch(appSettingsProvider);
     if (settings == null) {
       return const Padding(
-        padding: EdgeInsets.all(16),
+        padding: EdgeInsets.all(2 * mockupPadding),
         child: Center(child: CircularProgressIndicator()),
       );
     }
@@ -109,7 +110,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
         const SizedBox(height: 8),
         _SectionLabel(l10n.t(AppStringKey.about)),
         Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(2 * mockupPadding),
           child: Text('OpenCodeBridge v$kAppVersion'),
         ),
       ],
@@ -130,7 +131,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
           )
         else
           Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(2 * mockupPadding),
             child: Text(
               '${l10n.t(AppStringKey.localBridge)}: ${entry.localBridgeUri}',
             ),

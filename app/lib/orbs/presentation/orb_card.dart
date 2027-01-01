@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/ui/locale.dart';
+import '../../core/ui/theme.dart';
 import '../../settings/settings_providers.dart';
 import '../../sessions/model/session.dart';
 import '../model/orb.dart';
@@ -11,10 +12,11 @@ import '../orbs_providers.dart';
 import 'orb_detail_sheet.dart';
 
 /// The grid layout of the Orbs tab's presentation (the card and the grid
-/// agree on it): the cell size and the spacing.
-const double gridPadding = 12;
+/// agree on it): the cell size and the spacing — the spacing is the app's
+/// gap unit ([mockupSpacing]), the one rhythm every gap carries.
+const double gridPadding = mockupSpacing;
 const double cardWidth = 280;
-const double cardHeight = 224;
+const double cardHeight = 244;
 
 /// The stage prefix of the entrypoint's log lines (spec §9.3): a line carrying
 /// it changed the card's state word.
@@ -31,7 +33,8 @@ const String orbStagePrefix = '[orb] stage: ';
 /// missing part, the push/gh causes), the PR badge when the PR is open, and
 /// the lifecycle actions in their hierarchy: the **filled primary** (New
 /// session while running, Wake while stopped), the **outlined secondaries**
-/// (Stop, Update, …), and **Force delete** as the danger action bottom-right.
+/// (Update, Stop, … — the mockup's reading order), and **Force delete** as
+/// the danger action bottom-right.
 /// The card is the view of the orb — there is no detail screen.
 ///
 /// One piece of the Orbs tab's presentation (issue #466's decomposition): a
@@ -85,8 +88,11 @@ class OrbCardState extends ConsumerState<OrbCard> {
         borderRadius: BorderRadius.circular(12),
         child: Container(
           key: ValueKey('orb-${orb.id}'),
-          margin: const EdgeInsets.all(gridPadding / 2),
-          padding: const EdgeInsets.all(12),
+          // The card sits flush in its grid cell: the grid's spacing carries
+          // the gap between cards (the app's gap unit, [mockupSpacing]) — a
+          // margin here would stack on the spacing and double the visible
+          // gap (the #917 follow-up: one rhythm, every gap reading the same).
+          padding: const EdgeInsets.all(1.5 * mockupPadding),
           decoration: BoxDecoration(
             color: scheme.surfaceContainerLow,
             borderRadius: BorderRadius.circular(12),
@@ -366,7 +372,8 @@ class OrbCardState extends ConsumerState<OrbCard> {
   ///
   /// The gating is the tickets' — issue #917's redesign only adds each action's
   /// place in the hierarchy ([_ActionStyle]): the filled primary (New session
-  /// while running, Wake while stopped), the outlined secondaries, and Force
+  /// while running, Wake while stopped), the outlined secondaries — Update
+  /// before Stop, the mockup's reading order (the #917 follow-up) — and Force
   /// delete as the danger action.
   List<_CardAction> _actions(OrbRecord orb, OrbsTabState state) {
     final stopping = state.stopping.contains(orb.id);
@@ -418,15 +425,11 @@ class OrbCardState extends ConsumerState<OrbCard> {
       ];
     }
     if (s.isRunning) {
+      // The mockup's reading order (the #917 follow-up): the filled primary
+      // first (New session), then the outlined secondaries — Update before
+      // Stop. `_ActionsRow` keeps the list's order within the styles.
       return [
-        _CardAction(
-          label: stopping
-              ? _l10n.t(AppStringKey.stopping)
-              : _l10n.t(AppStringKey.stop),
-          style: _ActionStyle.outlined,
-          enabled: true,
-          onPressed: () => _confirmStop(orb),
-        ),
+        update,
         _CardAction(
           label: creatingSession
               ? _l10n.t(AppStringKey.creating)
@@ -435,7 +438,14 @@ class OrbCardState extends ConsumerState<OrbCard> {
           enabled: true,
           onPressed: () => _newSession(orb),
         ),
-        update,
+        _CardAction(
+          label: stopping
+              ? _l10n.t(AppStringKey.stopping)
+              : _l10n.t(AppStringKey.stop),
+          style: _ActionStyle.outlined,
+          enabled: true,
+          onPressed: () => _confirmStop(orb),
+        ),
         forceDelete,
       ];
     }
@@ -502,6 +512,7 @@ class _ActionsRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     final primary = <_CardAction>[
       ...actions.where((a) => a.style == _ActionStyle.filled),
       ...actions.where((a) => a.style == _ActionStyle.outlined),
@@ -513,7 +524,7 @@ class _ActionsRow extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Wrap(
-          spacing: 6,
+          spacing: mockupSpacing,
           runSpacing: 4,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
@@ -522,9 +533,19 @@ class _ActionsRow extends StatelessWidget {
           ],
         ),
         // `_actions` carries at most one danger action (Force delete), so the
-        // bottom-right line renders it alone.
+        // bottom-right line renders it alone — under the same divider the
+        // Image presets section draws between its rows (the #917 follow-up,
+        // the mockup). The divider breathes at the app's gap unit
+        // ([mockupSpacing]), the one rhythm every gap in the app carries.
         if (danger.isNotEmpty) ...[
-          const SizedBox(height: 4),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: mockupSpacing),
+            child: Divider(
+              height: 1,
+              thickness: 1,
+              color: scheme.outlineVariant,
+            ),
+          ),
           Align(
             alignment: Alignment.centerRight,
             child: _DangerButton(action: danger.first, orb: orb),
@@ -546,9 +567,13 @@ class _ActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // The card's button family is explicit here (compact height, roomy label
+    // margin — the #917 follow-up's mockup weight): the widget test pumps a
+    // stock MaterialApp, where the theme's token would not apply and the
+    // M3 default 40px buttons would overflow the fixed card height.
     const textStyle = TextStyle(fontSize: 12);
-    const minimumSize = Size(0, 30);
-    const padding = EdgeInsets.symmetric(horizontal: 10);
+    const minimumSize = Size(0, 32);
+    const padding = EdgeInsets.symmetric(horizontal: 18, vertical: 8);
     if (action.style == _ActionStyle.filled) {
       return FilledButton(
         key: ValueKey('orb-action-${orb.id}-${action.label}'),
@@ -590,8 +615,8 @@ class _DangerButton extends StatelessWidget {
       style: TextButton.styleFrom(
         foregroundColor: Theme.of(context).colorScheme.error,
         textStyle: const TextStyle(fontSize: 12),
-        minimumSize: const Size(0, 30),
-        padding: const EdgeInsets.symmetric(horizontal: 8),
+        minimumSize: const Size(0, 32),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
       ),
       onPressed: action.enabled ? action.onPressed : null,
       child: Text(action.label),

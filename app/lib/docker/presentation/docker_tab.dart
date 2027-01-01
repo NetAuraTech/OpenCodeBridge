@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../bridge/events/bridge_event.dart';
 import '../../core/ui/centered_message.dart';
 import '../../core/ui/locale.dart';
+import '../../core/ui/theme.dart';
 import '../../settings/settings_providers.dart';
 import '../../sessions/events_client.dart';
 import '../../sessions/sessions_providers.dart';
@@ -226,13 +227,14 @@ class DockerTabState extends ConsumerState<DockerTab>
     return RefreshIndicator(
       onRefresh: () =>
           ref.read(dockerTabControllerProvider.notifier).refreshAll(),
-      // The card grid's column count follows the surface width (issue #918,
-      // the Orbs tab's responsive idiom): two columns on a wide surface, one
-      // when narrow.
+      // The card grids' column counts follow the surface width (issue #918,
+      // the Orbs tab's responsive idiom): the container cards flow compact —
+      // several per row on a wide surface (the mockup, the #918 follow-up) —
+      // the compose section keeps the two-up cap below.
       child: LayoutBuilder(
         builder: (context, constraints) => ListView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.only(top: 8),
+          padding: const EdgeInsets.only(top: mockupSpacing),
           children: [
             // The tab header (issue #918, the #917 pattern): the tab title
             // atop the tab, so the Docker and Orbs tabs read consistently.
@@ -252,6 +254,11 @@ class DockerTabState extends ConsumerState<DockerTab>
             else
               dockerCardGrid(
                 maxWidth: constraints.maxWidth,
+                cardWidth: dockerCompactCardWidth,
+                // The containers' ceiling (the #918 follow-up): four cards
+                // per row at most on a wide surface — beyond that the
+                // compact cards starve and the row reads as a ticker.
+                maxColumns: 4,
                 cards: [
                   for (final row in rows)
                     DockerContainerCard(
@@ -276,9 +283,10 @@ class DockerTabState extends ConsumerState<DockerTab>
   }
 
   /// One section title of the tab (issue #918): the section name above its
-  /// cards, aligned with the card grid's edges.
+  /// cards, aligned with the card grid's edges — the app's gap unit
+  /// ([mockupSpacing]) on every side, the one rhythm every gap carries.
   Widget _sectionTitle(String title) => Padding(
-    padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+    padding: const EdgeInsets.all(mockupSpacing),
     child: Text(
       title,
       style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),

@@ -993,14 +993,10 @@ void main() {
 
     group('card actions (gated by state, tickets as tooltips)', () {
       testWidgets(
-        'a running card carries Stop, New session, Update and Force delete',
+        'a running card carries New session, Update, Stop and Force delete',
         (tester) async {
           await _pumpTab(tester, orbs: [_running]);
           expect(_actionsOf(tester, 'orb_1'), 4);
-          expect(
-            find.byKey(const ValueKey('orb-action-orb_1-Stop')),
-            findsOneWidget,
-          );
           expect(
             find.byKey(const ValueKey('orb-action-orb_1-New session')),
             findsOneWidget,
@@ -1010,9 +1006,20 @@ void main() {
             findsOneWidget,
           );
           expect(
+            find.byKey(const ValueKey('orb-action-orb_1-Stop')),
+            findsOneWidget,
+          );
+          expect(
             find.byKey(const ValueKey('orb-action-orb_1-Force delete')),
             findsOneWidget,
           );
+          // The mockup's reading order (the #917 follow-up): New session
+          // before Update before Stop, left to right on the action row.
+          double dxOf(String label) => tester
+              .getTopLeft(find.byKey(ValueKey('orb-action-orb_1-$label')))
+              .dx;
+          expect(dxOf('New session'), lessThan(dxOf('Update')));
+          expect(dxOf('Update'), lessThan(dxOf('Stop')));
           // All four are wired (issues #97 and #98).
           for (final label in const [
             'Stop',

@@ -257,13 +257,14 @@ void main() {
 
         expect(find.byKey(const ValueKey('container-web')), findsOneWidget);
         expect(find.byKey(const ValueKey('container-db')), findsOneWidget);
-        expect(find.text('nginx:latest'), findsOneWidget);
+        // The state word leads the « state · image » line — the mockup's
+        // prefix (the #918 follow-up) — on every card.
+        expect(find.text('running · nginx:latest'), findsOneWidget);
+        expect(find.text('exited · postgres:16'), findsOneWidget);
         // The running container shows its uptime…
         expect(find.text('2 hours ago'), findsOneWidget);
-        // …the stopped one shows its state instead — in the status pill and
-        // in the right-hand slot (the card keeps the old row's
-        // uptime-or-state fallback, issue #918).
-        expect(find.text('exited'), findsNWidgets(2));
+        // …the state word no longer stands alone anywhere on the card.
+        expect(find.text('exited'), findsNothing);
       });
 
       testWidgets('an empty list says there are no containers', (tester) async {
@@ -537,7 +538,9 @@ void main() {
         expect(find.text('80/tcp -> 0.0.0.0:8080; 443/tcp'), findsOneWidget);
         expect(find.text('web_data -> /data'), findsOneWidget);
         expect(find.text('bridge (172.17.0.2)'), findsOneWidget);
-        expect(find.text('FOO=bar; PATH=/usr/bin'), findsOneWidget);
+        // Environment renders one entry per line (the expandable section).
+        expect(find.text('FOO=bar'), findsOneWidget);
+        expect(find.text('PATH=/usr/bin'), findsOneWidget);
         expect(find.text('docker-entrypoint.sh nginx'), findsOneWidget);
         // The snapshot is on request only: no follow-up poll.
         await tester.pump(const Duration(seconds: 5));

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/ui/locale.dart';
+import '../../../core/ui/theme.dart';
 
 import '../../model/pending_prompt.dart';
 
@@ -29,7 +30,12 @@ class PendingPromptPanel extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return Container(
       key: const ValueKey('pending-prompt-panel'),
-      margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      margin: const EdgeInsets.fromLTRB(
+        2 * mockupPadding,
+        mockupSpacing,
+        2 * mockupPadding,
+        mockupSpacing,
+      ),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
         color: scheme.secondaryContainer,

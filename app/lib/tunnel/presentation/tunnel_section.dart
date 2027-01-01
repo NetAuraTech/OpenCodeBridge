@@ -22,6 +22,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/app/app_providers.dart' hide AppMode;
 import '../../core/ui/locale.dart';
+import '../../core/ui/theme.dart';
 import '../../settings/settings_providers.dart';
 import '../model/tunnel_report.dart';
 import '../tunnel_providers.dart';
@@ -299,25 +300,25 @@ class _TunnelSectionState extends ConsumerState<TunnelSection> {
     }
     if (repository == null) {
       return Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(2 * mockupPadding),
         child: Text(_l10n.t(AppStringKey.tunnelNoBridge)),
       );
     }
     if (_loading && _report == null) {
       return Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(2 * mockupPadding),
         child: Center(child: Text(_l10n.t(AppStringKey.tunnelLoading))),
       );
     }
     final report = _report;
     if (report == null) {
       return Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(2 * mockupPadding),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(_error ?? _l10n.t(AppStringKey.tunnelCouldNotLoad)),
-            const SizedBox(height: 8),
+            const SizedBox(height: mockupSpacing),
             OutlinedButton(
               key: const ValueKey('tunnel-retry'),
               onPressed: _load,
@@ -329,7 +330,7 @@ class _TunnelSectionState extends ConsumerState<TunnelSection> {
     }
     if (report.status == TunnelStatus.notConfigured) {
       return Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(2 * mockupPadding),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -557,7 +558,7 @@ class _TunnelSectionState extends ConsumerState<TunnelSection> {
           // the flow drives the bridge's endpoints through the seeded
           // repository, mode-agnostic (a client device re-runs it when the
           // host's tailnet changed or the serve config broke).
-          const SizedBox(height: 8),
+          const SizedBox(height: mockupSpacing),
           OutlinedButton(
             key: const ValueKey('tunnel-reconfigure'),
             onPressed: _checking || _daemonBusy ? null : _reconfigure,

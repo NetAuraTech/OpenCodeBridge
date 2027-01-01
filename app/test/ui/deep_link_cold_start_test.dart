@@ -257,7 +257,10 @@ void main() {
     // The back arrow returns to the list underneath.
     await tester.tap(find.byTooltip('Back'));
     await tester.pumpAndSettle();
-    expect(find.text('alpine'), findsOneWidget);
+    // The back arrow returns to the list underneath: the card's
+    // « state · image » line carries the image (the #918 follow-up's
+    // compact card), so the list shows the combined line.
+    expect(find.text('exited · alpine'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());
     container.dispose();

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/locale.dart';
+import '../../core/ui/theme.dart';
 import '../../settings/settings_providers.dart';
 import '../../sessions/sessions_repository.dart';
 import '../../orbs/model/project.dart';
@@ -484,7 +485,7 @@ class _LogConsoleState extends State<LogConsole> {
       ),
       child: lines.isEmpty
           ? Padding(
-              padding: EdgeInsets.all(12),
+              padding: EdgeInsets.all(1.5 * mockupPadding),
               child: Text(
                 widget.l10n.t(AppStringKey.waitingBoot),
                 style: TextStyle(fontSize: 12, color: Colors.white54),

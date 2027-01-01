@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/ui/locale.dart';
+import '../../../core/ui/theme.dart';
 import 'prompt_menu.dart';
 import 'stop_control.dart';
 
@@ -604,7 +605,12 @@ class PromptBarState extends State<PromptBar> {
             child: TextFieldTapRegion(
               child: Container(
                 key: const ValueKey('structured-command-menu-card'),
-                margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                margin: const EdgeInsets.fromLTRB(
+                  2 * mockupPadding,
+                  mockupSpacing,
+                  2 * mockupPadding,
+                  0,
+                ),
                 decoration: BoxDecoration(
                   color: scheme.surfaceContainerLow,
                   borderRadius: BorderRadius.circular(8),

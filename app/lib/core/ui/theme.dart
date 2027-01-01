@@ -1,10 +1,73 @@
 import 'package:material_ui/material_ui.dart';
 
 /// The app's themes (issue #49): the stock Material light and dark themes,
-/// picked by the persisted theme choice. The light one is exactly what the
-/// app rendered before the choice existed.
-final ThemeData lightTheme = ThemeData.light();
-final ThemeData darkTheme = ThemeData.dark();
+/// picked by the persisted theme choice, with one design token of our own
+/// (the #917/#918 mockup follow-up): the buttons read as rounded rectangles —
+/// the mockup's button family — instead of the M3 default stadium (capsule)
+/// shape, in both themes.
+final ThemeData lightTheme = _withMockupButtonFamily(ThemeData.light());
+final ThemeData darkTheme = _withMockupButtonFamily(ThemeData.dark());
+
+/// The mockup's button family token (the #917 follow-up): the rounded
+/// rectangle shape and the label's padding live here, on every button kind,
+/// so the filled primary, the outlined secondaries and the plain danger text
+/// share one weight — the widget styles carry only what varies (the text
+/// style), and the label keeps a comfortable margin inside every button.
+const double mockupButtonRadius = 8;
+
+/// The app's **gap unit** (the #917 follow-up): the one spacing value between
+/// distinct elements — rows, sections, zones, a divider's breathing room —
+/// in every tab, so the whole app breathes at a single rhythm (the same 8 the
+/// button family's gaps carry). Use it for every gap between separate elements;
+/// the tight couplings *inside* one row (a state dot to its label, an icon to
+/// its text) keep their own small value — they are one unit, not a gap.
+const double mockupSpacing = 8;
+
+/// The app's **padding unit** (the #917 follow-up): the one padding value
+/// around and inside the app's surfaces — a card's inner padding, a panel's
+/// padding, the page's edge padding — derived by calculation wherever a
+/// surface needs more or less of it: `0.5 * mockupPadding` (4, a tight
+/// inset), `1.5 * mockupPadding` (12, a card's inner padding), `2 *
+/// mockupPadding` (16, the page's edge). It stands beside [mockupSpacing]
+/// as the app's second scaling knob: a future accessibility option that
+/// scales the app moves these two variables — every gap and every surface
+/// padding follows. The tight couplings inside one unit (a control's
+/// internals, a label's own margin) stay as they are.
+const double mockupPadding = 8;
+
+/// The button family token on [base]: the [mockupButtonRadius] shape, the
+/// label padding and the compact minimum height — never a hardcoded color,
+/// so both themes keep reading the stock scheme.
+ThemeData _withMockupButtonFamily(ThemeData base) {
+  final shape = RoundedRectangleBorder(
+    borderRadius: BorderRadius.circular(mockupButtonRadius),
+  );
+  const padding = EdgeInsets.symmetric(horizontal: 18, vertical: 8);
+  const minimumSize = Size(0, 32);
+  return base.copyWith(
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        shape: shape,
+        padding: padding,
+        minimumSize: minimumSize,
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        shape: shape,
+        padding: padding,
+        minimumSize: minimumSize,
+      ),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(
+        shape: shape,
+        padding: padding,
+        minimumSize: minimumSize,
+      ),
+    ),
+  );
+}
 
 /// The app's [MaterialApp] (issue #49): the theme follows the persisted
 /// choice; a changed choice rebuilds here and re-themes the whole app
