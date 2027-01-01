@@ -436,9 +436,9 @@ class OrbActionResult {
   final Session? session;
 }
 
-/// The Orbs tab's per-tab state (ADR-0011, tab scope): the fetched orb cards
-/// and the per-orb session counts — the data the grid renders — plus each
-/// load's / action's in-flight flags and last error. It is **tab-scoped**
+/// The Orbs tab's per-tab state (ADR-0011, tab scope): the fetched orb cards,
+/// the per-orb session counts and the latest session ids — the data the grid
+/// renders — plus each load's / action's in-flight flags and last error. It is **tab-scoped**
 /// (auto-disposed when the tab's provider scope goes away), so the tab's state
 /// lives at the scope that owns it instead of on a `State` object that the
 /// `IndexedStack`'s keep-alive behaviour would never dispose. The hand-rolled
@@ -497,6 +497,7 @@ class OrbsTabController extends _$OrbsTabController {
     return OrbsTabState(
       orbs: null,
       sessionCounts: const {},
+      sessionIds: const {},
       error: null,
       loading: hasRepository,
       loadInFlight: false,
@@ -532,10 +533,10 @@ class OrbsTabController extends _$OrbsTabController {
   }
 
   /// The cold fetch of the cards (spec §2.2): the orb list with the PR
-  /// enrichment, plus the per-orb session count from the shared list. The
-  /// count is decorative — a sessions failure must not blank the cards. A
-  /// second concurrent cold fetch is wasted work (a stage-change event may
-  /// arrive mid-load), so it is guarded out.
+  /// enrichment, plus the per-orb session count and the latest session id
+  /// from the shared list. Both are decoration — a sessions failure must not
+  /// blank the cards. A second concurrent cold fetch is wasted work (a
+  /// stage-change event may arrive mid-load), so it is guarded out.
   Future<void> load() async {
     final repository = ref.read(orbsProvider);
     if (!_alive || repository == null || state.loadInFlight) return;
@@ -548,16 +549,29 @@ class OrbsTabController extends _$OrbsTabController {
     try {
       final orbs = await repository.list(includePr: true);
       Map<String, int> counts = const {};
+      Map<String, String> sessionIds = const {};
       final sessions = _sessions;
       if (sessions != null) {
         try {
           final rows = await sessions.list();
           final byOrb = <String, int>{};
+          // The card's session-id line (issue #917) names the orb's latest
+          // session: the newest `created` wins, a tie keeps the list's order.
+          final latest = <String, Session>{};
           for (final row in rows) {
             final orb = row.orb;
-            if (orb != null) byOrb[orb] = (byOrb[orb] ?? 0) + 1;
+            if (orb != null) {
+              byOrb[orb] = (byOrb[orb] ?? 0) + 1;
+              final previous = latest[orb];
+              if (previous == null || row.created >= previous.created) {
+                latest[orb] = row;
+              }
+            }
           }
           counts = byOrb;
+          sessionIds = {
+            for (final entry in latest.entries) entry.key: entry.value.id,
+          };
         } catch (_) {
           // The count is decoration; the cards stand without it.
         }
@@ -567,6 +581,7 @@ class OrbsTabController extends _$OrbsTabController {
         (s) => s.copyWith(
           orbs: orbs,
           sessionCounts: counts,
+          sessionIds: sessionIds,
           loading: false,
           loadInFlight: false,
         ),
@@ -922,7 +937,8 @@ class OrbsTabController extends _$OrbsTabController {
 }
 
 /// The Orbs tab's per-tab data state (see [OrbsTabController]): the fetched
-/// orb cards and the per-orb session counts, each load's in-flight flag and
+/// orb cards, the per-orb session counts and the latest session ids, each
+/// load's in-flight flag and
 /// last error, and the per-action in-flight sets (the cards render their
 /// busy labels from them). Immutable, with [copyWith], so the notifier's
 /// updates are plain `state = state.copyWith(...)` and the tab re-renders from
@@ -931,6 +947,7 @@ class OrbsTabState {
   const OrbsTabState({
     required this.orbs,
     required this.sessionCounts,
+    required this.sessionIds,
     required this.error,
     required this.loading,
     required this.loadInFlight,
@@ -949,6 +966,11 @@ class OrbsTabState {
 
   /// The session counts per orb id (from the shared list, cold path).
   final Map<String, int> sessionCounts;
+
+  /// The latest session id per orb id (from the same read, cold path): the
+  /// card's session-id line (issue #917) renders it while a session is known.
+  /// Empty when the count is — the sessions read failed, or the orb has none.
+  final Map<String, String> sessionIds;
 
   /// The last load failure, if any.
   final String? error;
@@ -987,6 +1009,7 @@ class OrbsTabState {
   OrbsTabState copyWith({
     List<OrbRecord>? orbs,
     Map<String, int>? sessionCounts,
+    Map<String, String>? sessionIds,
     String? error,
     bool? loading,
     bool? loadInFlight,
@@ -1003,6 +1026,7 @@ class OrbsTabState {
   }) => OrbsTabState(
     orbs: orbs ?? this.orbs,
     sessionCounts: sessionCounts ?? this.sessionCounts,
+    sessionIds: sessionIds ?? this.sessionIds,
     error: error ?? this.error,
     loading: loading ?? this.loading,
     loadInFlight: loadInFlight ?? this.loadInFlight,

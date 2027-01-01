@@ -798,13 +798,20 @@ Future<void> _openTutorial(WidgetTester tester) async {
 }
 
 /// The invitation row's wizard action (issue #892) opens the preset
-/// wizard over the row's project: the centered dialog (#901) opens over
-/// the route's default 150 ms animation — the same pattern as [_openWizard].
+/// wizard over the row's project: the row stands below the grid (issue
+/// #917 moved the invitation under it), so it can sit below the fold —
+/// re-center it in the scrollable first (`alignment: 0.5`; the default
+/// 0.0 pins the leading edge while the tap aims at the center), pump the
+/// new layout, then tap. The centered dialog (#901) opens over the
+/// route's default 150 ms animation — the same pattern as [_openWizard].
 Future<void> _openInvitationWizard(
   WidgetTester tester,
   String projectId,
 ) async {
-  await tester.tap(find.byKey(ValueKey('invitation-wizard-$projectId')));
+  final wizard = find.byKey(ValueKey('invitation-wizard-$projectId'));
+  await Scrollable.ensureVisible(tester.element(wizard), alignment: 0.5);
+  await tester.pump();
+  await tester.tap(wizard);
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
   await tester.pump();
@@ -841,11 +848,38 @@ int _actionsOf(WidgetTester tester, String orbId) => find
     .evaluate()
     .length;
 
+/// Whether the card action of [orbId] labelled [label] is wired: the
+/// action's button type follows its place in the hierarchy (issue #917 —
+/// filled primary, outlined secondary, danger text button), so the check
+/// reads whichever button the style renders.
+bool _actionEnabled(WidgetTester tester, String orbId, String label) {
+  final widget = find
+      .byKey(ValueKey('orb-action-$orbId-$label'))
+      .evaluate()
+      .single
+      .widget;
+  final VoidCallback? onPressed;
+  if (widget is FilledButton) {
+    onPressed = widget.onPressed;
+  } else if (widget is OutlinedButton) {
+    onPressed = widget.onPressed;
+  } else if (widget is TextButton) {
+    onPressed = widget.onPressed;
+  } else {
+    throw StateError(
+      'orb-action-$orbId-$label renders as ${widget.runtimeType}, '
+      'not an action button',
+    );
+  }
+  return onPressed != null;
+}
+
 void main() {
   group('OrbsTab', () {
     group('card grid', () {
       testWidgets(
-        'a running card shows the name, project · branch, state and sessions',
+        'a running card shows the name, status pill, session id, provenance '
+        'and sessions',
         (tester) async {
           final tab = await _pumpTab(
             tester,
@@ -855,9 +889,13 @@ void main() {
 
           expect(find.byKey(const ValueKey('orb-orb_1')), findsOneWidget);
           expect(find.text('api'), findsOneWidget);
-          expect(find.text('p1 · orb/orb_1'), findsOneWidget);
           expect(find.text('running'), findsOneWidget);
-          expect(find.text('2 sessions'), findsOneWidget);
+          // The session-id line names the orb's latest session (issue
+          // #917): ses_2 (created 200) outranks ses_1 (created 100).
+          expect(find.text('ses_2'), findsOneWidget);
+          // The provenance and the count share one outline line (issue
+          // #917) — the orb carries no image label, so it is legacy.
+          expect(find.text('legacy image · 2 sessions'), findsOneWidget);
           // The Orbs tab is the only caller that asks for the PR enrichment.
           expect(tab.orbs.listIncludePr, [true]);
         },
@@ -865,7 +903,7 @@ void main() {
 
       testWidgets('a single session is singular', (tester) async {
         await _pumpTab(tester, orbs: [_running], sessionRows: [_sessionA]);
-        expect(find.text('1 session'), findsOneWidget);
+        expect(find.text('legacy image · 1 session'), findsOneWidget);
       });
 
       testWidgets('a preparing card shows the current boot stage', (
@@ -982,14 +1020,7 @@ void main() {
             'Update',
             'Force delete',
           ]) {
-            expect(
-              tester
-                  .widget<TextButton>(
-                    find.byKey(ValueKey('orb-action-orb_1-$label')),
-                  )
-                  .onPressed,
-              isNotNull,
-            );
+            expect(_actionEnabled(tester, 'orb_1', label), isTrue);
           }
         },
       );
@@ -1013,14 +1044,7 @@ void main() {
         );
         // All three are wired (issues #97 and #98).
         for (final label in const ['Wake', 'Update', 'Force delete']) {
-          expect(
-            tester
-                .widget<TextButton>(
-                  find.byKey(ValueKey('orb-action-orb_3-$label')),
-                )
-                .onPressed,
-            isNotNull,
-          );
+          expect(_actionEnabled(tester, 'orb_3', label), isTrue);
         }
       });
 
@@ -1110,10 +1134,7 @@ void main() {
 
       testWidgets('an orphan card carries an enabled Clean up', (tester) async {
         await _pumpTab(tester, orbs: [_orphan]);
-        final button = tester.widget<TextButton>(
-          find.byKey(const ValueKey('orb-action-orb_6-Clean up')),
-        );
-        expect(button.onPressed, isNotNull);
+        expect(_actionEnabled(tester, 'orb_6', 'Clean up'), isTrue);
       });
     });
 
@@ -1514,10 +1535,7 @@ void main() {
           'lost, then starts with fresh state', (tester) async {
         final tab = await _pumpTab(tester, orbs: [_brokenState]);
 
-        final button = tester.widget<TextButton>(
-          find.byKey(const ValueKey('orb-action-orb_5-Fresh state')),
-        );
-        expect(button.onPressed, isNotNull);
+        expect(_actionEnabled(tester, 'orb_5', 'Fresh state'), isTrue);
 
         await tester.tap(
           find.byKey(const ValueKey('orb-action-orb_5-Fresh state')),
@@ -2067,8 +2085,10 @@ void main() {
           await _pumpTab(tester, orbs: [_presetImageOrb]);
 
           // The recorded `ocb.image` tag (`orb:<slug>-<hash>`) resolves to
-          // the preset name — the slug IS the preset's immutable name.
-          expect(find.text('web-stack'), findsOneWidget);
+          // the preset name — the slug IS the preset's immutable name. The
+          // provenance shares its line with the session count (issue
+          // #917); no session is seeded, so the count reads 0.
+          expect(find.text('web-stack · 0 sessions'), findsOneWidget);
           expect(find.text('legacy image'), findsNothing);
         },
       );
@@ -2077,8 +2097,9 @@ void main() {
         await _pumpTab(tester, orbs: [_legacyOrb]);
 
         // No `ocb.image` label was recorded at the create: the retired
-        // all-in-one image (GLOSSARY: Legacy image) is named as such.
-        expect(find.text('legacy image'), findsOneWidget);
+        // all-in-one image (GLOSSARY: Legacy image) is named as such, on
+        // the merged provenance · sessions line (issue #917).
+        expect(find.text('legacy image · 0 sessions'), findsOneWidget);
       });
 
       testWidgets('the provenance line renders in French (FR)', (tester) async {
@@ -2112,9 +2133,11 @@ void main() {
 
         // The preset name is data (the tag's slug): it renders the same in
         // every locale. The legacy word is the localized string — the EN
-        // one must not leak into the FR card.
-        expect(find.text('web-stack'), findsOneWidget);
-        expect(find.text('image héritée'), findsOneWidget);
+        // one must not leak into the FR card. Both sit on the merged
+        // provenance · sessions line (issue #917; the count word stays
+        // English — the pre-existing `sessionCount` quirk).
+        expect(find.text('web-stack · 0 sessions'), findsOneWidget);
+        expect(find.text('image héritée · 0 sessions'), findsOneWidget);
         expect(find.text('legacy image'), findsNothing);
       });
     });
@@ -2196,23 +2219,24 @@ void main() {
           final tab = await _pumpTab(tester, projects: [_projectNoDefault]);
 
           // The section's controls are its fold toggle, the tutorial
-          // trigger (issue #873) and the listed row's wizard action
-          // (issue #892): no dismiss button, no snooze control — the
-          // invitation IS the migration UX (there is no "seen" state
-          // anywhere). The controls are pinned by count: the one listed
-          // project carries exactly one button (the wizard action — a
-          // dismiss or a snooze would add another) and three InkWells
-          // (the fold toggle, the tutorial trigger and the row action's
-          // tap target).
+          // trigger (issue #873) and the listed project's mini-card
+          // wizard action (issue #892, issue #917's mini-cards): no
+          // dismiss button, no snooze control — the invitation IS the
+          // migration UX (there is no "seen" state anywhere). The
+          // controls are pinned by count: the one listed project carries
+          // exactly one button (the wizard action — an outlined button on
+          // its mini-card; a dismiss or a snooze would add another) and
+          // three InkWells (the fold toggle, the tutorial trigger and the
+          // wizard action's tap target inside its button).
           expect(
             find.descendant(
               of: find.byKey(const ValueKey('invitation-section')),
-              matching: find.byType(TextButton),
+              matching: find.byType(OutlinedButton),
             ),
             findsNWidgets(1),
             reason:
-                'the row carries its wizard action (issue #892) — the '
-                'section carries no dismiss or snooze button',
+                'the mini-card carries its wizard action (issue #892) — '
+                'the section carries no dismiss or snooze button',
           );
           expect(
             find.descendant(
@@ -2221,7 +2245,7 @@ void main() {
             ),
             findsNWidgets(3),
             reason:
-                'the fold toggle, the tutorial trigger and the row '
+                'the fold toggle, the tutorial trigger and the mini-card '
                 'wizard action are the section\'s controls',
           );
 
@@ -3097,7 +3121,9 @@ void main() {
         final card = tester.widget<Container>(
           find.byKey(const ValueKey('orb-orb_1')),
         );
-        expect((card.decoration as BoxDecoration).border, isA<Border>());
+        final border = (card.decoration as BoxDecoration).border as Border;
+        expect(border.top.color, Colors.amber);
+        expect(border.top.width, 2);
       });
 
       testWidgets(
@@ -3132,7 +3158,9 @@ void main() {
           final card = tester.widget<Container>(
             find.byKey(const ValueKey('orb-orb_1')),
           );
-          expect((card.decoration as BoxDecoration).border, isA<Border>());
+          final border = (card.decoration as BoxDecoration).border as Border;
+          expect(border.top.color, Colors.amber);
+          expect(border.top.width, 2);
           // The one-shot is consumed after the frame (the tab reported the
           // highlight applied).
           expect(container.read(homeNavigationProvider).orbHighlight, isNull);
@@ -3148,7 +3176,12 @@ void main() {
           final cleared = tester.widget<Container>(
             find.byKey(const ValueKey('orb-orb_1')),
           );
-          expect((cleared.decoration as BoxDecoration).border, isNull);
+          // At rest the card keeps its outline border (issue #917) — the
+          // highlight only swaps it for the amber one.
+          final restBorder =
+              (cleared.decoration as BoxDecoration).border as Border;
+          expect(restBorder.top.width, 1);
+          expect(restBorder.top.color, isNot(Colors.amber));
         },
       );
     });

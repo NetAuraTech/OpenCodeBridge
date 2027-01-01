@@ -1,5 +1,5 @@
-/// The Orbs tab's **Image presets** section (spec #846, issues #865 and
-/// #866): the stored image presets — each row the preset's name, its
+/// The Orbs tab's **Image presets** section (spec #846, issues #865, #866
+/// and #917): the stored image presets — each row the preset's name, its
 /// composition summary (the Catalogue toolchains and services it picks, the
 /// free apt packages and sources on top; GLOSSARY: Image preset, Catalogue,
 /// Toolchain) and its references (the projects whose image default names
@@ -8,6 +8,14 @@
 /// and the tool are clients of one boundary, and the UI's calls carry no
 /// session (the human is unrestricted — the #819 host-only guard's
 /// null/empty rule).
+///
+/// The panel (issue #917) stands in its own bordered surface — the right
+/// zone of the Orbs tab's two-zone layout (below the grid when the window
+/// is narrow): the header row carries the section's name and the New
+/// image preset action, and the rows sit under dividers with their Edit /
+/// Delete actions under the row's info — the panel is narrow, so the two
+/// buttons sit in a Wrap below the info instead of crowding the name
+/// column.
 ///
 /// The CRUD (issue #866): **New image preset** opens the creation flow
 /// ([PresetFormDialog]); every row carries **Edit** (the same form
@@ -48,94 +56,128 @@ class ImagePresetsSection extends ConsumerWidget {
     final state = ref.watch(orbPresetsProvider);
     final presets = state.presets;
     final scheme = Theme.of(context).colorScheme;
-    return Column(
+    // The bordered panel (issue #917): the presets stand in their own
+    // surface — the right zone of the Orbs tab's two-zone layout.
+    return Container(
       key: const ValueKey('image-presets-section'),
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                l10n.t(AppStringKey.imagePresets),
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: scheme.onSurface,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  l10n.t(AppStringKey.imagePresets),
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onSurface,
+                  ),
                 ),
               ),
-            ),
-            TextButton.icon(
-              key: const ValueKey('new-preset'),
-              onPressed: () => _openForm(context, ref),
-              icon: const Icon(Icons.add),
-              label: Text(l10n.t(AppStringKey.newImagePreset)),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        if (state.error != null && presets == null)
-          // The tier could not be read and nothing was fetched: the
-          // section says so (the tab's own retry covers the list; the
-          // refresh re-fetches the presets).
-          Text(
-            state.error!,
-            style: TextStyle(fontSize: 13, color: scheme.error),
-          )
-        else if (presets == null)
-          // The first load is in flight: the tab's spinner covers the gap,
-          // the section shows its heading only.
-          const SizedBox.shrink()
-        else if (presets.isEmpty)
-          Text(
-            l10n.t(AppStringKey.noImagePresets),
-            style: TextStyle(fontSize: 13, color: scheme.outline),
-          )
-        else
-          for (final preset in presets)
-            Padding(
-              key: ValueKey('image-preset-${preset.name}'),
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+              // The header action is flex (issue #917): in the narrow panel
+              // the button wraps its label instead of overflowing the row —
+              // a Row's non-flex child gets no width bound, and the label's
+              // natural width (232px at the test font) exceeds the panel's
+              // inner width, collapsing the title to zero.
+              Flexible(
+                child: OutlinedButton.icon(
+                  key: const ValueKey('new-preset'),
+                  onPressed: () => _openForm(context, ref),
+                  icon: const Icon(Icons.add, size: 16),
+                  label: Text(l10n.t(AppStringKey.newImagePreset)),
+                  style: _rowButtonStyle,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (state.error != null && presets == null)
+            // The tier could not be read and nothing was fetched: the
+            // section says so (the tab's own retry covers the list; the
+            // refresh re-fetches the presets).
+            Text(
+              state.error!,
+              style: TextStyle(fontSize: 13, color: scheme.error),
+            )
+          else if (presets == null)
+            // The first load is in flight: the tab's spinner covers the gap,
+            // the section shows its heading only.
+            const SizedBox.shrink()
+          else if (presets.isEmpty)
+            Text(
+              l10n.t(AppStringKey.noImagePresets),
+              style: TextStyle(fontSize: 13, color: scheme.outline),
+            )
+          else
+            for (var index = 0; index < presets.length; index++) ...[
+              // The divider between the rows (issue #917): each preset
+              // stands under its own line.
+              if (index > 0)
+                Divider(height: 1, thickness: 1, color: scheme.outlineVariant),
+              Padding(
+                key: ValueKey('image-preset-${presets[index].name}'),
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      presets[index].name,
+                      style: const TextStyle(fontWeight: FontWeight.w500),
+                    ),
+                    Text(
+                      presetCompositionSummary(presets[index], l10n),
+                      style: TextStyle(fontSize: 12, color: scheme.outline),
+                    ),
+                    if (presets[index].usedBy.isNotEmpty)
+                      Text(
+                        '${l10n.t(AppStringKey.presetUsedBy)}: '
+                        '${presets[index].usedBy.join(', ')}',
+                        style: TextStyle(fontSize: 12, color: scheme.outline),
+                      ),
+                    // The row actions sit under the info (issue #917): the
+                    // two buttons side by side (FR `Modifier` + `Supprimer`
+                    // = 240px at the test font) exceed the panel's inner
+                    // width, and beside the name column they would starve
+                    // it — an end-aligned Wrap keeps them together and lets
+                    // them drop to their own line.
+                    const SizedBox(height: 4),
+                    Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: 4,
                       children: [
-                        Text(
-                          preset.name,
-                          style: const TextStyle(fontWeight: FontWeight.w500),
-                        ),
-                        Text(
-                          presetCompositionSummary(preset, l10n),
-                          style: TextStyle(fontSize: 12, color: scheme.outline),
-                        ),
-                        if (preset.usedBy.isNotEmpty)
-                          Text(
-                            '${l10n.t(AppStringKey.presetUsedBy)}: '
-                            '${preset.usedBy.join(', ')}',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: scheme.outline,
-                            ),
+                        OutlinedButton(
+                          key: ValueKey(
+                            'preset-action-${presets[index].name}-Edit',
                           ),
+                          onPressed: () =>
+                              _openForm(context, ref, existing: presets[index]),
+                          style: _rowButtonStyle,
+                          child: Text(l10n.t(AppStringKey.editPreset)),
+                        ),
+                        OutlinedButton(
+                          key: ValueKey(
+                            'preset-action-${presets[index].name}-Delete',
+                          ),
+                          onPressed: () =>
+                              _confirmDelete(context, ref, presets[index]),
+                          style: _rowButtonStyle,
+                          child: Text(l10n.t(AppStringKey.deletePreset)),
+                        ),
                       ],
                     ),
-                  ),
-                  TextButton(
-                    key: ValueKey('preset-action-${preset.name}-Edit'),
-                    onPressed: () => _openForm(context, ref, existing: preset),
-                    child: Text(l10n.t(AppStringKey.editPreset)),
-                  ),
-                  TextButton(
-                    key: ValueKey('preset-action-${preset.name}-Delete'),
-                    onPressed: () => _confirmDelete(context, ref, preset),
-                    child: Text(l10n.t(AppStringKey.deletePreset)),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-      ],
+            ],
+        ],
+      ),
     );
   }
 
@@ -208,6 +250,15 @@ class ImagePresetsSection extends ConsumerWidget {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 }
+
+/// The panel's buttons' small style (issue #917): the header's New preset
+/// action and the rows' Edit / Delete sit beside their text, small enough
+/// not to crowd the panel's narrow zone.
+final ButtonStyle _rowButtonStyle = OutlinedButton.styleFrom(
+  textStyle: const TextStyle(fontSize: 12),
+  minimumSize: const Size(0, 30),
+  padding: const EdgeInsets.symmetric(horizontal: 8),
+);
 
 /// The row's composition summary (issue #865): the Catalogue toolchains
 /// and services the preset picks, the free apt packages and sources on

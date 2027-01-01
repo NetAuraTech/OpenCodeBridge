@@ -21,12 +21,33 @@ import 'invitation_section.dart';
 import 'new_orb_sheet.dart';
 import 'orb_card.dart';
 
-/// The Orbs tab (spec section 9, issue #96): a grid of **workspace cards** —
-/// the card is the view of the orb, there is no detail screen.
+/// The two-zone layout's threshold (issue #917): at or above this window
+/// width the tab renders the orb cards and the Image presets panel side by
+/// side (cards left ~2/3, panel right ~1/3); below it the two stack.
+const double twoZoneMinWidth = 720;
+
+/// The gap between the two zones (issue #917).
+const double zoneGap = 16;
+
+/// The page's horizontal padding (issue #917): the header, the zones and
+/// the invitation all sit inside it.
+const double pagePadding = 16;
+
+/// The height of the empty card zone (issue #917): the "no orbs yet"
+/// message stands in a zone the size of the empty grid.
+const double emptyZoneHeight = 160;
+
+/// The Orbs tab (spec section 9, issue #96; the mockup layout of issue
+/// #917): a header row — the tab's title and the global rebuild control —
+/// over a grid of **workspace cards** (the card is the view of the orb,
+/// there is no detail screen), with the invitation below. At or above
+/// [twoZoneMinWidth] the cards and the Image presets panel stand side by
+/// side (cards left ~2/3, panel right ~1/3); below it the two stack.
 ///
 /// Now the Orbs domain's presentation, decomposed (issue #466) into the orb
-/// card ([orb_card.dart] — the state dot/word, `project · branch`, the session
-/// count, the PR badge, and the lifecycle actions on the card itself) and the
+/// card ([orb_card.dart] — the status pill, the session id, the provenance ·
+/// sessions line, the PR badge, and the lifecycle actions on the card
+/// itself), the Image presets panel ([image_presets_section.dart]) and the
 /// create-orb wizard's sheet ([new_orb_sheet.dart]).
 ///
 /// Riverpod (ADR-0011): the tab reads the bridge's orbs repository from the
@@ -42,17 +63,18 @@ import 'orb_card.dart';
 /// the sheet mid-boot keeps the creation alive). The constructor-injection
 /// fakes the tests used map one-to-one onto overrides of those providers.
 ///
-/// The **Image presets** section (spec #846, issue #865) sits between the
-/// rebuild row and the card grid: it lists the stored presets — each row the
-/// preset's name and its composition summary — over the tab-scoped
-/// autoDispose [orbPresetsProvider], the same bridge API the agent's
-/// `orb_presets` tool lists from. The tab keeps that provider alive with a
-/// no-op listen and kicks its load off on mount, on the re-entry re-bind, and
-/// on refresh (the section widget only renders it).
+/// The **Image presets** section (spec #846, issue #865) is the right zone
+/// of the two-zone layout (issue #917; below the grid when the window is
+/// narrow): it lists the stored presets — each row the preset's name and its
+/// composition summary — over the tab-scoped autoDispose [orbPresetsProvider],
+/// the same bridge API the agent's `orb_presets` tool lists from. The tab
+/// keeps that provider alive with a no-op listen and kicks its load off on
+/// mount, on the re-entry re-bind, and on refresh (the section widget only
+/// renders it).
 ///
-/// The **invitation section** (spec #846, issue #872) sits **atop the tab** —
-/// above the rebuild row — listing the projects without an image default:
-/// the persistent migration invitation (no dismiss, no snooze; its presence
+/// The **invitation section** (spec #846, issue #872) sits **below the
+/// grid** (issue #917), listing the projects without an image default: the
+/// persistent migration invitation (no dismiss, no snooze; its presence
 /// follows the data, so it re-appears whenever a project lacks a default).
 /// It reads the tab-scoped autoDispose [orbInvitationProvider], which the tab
 /// keeps alive with a no-op listen and kicks off on mount, on the re-entry
@@ -292,7 +314,7 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
     // (the orbCreationProvider pattern above).
     ref.listen<OrbPresetsState>(orbPresetsProvider, (previous, next) {});
     // The tab keeps the invitation state alive (tab scope, issue #872): a
-    // no-op listen — the section atop the tab is the provider's watcher,
+    // no-op listen — the section below the grid is the provider's watcher,
     // and the tab only keeps it alive across its own kicks.
     ref.listen<OrbInvitationState>(orbInvitationProvider, (previous, next) {});
     final l10n = AppLocalizations(
@@ -335,79 +357,187 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
         },
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final crossAxisCount =
-                (constraints.maxWidth - gridPadding * 3) ~/ cardWidth;
+            final maxWidth = constraints.maxWidth;
+            final twoZones = maxWidth >= twoZoneMinWidth;
+            // The card zone's width: two thirds of the content width (the
+            // page padding and the zone gap come off first); the presets
+            // panel takes the third that is left (issue #917).
+            final cardZoneWidth =
+                ((maxWidth - 2 * pagePadding - zoneGap) * 2) / 3;
+            // The grid's column count: the wide layout sizes it against
+            // the card zone's width, the stacked one against the whole
+            // window (the formula the grid always used) — never fewer than
+            // one column, never more columns than cards (an empty column
+            // is dead space).
+            final rawColumns = twoZones
+                ? _gridColumns(cardZoneWidth)
+                : (maxWidth - gridPadding * 3) ~/ cardWidth;
+            final columns = rawColumns < 1
+                ? 1
+                : orbs.isEmpty
+                ? rawColumns
+                : rawColumns > orbs.length
+                ? orbs.length
+                : rawColumns;
+            // The grid zone's fixed height: the card rows it holds (the
+            // whole tab scrolls — the zone never scrolls inside itself).
+            final rows = orbs.isEmpty
+                ? 0
+                : (orbs.length + columns - 1) ~/ columns;
+            final gridHeight = orbs.isEmpty
+                ? 0.0
+                : rows * cardHeight + (rows - 1) * gridPadding;
             return CustomScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
-                // The invitation section (spec #846, issue #872): the
-                // projects without an image default — the persistent
-                // migration invitation, atop the tab. It owns its padding
-                // (hidden means zero footprint above the rebuild row).
-                const SliverToBoxAdapter(child: InvitationSection()),
-                // The global rebuild control (issues #92, #879): it
-                // rebuilds every preset's expected image. The "shared base
-                // image" label beside it is retired (issue #879) — it named
-                // the retired all-in-one image, and no replacement copy
-                // takes its place.
+                // The header row (issue #917): the tab's title and the
+                // global rebuild control (issues #92, #879 — the sweep
+                // rebuilds every preset's expected image; its snackbar
+                // names the rebuilt tags). The "shared base image" label
+                // beside it is retired (issue #879) — it named the retired
+                // all-in-one image, and no replacement copy takes its
+                // place.
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: TextButton.icon(
-                      key: const ValueKey('orbs-rebuild'),
-                      onPressed: state.rebuildBusy ? null : _rebuildImage,
-                      icon: state.rebuildBusy
-                          ? const SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.system_update_alt, size: 18),
-                      label: state.rebuildBusy
-                          ? Text(l10n.t(AppStringKey.rebuilding))
-                          : Text(l10n.t(AppStringKey.rebuildImage)),
+                    padding: const EdgeInsets.fromLTRB(
+                      pagePadding,
+                      pagePadding,
+                      pagePadding,
+                      8,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            l10n.t(AppStringKey.orbs),
+                            style: const TextStyle(
+                              fontSize: 28,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        // The control keeps its right alignment with a small
+                        // style (issue #917): the longest label (FR
+                        // `Reconstruire l'image`, 284px at the test font)
+                        // still fits a narrow window.
+                        OutlinedButton.icon(
+                          key: const ValueKey('orbs-rebuild'),
+                          onPressed: state.rebuildBusy ? null : _rebuildImage,
+                          icon: state.rebuildBusy
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.system_update_alt, size: 16),
+                          label: Text(
+                            state.rebuildBusy
+                                ? l10n.t(AppStringKey.rebuilding)
+                                : l10n.t(AppStringKey.rebuildImage),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            textStyle: const TextStyle(fontSize: 12),
+                            minimumSize: const Size(0, 30),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
-                // The Image presets section (spec #846, issue #865): the
-                // stored presets with their composition summary, over the
-                // same bridge API the agent tool lists from. It sits above
-                // the grid and renders whatever the orb list holds (the
-                // tier is host-global, not per-project).
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    child: ImagePresetsSection(),
-                  ),
-                ),
-                if (orbs.isEmpty)
-                  SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: CenteredMessage(
-                      text: l10n.t(AppStringKey.noOrbsYet),
-                    ),
-                  )
-                else
+                if (twoZones)
+                  // The two-zone layout (issue #917): the orb cards left
+                  // (~2/3 of the content width), the Image presets panel
+                  // right (~1/3). The card zone is sized to its cards; the
+                  // panel takes its natural height — the taller of the two
+                  // stands, and the whole tab scrolls.
                   SliverPadding(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: gridPadding,
+                      horizontal: pagePadding,
                     ),
-                    sliver: SliverGrid(
-                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: crossAxisCount < 1 ? 1 : crossAxisCount,
-                        crossAxisSpacing: gridPadding,
-                        mainAxisSpacing: gridPadding,
-                        mainAxisExtent: cardHeight,
+                    sliver: SliverToBoxAdapter(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            width: cardZoneWidth,
+                            height: orbs.isEmpty ? emptyZoneHeight : gridHeight,
+                            child: orbs.isEmpty
+                                ? CenteredMessage(
+                                    text: l10n.t(AppStringKey.noOrbsYet),
+                                  )
+                                : GridView.count(
+                                    padding: EdgeInsets.zero,
+                                    crossAxisCount: columns,
+                                    crossAxisSpacing: gridPadding,
+                                    mainAxisSpacing: gridPadding,
+                                    mainAxisExtent: cardHeight,
+                                    children: [
+                                      for (final orb in orbs)
+                                        OrbCard(
+                                          orb: orb,
+                                          onNewSession: _openSession,
+                                        ),
+                                    ],
+                                  ),
+                          ),
+                          const SizedBox(width: zoneGap),
+                          Expanded(child: ImagePresetsSection()),
+                        ],
                       ),
-                      delegate: SliverChildBuilderDelegate(
-                        (context, index) => OrbCard(
-                          orb: orbs[index],
-                          onNewSession: _openSession,
+                    ),
+                  )
+                else ...[
+                  // The stacked layout (narrow, issue #917): the card grid
+                  // — the idiom the grid always used — then the Image
+                  // presets panel below it.
+                  if (orbs.isEmpty)
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: CenteredMessage(
+                        text: l10n.t(AppStringKey.noOrbsYet),
+                      ),
+                    )
+                  else
+                    SliverPadding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: gridPadding,
+                      ),
+                      sliver: SliverGrid(
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: columns,
+                          crossAxisSpacing: gridPadding,
+                          mainAxisSpacing: gridPadding,
+                          mainAxisExtent: cardHeight,
                         ),
-                        childCount: orbs.length,
+                        delegate: SliverChildBuilderDelegate(
+                          (context, index) => OrbCard(
+                            orb: orbs[index],
+                            onNewSession: _openSession,
+                          ),
+                          childCount: orbs.length,
+                        ),
                       ),
+                    ),
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        pagePadding,
+                        8,
+                        pagePadding,
+                        0,
+                      ),
+                      child: ImagePresetsSection(),
                     ),
                   ),
+                ],
+                // The invitation section (spec #846, issue #872) below the
+                // grid (issue #917): the projects without an image default
+                // — the persistent migration invitation. It owns its
+                // padding (hidden means zero footprint below the zones).
+                const SliverToBoxAdapter(child: InvitationSection()),
               ],
             );
           },
@@ -415,4 +545,12 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
       ),
     );
   }
+}
+
+/// The card grid's column count for a zone [width] (issue #917): whole
+/// cards per row, never fewer than one — the card width and the grid's
+/// cross spacing decide.
+int _gridColumns(double width) {
+  final columns = (width + gridPadding) ~/ (cardWidth + gridPadding);
+  return columns < 1 ? 1 : columns;
 }
