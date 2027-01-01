@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../bridge/events/bridge_event.dart';
 import '../../core/app/app_providers.dart';
 import '../../core/ui/centered_message.dart';
+import '../../core/ui/components/action_button.dart';
+import '../../core/ui/components/app_card.dart';
 import '../../core/ui/locale.dart';
 import '../../core/ui/theme.dart';
 import '../../settings/settings_providers.dart';
@@ -403,7 +405,7 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                 : maxWidth - 2 * gridPadding;
             final cellInnerWidth =
                 (zoneWidth - (columns - 1) * gridPadding) / columns -
-                2 * cardPadding;
+                2 * appCardPadding;
             final cardExtent = orbs.isEmpty
                 ? 0.0
                 : orbs
@@ -451,9 +453,9 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                         // style (issue #917): the longest label (FR
                         // `Reconstruire l'image`, 284px at the test font)
                         // still fits a narrow window.
-                        OutlinedButton.icon(
-                          key: const ValueKey('orbs-rebuild'),
-                          onPressed: state.rebuildBusy ? null : _rebuildImage,
+                        ActionButton(
+                          buttonKey: const ValueKey('orbs-rebuild'),
+                          variant: ActionButtonVariant.outlined,
                           icon: state.rebuildBusy
                               ? const SizedBox(
                                   width: 14,
@@ -463,13 +465,12 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                                   ),
                                 )
                               : const Icon(Icons.system_update_alt, size: 16),
-                          label: Text(
+                          compact: true,
+                          onPressed: state.rebuildBusy ? null : _rebuildImage,
+                          child: Text(
                             state.rebuildBusy
                                 ? l10n.t(AppStringKey.rebuilding)
                                 : l10n.t(AppStringKey.rebuildImage),
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            textStyle: const TextStyle(fontSize: 12),
                           ),
                         ),
                       ],

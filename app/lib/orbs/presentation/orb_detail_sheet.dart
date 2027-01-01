@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/components/status_pill.dart';
 import '../../core/ui/locale.dart';
 import '../../core/ui/theme.dart';
 import '../../settings/settings_providers.dart';
@@ -185,14 +186,7 @@ class _SessionRowTile extends StatelessWidget {
         children: [
           Row(
             children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  color: _stateColor(),
-                  shape: BoxShape.circle,
-                ),
-              ),
+              StatusDot(color: _stateColor()),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(

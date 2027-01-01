@@ -39,6 +39,9 @@ library;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/components/action_button.dart';
+import '../../core/ui/components/app_card.dart';
+import '../../core/ui/components/section_divider.dart';
 import '../../core/ui/locale.dart';
 import '../../core/ui/theme.dart';
 import '../../settings/settings_providers.dart';
@@ -59,14 +62,8 @@ class ImagePresetsSection extends ConsumerWidget {
     final scheme = Theme.of(context).colorScheme;
     // The bordered panel (issue #917): the presets stand in their own
     // surface — the right zone of the Orbs tab's two-zone layout.
-    return Container(
+    return AppCard(
       key: const ValueKey('image-presets-section'),
-      padding: const EdgeInsets.all(1.5 * mockupPadding),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: scheme.outlineVariant),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -88,12 +85,13 @@ class ImagePresetsSection extends ConsumerWidget {
               // natural width (232px at the test font) exceeds the panel's
               // inner width, collapsing the title to zero.
               Flexible(
-                child: OutlinedButton.icon(
-                  key: const ValueKey('new-preset'),
-                  onPressed: () => _openForm(context, ref),
+                child: ActionButton(
+                  buttonKey: const ValueKey('new-preset'),
+                  variant: ActionButtonVariant.outlined,
                   icon: const Icon(Icons.add, size: 16),
-                  label: Text(l10n.t(AppStringKey.newImagePreset)),
-                  style: _rowButtonStyle,
+                  compact: true,
+                  onPressed: () => _openForm(context, ref),
+                  child: Text(l10n.t(AppStringKey.newImagePreset)),
                 ),
               ),
             ],
@@ -124,15 +122,7 @@ class ImagePresetsSection extends ConsumerWidget {
               // room, the one rhythm every gap in the app carries (the rows
               // carry no vertical padding of their own, so the gap reads the
               // same as the orb card's danger divider).
-              if (index > 0)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: mockupSpacing),
-                  child: Divider(
-                    height: 1,
-                    thickness: 1,
-                    color: scheme.outlineVariant,
-                  ),
-                ),
+              if (index > 0) const SectionDivider(),
               Column(
                 key: ValueKey('image-preset-${presets[index].name}'),
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -162,30 +152,28 @@ class ImagePresetsSection extends ConsumerWidget {
                     alignment: WrapAlignment.end,
                     spacing: mockupSpacing,
                     children: [
-                      OutlinedButton(
-                        key: ValueKey(
+                      ActionButton(
+                        buttonKey: ValueKey(
                           'preset-action-${presets[index].name}-Edit',
                         ),
+                        variant: ActionButtonVariant.outlined,
+                        compact: true,
                         onPressed: () =>
                             _openForm(context, ref, existing: presets[index]),
-                        style: _rowButtonStyle,
                         child: Text(l10n.t(AppStringKey.editPreset)),
                       ),
                       // The delete action wears the danger color — the
                       // error scheme the orb card's Force delete reads in
                       // (the #917 follow-up) — while keeping the outlined
                       // shape the row's routine actions carry.
-                      OutlinedButton(
-                        key: ValueKey(
+                      ActionButton(
+                        buttonKey: ValueKey(
                           'preset-action-${presets[index].name}-Delete',
                         ),
+                        variant: ActionButtonVariant.danger,
+                        compact: true,
                         onPressed: () =>
                             _confirmDelete(context, ref, presets[index]),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: scheme.error,
-                          side: BorderSide(color: scheme.error),
-                          textStyle: const TextStyle(fontSize: 12),
-                        ),
                         child: Text(l10n.t(AppStringKey.deletePreset)),
                       ),
                     ],
@@ -267,13 +255,6 @@ class ImagePresetsSection extends ConsumerWidget {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 }
-
-/// The panel's buttons' small style (issue #917): the header's New preset
-/// action and the rows' Edit / Delete sit beside their text, small enough
-/// not to crowd the panel's narrow zone.
-final ButtonStyle _rowButtonStyle = OutlinedButton.styleFrom(
-  textStyle: const TextStyle(fontSize: 12),
-);
 
 /// The row's composition summary (issue #865): the Catalogue toolchains
 /// and services the preset picks, the free apt packages and sources on

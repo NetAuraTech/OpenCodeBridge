@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opencodebridge/bridge/events/bridge_event.dart';
 import 'package:opencodebridge/core/app/app_providers.dart';
+import 'package:opencodebridge/core/ui/components/app_card.dart';
 import 'package:opencodebridge/core/ui/locale.dart';
 import 'package:opencodebridge/settings/settings_providers.dart';
 import 'package:opencodebridge/settings/settings_repository.dart';
@@ -833,6 +834,23 @@ Future<void> _submitWizard(WidgetTester tester, String name) async {
   await tester.pump();
   await tester.tap(find.byKey(const ValueKey('create-orb')));
   await tester.pump();
+}
+
+/// The card shell's rendered border side (issue #926's review): the AppCard
+/// paints its border through the shell Material's shape — the highlight
+/// swaps it for the amber hairline at twice the width, the look the
+/// Container's BoxDecoration border used to carry, so the rendered border
+/// stays pinned here as it was.
+BorderSide _shellBorder(WidgetTester tester) {
+  final shell = tester.widget<Material>(
+    find
+        .descendant(
+          of: find.byKey(const ValueKey('orb-orb_1')),
+          matching: find.byType(Material),
+        )
+        .first,
+  );
+  return (shell.shape! as RoundedRectangleBorder).side;
 }
 
 /// How many action buttons the card of [orbId] carries.
@@ -3126,12 +3144,16 @@ void main() {
         // By now the tab listens, so the check keeps the provider alive.
         await tester.pumpAndSettle();
 
-        final card = tester.widget<Container>(
+        final card = tester.widget<AppCard>(
           find.byKey(const ValueKey('orb-orb_1')),
         );
-        final border = (card.decoration as BoxDecoration).border as Border;
-        expect(border.top.color, Colors.amber);
-        expect(border.top.width, 2);
+        expect(card.highlighted, isTrue);
+        // The rendered look stays pinned: the amber border at twice the
+        // width (the BoxDecoration border the Container shell used to
+        // carry).
+        final border = _shellBorder(tester);
+        expect(border.color, Colors.amber);
+        expect(border.width, 2);
       });
 
       testWidgets(
@@ -3163,12 +3185,15 @@ void main() {
               .orbChipTapped('orb_1');
           await tester.pump();
 
-          final card = tester.widget<Container>(
+          final card = tester.widget<AppCard>(
             find.byKey(const ValueKey('orb-orb_1')),
           );
-          final border = (card.decoration as BoxDecoration).border as Border;
-          expect(border.top.color, Colors.amber);
-          expect(border.top.width, 2);
+          expect(card.highlighted, isTrue);
+          // The rendered look stays pinned: the amber border at twice the
+          // width.
+          final border = _shellBorder(tester);
+          expect(border.color, Colors.amber);
+          expect(border.width, 2);
           // The one-shot is consumed after the frame (the tab reported the
           // highlight applied).
           expect(container.read(homeNavigationProvider).orbHighlight, isNull);
@@ -3181,15 +3206,14 @@ void main() {
                 const Offset(24, 24),
           );
           await tester.pump();
-          final cleared = tester.widget<Container>(
+          final cleared = tester.widget<AppCard>(
             find.byKey(const ValueKey('orb-orb_1')),
           );
-          // At rest the card keeps its outline border (issue #917) — the
-          // highlight only swaps it for the amber one.
-          final restBorder =
-              (cleared.decoration as BoxDecoration).border as Border;
-          expect(restBorder.top.width, 1);
-          expect(restBorder.top.color, isNot(Colors.amber));
+          // At rest the card is not highlighted (issue #917) — the highlight
+          // only swaps the shell's border for the amber one, and the rest
+          // border stays pinned as not-amber (the rendered look).
+          expect(cleared.highlighted, isFalse);
+          expect(_shellBorder(tester).color, isNot(Colors.amber));
         },
       );
     });

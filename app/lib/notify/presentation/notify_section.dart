@@ -16,11 +16,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/app/app_mode.dart';
+import '../../core/ui/components/app_card.dart';
+import '../../core/ui/components/labeled_field.dart';
 import '../../core/ui/locale.dart';
 import '../../core/ui/theme.dart';
 // Hide the `AppMode` notifier class: this file only wants the enum.
 import '../../core/app/app_providers.dart' hide AppMode;
-import '../../settings/presentation/settings_card.dart';
 import '../../settings/settings_providers.dart';
 import '../../settings/settings_repository.dart';
 import '../firebase_project.dart';
@@ -81,7 +82,7 @@ class _NotifySectionState extends ConsumerState<NotifySection> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SettingsCard(
+        AppCard(
           title: l10n.t(AppStringKey.notifications),
           child: Column(
             children: [
@@ -135,7 +136,7 @@ class _NotifySectionState extends ConsumerState<NotifySection> {
         // Quiet hours (issue #783): an explicit interval and timezone,
         // persisted and re-registered like the push toggles — the bridge's
         // fan-out then suppresses this device's push during the interval.
-        SettingsCard(
+        AppCard(
           title: l10n.t(AppStringKey.quietHoursTitle),
           child: _QuietHoursSection(
             settings: settings,
@@ -144,7 +145,7 @@ class _NotifySectionState extends ConsumerState<NotifySection> {
           ),
         ),
         const SizedBox(height: mockupSpacing),
-        SettingsCard(
+        AppCard(
           title: l10n.t(AppStringKey.pushSetupTitle),
           child: mode == AppMode.client
               ? _FirebaseProjectSection(
@@ -250,47 +251,33 @@ class _QuietHoursSectionState extends State<_QuietHoursSection> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Expanded(
-                child: SettingsField(
+                child: LabeledField(
                   fill: true,
                   label: widget.l10n.t(AppStringKey.quietHoursFrom),
                   child: TextField(
                     controller: _startController,
                     key: const ValueKey('quiet-hours-start'),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      filled: true,
-                      fillColor: settingsFieldFill(context),
-                      border: settingsFieldBorder(context),
-                      enabledBorder: settingsFieldBorder(context),
-                      focusedBorder: settingsFieldBorder(context),
-                    ),
+                    decoration: appFieldDecoration(context),
                     onSubmitted: _submitStart,
                   ),
                 ),
               ),
               const SizedBox(width: mockupSpacing),
               Expanded(
-                child: SettingsField(
+                child: LabeledField(
                   fill: true,
                   label: widget.l10n.t(AppStringKey.quietHoursTo),
                   child: TextField(
                     controller: _endController,
                     key: const ValueKey('quiet-hours-end'),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      filled: true,
-                      fillColor: settingsFieldFill(context),
-                      border: settingsFieldBorder(context),
-                      enabledBorder: settingsFieldBorder(context),
-                      focusedBorder: settingsFieldBorder(context),
-                    ),
+                    decoration: appFieldDecoration(context),
                     onSubmitted: _submitEnd,
                   ),
                 ),
               ),
               const SizedBox(width: mockupSpacing),
               Expanded(
-                child: SettingsField(
+                child: LabeledField(
                   fill: true,
                   label: widget.l10n.t(AppStringKey.quietHoursTimezone),
                   // The dropdown stands in the same outlined box as the text
@@ -303,7 +290,7 @@ class _QuietHoursSectionState extends State<_QuietHoursSection> {
                       horizontal: mockupPadding,
                     ),
                     decoration: BoxDecoration(
-                      color: settingsFieldFill(context),
+                      color: appFieldFill(context),
                       borderRadius: BorderRadius.circular(mockupButtonRadius),
                       border: Border.all(color: scheme.outlineVariant),
                     ),
@@ -406,18 +393,14 @@ class _FirebaseProjectSectionState extends State<_FirebaseProjectSection> {
         ),
         const SizedBox(height: mockupSpacing),
         // The field idiom: label above, outlined box (the mockup).
-        SettingsField(
+        LabeledField(
           label: 'google-services.json',
           child: TextField(
             controller: _controller,
             key: const ValueKey('push-project-field'),
             maxLines: 4,
-            decoration: InputDecoration(
-              filled: true,
-              fillColor: settingsFieldFill(context),
-              border: settingsFieldBorder(context),
-              enabledBorder: settingsFieldBorder(context),
-              focusedBorder: settingsFieldBorder(context),
+            decoration: appFieldDecoration(
+              context,
               // Without helperMaxLines the SDK truncates a helperText wider
               // than the field with an ellipsis (one line, cropped on a
               // phone); 4 lines keeps the whole sentence with text-scale
@@ -542,18 +525,14 @@ class _ServiceAccountSectionState extends State<_ServiceAccountSection> {
         ),
         const SizedBox(height: mockupSpacing),
         // The field idiom: label above, outlined box (the mockup).
-        SettingsField(
+        LabeledField(
           label: 'service-account.json',
           child: TextField(
             controller: _controller,
             key: const ValueKey('service-account-field'),
             maxLines: 4,
-            decoration: InputDecoration(
-              filled: true,
-              fillColor: settingsFieldFill(context),
-              border: settingsFieldBorder(context),
-              enabledBorder: settingsFieldBorder(context),
-              focusedBorder: settingsFieldBorder(context),
+            decoration: appFieldDecoration(
+              context,
               // Without helperMaxLines the SDK truncates a helperText wider
               // than the field with an ellipsis (one line, cropped on a
               // phone); 4 lines keeps the whole sentence with text-scale

@@ -2,6 +2,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/ui/components/action_button.dart';
+import '../../core/ui/components/app_card.dart';
+import '../../core/ui/components/section_divider.dart';
+import '../../core/ui/components/status_pill.dart';
 import '../../core/ui/locale.dart';
 import '../../core/ui/theme.dart';
 import '../../settings/settings_providers.dart';
@@ -17,19 +21,13 @@ import 'orb_detail_sheet.dart';
 const double gridPadding = mockupSpacing;
 const double cardWidth = 280;
 
-/// The card's inner padding (the app's padding unit at 1.5x, the same card
-/// padding every card in the app carries): the grid works the cell's inner
-/// width out of it when it sizes a cell from the card's content
-/// ([orbCardHeight]).
-const double cardPadding = 1.5 * mockupPadding;
-
 /// The card's deterministic row heights (the #917 follow-up): the grid
 /// sizes a card's cell to its content ([orbCardHeight]) instead of one
 /// fixed height that left a void under a stopped orb's buttons. Each row
 /// the card draws reports a fixed height here, each carrying slack over the
 /// rendered line (font metrics differ per platform); the slack lands in the
 /// actions row's Spacer, never as an overflow.
-const double cardPaddingHeight = 2 * cardPadding;
+const double cardPaddingHeight = 2 * appCardPadding;
 // The card's fixed rows, with slack over the rendered line in either font
 // environment (the test font's tap-target floor and the live font differ);
 // the slack lands as breathing room below the danger line, never as a void
@@ -112,22 +110,21 @@ class OrbCardState extends ConsumerState<OrbCard> {
       child: InkWell(
         onTap: () => _cardTap(orb),
         borderRadius: BorderRadius.circular(12),
-        child: Container(
+        // The card's tap ink stays off (issue #926's review): the shell
+        // Material would paint the splash where the opaque Container used
+        // to hide it — the card reads its tap through the highlight, not
+        // through ink.
+        splashFactory: NoSplash.splashFactory,
+        child: AppCard(
           key: ValueKey('orb-${orb.id}'),
           // The card sits flush in its grid cell: the grid's spacing carries
-          // the gap between cards (the app's gap unit, [mockupSpacing]) — a
-          // margin here would stack on the spacing and double the visible
-          // gap (the #917 follow-up: one rhythm, every gap reading the same).
-          padding: const EdgeInsets.all(cardPadding),
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(12),
-            // The bordered card (issue #917): the outline border at rest, the
-            // amber border while highlighted (the session → orb navigation).
-            border: state.highlight == orb.id
-                ? Border.all(color: Colors.amber, width: 2)
-                : Border.all(color: scheme.outlineVariant),
-          ),
+          // the gap between cards (the app's gap unit, [mockupSpacing]) — the
+          // shell adds no margin here that would stack on the spacing and
+          // double the visible gap (the #917 follow-up: one rhythm, every gap
+          // reading the same). The bordered shell (issue #917): the outline
+          // border at rest, the amber border while highlighted (the session →
+          // orb navigation).
+          highlighted: state.highlight == orb.id,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -145,13 +142,18 @@ class OrbCardState extends ConsumerState<OrbCard> {
                   ),
                   if (orb.pr?.isOpen == true && orb.pr!.url.isNotEmpty) ...[
                     const SizedBox(width: 4),
-                    _PrBadge(orb: orb, onTap: () => _openPr(orb.pr!.url)),
+                    StatusBadge(
+                      key: ValueKey('pr-${orb.id}'),
+                      icon: const Icon(Icons.link, size: 12),
+                      label: 'PR',
+                      onTap: () => _openPr(orb.pr!.url),
+                    ),
                   ],
                   const SizedBox(width: 6),
-                  _StatusPill(
+                  StatusPill(
                     key: ValueKey('orb-state-${orb.id}'),
-                    state: orb.state,
-                    l10n: _l10n,
+                    label: stateWord(orb.state, _l10n),
+                    color: stateColor(orb.state),
                   ),
                 ],
               ),
@@ -404,7 +406,7 @@ class OrbCardState extends ConsumerState<OrbCard> {
   /// controller guards on the in-flight set).
   ///
   /// The gating is the tickets' — issue #917's redesign only adds each action's
-  /// place in the hierarchy ([_ActionStyle]): the filled primary (New session
+  /// place in the hierarchy ([ActionButtonVariant]): the filled primary (New session
   /// while running, Wake while stopped), the outlined secondaries — Update
   /// before Stop, the mockup's reading order (the #917 follow-up) — and Force
   /// delete as the danger action.
@@ -435,15 +437,8 @@ class OrbCardState extends ConsumerState<OrbCard> {
   };
 }
 
-/// Where an action sits in the card's hierarchy (issue #917): the **filled
-/// primary** — the one action the state makes meaningful (New session while
-/// running, Wake while stopped) — the **outlined secondaries** (Stop, Update,
-/// Fresh state, Clean up), and the **danger** action (Force delete) alone at
-/// the bottom right, in the error color.
-enum _ActionStyle { filled, outlined, danger }
-
-/// One card action: the label, its place in the hierarchy ([_ActionStyle]),
-/// whether it is wired, and its handler.
+/// One card action: the label, its place in the hierarchy
+/// ([ActionButtonVariant]), whether it is wired, and its handler.
 class _CardAction {
   const _CardAction({
     required this.label,
@@ -453,7 +448,7 @@ class _CardAction {
   });
 
   final String label;
-  final _ActionStyle style;
+  final ActionButtonVariant style;
   final bool enabled;
   final VoidCallback? onPressed;
 }
@@ -471,14 +466,14 @@ enum _ActionKind {
 }
 
 /// One lifecycle action before its handler: the label, the hierarchy place
-/// ([_ActionStyle]), and the kind. The specs exist so the grid can size a
+/// ([ActionButtonVariant]), and the kind. The specs exist so the grid can size a
 /// card's cell from its content alone ([orbCardHeight]).
 class _CardActionSpec {
   const _CardActionSpec(this.kind, this.label, this.style);
 
   final _ActionKind kind;
   final String label;
-  final _ActionStyle style;
+  final ActionButtonVariant style;
 }
 
 /// The card's lifecycle actions (spec §9.5), gated by state: Stop and New
@@ -504,21 +499,21 @@ List<_CardActionSpec> _cardActionSpecs(
         state.waking.contains(orb.id)
             ? l10n.t(AppStringKey.waking)
             : l10n.t(AppStringKey.wake),
-        _ActionStyle.filled,
+        ActionButtonVariant.filled,
       ),
       _CardActionSpec(
         _ActionKind.update,
         state.updating.contains(orb.id)
             ? l10n.t(AppStringKey.updating)
             : l10n.t(AppStringKey.update),
-        _ActionStyle.outlined,
+        ActionButtonVariant.outlined,
       ),
       _CardActionSpec(
         _ActionKind.forceDelete,
         state.deleting.contains(orb.id)
             ? l10n.t(AppStringKey.deleting)
             : l10n.t(AppStringKey.forceDelete),
-        _ActionStyle.danger,
+        ActionButtonVariant.dangerText,
       ),
     ];
   }
@@ -532,28 +527,28 @@ List<_CardActionSpec> _cardActionSpecs(
         state.updating.contains(orb.id)
             ? l10n.t(AppStringKey.updating)
             : l10n.t(AppStringKey.update),
-        _ActionStyle.outlined,
+        ActionButtonVariant.outlined,
       ),
       _CardActionSpec(
         _ActionKind.newSession,
         state.creatingSession.contains(orb.id)
             ? l10n.t(AppStringKey.creating)
             : l10n.t(AppStringKey.newSession),
-        _ActionStyle.filled,
+        ActionButtonVariant.filled,
       ),
       _CardActionSpec(
         _ActionKind.stop,
         state.stopping.contains(orb.id)
             ? l10n.t(AppStringKey.stopping)
             : l10n.t(AppStringKey.stop),
-        _ActionStyle.outlined,
+        ActionButtonVariant.outlined,
       ),
       _CardActionSpec(
         _ActionKind.forceDelete,
         state.deleting.contains(orb.id)
             ? l10n.t(AppStringKey.deleting)
             : l10n.t(AppStringKey.forceDelete),
-        _ActionStyle.danger,
+        ActionButtonVariant.dangerText,
       ),
     ];
   }
@@ -564,14 +559,14 @@ List<_CardActionSpec> _cardActionSpecs(
         state.deleting.contains(orb.id)
             ? l10n.t(AppStringKey.deleting)
             : l10n.t(AppStringKey.forceDelete),
-        _ActionStyle.danger,
+        ActionButtonVariant.dangerText,
       ),
       _CardActionSpec(
         _ActionKind.freshState,
         state.freshStating.contains(orb.id)
             ? l10n.t(AppStringKey.starting)
             : l10n.t(AppStringKey.freshState),
-        _ActionStyle.outlined,
+        ActionButtonVariant.outlined,
       ),
     ];
   }
@@ -586,7 +581,7 @@ List<_CardActionSpec> _cardActionSpecs(
         state.deleting.contains(orb.id)
             ? l10n.t(AppStringKey.deleting)
             : l10n.t(AppStringKey.forceDelete),
-        _ActionStyle.danger,
+        ActionButtonVariant.dangerText,
       ),
     ];
   }
@@ -595,7 +590,7 @@ List<_CardActionSpec> _cardActionSpecs(
       _CardActionSpec(
         _ActionKind.clean,
         l10n.t(AppStringKey.cleanup),
-        _ActionStyle.outlined,
+        ActionButtonVariant.outlined,
       ),
     ];
   }
@@ -632,13 +627,13 @@ double orbCardHeight(
   if (specs.isNotEmpty) {
     h += mockupSpacing; // the gap under the header
     final primary = specs
-        .where((spec) => spec.style != _ActionStyle.danger)
+        .where((spec) => spec.style != ActionButtonVariant.dangerText)
         .toList();
     final lines = _actionLines(primary, innerWidth).length;
     if (lines > 0) {
       h += lines * cardActionLineHeight + (lines - 1) * cardActionLineGap;
     }
-    if (specs.any((spec) => spec.style == _ActionStyle.danger)) {
+    if (specs.any((spec) => spec.style == ActionButtonVariant.dangerText)) {
       h += cardDangerHeight;
     }
   }
@@ -711,13 +706,12 @@ class _ActionsRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final primary = <_CardAction>[
-      ...actions.where((a) => a.style == _ActionStyle.filled),
-      ...actions.where((a) => a.style == _ActionStyle.outlined),
+      ...actions.where((a) => a.style == ActionButtonVariant.filled),
+      ...actions.where((a) => a.style == ActionButtonVariant.outlined),
     ];
     final danger = actions
-        .where((a) => a.style == _ActionStyle.danger)
+        .where((a) => a.style == ActionButtonVariant.dangerText)
         .toList();
     // The primary buttons are chunked into fixed-height lines at the
     // card's inner width (the constraints this row is given): the same
@@ -742,7 +736,17 @@ class _ActionsRow extends StatelessWidget {
                   children: [
                     for (var j = 0; j < lines[i].length; j++) ...[
                       if (j > 0) const SizedBox(width: mockupSpacing),
-                      _ActionButton(action: lines[i][j], orb: orb),
+                      ActionButton(
+                        buttonKey: ValueKey(
+                          'orb-action-${orb.id}-${lines[i][j].label}',
+                        ),
+                        variant: lines[i][j].style,
+                        compact: true,
+                        onPressed: lines[i][j].enabled
+                            ? lines[i][j].onPressed
+                            : null,
+                        child: Text(lines[i][j].label),
+                      ),
                     ],
                   ],
                 ),
@@ -759,19 +763,22 @@ class _ActionsRow extends StatelessWidget {
             // the mockup). The divider breathes at the app's gap unit
             // ([mockupSpacing]), the one rhythm every gap in the app carries.
             if (danger.isNotEmpty) ...[
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: mockupSpacing),
-                child: Divider(
-                  height: 1,
-                  thickness: 1,
-                  color: scheme.outlineVariant,
-                ),
-              ),
+              const SectionDivider(),
               Align(
                 alignment: Alignment.centerRight,
                 child: SizedBox(
                   height: cardActionLineHeight,
-                  child: _DangerButton(action: danger.first, orb: orb),
+                  child: ActionButton(
+                    buttonKey: ValueKey(
+                      'orb-action-${orb.id}-${danger.first.label}',
+                    ),
+                    variant: ActionButtonVariant.dangerText,
+                    compact: true,
+                    onPressed: danger.first.enabled
+                        ? danger.first.onPressed
+                        : null,
+                    child: Text(danger.first.label),
+                  ),
                 ),
               ),
             ],
@@ -780,138 +787,6 @@ class _ActionsRow extends StatelessWidget {
       },
     );
   }
-}
-
-/// The card's filled or outlined action (issue #917): a small button — the
-/// label wraps inside the button rather than overflowing the card — the
-/// primary filled, the secondaries outlined.
-class _ActionButton extends StatelessWidget {
-  const _ActionButton({required this.action, required this.orb});
-
-  final _CardAction action;
-  final OrbRecord orb;
-
-  @override
-  Widget build(BuildContext context) {
-    // The card's button family is explicit here (compact height, roomy label
-    // margin — the #917 follow-up's mockup weight): the widget test pumps a
-    // stock MaterialApp, where the theme's token would not apply and the
-    // M3 default 40px buttons would overflow the fixed card height.
-    const minimumSize = Size(0, 32);
-    const padding = EdgeInsets.symmetric(horizontal: 18, vertical: 8);
-    if (action.style == _ActionStyle.filled) {
-      return FilledButton(
-        key: ValueKey('orb-action-${orb.id}-${action.label}'),
-        style: FilledButton.styleFrom(
-          textStyle: cardButtonTextStyle,
-          minimumSize: minimumSize,
-          padding: padding,
-        ),
-        onPressed: action.enabled ? action.onPressed : null,
-        child: Text(action.label),
-      );
-    }
-    return OutlinedButton(
-      key: ValueKey('orb-action-${orb.id}-${action.label}'),
-      style: OutlinedButton.styleFrom(
-        textStyle: cardButtonTextStyle,
-        minimumSize: minimumSize,
-        padding: padding,
-      ),
-      onPressed: action.enabled ? action.onPressed : null,
-      child: Text(action.label),
-    );
-  }
-}
-
-/// The danger action (issue #917): Force delete — the one destructive
-/// action, always the last button, bottom-right, in the error color (a plain
-/// text button, so the danger reads as a risk and not as a routine action).
-class _DangerButton extends StatelessWidget {
-  const _DangerButton({required this.action, required this.orb});
-
-  final _CardAction action;
-  final OrbRecord orb;
-
-  @override
-  Widget build(BuildContext context) {
-    return TextButton(
-      key: ValueKey('orb-action-${orb.id}-${action.label}'),
-      style: TextButton.styleFrom(
-        foregroundColor: Theme.of(context).colorScheme.error,
-        textStyle: cardButtonTextStyle,
-        minimumSize: const Size(0, 32),
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-      ),
-      onPressed: action.enabled ? action.onPressed : null,
-      child: Text(action.label),
-    );
-  }
-}
-
-/// The status pill (issue #917): the state word on a rounded chip — the
-/// background a low-opacity tint of the state color, the text the state
-/// color ([stateColor]). It replaces the state dot and the separate
-/// state-word row; the state detail stays its own line below.
-class _StatusPill extends StatelessWidget {
-  const _StatusPill({super.key, required this.state, required this.l10n});
-
-  final String state;
-  final AppLocalizations l10n;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = stateColor(state);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        stateWord(state, l10n),
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w500,
-          color: color,
-        ),
-      ),
-    );
-  }
-}
-
-/// The PR badge (spec §9.1): rendered when the PR is open; tapping it opens
-/// the PR in an external browser.
-class _PrBadge extends StatelessWidget {
-  const _PrBadge({required this.orb, required this.onTap});
-
-  final OrbRecord orb;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => InkWell(
-    key: ValueKey('pr-${orb.id}'),
-    onTap: onTap,
-    borderRadius: BorderRadius.circular(8),
-    child: Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.tertiaryContainer,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: const Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.link, size: 12),
-          SizedBox(width: 3),
-          Text(
-            'PR',
-            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
-          ),
-        ],
-      ),
-    ),
-  );
 }
 
 /// The orb's state word on the card (spec §9.4): read from the state machine's

@@ -3,6 +3,10 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../bridge/events/bridge_event.dart';
+import '../../core/ui/components/action_button.dart';
+import '../../core/ui/components/app_card.dart';
+import '../../core/ui/components/section_divider.dart';
+import '../../core/ui/components/status_pill.dart';
 import '../../core/ui/locale.dart';
 import '../../core/ui/theme.dart';
 import '../../sessions/events_client.dart';
@@ -10,6 +14,7 @@ import '../docker_repository.dart';
 import '../model/container.dart';
 import '../model/inspect.dart';
 import '../model/stats.dart';
+import 'container_list.dart';
 import 'log_view.dart';
 
 /// The header action order (the #918 follow-up's mockup): start, restart,
@@ -27,16 +32,6 @@ const double _twoColumnMinWidth = 720;
 
 /// The log area's height inside the detail's tall Journaux card.
 const double _detailLogHeight = 460;
-
-/// The detail card titles (Metrics / Inspect / Journaux): the mockup's
-/// semibold heading.
-const TextStyle _cardTitleStyle = TextStyle(
-  fontSize: 15,
-  fontWeight: FontWeight.w600,
-);
-
-/// The card footer buttons (load/refresh): the mockup's compact label.
-const TextStyle _cardButtonStyle = TextStyle(fontSize: 12);
 
 /// The detail for one container (issue #21): the state, the
 /// start/stop/restart actions, and the live log stream with the keyword
@@ -284,7 +279,11 @@ class _DockerContainerDetailScreenState
                           style: Theme.of(context).textTheme.titleLarge,
                         ),
                         const SizedBox(width: mockupSpacing),
-                        _StateBadge(state: _container.state, l10n: _l10n),
+                        StatusPill(
+                          key: ValueKey('state-${_container.state.wire}'),
+                          label: _l10n.dockerState(_container.state),
+                          color: stateColor(_container.state),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 4),
@@ -372,21 +371,36 @@ class _DockerContainerDetailScreenState
     );
   }
 
-  /// One header action button, bound to the container's state gate.
-  Widget _actionButton(DockerAction action) => _ActionButton(
-    action: action,
-    busy: _busy == action,
-    enabled: _can(action),
-    onPressed: () => _act(action),
-    l10n: _l10n,
-  );
+  /// One header action button, bound to the container's state gate: disabled
+  /// while the container's state does not admit the action or while an action
+  /// is in flight (then the button shows progress). The stop action carries
+  /// the danger idiom (the #918 follow-up's mockup), the rest the outlined
+  /// secondary.
+  Widget _actionButton(DockerAction action) {
+    final busy = _busy == action;
+    return ActionButton(
+      variant: action == DockerAction.stop
+          ? ActionButtonVariant.danger
+          : ActionButtonVariant.outlined,
+      compact: true,
+      buttonKey: ValueKey('docker-action-${action.wire}'),
+      onPressed: busy || !_can(action) ? null : () => _act(action),
+      child: busy
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : Text(_l10n.dockerActionLabel(action)),
+    );
+  }
 
   /// The metrics card (issue #768): the three cells side by side once a
   /// snapshot has landed, the load/refresh button at the bottom.
   Widget _metricsCard() {
     final scheme = Theme.of(context).colorScheme;
     final stats = _stats;
-    return _DetailCard(
+    return AppCard(
       title: _l10n.t(AppStringKey.dockerMetrics),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -429,10 +443,11 @@ class _DockerContainerDetailScreenState
             ),
             const SizedBox(height: mockupSpacing),
           ],
-          OutlinedButton(
-            key: const ValueKey('docker-stats-load'),
+          ActionButton(
+            variant: ActionButtonVariant.outlined,
+            compact: true,
+            buttonKey: const ValueKey('docker-stats-load'),
             onPressed: _statsLoading ? null : _loadStats,
-            style: OutlinedButton.styleFrom(textStyle: _cardButtonStyle),
             child: _statsLoading
                 ? const SizedBox(
                     width: 16,
@@ -457,7 +472,7 @@ class _DockerContainerDetailScreenState
   Widget _inspectCard() {
     final scheme = Theme.of(context).colorScheme;
     final inspect = _inspect;
-    return _DetailCard(
+    return AppCard(
       title: _l10n.t(AppStringKey.dockerInspect),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -499,10 +514,11 @@ class _DockerContainerDetailScreenState
             ),
             const SizedBox(height: mockupSpacing),
           ],
-          OutlinedButton(
-            key: const ValueKey('docker-inspect-load'),
+          ActionButton(
+            variant: ActionButtonVariant.outlined,
+            compact: true,
+            buttonKey: const ValueKey('docker-inspect-load'),
             onPressed: _inspectLoading ? null : _loadInspect,
-            style: OutlinedButton.styleFrom(textStyle: _cardButtonStyle),
             child: _inspectLoading
                 ? const SizedBox(
                     width: 16,
@@ -522,7 +538,7 @@ class _DockerContainerDetailScreenState
 
   /// The tall Journaux card (the #918 follow-up): the log view at the
   /// detail's fixed log height.
-  Widget _logCard() => _DetailCard(
+  Widget _logCard() => AppCard(
     title: _l10n.t(AppStringKey.dockerLogs),
     child: DockerLogView(
       repository: widget.repository,
@@ -531,51 +547,6 @@ class _DockerContainerDetailScreenState
       l10n: _l10n,
     ),
   );
-}
-
-/// One start/stop/restart action button (issue #21). Disabled while the
-/// container's state does not admit the action or while an action is in
-/// flight (then the button shows progress). Natural width with the
-/// button family's compact 12px label; the stop action carries the danger
-/// idiom (the #918 follow-up's mockup).
-class _ActionButton extends StatelessWidget {
-  const _ActionButton({
-    required this.action,
-    required this.busy,
-    required this.enabled,
-    required this.onPressed,
-    required this.l10n,
-  });
-
-  final DockerAction action;
-  final bool busy;
-  final bool enabled;
-  final VoidCallback onPressed;
-  final AppLocalizations l10n;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final danger = action == DockerAction.stop;
-    return OutlinedButton(
-      key: ValueKey('docker-action-${action.wire}'),
-      onPressed: busy || !enabled ? null : onPressed,
-      style: danger
-          ? OutlinedButton.styleFrom(
-              textStyle: const TextStyle(fontSize: 12),
-              foregroundColor: scheme.error,
-              side: BorderSide(color: scheme.error),
-            )
-          : OutlinedButton.styleFrom(textStyle: const TextStyle(fontSize: 12)),
-      child: busy
-          ? const SizedBox(
-              width: 16,
-              height: 16,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : Text(l10n.dockerActionLabel(action)),
-    );
-  }
 }
 
 /// One metric row in the container detail (issue #768): the label and its
@@ -627,80 +598,6 @@ String _formatNetwork(AppLocalizations l10n, DockerStats stats) {
   }
   return '↓ ${l10n.formatBytes(stats.networkRxBytes)} · '
       '↑ ${l10n.formatBytes(stats.networkTxBytes)}';
-}
-
-/// The container's state as a color dot: green while running, amber paused,
-/// blue while restarting, red on death, grey otherwise.
-Color _stateColor(DockerState state) => switch (state) {
-  DockerState.running => Colors.green,
-  DockerState.paused => Colors.orange,
-  DockerState.restarting => Colors.blue,
-  DockerState.dead => Colors.red,
-  _ => Colors.grey,
-};
-
-/// The state badge of the detail: the approved orb pill idiom — a low-tint
-/// background at full radius, the state word in its color, no dot (the
-/// #918 follow-up).
-class _StateBadge extends StatelessWidget {
-  const _StateBadge({required this.state, required this.l10n});
-
-  final DockerState state;
-  final AppLocalizations l10n;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = _stateColor(state);
-    return Container(
-      key: ValueKey('state-${state.wire}'),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        l10n.dockerState(state),
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w500,
-          color: color,
-        ),
-      ),
-    );
-  }
-}
-
-/// The detail's card shell (the #918 follow-up): the same surface as the
-/// tab's cards — low surface, hairline border, 12px radius — with the
-/// mockup's semibold title over the content.
-class _DetailCard extends StatelessWidget {
-  const _DetailCard({required this.title, required this.child});
-
-  final String title;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        border: Border.all(color: scheme.outlineVariant),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(1.5 * mockupPadding),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: _cardTitleStyle),
-            const SizedBox(height: mockupSpacing),
-            child,
-          ],
-        ),
-      ),
-    );
-  }
 }
 
 /// One metrics cell (the mockup): the label over the value, in a third of
@@ -760,6 +657,10 @@ class _InspectExpandableState extends State<_InspectExpandable> {
         InkWell(
           onTap: () => setState(() => _open = !_open),
           borderRadius: BorderRadius.circular(mockupButtonRadius),
+          // The header's tap ink stays off (issue #926's review): the card
+          // shell Material would paint the splash where the opaque Container
+          // used to hide it — the header reads its tap through the chevron.
+          splashFactory: NoSplash.splashFactory,
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 4),
             child: Row(
@@ -793,15 +694,7 @@ class _InspectExpandableState extends State<_InspectExpandable> {
             )
           else
             for (var i = 0; i < widget.entries.length; i++) ...[
-              if (i > 0)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: mockupSpacing),
-                  child: Divider(
-                    height: 1,
-                    thickness: 1,
-                    color: scheme.outlineVariant,
-                  ),
-                ),
+              if (i > 0) const SectionDivider(),
               Padding(
                 padding: const EdgeInsets.only(left: 12, top: 2, bottom: 2),
                 child: Text(

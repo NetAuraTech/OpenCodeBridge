@@ -37,6 +37,8 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/components/action_button.dart';
+import '../../core/ui/components/app_card.dart';
 import '../../core/ui/locale.dart';
 import '../../core/ui/theme.dart';
 import '../../settings/settings_providers.dart';
@@ -94,14 +96,8 @@ class InvitationSection extends ConsumerWidget {
       ),
       // The bordered card (issue #917): the invitation stands in its own
       // surface below the card grid.
-      child: Container(
+      child: AppCard(
         key: const ValueKey('invitation-section'),
-        padding: const EdgeInsets.all(1.5 * mockupPadding),
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: scheme.outlineVariant),
-        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -114,6 +110,10 @@ class InvitationSection extends ConsumerWidget {
               key: const ValueKey('invitation-toggle'),
               onTap: () =>
                   ref.read(orbInvitationProvider.notifier).toggleCollapsed(),
+              // The section's tap ink stays off (issue #926's review): the
+              // shell Material would paint the splash where the opaque
+              // Container used to hide it.
+              splashFactory: NoSplash.splashFactory,
               child: Row(
                 children: [
                   Icon(
@@ -150,6 +150,9 @@ class InvitationSection extends ConsumerWidget {
             InkWell(
               key: const ValueKey('invitation-tutorial-trigger'),
               onTap: () => showImagePresetTutorial(context),
+              // The section's tap ink stays off (issue #926's review), as
+              // on the fold toggle above.
+              splashFactory: NoSplash.splashFactory,
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Text(
@@ -249,17 +252,13 @@ class _InvitationMiniCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Container(
+    return AppCard(
       key: ValueKey('invitation-project-${project.id}'),
-      padding: const EdgeInsets.all(1.5 * mockupPadding),
-      decoration: BoxDecoration(
-        // The same grey as the section card around it (the #917 follow-up,
-        // the mockup): the border carries the card's outline, the fill
-        // blends into the section's surface.
-        color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: scheme.outlineVariant),
-      ),
+      // The same grey as the section card around it (the #917 follow-up,
+      // the mockup): the border carries the card's outline, the fill
+      // blends into the section's surface. The mini-card sits a step
+      // tighter than the section card around it (radius 10 against 12).
+      radius: 10,
       child: Column(
         // The children read left-aligned and size to their content (the
         // #917 follow-up): the name, the path and the action sit at the
@@ -282,16 +281,11 @@ class _InvitationMiniCard extends StatelessWidget {
             style: TextStyle(fontSize: 12, color: scheme.outline),
           ),
           const SizedBox(height: mockupSpacing),
-          OutlinedButton(
-            key: ValueKey('invitation-wizard-${project.id}'),
+          ActionButton(
+            buttonKey: ValueKey('invitation-wizard-${project.id}'),
+            variant: ActionButtonVariant.outlined,
+            compact: true,
             onPressed: onOpenWizard,
-            // The same small style as the panel's row buttons (issue
-            // #917): the theme carries the shape, padding and compact
-            // height, the widget the text size — the button reads like the
-            // rest of the app's button family (the #917 follow-up).
-            style: OutlinedButton.styleFrom(
-              textStyle: const TextStyle(fontSize: 12),
-            ),
             child: Text(l10n.t(AppStringKey.invitationOpenWizard)),
           ),
         ],
