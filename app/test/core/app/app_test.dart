@@ -12,6 +12,7 @@ import 'package:opencodebridge/core/app/app_mode.dart';
 // name; this file wants the enum only.
 import 'package:opencodebridge/core/app/app_providers.dart' hide AppMode;
 import 'package:opencodebridge/core/app/bridge_launcher.dart';
+import 'package:opencodebridge/core/app/home_shell.dart';
 import 'package:opencodebridge/core/net/bridge_base_providers.dart';
 import 'package:opencodebridge/core/net/client_pool.dart';
 import 'package:opencodebridge/core/net/connection_monitor.dart';
@@ -694,7 +695,7 @@ void main() {
         // Settings: the Theme section is first, with the three choices.
         await tester.tap(
           find.descendant(
-            of: find.byType(NavigationBar),
+            of: find.byType(HomeBottomBar),
             matching: find.text('Settings'),
           ),
         );

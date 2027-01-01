@@ -99,13 +99,22 @@ void main() {
       // Settings item — inside the bar, vertically centred on it (the
       // 80 px bar's centre is y=560 on the 800x600 test surface, the dot's
       // centre 8 + 10 px from the right edge: the indicator is 12 px wide
-      // with a 4 px side margin, positioned 8 px from the screen edge).
+      // with a 4 px side margin, positioned 8 px from the screen edge). The
+      // bar itself is the mockup's pill bar (issue #919), keeping the same
+      // 80 px geometry.
       expect(find.byType(AppBar), findsNothing);
       final dot = tester.getCenter(
         find.byKey(const Key('connection-indicator-dot')),
       );
       expect(dot.dy, closeTo(560, 1));
       expect(dot.dx, closeTo(782, 1));
+
+      // The bar wears the selected tab (issue #919): Sessions is the
+      // default selection.
+      expect(
+        tester.widget<HomeBottomBar>(find.byType(HomeBottomBar)).selectedIndex,
+        0,
+      );
 
       // The Sessions tab is the default body; without a tunnel URL it
       // points at Settings.
@@ -121,6 +130,11 @@ void main() {
       expect(
         find.text('No bridge configured. Set the tunnel URL in Settings.'),
         findsOneWidget,
+      );
+      // The bar follows the tap (issue #919): Docker is the selection.
+      expect(
+        tester.widget<HomeBottomBar>(find.byType(HomeBottomBar)).selectedIndex,
+        2,
       );
 
       // Switch to the Settings tab. The Theme section (issue #49) grew
@@ -364,7 +378,7 @@ void main() {
       );
 
       int selectedTab() => tester
-          .widget<NavigationBar>(find.byType(NavigationBar))
+          .widget<HomeBottomBar>(find.byType(HomeBottomBar))
           .selectedIndex;
 
       // The shell is up (the Sessions tab by default). A tapped

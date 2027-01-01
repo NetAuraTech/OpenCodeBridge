@@ -59,7 +59,8 @@ class SessionList extends StatelessWidget {
   final VoidCallback onNewProject;
 
   /// A project group's New session action (spec §5, fill-in †): creates a
-  /// session directly in the group's project, no picker.
+  /// session directly in the group's project, no picker. Issue #919 moved
+  /// its trigger into the group's header — the compact "+" icon button.
   final ValueChanged<String> onCreateInProject;
 
   /// Flips the surface between **Active** and **Archived** (issue #235): a
@@ -188,19 +189,15 @@ class SessionList extends StatelessWidget {
                   : l10n.t(AppStringKey.noSessionsYet),
             ),
           for (final group in _groupByProject(rows))
-            ExpansionTile(
+            _ProjectGroupTile(
               key: ValueKey('project-${group.project.id}'),
-              initiallyExpanded: true,
-              title: Text(group.project.name),
-              subtitle: Text(_groupSubtitle(group, l10n)),
+              project: group.project,
+              subtitle: _groupSubtitle(group, l10n),
+              showingArchived: showingArchived,
+              busy: state.newSessionBusy,
+              l10n: l10n,
+              onCreateInProject: onCreateInProject,
               children: [
-                if (!showingArchived)
-                  _GroupNewSessionButton(
-                    l10n: l10n,
-                    projectId: group.project.id,
-                    busy: state.newSessionBusy,
-                    onPressed: () => onCreateInProject(group.project.id),
-                  ),
                 for (final s in group.sessions)
                   SessionRow(
                     session: s,
@@ -585,37 +582,89 @@ class _SearchFieldState extends State<_SearchField> {
   );
 }
 
-/// A project group's New session action (spec §5, fill-in †): creates a
-/// session directly in the group's project, no picker.
-class _GroupNewSessionButton extends StatelessWidget {
-  const _GroupNewSessionButton({
-    required this.l10n,
-    required this.projectId,
+/// One project group's collapsible tile (issue #919's mockup): the header
+/// row carries the group's New session action itself — a compact **"+"**
+/// icon button right of the title, before the chevron — so creating in the
+/// project is one tap from the group's own header, no expansion needed (the
+/// action it runs is the same the in-list button ran: [SessionList.onCreateInProject],
+/// no picker). The header stays tap-to-toggle (the whole row), and the "+"
+/// absorbs its own taps; the Archived surface hides it (its rows are
+/// archived — creating there is not the surface's job). A create in flight
+/// anywhere in the list disables it and shows the spinner, like the global
+/// button's busy gate.
+class _ProjectGroupTile extends StatefulWidget {
+  const _ProjectGroupTile({
+    super.key,
+    required this.project,
+    required this.subtitle,
+    required this.showingArchived,
     required this.busy,
-    required this.onPressed,
+    required this.l10n,
+    required this.onCreateInProject,
+    required this.children,
   });
 
-  final AppLocalizations l10n;
-  final String projectId;
+  final SessionProject project;
+  final String subtitle;
+
+  /// The Archived surface is shown: the group's "+" is hidden with the
+  /// surface's rows.
+  final bool showingArchived;
+
+  /// A create is in flight: the "+" is disabled and shows the spinner.
   final bool busy;
-  final VoidCallback onPressed;
+
+  final AppLocalizations l10n;
+
+  /// The group's New session action: creates a session directly in
+  /// [project]'s directory, no picker (spec §5, fill-in †).
+  final ValueChanged<String> onCreateInProject;
+
+  /// The group's session rows.
+  final List<Widget> children;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    key: ValueKey('session-new-$projectId'),
-    padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-    child: TextButton.icon(
-      onPressed: busy ? null : onPressed,
-      icon: busy
-          ? const SizedBox(
-              width: 12,
-              height: 12,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : const Icon(Icons.add, size: 18),
-      label: Text(
-        busy ? l10n.t(AppStringKey.creating) : l10n.t(AppStringKey.newSession),
-      ),
+  State<_ProjectGroupTile> createState() => _ProjectGroupTileState();
+}
+
+class _ProjectGroupTileState extends State<_ProjectGroupTile> {
+  /// The header's open state (the chevron's icon follows it); the tile
+  /// starts open, like the flat list it replaces. The tile owns the
+  /// animation ([ExpansionTile] does); this only mirrors its verdict for
+  /// the static chevron the custom trailing draws.
+  bool _expanded = true;
+
+  @override
+  Widget build(BuildContext context) => ExpansionTile(
+    initiallyExpanded: true,
+    title: Text(widget.project.name),
+    subtitle: Text(widget.subtitle),
+    onExpansionChanged: (expanded) => setState(() => _expanded = expanded),
+    // The group's own controls, right of the title: the "+" (the New
+    // session action) then the chevron. The IconButton absorbs its own
+    // taps — the header's tap-to-toggle stays on the rest of the row.
+    trailing: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (!widget.showingArchived)
+          IconButton(
+            key: ValueKey('session-new-${widget.project.id}'),
+            tooltip: widget.l10n.t(AppStringKey.newSession),
+            visualDensity: VisualDensity.compact,
+            onPressed: widget.busy
+                ? null
+                : () => widget.onCreateInProject(widget.project.id),
+            icon: widget.busy
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.add, size: 18),
+          ),
+        Icon(_expanded ? Icons.expand_less : Icons.expand_more),
+      ],
     ),
+    children: widget.children,
   );
 }

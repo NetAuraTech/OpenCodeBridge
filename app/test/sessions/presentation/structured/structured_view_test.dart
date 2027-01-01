@@ -1637,7 +1637,7 @@ void main() {
       // The Send button is now the Stop control (issue #199): present in the
       // prompt bar's action position (the header's Stop is gone). A tool in
       // flight means the turn is Active, so the control is enabled.
-      final stop = tester.widget<IconButton>(
+      final stop = tester.widget<OutlinedButton>(
         find.byKey(const ValueKey('structured-stop')),
       );
       expect(stop.onPressed, isNotNull);
@@ -2252,7 +2252,9 @@ void main() {
         expect(find.byKey(const ValueKey('structured-stop')), findsOneWidget);
         expect(
           tester
-              .widget<IconButton>(find.byKey(const ValueKey('structured-stop')))
+              .widget<OutlinedButton>(
+                find.byKey(const ValueKey('structured-stop')),
+              )
               .onPressed,
           isNull,
         );
@@ -2265,7 +2267,9 @@ void main() {
         expect(find.byKey(const ValueKey('structured-stop')), findsOneWidget);
         expect(
           tester
-              .widget<IconButton>(find.byKey(const ValueKey('structured-stop')))
+              .widget<OutlinedButton>(
+                find.byKey(const ValueKey('structured-stop')),
+              )
               .onPressed,
           isNotNull,
         );
@@ -2283,7 +2287,9 @@ void main() {
         expect(find.byKey(const ValueKey('structured-stop')), findsOneWidget);
         expect(
           tester
-              .widget<IconButton>(find.byKey(const ValueKey('structured-stop')))
+              .widget<OutlinedButton>(
+                find.byKey(const ValueKey('structured-stop')),
+              )
               .onPressed,
           isNotNull,
         );
@@ -2296,7 +2302,9 @@ void main() {
         expect(find.byKey(const ValueKey('structured-stop')), findsOneWidget);
         expect(
           tester
-              .widget<IconButton>(find.byKey(const ValueKey('structured-stop')))
+              .widget<OutlinedButton>(
+                find.byKey(const ValueKey('structured-stop')),
+              )
               .onPressed,
           isNull,
         );
@@ -2377,7 +2385,9 @@ void main() {
         // the busy spinner).
         expect(
           tester
-              .widget<IconButton>(find.byKey(const ValueKey('structured-stop')))
+              .widget<OutlinedButton>(
+                find.byKey(const ValueKey('structured-stop')),
+              )
               .onPressed,
           isNotNull,
         );
@@ -2405,7 +2415,9 @@ void main() {
         // — a second tap sends nothing.
         expect(
           tester
-              .widget<IconButton>(find.byKey(const ValueKey('structured-stop')))
+              .widget<OutlinedButton>(
+                find.byKey(const ValueKey('structured-stop')),
+              )
               .onPressed,
           isNull,
         );
@@ -2670,7 +2682,9 @@ void main() {
         expect(find.byKey(const ValueKey('structured-stop')), findsOneWidget);
         expect(
           tester
-              .widget<IconButton>(find.byKey(const ValueKey('structured-stop')))
+              .widget<OutlinedButton>(
+                find.byKey(const ValueKey('structured-stop')),
+              )
               .onPressed,
           isNull,
         );

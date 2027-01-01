@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -23,27 +22,16 @@ import 'move_to_orb_dialog.dart';
 import 'new_project_dialog.dart';
 import 'session_list.dart';
 
-/// The responsive breakpoint (issue #133): at or above this many logical
-/// pixels the sessions sidebar is a persistent, collapsible column (issues
-/// #131/#132); below it the sidebar stops occupying layout space — the detail
-/// pane fills the width and the sidebar opens as an overlay drawer from the
-/// top bar (with a scrim behind it). Driven by the layout width, not device
-/// metrics, so it behaves like a responsive website and is testable at any
-/// surface size. 600 covers phone-sized screens (Android first, e.g. ~360
-/// logical wide in portrait) while still fitting the two panes side by side
-/// on a phone held in landscape (~600+).
+/// The responsive breakpoint (issues #131/#133, reshaped by #919): at or
+/// above this many logical pixels the sessions sidebar is a persistent,
+/// collapsible column (issues #131/#132); below it the tab is **list-first**
+/// (issue #919): the list fills the screen and a row tap pushes the
+/// session's dedicated full-screen view over it. Driven by the layout width,
+/// not device metrics, so it behaves like a responsive website and is
+/// testable at any surface size. 600 covers phone-sized screens (Android
+/// first, e.g. ~360 logical wide in portrait) while still fitting the two
+/// panes side by side on a phone held in landscape (~600+).
 const double kSessionsSidebarBreakpoint = 600;
-
-/// The width the overlay drawer occupies on narrow screens (issue #133): the
-/// same 320 the persistent sidebar column takes on wide screens.
-const double kSessionsDrawerWidth = 320;
-
-/// The narrow drawer's slide time (issue #133): the drawer's list is always
-/// in the tree (parked off-screen when closed), so the open is a pure
-/// position animation — this duration is the whole perceived cost of the
-/// open. 200 ms, the repo's micro-motion pace (see the structured view's
-/// in-flow animations).
-const Duration kDrawerSlideDuration = Duration(milliseconds: 200);
 
 /// The Sessions tab: the home list (spec section 5 endpoint 1, section 6,
 /// orbs section 9.2).
@@ -65,6 +53,13 @@ const Duration kDrawerSlideDuration = Duration(milliseconds: 200);
 /// through [onOrbChipTapped] so the Orbs tab can highlight the card (the
 /// session → orb navigation, spec §9.2). Host sessions (no orb) wear a muted
 /// "host" label. No per-orb subgroups, no filter banner.
+///
+/// The responsive split (issues #131/#133, reshaped by #919): at and above
+/// [kSessionsSidebarBreakpoint] the persistent, collapsible two-pane layout
+/// (a selection swaps the detail pane in place); below it the tab is
+/// **list-first** — the list fills the screen and a row tap (or a deep-link
+/// open) pushes the session's dedicated full-screen view over it, with the
+/// list waiting underneath and the view's own back button popping it.
 ///
 /// Riverpod (ADR-0011, issue #467): the tab reads the bridge's sessions
 /// repository from the app-level kept-alive [sessionsProvider] (replacing the
@@ -132,11 +127,14 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   /// visible, at the same screen spot in both states.
   bool _sidebarCollapsed = false;
 
-  /// The overlay drawer's open choice (issue #133): transient, on narrow
-  /// screens only. It is an overlay, not a layout choice, so it is never
-  /// persisted (unlike [_sidebarCollapsed], which only applies to wide
-  /// screens); it resets to closed whenever the narrow layout (re)builds.
-  bool _drawerOpen = false;
+  /// The layout's narrow decision (issue #919), made by the build that
+  /// renders it (the [LayoutBuilder]'s branch): below the breakpoint the tab
+  /// is list-first and a selection pushes the dedicated full-screen view;
+  /// at and above it the two-pane layout swaps the detail in place. The
+  /// opens that can land before the first laid-out build (a cold start's
+  /// deep-link open, a remount's) are deferred past the frame so they read
+  /// the decision the build made, never a stale one.
+  bool _narrowLayout = false;
 
   @override
   void initState() {
@@ -158,9 +156,13 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
       // A target already on the model (a cold-start tap, issue #24, or a
       // remounted shell re-reading its stable owner, issue #287): the
       // in-flight load opens it when it lands (the tab's load-count
-      // listener); when the list is already loaded (a remount) open it now,
-      // deferred out of the build phase.
-      _openDeepLink();
+      // listener); when the list is already loaded (a remount) open it
+      // after the first frame — the narrow layout's push must never happen
+      // mid-build, and the first build is what makes the layout's narrow
+      // decision the open reads.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openDeepLink();
+      });
     }
   }
 
@@ -276,16 +278,48 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     }
   }
 
-  /// Selects [session] in the detail pane (issue #131): swaps the pane in
-  /// place, with no navigator push/pop. The list stays visible. On narrow
-  /// screens a selection made from the overlay drawer also closes it, so the
-  /// detail shows underneath (issue #133).
+  /// Selects [session] (issue #131's wide pane, issue #919's narrow view):
+  /// the wide layout swaps its detail pane in place, with no navigator
+  /// push/pop; the narrow (list-first) layout pushes the session's dedicated
+  /// full-screen view over the list — the list waits underneath, and the
+  /// view's own back button pops it. The selection (and its unread clear,
+  /// issue #207) lands from every entry point: a row tap, a deep-link open,
+  /// a create.
   void _selectSession(Session session) {
     if (!mounted) return;
     // The module clears the row's unread mark with the selection (issue
-    // #207), from every entry point (row tap, narrow drawer, deep link).
+    // #207), from every entry point.
     _controller.list.select(session);
-    setState(() => _drawerOpen = false);
+    if (_narrowLayout) {
+      _pushSessionView(session);
+    } else {
+      setState(() {});
+    }
+  }
+
+  /// The narrow layout's session view (issue #919): the structured panel
+  /// pushed as its own full-screen route — no bottom bar over it, its own
+  /// back button in the header (the panel's close control, wired to the
+  /// pop), the list waiting underneath. The panel is embeddable (issue
+  /// #130): it renders its own header and surface, so it sits on the route
+  /// as-is. Its wiring is the wide pane's, minus the pane: the live session
+  /// notifier reads the shared providers itself, and the snackbar port rides
+  /// the app's ScaffoldMessenger (above the Navigator).
+  void _pushSessionView(Session session) {
+    final navigator = Navigator.of(context);
+    navigator.push(
+      MaterialPageRoute<void>(
+        builder: (routeContext) => StructuredSessionPanel(
+          sessionId: session.id,
+          // The home-list row's orb stamp (issue #761), as the wide pane's.
+          onOrb: session.orb != null,
+          title: session.title.isNotEmpty ? session.title : session.location,
+          onNewSession: _newProject,
+          onClose: navigator.pop,
+          showCloseButton: true,
+        ),
+      ),
+    );
   }
 
   void _clearSelection() {
@@ -435,17 +469,20 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
       _attachEvents(next);
     });
     // A successful load (its count increment) opens the model's held
-    // deep-link target (issue #24, #287). The open runs straight from the
-    // load's own continuation (the load settles in a microtask, never
-    // mid-build) — like the tab's original load-success open: a target that
-    // arrived while the list was loading opens the moment the rows land,
-    // before a later frame can hand the shared target to the other tab.
+    // deep-link target (issue #24, #287). The open is deferred past the
+    // frame (issue #919): the narrow layout's push must never happen
+    // mid-build, and the build that lands with the rows is what makes the
+    // layout's narrow decision — a target that arrived while the list was
+    // loading opens the moment the rows land, like the provider-change path
+    // below.
     ref.listen<SessionsTabState>(sessionsTabControllerProvider, (
       previous,
       next,
     ) {
       if (previous?.loadCount == next.loadCount) return;
-      _openDeepLink();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openDeepLink();
+      });
     });
     // The deep-link target (issue #24): it arrives as a provider change
     // (issue #287) — open it after the frame so the open never happens
@@ -482,11 +519,14 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     }
     return LayoutBuilder(
       builder: (context, constraints) {
-        // Below the breakpoint the sidebar is an overlay drawer (issue #133);
-        // at and above it the persistent, collapsible two-pane layout
-        // (issues #131/#132) is unchanged.
-        if (constraints.maxWidth < kSessionsSidebarBreakpoint) {
-          return _buildNarrow(constraints.maxWidth);
+        // Below the breakpoint the tab is list-first (issue #919): the list
+        // fills the screen and a selection pushes the dedicated full-screen
+        // view; at and above it the persistent, collapsible two-pane layout
+        // (issues #131/#132) is unchanged. The build records the decision —
+        // the selection flow reads it when it runs.
+        _narrowLayout = constraints.maxWidth < kSessionsSidebarBreakpoint;
+        if (_narrowLayout) {
+          return _buildListPane();
         }
         return _buildWide();
       },
@@ -499,7 +539,7 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   /// fill the row.
   Widget _buildWide() {
     final list = _buildListPane();
-    final detail = _buildDetailPane(showClose: false);
+    final detail = _buildDetailPane();
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -527,100 +567,6 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
         ),
       ],
     );
-  }
-
-  /// The narrow (< [kSessionsSidebarBreakpoint]) layout (issue #133): the
-  /// detail fills the whole width under a top bar, and the sidebar opens as
-  /// an overlay drawer (a scrim behind it) from the top bar's toggle.
-  ///
-  /// The drawer's list is **always in the tree**: closed, it is parked
-  /// off-screen to the left; open, it slides in. A drawer that is inserted
-  /// only while open rebuilds the whole list (every group, every row) on the
-  /// open frame — a perceptible lag on a real list (200+ rows). Keeping it
-  /// built means the open is a position animation only, and the list's rows,
-  /// group expansion, and scroll offset are simply preserved across
-  /// open/close.
-  Widget _buildNarrow(double width) {
-    // A Stack that fills the space: the detail column underneath, the parked
-    // drawer always in it, and — when open — the scrim positioned over the
-    // detail (an overlay, so the drawer never takes layout space from it).
-    final drawerWidth = min(kSessionsDrawerWidth, width);
-    return Stack(
-      fit: StackFit.expand,
-      clipBehavior: Clip.none,
-      children: [
-        // The detail fills the screen: the top bar (its toggle) over the
-        // full-width detail pane.
-        Column(
-          mainAxisSize: MainAxisSize.max,
-          children: [
-            _NarrowTopBar(
-              drawerOpen: _drawerOpen,
-              onToggle: _toggleDrawer,
-              l10n: _l10n,
-            ),
-            Expanded(
-              child: KeyedSubtree(
-                key: const ValueKey('sessions-detail-pane'),
-                child: _buildDetailPane(showClose: true),
-              ),
-            ),
-          ],
-        ),
-        if (_drawerOpen)
-          // The scrim: a tap anywhere on it closes the drawer without
-          // touching the selection (issue #133). It starts below the top bar
-          // (like a Material drawer below its AppBar): the top bar stays on
-          // top, so the toggle is always reachable (it closes the drawer
-          // too), and the drawer never hides the control that dismisses it.
-          Positioned(
-            top: kToolbarHeight,
-            bottom: 0,
-            left: 0,
-            right: 0,
-            child: GestureDetector(
-              key: const ValueKey('sessions-drawer-scrim'),
-              behavior: HitTestBehavior.opaque,
-              onTap: _closeDrawer,
-              child: Container(color: Colors.black.withValues(alpha: 0.32)),
-            ),
-          ),
-        // The drawer: the session list over the detail. Always built —
-        // off-screen (left: -drawerWidth, clipped by the stack's edge) when
-        // closed, slid to the left edge when open. The animation is a
-        // position change only: the child subtree is untouched, so opening
-        // costs one relayout of the moved node, never a rebuild of the list.
-        AnimatedPositioned(
-          key: const ValueKey('sessions-drawer'),
-          top: kToolbarHeight,
-          bottom: 0,
-          left: _drawerOpen ? 0 : -drawerWidth,
-          width: drawerWidth,
-          duration: kDrawerSlideDuration,
-          curve: Curves.easeOut,
-          child: Material(
-            color: Theme.of(context).colorScheme.surface,
-            child: _buildListPane(),
-          ),
-        ),
-      ],
-    );
-  }
-
-  /// Closes the overlay drawer (issue #133). The selection is untouched — a
-  /// tap on the scrim (or the toggle) dismisses the overlay without changing
-  /// which session the detail shows.
-  void _closeDrawer() {
-    if (!mounted || !_drawerOpen) return;
-    setState(() => _drawerOpen = false);
-  }
-
-  /// The top bar's toggle (issue #133): opens the drawer when it is closed
-  /// and closes it when it is open. Transient: never persisted, unlike the
-  /// wide rail's [_toggleSidebar].
-  void _toggleDrawer() {
-    if (!mounted) return;
-    setState(() => _drawerOpen = !_drawerOpen);
   }
 
   /// Flips the sidebar's collapsed state and persists the choice (issue
@@ -671,7 +617,11 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
     );
   }
 
-  Widget _buildDetailPane({required bool showClose}) {
+  /// The wide layout's detail pane (issue #131): the selected session's
+  /// structured panel, or the empty-state hint while nothing is selected.
+  /// The narrow layout no longer renders a pane (issue #919): a selection
+  /// pushes the dedicated full-screen view instead ([_pushSessionView]).
+  Widget _buildDetailPane() {
     final session = _controller.list.selected;
     if (session == null || _client == null) {
       return CenteredMessage(
@@ -690,7 +640,7 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
       title: session.title.isNotEmpty ? session.title : session.location,
       onNewSession: _newProject,
       onClose: _clearSelection,
-      showCloseButton: showClose,
+      showCloseButton: false,
     );
   }
 
@@ -864,11 +814,11 @@ class _SessionsTabState extends ConsumerState<SessionsTab>
   }
 }
 
-/// The sidebar's toggle button (issue #132), shared by the wide rail and the
-/// narrow top bar (issue #133): the same affordance in both modes — the same
-/// key, the same chevron icon, and the same tooltip — so the control reads
-/// the same whether it collapses the persistent column (wide) or opens and
-/// closes the overlay drawer (narrow).
+/// The sidebar's toggle button (issue #132): the wide rail's affordance —
+/// the same key, the same chevron icon, and the same tooltip in both states,
+/// so the control reads the same whether it collapses the persistent column
+/// or restores it. (Issue #919 removed the narrow top bar's copy of it: the
+/// narrow layout is list-first, no toggle.)
 class _SidebarToggle extends StatelessWidget {
   const _SidebarToggle({
     required this.collapsed,
@@ -876,8 +826,7 @@ class _SidebarToggle extends StatelessWidget {
     this.l10n = const AppLocalizations(AppLocale.english),
   });
 
-  /// True when the sidebar is not shown (the icon points outward): the wide
-  /// rail's collapsed state, or the narrow drawer's closed state.
+  /// True when the sidebar is not shown (the icon points outward).
   final bool collapsed;
 
   final VoidCallback onToggle;
@@ -927,58 +876,6 @@ class _SidebarToggleRail extends StatelessWidget {
         collapsed: collapsed,
         onToggle: onToggle,
         l10n: l10n,
-      ),
-    ),
-  );
-}
-
-/// The narrow (phone-sized) top bar (issue #133): the drawer's toggle over
-/// the full-width detail, so the session list is one tap away without taking
-/// layout space. The toggle reuses the wide rail's affordance
-/// ([_SidebarToggle]). When the drawer is open the bar's toggle shows the
-/// "collapse" state and closes it, so it always stays reachable (the drawer
-/// and its scrim sit below this bar, never over it).
-class _NarrowTopBar extends StatelessWidget {
-  const _NarrowTopBar({
-    required this.drawerOpen,
-    required this.onToggle,
-    this.l10n = const AppLocalizations(AppLocale.english),
-  });
-
-  /// True while the overlay drawer is open (the toggle shows the "collapse"
-  /// state and closes it).
-  final bool drawerOpen;
-
-  final VoidCallback onToggle;
-
-  final AppLocalizations l10n;
-
-  @override
-  Widget build(BuildContext context) => Material(
-    color: Theme.of(context).colorScheme.surface,
-    elevation: 4,
-    child: SizedBox(
-      height: kToolbarHeight,
-      child: Row(
-        children: [
-          _SidebarToggle(
-            collapsed: !drawerOpen,
-            onToggle: onToggle,
-            l10n: l10n,
-          ),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  l10n.t(AppStringKey.sessions),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ),
-          ),
-        ],
       ),
     ),
   );
