@@ -1619,14 +1619,18 @@ void main() {
     });
 
     group('image rebuild', () {
-      testWidgets('Rebuild image reports the built tag', (tester) async {
+      testWidgets('Rebuild images reports the built tag', (tester) async {
         final tab = await _pumpTab(tester, orbs: [_running]);
+
+        // The button speaks plural (issue #933): the sweep rebuilds every
+        // preset's image, not one.
+        expect(find.text('Rebuild images'), findsOneWidget);
 
         await tester.tap(find.byKey(const ValueKey('orbs-rebuild')));
         await tester.pumpAndSettle();
 
         expect(tab.orbs.rebuildCalls, 1);
-        expect(find.text('Image rebuilt: orb:abc123'), findsOneWidget);
+        expect(find.text('Images rebuilt: orb:abc123'), findsOneWidget);
       });
 
       testWidgets('a failed rebuild reports the failure', (tester) async {
@@ -1639,7 +1643,7 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('orbs-rebuild')));
         await tester.pumpAndSettle();
 
-        expect(find.text('Could not rebuild the image.'), findsOneWidget);
+        expect(find.text('Could not rebuild the images.'), findsOneWidget);
       });
 
       testWidgets('the shared-base-image label is retired (issue #879)', (
