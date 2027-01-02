@@ -449,6 +449,23 @@ class OrbActionResult {
   final Session? session;
 }
 
+/// The orphan-image scan outcome for the cleanup confirmation (issue #934):
+/// the orphan set with its sizes — the confirmation dialog lists the tags and
+/// their total size before anything is deleted — and, on a failed read, the
+/// user-facing [message] the tab shows in a snackbar. An empty [orphans] with
+/// no [message] is the clean case: nothing is orphaned and no dialog opens.
+class OrbOrphanScanResult {
+  const OrbOrphanScanResult({this.orphans = const [], this.message});
+
+  /// The orphaned `orb:*` images (tag + size), the dialog's list. Empty when
+  /// nothing is orphaned (or the read failed — then [message] carries why).
+  final List<OrbOrphanImage> orphans;
+
+  /// The snackbar text when the scan itself failed (the read's error detail),
+  /// `null` on a successful scan.
+  final String? message;
+}
+
 /// The Orbs tab's per-tab state (ADR-0011, tab scope): the fetched orb cards,
 /// the per-orb session counts and the latest session ids — the data the grid
 /// renders — plus each load's / action's in-flight flags and last error. It is **tab-scoped**
@@ -515,6 +532,7 @@ class OrbsTabController extends _$OrbsTabController {
       loading: hasRepository,
       loadInFlight: false,
       rebuildBusy: false,
+      cleanupBusy: false,
       stopping: const {},
       waking: const {},
       creatingSession: const {},
@@ -875,6 +893,71 @@ class OrbsTabController extends _$OrbsTabController {
     }
   }
 
+  /// The orphan-image scan for the cleanup confirmation (issue #934): the
+  /// orphan set with its sizes — the confirmation dialog lists them before
+  /// anything is deleted. A failed read answers its [message] (the tab
+  /// shows it in a snackbar); an empty set answers no orphans and no
+  /// message (the tab says nothing is orphaned and opens no dialog).
+  /// `null` is the no-op — a re-issue guarded out while a scan or cleanup
+  /// is in flight, or a disposed provider.
+  Future<OrbOrphanScanResult?> scanOrphanImages() async {
+    final repository = ref.read(orbsProvider);
+    if (repository == null || state.cleanupBusy) return null;
+    _update((s) => s.copyWith(cleanupBusy: true));
+    try {
+      final orphans = await repository.orphanImages();
+      _update((s) => s.copyWith(cleanupBusy: false));
+      if (!_alive) return null;
+      return OrbOrphanScanResult(orphans: orphans);
+    } on OrbsRepositoryError catch (e) {
+      _update((s) => s.copyWith(cleanupBusy: false));
+      if (!_alive) return null;
+      return OrbOrphanScanResult(
+        message: _l10n.fmt(AppStringKey.couldNotListOrphanImagesDetail, {
+          'detail': e.message,
+        }),
+      );
+    } catch (_) {
+      _update((s) => s.copyWith(cleanupBusy: false));
+      if (!_alive) return null;
+      return OrbOrphanScanResult(
+        message: _l10n.t(AppStringKey.couldNotListOrphanImages),
+      );
+    }
+  }
+
+  /// The confirmed orphan-image cleanup (issue #934): the confirmed tags
+  /// go to the bridge, which re-validates each against the current orphan
+  /// set and deletes exactly what is still orphaned. The snackbar names
+  /// the deleted tags; the first daemon refusal surfaces its detail —
+  /// docker's real reason (an image in use), never swallowed. Guarded
+  /// against a re-issue while the scan or cleanup is in flight.
+  Future<String?> cleanupOrphanImages(List<String> tags) async {
+    final repository = ref.read(orbsProvider);
+    if (repository == null || state.cleanupBusy) return null;
+    _update((s) => s.copyWith(cleanupBusy: true));
+    try {
+      final deleted = await repository.cleanupOrphanImages(tags);
+      _update((s) => s.copyWith(cleanupBusy: false));
+      if (!_alive) return null;
+      return deleted.isEmpty
+          ? _l10n.t(AppStringKey.orphanCleanupNothing)
+          : _l10n.fmt(AppStringKey.orphanImagesDeleted, {
+              'tags': deleted.join(', '),
+            });
+    } on OrbsRepositoryError catch (e) {
+      _update((s) => s.copyWith(cleanupBusy: false));
+      if (!_alive) return null;
+      return _l10n.fmt(AppStringKey.couldNotCleanOrphanImagesDetail, {
+        'detail': e.message,
+      });
+    } catch (_) {
+      _update((s) => s.copyWith(cleanupBusy: false));
+      if (!_alive) return null;
+      return _l10n.t(AppStringKey.couldNotCleanOrphanImages);
+    }
+  }
+
   /// Opens the create-orb wizard (issue #96, spec §9.3): a fresh
   /// [OrbCreationState] on the tab-scoped [orbCreationProvider] (the bottom
   /// sheet renders it through `ref.watch`) and a new epoch, so a create
@@ -965,6 +1048,7 @@ class OrbsTabState {
     required this.loading,
     required this.loadInFlight,
     required this.rebuildBusy,
+    required this.cleanupBusy,
     required this.stopping,
     required this.waking,
     required this.creatingSession,
@@ -998,6 +1082,10 @@ class OrbsTabState {
   /// True while the image rebuild is in flight.
   final bool rebuildBusy;
 
+  /// True while the orphan-image scan or cleanup is in flight (issue #934):
+  /// the cleanup button shows its busy label and a re-issue is a no-op.
+  final bool cleanupBusy;
+
   /// The orb ids whose Stop is in flight (issue #97).
   final Set<String> stopping;
 
@@ -1027,6 +1115,7 @@ class OrbsTabState {
     bool? loading,
     bool? loadInFlight,
     bool? rebuildBusy,
+    bool? cleanupBusy,
     Set<String>? stopping,
     Set<String>? waking,
     Set<String>? creatingSession,
@@ -1044,6 +1133,7 @@ class OrbsTabState {
     loading: loading ?? this.loading,
     loadInFlight: loadInFlight ?? this.loadInFlight,
     rebuildBusy: rebuildBusy ?? this.rebuildBusy,
+    cleanupBusy: cleanupBusy ?? this.cleanupBusy,
     stopping: stopping ?? this.stopping,
     waking: waking ?? this.waking,
     creatingSession: creatingSession ?? this.creatingSession,

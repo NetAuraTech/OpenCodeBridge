@@ -294,6 +294,16 @@ class _FakeOrbsRepository extends OrbsRepository {
   /// The (issue #879) rebuild script: the tags [rebuildImage] answers —
   /// every preset's expected image, rebuilt on demand.
   List<String> rebuildTags = const ['orb:abc123'];
+
+  /// The (issue #934) orphan-image scripts: the orphan set [orphanImages]
+  /// answers, the deleted tags [cleanupOrphanImages] answers, the errors
+  /// the two throw, and the calls they record (the confirmed tag lists).
+  List<OrbOrphanImage> orphanImagesResult = const [];
+  List<String> cleanupDeletedResult = const [];
+  Object? orphanScanError;
+  Object? orphanCleanupError;
+  var orphanScanCalls = 0;
+  final List<List<String>> cleanupCalls = [];
   Object? deleteError;
 
   /// The (issue #97) lifecycle scripts: errors, gates, and the wake/session
@@ -415,6 +425,22 @@ class _FakeOrbsRepository extends OrbsRepository {
     final error = rebuildError;
     if (error is Object) throw error;
     return rebuildTags;
+  }
+
+  @override
+  Future<List<OrbOrphanImage>> orphanImages() async {
+    orphanScanCalls++;
+    final error = orphanScanError;
+    if (error is Object) throw error;
+    return orphanImagesResult;
+  }
+
+  @override
+  Future<List<String>> cleanupOrphanImages(List<String> tags) async {
+    cleanupCalls.add(List.of(tags));
+    final error = orphanCleanupError;
+    if (error is Object) throw error;
+    return cleanupDeletedResult;
   }
 
   @override
@@ -1672,6 +1698,141 @@ void main() {
         expect(find.text('Shared base image'), findsNothing);
         // The rebuild control itself stays — retargeted, not removed.
         expect(find.byKey(const ValueKey('orbs-rebuild')), findsOneWidget);
+      });
+    });
+
+    group('orphan image cleanup (issue #934)', () {
+      testWidgets('the cleanup button sits beside the rebuild control', (
+        tester,
+      ) async {
+        await _pumpTab(tester, orbs: [_running]);
+
+        expect(find.text('Clean orphan images'), findsOneWidget);
+        expect(find.byKey(const ValueKey('orbs-cleanup')), findsOneWidget);
+        expect(find.byKey(const ValueKey('orbs-rebuild')), findsOneWidget);
+      });
+
+      testWidgets('a failed scan reports the failure detail', (tester) async {
+        final tab = await _pumpTab(tester, orbs: [_running]);
+        tab.orbs.orphanScanError = const OrbsRepositoryError(
+          502,
+          'Cannot connect to the Docker daemon',
+        );
+
+        await tester.tap(find.byKey(const ValueKey('orbs-cleanup')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text(
+            'Could not list the orphaned images: '
+            'Cannot connect to the Docker daemon',
+          ),
+          findsOneWidget,
+        );
+        expect(tab.orbs.cleanupCalls, isEmpty);
+      });
+
+      testWidgets('an empty orphan set says so and opens no dialog', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(tester, orbs: [_running]);
+        tab.orbs.orphanImagesResult = const [];
+
+        await tester.tap(find.byKey(const ValueKey('orbs-cleanup')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('No orphaned images.'), findsOneWidget);
+        expect(find.text('Delete orphaned images?'), findsNothing);
+        expect(tab.orbs.cleanupCalls, isEmpty);
+      });
+
+      testWidgets('the confirm lists the orphans, then deletes and reports', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(tester, orbs: [_running]);
+        tab.orbs.orphanImagesResult = const [
+          OrbOrphanImage(tag: 'orb:gone-aaa111bbb222', sizeBytes: 2048),
+          OrbOrphanImage(tag: 'orb:stale-bbb222ccc333', sizeBytes: 1024),
+        ];
+        tab.orbs.cleanupDeletedResult = const [
+          'orb:gone-aaa111bbb222',
+          'orb:stale-bbb222ccc333',
+        ];
+
+        await tester.tap(find.byKey(const ValueKey('orbs-cleanup')));
+        await tester.pumpAndSettle();
+
+        // The dialog names the count and the total size (2048 + 1024 = 3
+        // KiB), and lists exactly what will go.
+        expect(find.text('Delete orphaned images?'), findsOneWidget);
+        expect(
+          find.textContaining('Delete 2 orphaned images (3 KiB)?'),
+          findsOneWidget,
+        );
+        expect(find.text('orb:gone-aaa111bbb222'), findsOneWidget);
+        expect(find.text('orb:stale-bbb222ccc333'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey('orbs-orphan-cleanup-confirm')),
+        );
+        await tester.pumpAndSettle();
+
+        // The confirmed tags go to the bridge, and the answer names them.
+        expect(tab.orbs.cleanupCalls, [
+          ['orb:gone-aaa111bbb222', 'orb:stale-bbb222ccc333'],
+        ]);
+        expect(
+          find.text(
+            'Orphaned images deleted: '
+            'orb:gone-aaa111bbb222, orb:stale-bbb222ccc333',
+          ),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('cancelling the confirm deletes nothing', (tester) async {
+        final tab = await _pumpTab(tester, orbs: [_running]);
+        tab.orbs.orphanImagesResult = const [
+          OrbOrphanImage(tag: 'orb:gone-aaa111bbb222', sizeBytes: 2048),
+        ];
+
+        await tester.tap(find.byKey(const ValueKey('orbs-cleanup')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        expect(tab.orbs.cleanupCalls, isEmpty);
+        expect(find.text('Delete orphaned images?'), findsNothing);
+      });
+
+      testWidgets('a refused cleanup surfaces the daemon\'s real reason', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(tester, orbs: [_running]);
+        tab.orbs.orphanImagesResult = const [
+          OrbOrphanImage(tag: 'orb:gone-aaa111bbb222', sizeBytes: 2048),
+        ];
+        tab.orbs.orphanCleanupError = const OrbsRepositoryError(
+          409,
+          'image is being used by a container',
+        );
+
+        await tester.tap(find.byKey(const ValueKey('orbs-cleanup')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('orbs-orphan-cleanup-confirm')),
+        );
+        await tester.pumpAndSettle();
+
+        // The 409's wire detail — docker's real reason — is the snackbar,
+        // never swallowed.
+        expect(
+          find.text(
+            'Could not delete the orphaned images: '
+            'image is being used by a container',
+          ),
+          findsOneWidget,
+        );
       });
     });
 
