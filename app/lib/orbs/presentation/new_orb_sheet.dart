@@ -33,9 +33,10 @@ import 'preset_wizard_sheet.dart';
 /// back here continuously: the sheet stands under the wizard, the pick and
 /// the name intact, so the thread between configuring and creating is never
 /// lost. The hint under the picker names the routing while the picked
-/// project is one the invitation lists (the tab's invitation state — the
-/// client tier's read); the submit re-reads the tier at the decision point,
-/// and a failed read does not gate the create.
+/// project carries no image default (the tab's invitation state — the
+/// client tier's read; #931's rows serve every project with its default);
+/// the submit re-reads the tier at the decision point, and a failed read
+/// does not gate the create.
 class NewOrbSheet extends ConsumerStatefulWidget {
   const NewOrbSheet({super.key, required this.sessions, required this.onStart});
 
@@ -208,10 +209,15 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
   /// The form phase: the project pick + the orb name, then "Create & boot".
   Widget _form() {
     final creation = ref.watch(orbCreationProvider);
-    // The tab's already-loaded invitation state decides the hint: the
-    // gate shows it while the picked project is in the invited set (a
-    // project without an image default, #872's read).
-    final invited = ref.watch(orbInvitationProvider).invited;
+    // The tab's already-loaded invitation state decides the hint: the gate
+    // shows it while the picked project's row carries no preset (the
+    // invitation state — #872's read; since #931 the rows serve every
+    // project with its image default).
+    final rows = ref.watch(orbInvitationProvider).rows;
+    final invitedIds = <String>{
+      for (final row in rows ?? const <OrbProjectDefault>[])
+        if (row.preset == null) row.project.id,
+    };
     final notifier = ref.read(orbCreationProvider.notifier);
     return Form(
       key: _formKey,
@@ -271,7 +277,7 @@ class _NewOrbSheetState extends ConsumerState<NewOrbSheet> {
             ),
           ],
           if (creation.projectId != null &&
-              invited.any((project) => project.id == creation.projectId)) ...[
+              invitedIds.contains(creation.projectId)) ...[
             const SizedBox(height: 12),
             Text(
               key: const ValueKey('create-orb-gate-hint'),

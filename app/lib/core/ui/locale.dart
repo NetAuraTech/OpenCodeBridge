@@ -228,11 +228,15 @@ enum AppStringKey {
   presetName,
   presetNameRequired,
   presetSaving,
-  // Invitation section (spec #846, issue #872).
-  imageDefaultInvitation,
+  // Project image defaults section (spec #846, issues #872 and #931): the
+  // section's identity — every project with its image default.
+  projectImageDefaults,
   couldNotLoadImageDefaults,
-  // Invitation's action opening the preset wizard (spec #846, issue #892).
+  // The invitation's action opening the preset wizard (spec #846, issue #892).
   invitationOpenWizard,
+  // The configured card's current-default label (issue #931): the preset
+  // name the project's image default references (GLOSSARY: Image default).
+  currentImageDefault,
   // Image preset tutorial carried by the invitation (spec #846, issue #873).
   imageDefaultInvitationParagraph,
   whatIsImagePreset,
@@ -739,9 +743,10 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.presetName: 'Preset name',
   AppStringKey.presetNameRequired: 'Give the preset a name.',
   AppStringKey.presetSaving: 'Saving…',
-  AppStringKey.imageDefaultInvitation: 'Projects without an image default',
+  AppStringKey.projectImageDefaults: 'Project image defaults',
   AppStringKey.couldNotLoadImageDefaults: 'Could not load the image defaults.',
   AppStringKey.invitationOpenWizard: 'Open the preset wizard',
+  AppStringKey.currentImageDefault: 'Image default: {preset}',
   AppStringKey.imageDefaultInvitationParagraph:
       'These projects have no image default — the image preset a project '
       'uses when a spawn names none. The invitation stays until a default '
@@ -1455,10 +1460,11 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.presetName: 'Nom du préréglage',
   AppStringKey.presetNameRequired: 'Donnez un nom au préréglage.',
   AppStringKey.presetSaving: 'Enregistrement…',
-  AppStringKey.imageDefaultInvitation: 'Projets sans défaut d’image',
+  AppStringKey.projectImageDefaults: 'Défauts d’image des projets',
   AppStringKey.couldNotLoadImageDefaults:
       'Impossible de charger les défauts d’image.',
   AppStringKey.invitationOpenWizard: 'Ouvrir l’assistant de préréglage d’image',
+  AppStringKey.currentImageDefault: 'Défaut d’image : {preset}',
   AppStringKey.imageDefaultInvitationParagraph:
       'Ces projets n’ont pas de défaut d’image — le préréglage d’image '
       'qu’un projet utilise lorsqu’un spawn n’en nomme aucun. '
