@@ -58,6 +58,14 @@ class _FakeDocker {
   /// The error the next spawn throws (`null` for none).
   Object? spawnError;
 
+  /// The duplicate-spawn tripwire (issue #942): when set, a second
+  /// `docker build` for a tag that already spawned fails the spawning
+  /// caller with a named error instead of answering a fresh process
+  /// nobody exits — a join that missed the in-flight build's lock is a
+  /// loud failure at the spawn, never a hang on an unscripted process.
+  bool refuseDuplicateBuilds = false;
+  final Set<String> _spawnedBuildTags = {};
+
   (DockerRunner, DockerSpawner) bind() => (_run, _spawn);
 
   Future<DockerCliResult> _run(
@@ -73,6 +81,18 @@ class _FakeDocker {
     String? workingDirectory,
   }) async {
     spawnArgs.add(List.of(argv));
+    // The tripwire (issue #942): a duplicate build for a tag that already
+    // spawned fails the caller here — the named cause, never an unscripted
+    // process that hangs the test.
+    if (refuseDuplicateBuilds && argv.first == 'build') {
+      final tag = argv.length > 2 ? argv[2] : '';
+      if (!_spawnedBuildTags.add(tag)) {
+        throw StateError(
+          'a duplicate docker build spawned for "$tag" — the join missed '
+          'the in-flight build (issue #942)',
+        );
+      }
+    }
     final error = spawnError;
     if (error != null) {
       spawnError = null;
@@ -123,6 +143,23 @@ Future<void> _until(
     if (DateTime.now().isAfter(deadline)) {
       fail('timed out waiting for the condition');
     }
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+  }
+}
+
+/// Yield the event loop to a [budget] in 1 ms turns — [_until]'s shape
+/// without the condition: a pure drain. The event-loop yield the join
+/// test rides (issue #942): a write's completion is event-loop delivered
+/// after its syscall, and under saturation load that delivery is a
+/// wall-time phenomenon bare zero-delay turns outrun — measured on a
+/// saturated runner, 20 turns missed 45% of the races and 200 missed 1
+/// in 60: no turn count tracks a load-dependent tail. A wall budget
+/// spends the currency the delivery consumes (measured 0 misses in 60
+/// saturated iterations at a 100 ms budget); the tripwire is the
+/// backstop for anything the budget still misses.
+Future<void> _drain(Duration budget) async {
+  final deadline = DateTime.now().add(budget);
+  while (DateTime.now().isBefore(deadline)) {
     await Future<void>.delayed(const Duration(milliseconds: 1));
   }
 }
@@ -239,6 +276,10 @@ void main() {
     test('rebuildPresetImage joins the in-flight preset build instead of '
         'duplicating it (issue #849)', () async {
       final builder = await builderFor(null);
+      // The tripwire (issue #942): a duplicate spawn for the preset tag
+      // fails the rebuilding caller loudly at the seam instead of
+      // answering an unscripted process nobody exits.
+      docker.refuseDuplicateBuilds = true;
       // The base is present (the chain head reuses it), the preset is
       // missing: the ensure's preset build goes in flight. The rebuild's
       // chain-head probe answers present too.
@@ -248,17 +289,41 @@ void main() {
 
       final a = builder.ensurePresetImage(nodeDescriptor);
       await _until(() => docker.spawnArgs.isNotEmpty);
+      // The ensure's materialize write is landed (the spawn is downstream
+      // of it) — the baseline the rebuild's own rewrite must move past.
+      final dockerfile = File(
+        joinUnderHome(context.imagesDir.path, 'node-dev/Dockerfile'),
+      );
+      final ensured = dockerfile.lastModifiedSync();
       // A rebuild racing the in-flight preset build: its chain-head
       // probe answers present, and its build joins the in-flight one.
       final b = builder.rebuildPresetImage(nodeDescriptor);
       await _until(() => docker.runArgs.length == 3);
-      // A bounded window for the join to land: a rebuild that missed the
-      // lock spawns a duplicate (spawnArgs 2) — it never does.
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      // The milestone: the rebuild's rewrite of the generated Dockerfile —
+      // its materialize's last I/O. The mtime moves at the write syscall,
+      // not at the write future's resolution: the resolution — and the tag
+      // derivation, the lock check and the join registration that ride it
+      // as a synchronous continuation — are event-loop delivered after it.
+      await _until(() => dockerfile.lastModifiedSync().isAfter(ensured));
+      // Drain the loop before the exit releases the lock, so the write
+      // resolves and the join registers while the lock is still held —
+      // the ordering contract: exit strictly after the lock check. The
+      // drain is a wall budget, not a turn count ([_drain], issue #942):
+      // under load the delivery lags by wall time, and the tripwire is
+      // the backstop for anything the budget still misses.
+      await _drain(const Duration(milliseconds: 500));
+      // The ordering contract's witness: the lock was held through the
+      // drain, so no duplicate could spawn before the exit — the count is
+      // 1 by the contract; a lock check that ran late is failed by the
+      // tripwire's name after it.
+      expect(docker.spawnArgs, hasLength(1));
       preset.exit(0);
 
       expect(await a, context.expectedPresetTag('node-dev'));
       expect(await b, context.expectedPresetTag('node-dev'));
+      // One `docker build`: the rebuild joined the in-flight one — a
+      // missed join answers a duplicate, which the tripwire fails the
+      // rebuild with by name before this count is ever reached.
       expect(docker.spawnArgs, hasLength(1));
       // The rebuild's only inspect is the chain head's base probe — it
       // never probes the preset tag (issue #879).
