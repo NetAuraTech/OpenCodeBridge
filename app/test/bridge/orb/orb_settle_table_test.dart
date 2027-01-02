@@ -38,6 +38,8 @@ SettleFacts facts({
   List<SessionMessage> history = const [],
   bool pendingPermissionsRead = false,
   int pendingPermissions = 0,
+  bool resumed = false,
+  int? turnStartedAt,
   Duration? idleElapsed,
   Duration? missingElapsed,
   Duration? stalledElapsed,
@@ -51,6 +53,8 @@ SettleFacts facts({
   history: history,
   pendingPermissionsRead: pendingPermissionsRead,
   pendingPermissions: pendingPermissions,
+  resumed: resumed,
+  turnStartedAt: turnStartedAt,
   idleElapsed: idleElapsed,
   missingElapsed: missingElapsed,
   stalledElapsed: stalledElapsed,
@@ -231,6 +235,77 @@ void main() {
       expect(d.verdict, SettlePath.outcome);
       expect(d.settle!.status, 'failed');
       expect(d.settle!.summary, isNull);
+    });
+  });
+
+  // Issue #944: the turn-started gate on the outcome path — a resumed
+  // record's session keeps reporting the PREVIOUS turn's outcome until its
+  // own turn starts and overwrites it, and the outcome path is window-less:
+  // it would settle the fresh record on the stale fact on the watcher's very
+  // first pass (the stale re-delivery #944 reports). The gate: a resumed
+  // record settles on an outcome only once its own turn has been observed
+  // started — and the gate blocks ONLY this path.
+  group('the resumed-record gate (issue #944)', () {
+    test('a resumed record with a stale outcome and no turn started never '
+        'settles', () {
+      final d = _table.decide(
+        facts(detail: detail(outcome: 'succeeded'), resumed: true),
+      );
+      // The window-less outcome path is blocked: no verdict, no settle —
+      // the stale outcome is not the resumed turn's.
+      expect(d.verdict, SettlePath.none);
+      expect(d.settle, isNull);
+      // The read answered: the missing window closes; nothing else is
+      // touched (no window is running for a freshly minted record).
+      expect(d.clearMissing, isTrue);
+      expect(d.clearIdle, isFalse);
+      expect(d.clearStalled, isFalse);
+      expect(d.startIdle, isFalse);
+      expect(d.startStalled, isFalse);
+    });
+
+    test('a resumed record with its own turn started settles on the '
+        'outcome', () {
+      // The gate is open (the driver stamped the first observed active):
+      // the outcome that settles it is the resumed turn's own.
+      final d = _table.decide(
+        facts(
+          detail: detail(outcome: 'failed'),
+          resumed: true,
+          turnStartedAt: 1000,
+        ),
+      );
+      expect(d.verdict, SettlePath.outcome);
+      expect(d.settle!.status, 'failed');
+      expect(d.settle!.summary, isNull);
+      expect(d.clearIdle, isTrue);
+      expect(d.clearMissing, isTrue);
+    });
+
+    test('a fresh (non-resumed) record settles on the outcome unchanged', () {
+      // The gate is the resumed record's only: a fresh dispatch lands on a
+      // fresh session with no prior outcome — its outcome path is untouched.
+      final d = _table.decide(facts(detail: detail(outcome: 'succeeded')));
+      expect(d.verdict, SettlePath.outcome);
+      expect(d.settle!.status, 'succeeded');
+      expect(d.clearIdle, isTrue);
+      expect(d.clearMissing, isTrue);
+    });
+
+    test('a resumed record is still settled by the non-outcome paths', () {
+      // The gate blocks ONLY the outcome path: the honest premature end
+      // reads facts the resumed turn's own run owns — it still settles.
+      final d = _table.decide(
+        facts(
+          detail: detail(),
+          history: const [_doneStep],
+          pendingPermissionsRead: true,
+          idleElapsed: _idleWindow,
+          resumed: true,
+        ),
+      );
+      expect(d.verdict, SettlePath.endedPrematurely);
+      expect(d.settle!.status, 'ended_prematurely');
     });
   });
 

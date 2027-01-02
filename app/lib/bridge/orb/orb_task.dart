@@ -32,6 +32,8 @@ class OrbTask {
     this.toolchain,
     this.lastKnown,
     this.lastKnownAt,
+    this.resumedByMessage = false,
+    this.turnStartedAt,
   });
 
   /// The task's technical id (`task_<token>`): the record's reference key.
@@ -115,6 +117,36 @@ class OrbTask {
   /// Epoch millis of the [lastKnown] read (issue #496): when the last-known
   /// container state was observed. `null` with [lastKnown].
   int? lastKnownAt;
+
+  /// Whether this lifecycle was armed by an `orb_message` resume (issue
+  /// #944): a message on a settled task (or on an idle session with no
+  /// record) mints a fresh record beside whatever came before — but the
+  /// **session** is not fresh: its detail keeps reporting the previous turn's
+  /// outcome (and latest assistant message) until the new turn starts and
+  /// overwrites them. The fact ties the settle to the lifecycle's **own**
+  /// turn: the settle table's outcome path (window-less) refuses to settle a
+  /// resumed record until [turnStartedAt] says the new turn was observed
+  /// started, so the previous turn's stale outcome can never produce a stale
+  /// re-delivery (and the real end keeps its single delivery). `false` on a
+  /// fresh `orb_spawn` record — a fresh session carries no prior outcome.
+  ///
+  /// Deliberately **not** named `resumed` / `resumedAt`: those are the
+  /// retired re-arm markers of issue #673's second gap, retired by issue
+  /// #928 — the reader ignores them and a new record's JSON must never carry
+  /// them (the #928 legacy-marker test pins their absence). This is a
+  /// different fact: the turn-started gate's resume fact, not the retired
+  /// re-arm's marker.
+  final bool resumedByMessage;
+
+  /// Epoch millis of the resumed turn's first observed start (issue #944's
+  /// turn-started gate): stamped by the watcher on the first pass that
+  /// observes the session **active** after the record was minted — the gate
+  /// that opens the outcome path for a [resumedByMessage] record. `null`
+  /// until stamped (the gate closed: the previous turn's outcome is the only
+  /// one visible, and it must never settle). Persisted (only-when-present)
+  /// so the gate survives a bridge restart; a historical fact the settle
+  /// keeps (like [lastKnown]).
+  int? turnStartedAt;
 
   /// `running` until the orb session's turn ends, then the service's
   /// outcome: `succeeded`, `failed`, or `interrupted` — or `push_unverified`
@@ -268,6 +300,13 @@ class OrbTask {
     // existed) carries neither, and the reader sees `null` for both.
     if (lastKnown != null) 'lastKnown': lastKnown,
     if (lastKnownAt != null) 'lastKnownAt': lastKnownAt,
+    // Only-when-present (issue #944): the resume fact and the turn-started
+    // gate stamp. A fresh spawn record carries neither (only-when-true: the
+    // false default is the absence); a resumed record carries the resume
+    // fact from mint and the gate stamp from its first observed active turn
+    // start — persisted so the gate survives a bridge restart.
+    if (resumedByMessage) 'resumedByMessage': true,
+    if (turnStartedAt != null) 'turnStartedAt': turnStartedAt,
   };
 
   factory OrbTask.fromJson(Object? json) {
@@ -304,11 +343,19 @@ class OrbTask {
       // `null` on a record that never died (or predates the stamp).
       lastKnown: map['lastKnown'] as String?,
       lastKnownAt: (map['lastKnownAt'] as num?)?.toInt(),
+      // The resume fact and the turn-started gate stamp (issue #944): read
+      // back on reload — a record that predates the gate (or a fresh
+      // spawn's) reads `false` / `null`. Distinct from the retired markers
+      // below: `resumedByMessage` is the gate's resume fact, never the
+      // retired re-arm's `resumed`.
+      resumedByMessage: map['resumedByMessage'] == true,
+      turnStartedAt: (map['turnStartedAt'] as num?)?.toInt(),
       // The resume markers of the retired re-arm path (issue #673's second
       // gap, retired by issue #928: a new message is a new spawn lifecycle,
       // not a re-arm of the settled record) — a record written by the old
-      // path may carry `resumed`/`resumedAt`; the reader ignores them (the
-      // field is gone: the new lifecycle needs no resume fact).
+      // path may carry `resumed`/`resumedAt`; the reader ignores them (those
+      // fields are gone: the retired path's re-arm needs no resume fact —
+      // issue #944's gate is a different fact, read above under its own key).
       // The explicit delivery facts (issue #260); a new record carries them.
       // A record written before they existed carries only the old `notified`
       // fact (issue #212) — or neither (a pre-#212 one): a settled

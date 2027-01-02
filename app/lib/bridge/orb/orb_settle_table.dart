@@ -10,7 +10,8 @@
 // - persisted turn error → `failed`;
 // - stalled incomplete step → `stalled`;
 // - idle without an outcome past the idle window → `ended_prematurely`;
-// - outcome present → the outcome's status, push-gated)
+// - outcome present → the outcome's status, push-gated — and for a resumed
+//   record, gated on its own turn having been observed started (issue #944))
 //
 // used to live inline in `OrbTaskService._check` — a long method whose three
 // windows (missing / stalled / idle) shared the reads around the decision,
@@ -72,6 +73,8 @@ class SettleFacts {
     this.history = const [],
     this.pendingPermissionsRead = false,
     this.pendingPermissions = 0,
+    this.resumed = false,
+    this.turnStartedAt,
     required this.idleElapsed,
     required this.missingElapsed,
     required this.stalledElapsed,
@@ -128,6 +131,23 @@ class SettleFacts {
   /// not done. The count is the whole fact the decision reads.
   final int pendingPermissions;
 
+  /// Whether the record is a message-driven resume (issue #944): an
+  /// `orb_message` on a settled task (or on an idle session with no record)
+  /// mints a fresh record beside whatever came before, but the **session**
+  /// is not fresh — its detail keeps reporting the previous turn's outcome
+  /// until the new turn starts and overwrites it. A resumed record's outcome
+  /// path is gated on [turnStartedAt] (the turn-started gate), so the
+  /// previous turn's stale outcome never settles it. `false` for a fresh
+  /// dispatch — a fresh session carries no prior outcome.
+  final bool resumed;
+
+  /// Epoch millis of the resumed record's first observed turn start (issue
+  /// #944's gate): stamped by the driver on the first pass that observes the
+  /// session active, or `null` while the gate is closed. The outcome path
+  /// settles a resumed record only once the gate is open — the outcome that
+  /// settles it is then the resumed turn's own.
+  final int? turnStartedAt;
+
   /// Wall time the idle window has been running for the task (the driver's
   /// stamp arithmetic; `null` when the window is not open).
   final Duration? idleElapsed;
@@ -182,7 +202,10 @@ enum SettlePath {
 
   /// The session reports a turn outcome: the task settles on it (the push
   /// gate #352 then decides `succeeded` vs `push_unverified` — the driver's
-  /// step, not the table's).
+  /// step, not the table's). A resumed record (issue #944) settles on it
+  /// only once its own turn has been observed started ([SettleFacts.
+  /// turnStartedAt]) — the outcome the previous turn left visible never
+  /// settles it.
   outcome,
 
   /// No path applies: the turn is in flight, a window has not elapsed, or a
@@ -293,7 +316,10 @@ class SettleDecision {
 ///    question is not done) and the mid-step hold (the history's own word
 ///    holds the task back whatever the active list says).
 /// 6. **outcome present** — the turn's own verdict; the push gate (#352) is
-///    the driver's step after this table answers.
+///    the driver's step after this table answers. A resumed record's outcome
+///    path is gated on its own turn having been observed started (issue
+///    #944) — the previous turn's stale outcome never settles it, while
+///    every other path still settles a resumed record.
 class OrbSettleTable {
   const OrbSettleTable();
 
@@ -383,6 +409,24 @@ class OrbSettleTable {
     // agent's final message, read by the driver after the table answers.
     final outcome = detail.outcome;
     if (outcome != null) {
+      // Issue #944's turn-started gate: a resumed record's session keeps
+      // reporting the PREVIOUS turn's outcome until its own turn starts and
+      // overwrites it — and this path is window-less, so it would settle the
+      // fresh record on the stale fact on the watcher's very first pass (the
+      // stale re-delivery #944 reports, and the real end left with no
+      // delivery of its own). The gate: a resumed record settles on an
+      // outcome only once its own turn has been observed started (the driver
+      // stamps [SettleFacts.turnStartedAt] on the first active read). The
+      // gate blocks ONLY this path — every other path still settles a
+      // resumed record: they read facts the resumed turn's own run owns (a
+      // died container, a gone session, a persisted error, an orphaned step,
+      // an honest premature end).
+      if (facts.resumed && facts.turnStartedAt == null) {
+        return SettleDecision(
+          verdict: SettlePath.none,
+          clearMissing: clearMissing,
+        );
+      }
       return SettleDecision(
         verdict: SettlePath.outcome,
         settle: OrbSettle(outcome, null),
