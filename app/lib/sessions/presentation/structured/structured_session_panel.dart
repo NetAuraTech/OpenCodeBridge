@@ -473,8 +473,9 @@ class _StructuredSessionPanelState extends ConsumerState<StructuredSessionPanel>
                 1,
             findMatches.length,
           );
+    final colorScheme = Theme.of(context).colorScheme;
     return Material(
-      color: Theme.of(context).colorScheme.surface,
+      color: colorScheme.surface,
       child: Focus(
         focusNode: _findPanelFocus,
         onKeyEvent: _onFindKeyEvent,
@@ -482,6 +483,26 @@ class _StructuredSessionPanelState extends ConsumerState<StructuredSessionPanel>
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             AppBar(
+              // The header is a fixed band: nothing ever scrolls *under*
+              // it, and the chat list below must not drive its background
+              // (issue #938). The M3 AppBar tracks a `scrolledUnder`
+              // state: the Scaffold wraps its body in a
+              // `ScrollNotificationObserver`, the app bar listens to it,
+              // and the reversed chat list is a depth-0 descendant
+              // scrollable — every scroll of the history (and every live
+              // re-anchor, jump-to-end or window eviction) flips the
+              // state. The state reads the list's metrics (`extentAfter >
+              // 0` on the reversed axis), so the band's background rode on
+              // the history's length and the scroll position: in dark mode
+              // it toggled between `colorScheme.surface` (near-black) and
+              // `colorScheme.surfaceContainer` (gray) — the toggle issue
+              // #938 reports. Pin the background and the elevations (the
+              // state would otherwise raise the elevation to 3): the band
+              // renders the panel's surface in every state, in both
+              // themes.
+              backgroundColor: colorScheme.surface,
+              elevation: 0,
+              scrolledUnderElevation: 0,
               title: Text(
                 session.title,
                 maxLines: 1,
