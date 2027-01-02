@@ -1,0 +1,78 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Path A gate prototype (issue #950). The app is a pure client: it
+         dials the SSE endpoint over loopback (fake server) or the tailnet
+         (real bridge, later batches) — no cleartext exception needed for
+         the tailnet path; the loopback fake server is plain HTTP on 127.0.0.1,
+         which Android permits without a cleartext exception. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- The Android 13+ notification permission the app requests before
+         posting event notifications (the plugin also contributes it). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- Android 14+ foreground service: the base permission plus the
+         type-specific permission. This prototype builds specialUse — the
+         honest catch-all (research recommendation, §2.2 of
+         docs/research/android-push-no-fcm.md). The remoteMessaging
+         alternative needs FOREGROUND_SERVICE_REMOTE_MESSAGING instead;
+         README.md documents both shapes for the device pass. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <application
+        android:label="push_path_a"
+        android:name="${applicationName}"
+        android:icon="@mipmap/ic_launcher">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/LaunchTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            <!-- Specifies an Android theme to apply to this Activity as soon as
+                 the Android process has started. This theme is visible to the user
+                 while the Flutter UI initializes. After that, this theme continues
+                 to determine the Window behind the Flutter content. -->
+            <meta-data
+              android:name="io.flutter.embedding.android.NormalTheme"
+              android:resource="@style/NormalTheme"
+              />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <!-- The flutter_foreground_task service. The plugin's own manifest
+             declares only its boot receivers — the APP manifest declares the
+             service (the plugin example does the same), and the declared
+             foregroundServiceType must cover the runtime type passed to
+             startService (specialUse here; the runtime passes
+             ForegroundServiceTypes.specialUse). specialUse additionally
+             requires the PROPERTY_SPECIAL_USE_FGS_SUBTYPE subtype declaration,
+             reviewed by Play Console at submission. -->
+        <service
+            android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
+            android:foregroundServiceType="specialUse"
+            android:exported="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Real-time delivery of the user's own OpenCodeBridge session events over the user's tailnet, so the app can post local notifications while closed. The user stops it with Task Manager Stop or by stopping the service in the app."/>
+        </service>
+        <!-- Don't delete the meta-data below.
+             This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
+        <meta-data
+            android:name="flutterEmbedding"
+            android:value="2" />
+    </application>
+    <!-- Required to query activities that can process text, see:
+         https://developer.android.com/training/package-visibility and
+         https://developer.android.com/reference/android/content/Intent#ACTION_PROCESS_TEXT.
+
+         In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT"/>
+            <data android:mimeType="text/plain"/>
+        </intent>
+    </queries>
+</manifest>
