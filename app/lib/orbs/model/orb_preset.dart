@@ -103,3 +103,57 @@ class OrbPresetRecord {
       'services: $services, packages: $packages, sources: $sources, '
       'usedBy: $usedBy)';
 }
+
+/// One preset's eager-build status (issue #935): the status surface's row —
+/// `GET /api/orb/preset-builds` answers `{"builds": […]}`, one row per
+/// preset whose image build is in flight or whose last eager build failed.
+/// The Image presets section renders the row's preset block's indicator
+/// from it: the infinite loader while [isBuilding], the failure badge (its
+/// reason on tap) while [isFailed].
+class OrbPresetBuildStatus {
+  const OrbPresetBuildStatus({
+    required this.preset,
+    required this.state,
+    this.reason,
+  });
+
+  /// The wire state while the preset's image build is in flight (the
+  /// create/edit kick's window — the lazy builds and the sweep included).
+  static const String building = 'building';
+
+  /// The wire state when the preset's last eager build failed — [reason]
+  /// carries the cause (the badge's tap text).
+  static const String failed = 'failed';
+
+  /// The preset the row names, by its reference key (the descriptor's name).
+  final String preset;
+
+  /// The wire state ([building] / [failed]).
+  final String state;
+
+  /// The failed build's reason (the badge's tap text) — `null` outside the
+  /// [failed] state.
+  final String? reason;
+
+  /// True while the preset's image build is in flight — the loader's state.
+  bool get isBuilding => state == building;
+
+  /// True when the preset's last eager build failed — the badge's state.
+  bool get isFailed => state == failed;
+
+  /// The wire row: `{"preset": …, "state": …, "reason"?: …}`. A row that is
+  /// not one degrades to what is there — the row is data, never a
+  /// validation point (the bridge composes it from its own trackers).
+  factory OrbPresetBuildStatus.fromJson(Object? json) {
+    final map = json is Map<String, Object?> ? json : const {};
+    return OrbPresetBuildStatus(
+      preset: map['preset'] as String? ?? '',
+      state: map['state'] as String? ?? '',
+      reason: map['reason'] as String?,
+    );
+  }
+
+  @override
+  String toString() =>
+      'OrbPresetBuildStatus(preset: $preset, state: $state, reason: $reason)';
+}

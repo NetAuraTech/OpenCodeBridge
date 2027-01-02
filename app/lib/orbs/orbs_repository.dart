@@ -90,6 +90,40 @@ class OrbsRepository {
     }
   }
 
+  /// The preset builds' status (issue #935): `GET /api/orb/preset-builds`
+  /// answers `{"builds": […]}` — one row per preset whose image build is in
+  /// flight (state `building` — the eager builds the create/edit kick, the
+  /// spawns' lazy ensures and the rebuild sweep included) and one row per
+  /// preset whose last eager build failed (state `failed`, its `reason`
+  /// the badge's tap text). The Image presets section reads it once on
+  /// load and polls it **only while a build is in flight** (the
+  /// event-driven read — never a standing poll, the repo's anti-polling
+  /// culture). Failures surface as [OrbsRepositoryError].
+  Future<List<OrbPresetBuildStatus>> presetBuildStatus() async {
+    try {
+      final response = await bridgeRequest(
+        sharedClientPool.forBase(_base),
+        'GET',
+        _base.replace(path: 'api/orb/preset-builds'),
+      );
+      final body = await response.transform(const Utf8Decoder()).join();
+      if (response.statusCode != HttpStatus.ok) {
+        throw OrbsRepositoryError(response.statusCode, body);
+      }
+      final decoded = jsonDecode(body);
+      final map = decoded is Map<String, Object?> ? decoded : const {};
+      final list = map['builds'];
+      return [
+        for (final item in list is List ? list : const <Object?>[])
+          OrbPresetBuildStatus.fromJson(item),
+      ];
+    } on OrbsRepositoryError {
+      rethrow;
+    } catch (error) {
+      throw OrbsRepositoryError(0, '$error');
+    }
+  }
+
   /// The app's Catalogue (spec #846, issue #847): `GET
   /// /api/orb/catalogue` answers `{"entries": […]}` — every catalogue entry
   /// with its name, its kind (toolchain or service) and its resolved pinned

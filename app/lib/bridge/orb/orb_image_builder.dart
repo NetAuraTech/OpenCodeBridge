@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import '../../core/host/host_path_join.dart';
@@ -84,6 +85,25 @@ class OrbImageBuilder {
   /// per tag: a build of another tag is never serialized behind it.
   final Map<String, Future<String>> _inFlightBuilds = {};
 
+  /// The eager builds in flight (issue #935): the preset name → the
+  /// create/edit kick's ensure-chain future. The kick's window covers the
+  /// **whole** ensure chain — the base build and the generation included —
+  /// so the status surface reports the loader from the kick until the
+  /// settle, not only once the preset tag's own `docker build` starts (the
+  /// [_inFlightBuilds] lock only holds the tag's build). A kick settles
+  /// success or failure and drops its entry (a newer kick replacing it
+  /// keeps its own entry until its own settle).
+  final Map<String, Future<void>> _eagerBuilds = {};
+
+  /// The last failed eager build per preset (issue #935): the preset name →
+  /// the failure's reason — the status surface's `failed` row, the UI's red
+  /// badge with its reason on tap. Recorded by the eager kicks only (the
+  /// lazy path's failures surface at the spawn that hits them); retired by
+  /// **any** successful build of the preset ([_build]'s settle — the lazy
+  /// spawn's or the sweep's included): the badge is the failed build's, and
+  /// a success retires it — the image exists, nothing failed anymore.
+  final Map<String, String> _buildFailures = {};
+
   /// The ensure chain's head (issue #849) — private since #881 (contract B
   /// of spec #846): the mechanism base `orb:base-<hash>` is ensured when
   /// missing and reused when present, before any preset image builds `FROM`
@@ -131,6 +151,79 @@ class OrbImageBuilder {
     if (await imageExists(tag)) return tag;
     return _build(tag, dir.path);
   }
+
+  /// Kick the eager background build for [presetName] (issue #935): the
+  /// create/edit surface's fire-and-forget [ensurePresetImage] — the caller
+  /// does **not** await it (the build takes minutes — flutter clones its
+  /// SDK — it must never block the HTTP answer, like the orb tasks), and
+  /// the answer names the stored descriptor regardless. The whole ensure
+  /// chain's window is tracked under [presetName] ([_eagerBuilds]) so the
+  /// status surface reports the loader from the kick until the settle.
+  ///
+  /// **A failed eager build keeps the preset** — the descriptor is valid,
+  /// the failure is environmental (stale base, docker down, network); the
+  /// failure is recorded under the preset ([_buildFailures], the badge's
+  /// reason) and the lazy path remains the safety net: the next spawn
+  /// re-tries [ensurePresetImage] and surfaces the real error there. No
+  /// rollback.
+  void kickPresetBuild(String presetName, Map<String, Object?> descriptor) {
+    // A new kick retires the previous eager failure: the loader supersedes
+    // it while the build runs, and this kick's settle records afresh if it
+    // fails (the last failure is the one the badge carries).
+    _buildFailures.remove(presetName);
+    final kick = Future<void>(() async {
+      try {
+        await ensurePresetImage(descriptor);
+      } catch (error) {
+        // The failure never escapes the kick: it is fire-and-forget by
+        // contract (an unawaited failure would surface as an unhandled
+        // zone error), and the status surface carries it instead.
+        _buildFailures[presetName] = _failureReason(error);
+      }
+    });
+    _eagerBuilds[presetName] = kick;
+    unawaited(
+      kick.whenComplete(() {
+        // Drop the entry only when it is still this kick's (a newer kick
+        // replaced it — its own settle drops its own).
+        if (_eagerBuilds[presetName] == kick) {
+          _eagerBuilds.remove(presetName);
+        }
+      }),
+    );
+  }
+
+  /// The presets whose image build is in flight (issue #935): the eager
+  /// kicks' window (the whole ensure chain — the base build included) and
+  /// the per-tag lock's in-flight preset builds (the spawns' lazy ensures
+  /// and the rebuild sweep's included). [OrbBuildContext.presetSlugOf]
+  /// maps a preset tag to its preset — the slug IS the preset's immutable
+  /// name (#850) — and the mechanism base's tag names none, so a base
+  /// build alone surfaces no preset row.
+  Set<String> get presetsBuilding {
+    final names = _eagerBuilds.keys.toSet();
+    for (final tag in _inFlightBuilds.keys) {
+      final slug = OrbBuildContext.presetSlugOf(tag);
+      if (slug != null) names.add(slug);
+    }
+    return names;
+  }
+
+  /// The last failed eager build per preset (issue #935): the preset name →
+  /// the failure's reason (the status surface's `failed` row, the UI's red
+  /// badge's tap text). A read-only copy — the tracker's own state stays
+  /// private.
+  Map<String, String> get presetBuildFailures =>
+      Map.unmodifiable(_buildFailures);
+
+  /// The eager failure's reason (issue #935) — the badge's tap text: the
+  /// build failure's tag and exit code for the family's named error, the
+  /// error's own text for anything else (the daemon-unreachable detail,
+  /// the generation's refusal).
+  static String _failureReason(Object error) => error is OrbImageBuildError
+      ? 'the image build for ${error.tag} failed (docker build exited '
+            '${error.exitCode})'
+      : '$error';
 
   /// Always rebuild the preset image for [descriptor] — the explicit path
   /// retargeted to the preset tier (spec #846, issue #879): the generated
@@ -337,12 +430,23 @@ class OrbImageBuilder {
   /// cached as failed. [contextDir] is the tier the image builds from: the
   /// base tier ([OrbBuildContext.baseDir]) for the base image, the
   /// generated `images/<slug>/` context for a preset image (issue #852).
+  /// A successful build also retires the preset's recorded eager failure
+  /// (issue #935 — the badge is the failed build's, and any success of the
+  /// preset retires it: the lazy spawn's or the sweep's included); the
+  /// mechanism base's tag names no preset, so a base build never touches
+  /// the preset tier's failures.
   Future<String> _build(String tag, String contextDir) {
     final inFlight = _inFlightBuilds[tag];
     if (inFlight != null) return inFlight;
-    final build = _runBuild(tag, contextDir).whenComplete(() {
-      _inFlightBuilds.remove(tag);
-    });
+    final build = _runBuild(tag, contextDir)
+        .then((built) {
+          final slug = OrbBuildContext.presetSlugOf(tag);
+          if (slug != null) _buildFailures.remove(slug);
+          return built;
+        })
+        .whenComplete(() {
+          _inFlightBuilds.remove(tag);
+        });
     _inFlightBuilds[tag] = build;
     return build;
   }

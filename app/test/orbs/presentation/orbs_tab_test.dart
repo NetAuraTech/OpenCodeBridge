@@ -352,6 +352,20 @@ class _FakeOrbsRepository extends OrbsRepository {
   final List<OrbPresetRecord> editedPresets = [];
   final List<String> deletedPresets = [];
 
+  /// The (issue #935) eager-build scripts: the status rows
+  /// [presetBuildStatus] answers (the surface's `{"builds": […]}`), the
+  /// error it throws, and the read count. [buildsOnMutation] makes
+  /// [createPreset]/[editPreset] flip the tier to a **building** row for
+  /// the mutated preset — the bridge's fire-and-forget kick the real
+  /// surface answers — and [kickedBuilds] records the names they kicked.
+  /// A test flips [presetBuilds] back (empty, or a settled row) to settle
+  /// the poll.
+  List<OrbPresetBuildStatus> presetBuilds = <OrbPresetBuildStatus>[];
+  Object? presetBuildStatusError;
+  var presetBuildStatusCalls = 0;
+  bool buildsOnMutation = false;
+  final List<String> kickedBuilds = [];
+
   /// The (issue #872) image-default script: the stored defaults the
   /// invitation section reads — a project the map names has a default; a
   /// project absent from it has none (the bridge answers `preset: null`,
@@ -559,6 +573,14 @@ class _FakeOrbsRepository extends OrbsRepository {
   }
 
   @override
+  Future<List<OrbPresetBuildStatus>> presetBuildStatus() async {
+    presetBuildStatusCalls++;
+    final error = presetBuildStatusError;
+    if (error is Object) throw error;
+    return presetBuilds;
+  }
+
+  @override
   Future<OrbPresetRecord> createPreset({
     required String name,
     List<String> toolchains = const [],
@@ -577,6 +599,18 @@ class _FakeOrbsRepository extends OrbsRepository {
     );
     createdPresets.add(record);
     presets.add(record);
+    if (buildsOnMutation) {
+      // The bridge's kick (issue #935): the create started the preset's
+      // eager image build — the surface answers it in flight until it
+      // settles.
+      kickedBuilds.add(name);
+      presetBuilds = [
+        OrbPresetBuildStatus(
+          preset: name,
+          state: OrbPresetBuildStatus.building,
+        ),
+      ];
+    }
     return record;
   }
 
@@ -603,6 +637,17 @@ class _FakeOrbsRepository extends OrbsRepository {
       presets[index] = record;
     } else {
       presets.add(record);
+    }
+    if (buildsOnMutation) {
+      // The bridge's kick (issue #935): the edit replaced the descriptor,
+      // so the moved tag's build is in flight from the kick.
+      kickedBuilds.add(name);
+      presetBuilds = [
+        OrbPresetBuildStatus(
+          preset: name,
+          state: OrbPresetBuildStatus.building,
+        ),
+      ];
     }
     return record;
   }
@@ -748,6 +793,7 @@ _pumpTab(
   List<Session> sessionRows = const [],
   List<Project> projects = const [],
   List<OrbPresetRecord> presets = const [],
+  List<OrbPresetBuildStatus> presetBuilds = const [],
   List<OrbCatalogueRow> catalogue = const [],
   Map<String, String> imageDefaults = const {},
   Object? imageDefaultError,
@@ -761,6 +807,9 @@ _pumpTab(
   orbsClient.listError = listError;
   orbsClient.presets = List<OrbPresetRecord>.of(presets);
   orbsClient.presetsError = presetsError;
+  // The (issue #935) eager-build script: the status rows the surface
+  // answers on load (empty by default — no indicator), seeded per test.
+  orbsClient.presetBuilds = List<OrbPresetBuildStatus>.of(presetBuilds);
   // The (issue #900) form's pick chips read the Catalogue through the same
   // fake tier: seeded per test, empty by default (the chip area degrades).
   orbsClient.catalogue = List<OrbCatalogueRow>.of(catalogue);
@@ -2281,6 +2330,162 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Supprimer ce préréglage ?'), findsOneWidget);
       });
+    });
+
+    group('preset build indicator (issue #935)', () {
+      testWidgets(
+        'a building row renders the infinite loader beside its name',
+        (tester) async {
+          await _pumpTab(
+            tester,
+            presets: [_webStackPreset],
+            presetBuilds: [
+              const OrbPresetBuildStatus(
+                preset: 'web-stack',
+                state: OrbPresetBuildStatus.building,
+              ),
+            ],
+          );
+          expect(
+            find.byKey(const ValueKey('preset-build-loader-web-stack')),
+            findsOneWidget,
+          );
+          // The failure badge is not there while the build runs.
+          expect(
+            find.byKey(const ValueKey('preset-build-failed-web-stack')),
+            findsNothing,
+          );
+        },
+      );
+
+      testWidgets(
+        'a preset the surface carries nothing about shows no indicator',
+        (tester) async {
+          await _pumpTab(
+            tester,
+            presets: [_webStackPreset, _barePreset],
+            presetBuilds: [
+              // An unknown state degrades to nothing — the row is data,
+              // never a validation point.
+              const OrbPresetBuildStatus(preset: 'web-stack', state: 'weird'),
+            ],
+          );
+          expect(
+            find.byKey(const ValueKey('preset-build-loader-web-stack')),
+            findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey('preset-build-failed-web-stack')),
+            findsNothing,
+          );
+          // The preset with no row at all: likewise nothing.
+          expect(
+            find.byKey(const ValueKey('preset-build-loader-bare')),
+            findsNothing,
+          );
+        },
+      );
+
+      testWidgets('the failed badge carries its reason on tap', (tester) async {
+        await _pumpTab(
+          tester,
+          presets: [_webStackPreset],
+          presetBuilds: [
+            const OrbPresetBuildStatus(
+              preset: 'web-stack',
+              state: OrbPresetBuildStatus.failed,
+              reason:
+                  'the image build for orb:web-stack-222222222222 '
+                  'failed (docker build exited 1)',
+            ),
+          ],
+        );
+        final badge = find.byKey(
+          const ValueKey('preset-build-failed-web-stack'),
+        );
+        expect(badge, findsOneWidget);
+        // No loader while the failure is settled.
+        expect(
+          find.byKey(const ValueKey('preset-build-loader-web-stack')),
+          findsNothing,
+        );
+        await tester.tap(badge);
+        await tester.pump();
+        // The snackbar's entrance animation (never pumpAndSettle around a
+        // loader's infinite animation — the paced pumps carry it here).
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(
+          find.text(
+            'Image build failed: the image build for '
+            'orb:web-stack-222222222222 failed (docker build exited 1)',
+          ),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets(
+        'create kicks the build: the loader shows, the poll watches until '
+        'the settle, then stops (no standing poll)',
+        (tester) async {
+          final tab = await _pumpTab(tester, orbs: [_running]);
+          tab.orbs.buildsOnMutation = true;
+
+          await tester.tap(find.byKey(const ValueKey('new-preset')));
+          await tester.pumpAndSettle();
+          await tester.enterText(
+            find.byKey(const ValueKey('preset-name-field')),
+            'mobile',
+          );
+          await tester.pumpAndSettle();
+          final submit = find.byKey(const ValueKey('preset-form-submit'));
+          await tester.ensureVisible(submit);
+          await tester.tap(submit);
+          // Never pumpAndSettle from here on: the loader's infinite
+          // animation never settles — the paced pumps carry the dialog's
+          // close and the poll's ticks.
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 400));
+
+          // The kick: the fake's create flipped the tier to a building row
+          // (the bridge's fire-and-forget kick), and the notifier's
+          // event-driven poll is watching it — the loader renders.
+          expect(tab.orbs.kickedBuilds, ['mobile']);
+          expect(
+            find.byKey(const ValueKey('preset-build-loader-mobile')),
+            findsOneWidget,
+          );
+
+          // The poll's next tick (2s): still building — the loader stands
+          // and the read ran again.
+          final callsWhileBuilding = tab.orbs.presetBuildStatusCalls;
+          await tester.pump(const Duration(seconds: 2));
+          expect(
+            find.byKey(const ValueKey('preset-build-loader-mobile')),
+            findsOneWidget,
+          );
+          expect(
+            tab.orbs.presetBuildStatusCalls,
+            greaterThan(callsWhileBuilding),
+          );
+
+          // The settle: the surface answers none in flight — the next
+          // tick's read empties the rows, the poll stops, and the loader
+          // goes with it.
+          tab.orbs.presetBuilds = [];
+          await tester.pump(const Duration(seconds: 2));
+          await tester.pump();
+          expect(
+            find.byKey(const ValueKey('preset-build-loader-mobile')),
+            findsNothing,
+          );
+
+          // No standing poll (the repo's anti-polling culture): the loop
+          // is stopped — five more seconds read nothing.
+          final callsAfterSettle = tab.orbs.presetBuildStatusCalls;
+          await tester.pump(const Duration(seconds: 5));
+          expect(tab.orbs.presetBuildStatusCalls, callsAfterSettle);
+        },
+      );
     });
 
     group('image provenance line (issue #875)', () {

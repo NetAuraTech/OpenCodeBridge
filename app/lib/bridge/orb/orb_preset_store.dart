@@ -264,9 +264,11 @@ class OrbPresetStore {
   /// or the new one, never a torn file. Returns the replaced row — the
   /// same JSON the descriptor file holds.
   ///
-  /// An edit changes the descriptor only: the image builds lazily at the
-  /// next spawn that needs it, and running orbs keep their image (spec
-  /// #846 — an edit never surprise-builds).
+  /// An edit changes the descriptor only: running orbs keep their image
+  /// (spec #846). The image build itself is the mutation surface's concern
+  /// — the preset endpoints kick it in the background on create and edit
+  /// (issue #935), and the lazy path (the next spawn that needs it) remains
+  /// the safety net.
   Future<Map<String, Object?>> edit({
     required String name,
     List<String> toolchains = const [],

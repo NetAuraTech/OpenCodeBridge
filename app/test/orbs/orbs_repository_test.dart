@@ -396,6 +396,29 @@ void main() {
         await response.close();
         return;
       }
+      if (request.method == 'GET' && path == '/api/orb/preset-builds') {
+        // The eager-build status read (issue #935): one row per preset whose
+        // image build is in flight or whose last eager build failed — a
+        // building row and a failed row with its reason.
+        response.headers.contentType = ContentType.json;
+        response.statusCode = HttpStatus.ok;
+        response.write(
+          jsonEncode({
+            'builds': [
+              {'preset': 'mobile', 'state': 'building'},
+              {
+                'preset': 'legacy',
+                'state': 'failed',
+                'reason':
+                    'the image build for orb:legacy-111111111111 failed '
+                    '(docker build exited 1)',
+              },
+            ],
+          }),
+        );
+        await response.close();
+        return;
+      }
       if (request.method == 'GET' && path == '/api/orb/catalogue') {
         // The catalogue read (issue #847): the app's Catalogue — the rows
         // the wizard's COMPOSITION chips render from (issue #869). The
@@ -995,6 +1018,24 @@ void main() {
               .having((e) => e.statusCode, 'statusCode', HttpStatus.notFound)
               .having((e) => e.code, 'code', OrbPresetError.notFound),
         ),
+      );
+    });
+
+    test('presetBuildStatus decodes the in-flight and failed rows', () async {
+      // The eager-build status read (issue #935): one row per preset
+      // whose image build is in flight or whose last eager build failed.
+      final statuses = await client.presetBuildStatus();
+      expect(statuses, hasLength(2));
+      expect(statuses[0].preset, 'mobile');
+      expect(statuses[0].isBuilding, isTrue);
+      expect(statuses[0].isFailed, isFalse);
+      expect(statuses[0].reason, isNull);
+      expect(statuses[1].preset, 'legacy');
+      expect(statuses[1].isFailed, isTrue);
+      expect(
+        statuses[1].reason,
+        'the image build for orb:legacy-111111111111 failed '
+        '(docker build exited 1)',
       );
     });
 

@@ -9,6 +9,16 @@
 /// session (the human is unrestricted — the #819 host-only guard's
 /// null/empty rule).
 ///
+/// The eager build's status (issue #935): creating or editing a preset
+/// kicks its image build in the background on the bridge, and each row
+/// carries the build's indicator beside its name — the **infinite loader**
+/// while the build is in flight, the **small red failure badge** (the
+/// reason on tap) when the preset's last eager build failed. The indicators
+/// read the status surface (`GET /api/orb/preset-builds`) once on load and
+/// poll it **only while a build is in flight** (the event-driven read the
+/// create/edit kicks — never a standing poll, the repo's anti-polling
+/// culture).
+///
 /// The panel (issue #917) stands in its own bordered surface — the right
 /// zone of the Orbs tab's two-zone layout (below the grid when the window
 /// is narrow): the header row carries the section's name and the New
@@ -127,9 +137,25 @@ class ImagePresetsSection extends ConsumerWidget {
                 key: ValueKey('image-preset-${presets[index].name}'),
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    presets[index].name,
-                    style: const TextStyle(fontWeight: FontWeight.w500),
+                  // The name + the eager build's indicator (issue #935):
+                  // the infinite loader while the preset's image build is
+                  // in flight, the small red failure badge (its reason on
+                  // tap) when its last eager build failed — the status
+                  // surface answers both per preset; nothing renders for a
+                  // preset the surface carries nothing about.
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          presets[index].name,
+                          style: const TextStyle(fontWeight: FontWeight.w500),
+                        ),
+                      ),
+                      _PresetBuildIndicator(
+                        status: state.builds[presets[index].name],
+                        l10n: l10n,
+                      ),
+                    ],
                   ),
                   Text(
                     presetCompositionSummary(presets[index], l10n),
@@ -281,4 +307,83 @@ String presetCompositionSummary(OrbPresetRecord preset, AppLocalizations l10n) {
           '${preset.sources.join(', ')}',
   ];
   return parts.isEmpty ? l10n.t(AppStringKey.presetNoPicks) : parts.join(' · ');
+}
+
+/// The preset row's eager-build indicator (issue #935): the infinite loader
+/// while the preset's image build is in flight (the create/edit kicked it —
+/// the status surface reports it until it settles), the small red failure
+/// badge when its last eager build failed — the reason on tap (the snackbar
+/// carries it; the preset is kept, the lazy path re-tries at the next
+/// spawn). `null` or an unknown state renders nothing — a preset the status
+/// surface carries nothing about shows no indicator.
+class _PresetBuildIndicator extends StatelessWidget {
+  const _PresetBuildIndicator({required this.status, required this.l10n});
+
+  /// The preset's eager-build status row (issue #935), or `null` when the
+  /// surface carries nothing for it.
+  final OrbPresetBuildStatus? status;
+
+  final AppLocalizations l10n;
+
+  @override
+  Widget build(BuildContext context) {
+    final status = this.status;
+    if (status == null || (!status.isBuilding && !status.isFailed)) {
+      return const SizedBox.shrink();
+    }
+    final scheme = Theme.of(context).colorScheme;
+    // The gap beside the name: the indicator stands apart from the row's
+    // text, like the orb card's PR badge stands apart from its name.
+    return Padding(
+      padding: const EdgeInsets.only(left: 6),
+      child: status.isBuilding
+          ? Tooltip(
+              message: l10n.t(AppStringKey.presetImageBuilding),
+              child: SizedBox(
+                key: ValueKey('preset-build-loader-${status.preset}'),
+                width: 12,
+                height: 12,
+                child: CircularProgressIndicator(strokeWidth: 1.5),
+              ),
+            )
+          : Tooltip(
+              message: l10n.t(AppStringKey.presetImageBuildFailed),
+              child: InkWell(
+                key: ValueKey('preset-build-failed-${status.preset}'),
+                borderRadius: BorderRadius.circular(999),
+                onTap: () => _showReason(context, status.reason),
+                child: Container(
+                  width: 14,
+                  height: 14,
+                  decoration: BoxDecoration(
+                    color: scheme.error,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Icons.priority_high,
+                    size: 10,
+                    color: scheme.onError,
+                  ),
+                ),
+              ),
+            ),
+    );
+  }
+
+  /// The reason on tap (issue #935): the snackbar — the app's established
+  /// pattern for action results (the section's own), carrying the failed
+  /// build's reason the status surface reported.
+  void _showReason(BuildContext context, String? reason) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            l10n.fmt(AppStringKey.presetImageBuildFailedReason, {
+              'reason': reason ?? '',
+            }),
+          ),
+        ),
+      );
+  }
 }
