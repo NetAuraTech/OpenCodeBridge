@@ -147,6 +147,23 @@ Future<void> _until(
   }
 }
 
+/// Yield the event loop to a [budget] in 1 ms turns — [_until]'s shape
+/// without the condition: a pure drain. The event-loop yield the join
+/// test rides (issue #942): a write's completion is event-loop delivered
+/// after its syscall, and under saturation load that delivery is a
+/// wall-time phenomenon bare zero-delay turns outrun — measured on a
+/// saturated runner, 20 turns missed 45% of the races and 200 missed 1
+/// in 60: no turn count tracks a load-dependent tail. A wall budget
+/// spends the currency the delivery consumes (measured 0 misses in 60
+/// saturated iterations at a 100 ms budget); the tripwire is the
+/// backstop for anything the budget still misses.
+Future<void> _drain(Duration budget) async {
+  final deadline = DateTime.now().add(budget);
+  while (DateTime.now().isBefore(deadline)) {
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+  }
+}
+
 void main() {
   group('OrbImageBuilder (issue #92)', () {
     // The builder's machinery — retargeted to the preset tier by #881
@@ -282,13 +299,24 @@ void main() {
       // probe answers present, and its build joins the in-flight one.
       final b = builder.rebuildPresetImage(nodeDescriptor);
       await _until(() => docker.runArgs.length == 3);
-      // The join registration rides the rebuild's materialize: its
-      // rewrite of the generated Dockerfile is the observable milestone —
-      // the tag derivation and the lock check that follow are synchronous,
-      // no I/O between. Wait for the rewrite, then exit the in-flight
-      // build: the join is proven by the milestone, not guessed by a tight
-      // clock (issue #942's 20 ms window hung the CI test job under load).
+      // The milestone: the rebuild's rewrite of the generated Dockerfile —
+      // its materialize's last I/O. The mtime moves at the write syscall,
+      // not at the write future's resolution: the resolution — and the tag
+      // derivation, the lock check and the join registration that ride it
+      // as a synchronous continuation — are event-loop delivered after it.
       await _until(() => dockerfile.lastModifiedSync().isAfter(ensured));
+      // Drain the loop before the exit releases the lock, so the write
+      // resolves and the join registers while the lock is still held —
+      // the ordering contract: exit strictly after the lock check. The
+      // drain is a wall budget, not a turn count ([_drain], issue #942):
+      // under load the delivery lags by wall time, and the tripwire is
+      // the backstop for anything the budget still misses.
+      await _drain(const Duration(milliseconds: 500));
+      // The ordering contract's witness: the lock was held through the
+      // drain, so no duplicate could spawn before the exit — the count is
+      // 1 by the contract; a lock check that ran late is failed by the
+      // tripwire's name after it.
+      expect(docker.spawnArgs, hasLength(1));
       preset.exit(0);
 
       expect(await a, context.expectedPresetTag('node-dev'));
