@@ -58,6 +58,14 @@ class _FakeDocker {
   /// The error the next spawn throws (`null` for none).
   Object? spawnError;
 
+  /// The duplicate-spawn tripwire (issue #942): when set, a second
+  /// `docker build` for a tag that already spawned fails the spawning
+  /// caller with a named error instead of answering a fresh process
+  /// nobody exits — a join that missed the in-flight build's lock is a
+  /// loud failure at the spawn, never a hang on an unscripted process.
+  bool refuseDuplicateBuilds = false;
+  final Set<String> _spawnedBuildTags = {};
+
   (DockerRunner, DockerSpawner) bind() => (_run, _spawn);
 
   Future<DockerCliResult> _run(
@@ -73,6 +81,18 @@ class _FakeDocker {
     String? workingDirectory,
   }) async {
     spawnArgs.add(List.of(argv));
+    // The tripwire (issue #942): a duplicate build for a tag that already
+    // spawned fails the caller here — the named cause, never an unscripted
+    // process that hangs the test.
+    if (refuseDuplicateBuilds && argv.first == 'build') {
+      final tag = argv.length > 2 ? argv[2] : '';
+      if (!_spawnedBuildTags.add(tag)) {
+        throw StateError(
+          'a duplicate docker build spawned for "$tag" — the join missed '
+          'the in-flight build (issue #942)',
+        );
+      }
+    }
     final error = spawnError;
     if (error != null) {
       spawnError = null;
@@ -239,6 +259,10 @@ void main() {
     test('rebuildPresetImage joins the in-flight preset build instead of '
         'duplicating it (issue #849)', () async {
       final builder = await builderFor(null);
+      // The tripwire (issue #942): a duplicate spawn for the preset tag
+      // fails the rebuilding caller loudly at the seam instead of
+      // answering an unscripted process nobody exits.
+      docker.refuseDuplicateBuilds = true;
       // The base is present (the chain head reuses it), the preset is
       // missing: the ensure's preset build goes in flight. The rebuild's
       // chain-head probe answers present too.
@@ -248,17 +272,30 @@ void main() {
 
       final a = builder.ensurePresetImage(nodeDescriptor);
       await _until(() => docker.spawnArgs.isNotEmpty);
+      // The ensure's materialize write is landed (the spawn is downstream
+      // of it) — the baseline the rebuild's own rewrite must move past.
+      final dockerfile = File(
+        joinUnderHome(context.imagesDir.path, 'node-dev/Dockerfile'),
+      );
+      final ensured = dockerfile.lastModifiedSync();
       // A rebuild racing the in-flight preset build: its chain-head
       // probe answers present, and its build joins the in-flight one.
       final b = builder.rebuildPresetImage(nodeDescriptor);
       await _until(() => docker.runArgs.length == 3);
-      // A bounded window for the join to land: a rebuild that missed the
-      // lock spawns a duplicate (spawnArgs 2) — it never does.
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      // The join registration rides the rebuild's materialize: its
+      // rewrite of the generated Dockerfile is the observable milestone —
+      // the tag derivation and the lock check that follow are synchronous,
+      // no I/O between. Wait for the rewrite, then exit the in-flight
+      // build: the join is proven by the milestone, not guessed by a tight
+      // clock (issue #942's 20 ms window hung the CI test job under load).
+      await _until(() => dockerfile.lastModifiedSync().isAfter(ensured));
       preset.exit(0);
 
       expect(await a, context.expectedPresetTag('node-dev'));
       expect(await b, context.expectedPresetTag('node-dev'));
+      // One `docker build`: the rebuild joined the in-flight one — a
+      // missed join answers a duplicate, which the tripwire fails the
+      // rebuild with by name before this count is ever reached.
       expect(docker.spawnArgs, hasLength(1));
       // The rebuild's only inspect is the chain head's base probe — it
       // never probes the preset tag (issue #879).
