@@ -566,6 +566,34 @@ void main() {
     return (dispatched, armed);
   }
 
+  /// Script the resumed turn's real end (issue #944): the session goes
+  /// **active** (the old outcome clears — the service's own semantics: the
+  /// new turn owns the detail's outcome fact from here on), the watcher
+  /// observes it and opens the resumed record's turn-started gate, then the
+  /// turn ends with [outcome] and a NEW final assistant message ([summary],
+  /// appended to the history the test has scripted). Tests pair it with
+  /// `until(() => resumed.isDone)`: the gate is open, so the outcome path
+  /// settles the resumed record on its own turn's facts — never on the
+  /// previous turn's still-visible outcome.
+  Future<void> scriptResumedTurnEnd({
+    required OrbTask resumed,
+    String outcome = 'succeeded',
+    String summary = 'Second turn done.',
+  }) async {
+    // The new turn starts: the session is active, the old outcome cleared.
+    backend.opencode.activeIds = {resumed.session};
+    backend.opencode.detailOf = (id) => _detail(id);
+    // The watcher's next pass opens the gate (the stamp persists).
+    await until(() => resumed.turnStartedAt != null);
+    // The turn ends: idle again, the NEW outcome, a NEW final message.
+    backend.opencode.activeIds = {};
+    backend.opencode.detailOf = (id) => _detail(id, outcome: outcome);
+    backend.opencode.messagesResult = [
+      ...backend.opencode.messagesResult,
+      SessionMessage(id: 'm-resumed', role: 'assistant', text: summary),
+    ];
+  }
+
   /// The identity facts a fresh lifecycle carries over from the settled
   /// record — the message joins the same orb, session, and caller. The
   /// comparison lives here once: the #928 tests compare against it, never
@@ -4143,8 +4171,13 @@ void main() {
   group('startMessageLifecycle (issue #798)', () {
     test('an idle session with no record gets a record that settles and '
         'delivers', () async {
+      // Issue #944: the no-record branch mints a RESUMED lifecycle too (the
+      // session may carry a previous turn's outcome), so the turn is scripted
+      // as it really runs: the session starts idle with no outcome visible,
+      // the turn starts (active — the gate opens), then ends with its own
+      // outcome.
       orbs.listResult = [_runningOrb()];
-      backend.opencode.detailOf = (id) => _detail(id, outcome: 'succeeded');
+      backend.opencode.detailOf = (id) => _detail(id);
       backend.opencode.messagesResult = [
         const SessionMessage(
           id: 'm1',
@@ -4165,6 +4198,7 @@ void main() {
       expect(armed.createdOrb, isFalse);
       expect(service.tasks, hasLength(1));
 
+      await scriptResumedTurnEnd(resumed: armed);
       await until(() => armed.isDone);
       expect(armed.status, 'succeeded');
       expect(
@@ -4230,8 +4264,10 @@ void main() {
       expect(service.task(spawned.id)!.status, 'succeeded');
       expect(service.task(spawned.id)!.completed, isNotNull);
 
-      // The fresh lifecycle settles under the fresh-dispatch rules and
-      // delivers its own completion.
+      // The resumed turn's real end (issue #944): the fresh lifecycle
+      // settles under the fresh-dispatch rules and delivers its own
+      // completion — never on the previous turn's still-visible outcome.
+      await scriptResumedTurnEnd(resumed: armed);
       await until(() => armed.isDone);
       expect(armed.status, 'succeeded');
       expect(service.task(spawned.id)!.sha, isNotNull);
@@ -4244,9 +4280,22 @@ void main() {
   // exactly the rules a fresh dispatch has (the standard idle window, fresh
   // window stamps — a fresh id carries none, so its clocks start on its
   // first check — and one completion delivery at the turn's real end).
-  group('a resumed message is a fresh lifecycle (issue #928)', () {
-    test('settle → orb_message → turn-end delivers exactly one completion '
-        'to the caller', () async {
+  group('a resumed message is a fresh lifecycle (issues #928, #944)', () {
+    // Issue #944's regression, scripted as the transition the file's fakes
+    // never modelled: the session detail keeps reporting the PREVIOUS turn's
+    // outcome (and latest assistant message) until the new turn starts and
+    // overwrites them, and the settle table's outcome path is window-less —
+    // so a resumed lifecycle armed against the still-visible old outcome
+    // settles on it on the watcher's first pass: the byte-identical stale
+    // re-delivery, and the resumed turn's real end has no delivery left and
+    // no watcher surface re-arms (#928 retired the resume watch). The script
+    // below models the transition the fake could not express: stale outcome +
+    // inactive (must NOT settle) → session active, old outcome cleared → NEW
+    // outcome + NEW message (settle once, on the NEW facts).
+    test('settle → orb_message → the stale outcome never settles: the '
+        'resumed turn\'s real end delivers exactly once', () async {
+      // Step 1 — the dispatch settles clean: the old outcome 'succeeded',
+      // the old final message 'All done.', its completion landed once.
       scriptCompletedTask();
       final spawned = await service.spawn(
         task: 'do the thing',
@@ -4256,7 +4305,11 @@ void main() {
       await untilFacts(spawned.id, owed: false, sent: false);
       final landedBefore = backend.opencode.landed.length;
 
-      // The message on the settled task: a fresh lifecycle beside it.
+      // Step 2 — the message arms the fresh lifecycle. The session detail
+      // still reports the OLD outcome and `active: false`: the prompt is
+      // queued (the 202 contract — the turn start is asynchronous), the new
+      // turn has not started. The resumed lifecycle must NOT settle and NO
+      // completion may land: the stale outcome is not this lifecycle's.
       final resumed = await service.startMessageLifecycle(
         orbId: 'a1b2c3',
         session: spawned.session,
@@ -4265,29 +4318,124 @@ void main() {
       );
       expect(resumed.id, isNot(spawned.id));
       expect(service.tasks, hasLength(2));
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(
+        resumed.isDone,
+        isFalse,
+        reason:
+            'the resumed lifecycle must not settle on the previous '
+            'turn\'s still-visible outcome (issue #944)',
+      );
+      expect(
+        backend.opencode.landed.length,
+        landedBefore,
+        reason: 'no completion may land on the stale outcome',
+      );
 
-      // The turn ends (the scripted outcome): the fresh lifecycle settles
-      // once and delivers its completion once.
+      // Step 3 — the new turn starts: the session goes active and the old
+      // outcome is cleared (the service's own semantics — the new turn owns
+      // the detail's outcome fact from here on). The watcher observes the
+      // active turn and opens the resumed record's turn-started gate (the
+      // stamp is persisted — a restart keeps it).
+      backend.opencode.activeIds = {spawned.session};
+      backend.opencode.detailOf = (id) => _detail(id);
+      await until(() => resumed.turnStartedAt != null);
+      expect(
+        resumed.resumedByMessage,
+        isTrue,
+        reason: 'the armed lifecycle carries the resume fact (issue #944)',
+      );
+
+      // Step 4 — the turn ends with a NEW outcome ('failed', distinct from
+      // the old 'succeeded') and a NEW final assistant message: the resumed
+      // lifecycle settles ONCE, on its own turn's facts — the new status,
+      // the new summary, exactly one landing.
+      backend.opencode.activeIds = {};
+      backend.opencode.detailOf = (id) => _detail(id, outcome: 'failed');
+      backend.opencode.messagesResult = [
+        ...backend.opencode.messagesResult,
+        const SessionMessage(
+          id: 'm3',
+          role: 'assistant',
+          text: 'Second turn done.',
+        ),
+      ];
       await until(() => resumed.isDone);
-      expect(resumed.status, 'succeeded');
+      expect(resumed.status, 'failed');
+      expect(resumed.summary, 'Second turn done.');
+      expect(resumed.summary, isNot(contains('All done.')));
       await until(() => backend.opencode.landed.length > landedBefore);
       // Well past every settle window and the delivery retry's pace: the
-      // completion is exactly one — the resumed lifecycle never re-enters
-      // settle/deliver on its own (the repeated "Orb X done" #928 kills).
+      // completion is exactly one — the stale outcome produced none, the
+      // real end produced exactly one, and the lifecycle never re-enters
+      // settle/deliver on its own (#928's invariant).
       await Future<void>.delayed(const Duration(milliseconds: 150));
       expect(backend.opencode.landed.length, landedBefore + 1);
-      // Both records' delivery facts are clean: the settled record does not
-      // owe the resumed lifecycle's completion, and the resumed record owes
-      // nothing once its own landed.
-      expect(service.task(spawned.id)!.deliveryOwed, isFalse);
+      // The settled record's history is untouched, and the resumed record
+      // owes nothing once its own landed.
+      expect(service.task(spawned.id)!.status, 'succeeded');
       expect(resumed.deliveryOwed, isFalse);
+    });
+
+    // Issue #944: the gate stamp is a **persisted** fact, not an in-memory
+    // one — a bridge restart reloads the resumed record with its gate
+    // already open (the restart never re-opens the stale-outcome window),
+    // and the resumed turn's real end still settles exactly once.
+    test('the turn-started gate survives a bridge restart', () async {
+      scriptCompletedTask();
+      final spawned = await service.spawn(
+        task: 'do the thing',
+        callerSession: 'ses_caller',
+      );
+      await until(() => spawned.isDone);
+      await untilFacts(spawned.id, owed: false, sent: false);
+      final resumed = await service.startMessageLifecycle(
+        orbId: 'a1b2c3',
+        session: spawned.session,
+        text: 'second turn',
+        callerSession: 'ses_caller',
+      );
+
+      // The new turn starts: the session is active, the old outcome cleared
+      // — the watcher stamps the gate (persisted on the record).
+      backend.opencode.activeIds = {spawned.session};
+      backend.opencode.detailOf = (id) => _detail(id);
+      await until(() => resumed.turnStartedAt != null);
+
+      // The restart: the gate stamp reloads with the record — the gate does
+      // not close again.
+      service.close();
+      final restarted = newService();
+      final reloaded = restarted.task(resumed.id)!;
+      expect(reloaded.resumedByMessage, isTrue);
+      expect(reloaded.turnStartedAt, isNotNull);
+      expect(reloaded.status, 'running');
+
+      // The resumed turn ends: the restarted service settles it on its own
+      // outcome — the new status, the new summary.
+      backend.opencode.activeIds = {};
+      backend.opencode.detailOf = (id) => _detail(id, outcome: 'failed');
+      backend.opencode.messagesResult = [
+        ...backend.opencode.messagesResult,
+        const SessionMessage(
+          id: 'm3',
+          role: 'assistant',
+          text: 'Second turn done.',
+        ),
+      ];
+      await until(() => reloaded.isDone);
+      expect(reloaded.status, 'failed');
+      expect(reloaded.summary, 'Second turn done.');
     });
 
     test('a resumed lifecycle settles with the same facts as a fresh '
         'dispatch', () async {
       final (dispatched, resumed) = await scriptSettleAndArm();
-      // The fresh lifecycle's own settle: it settles under the
-      // fresh-dispatch rules and lands its completion clean.
+      // The resumed turn's real end (issue #944): the fresh lifecycle's own
+      // settle — it settles under the fresh-dispatch rules and lands its
+      // completion clean, never on the previous turn's still-visible
+      // outcome.
+      await scriptResumedTurnEnd(resumed: resumed);
       await until(() => resumed.isDone);
       await untilFacts(resumed.id, owed: false, sent: false);
 
@@ -4308,8 +4456,12 @@ void main() {
       // The lifecycle facts do NOT carry over: a new id, a fresh stamp (the
       // two records can be minted in the same millisecond — the stamp is
       // never older), no dispatch id (the settled record's identified the
-      // finished lifecycle) — and no resume marker: the persisted record
-      // carries neither the retired `resumed` nor `resumedAt` fact.
+      // finished lifecycle) — and the retired resume markers stay gone: the
+      // persisted record carries neither `resumed` nor `resumedAt` (issue
+      // #928: the reader ignores them). The gate's OWN resume fact (issue
+      // #944 — a different fact, not the retired marker) IS carried:
+      // `resumedByMessage` true, and the `turnStartedAt` stamp from the
+      // observed turn start.
       expect(resumed.id, isNot(dispatched.id));
       expect(resumed.created, greaterThanOrEqualTo(dispatched.created));
       expect(resumed.dispatchId, isNull);
@@ -4318,6 +4470,8 @@ void main() {
           .firstWhere((row) => row['id'] == resumed.id);
       expect(persisted.containsKey('resumed'), isFalse);
       expect(persisted.containsKey('resumedAt'), isFalse);
+      expect(persisted['resumedByMessage'], isTrue);
+      expect(persisted['turnStartedAt'], isNotNull);
     });
 
     // Issue #833's guard on the surviving path (issue #928): the watcher's
@@ -4397,6 +4551,9 @@ void main() {
         text: 'second turn',
         callerSession: 'ses_caller',
       );
+      // Issue #944: the fresh lifecycle waits for its own turn — the
+      // transition scripts it (active → the gate opens → the new outcome).
+      await scriptResumedTurnEnd(resumed: fresh);
       await until(() => fresh.isDone);
       await untilFacts(fresh.id, owed: true, sent: true);
 

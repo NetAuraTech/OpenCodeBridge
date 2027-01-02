@@ -978,6 +978,10 @@ class OrbTaskService {
         // (below) — the spawn's own error path owns the record until then
         // (issue #798's atomicity guard).
         watch: false,
+        // A fresh dispatch lands on a fresh session with no prior outcome
+        // (issue #944): no resume fact, no turn-started gate — the outcome
+        // path settles it under the fresh-dispatch rules, as always.
+        resumedByMessage: false,
       );
       spawnedRecord = dispatched;
 
@@ -1680,8 +1684,10 @@ class OrbTaskService {
   /// record's identity is structural, not commented: fresh id (`task_…`),
   /// fresh `created` stamp, clean delivery facts (nothing owed yet), the
   /// task's text and its hash, the caller's dispatch id when one was sent,
-  /// and the identity facts (orb, project, branch, session, caller session /
-  /// directory / orb, the creating edge, the toolchain).
+  /// the identity facts (orb, project, branch, session, caller session /
+  /// directory / orb, the creating edge, the toolchain), and — when the
+  /// lifecycle is message-driven — the resume fact ([resumedByMessage],
+  /// issue #944's turn-started gate).
   ///
   /// [watch] starts the completion watcher on the minted record: a
   /// message-driven lifecycle is watchable the moment it is minted; a
@@ -1689,6 +1695,12 @@ class OrbTaskService {
   /// landed, because the spawn's own error path owns the record until then
   /// (issue #798's atomicity guard: a record must never be watched while
   /// the spawn can still settle it `failed`).
+  ///
+  /// [resumedByMessage] is the resume fact (issue #944): an `orb_message`
+  /// resume mints with `true` — the record's turn-started gate then refuses
+  /// the previous turn's still-visible outcome until the new turn is
+  /// observed started — and a fresh `orb_spawn` dispatch mints with `false`
+  /// (a fresh session carries no prior outcome).
   OrbTask _mintLifecycle({
     required String orb,
     required String project,
@@ -1703,6 +1715,7 @@ class OrbTaskService {
     String? dispatchId,
     required List<String>? toolchain,
     required bool watch,
+    required bool resumedByMessage,
   }) {
     final record = OrbTask(
       id: 'task_${_token()}',
@@ -1720,6 +1733,7 @@ class OrbTaskService {
       dispatchId: dispatchId,
       created: DateTime.now().millisecondsSinceEpoch,
       toolchain: toolchain,
+      resumedByMessage: resumedByMessage,
     );
     _tasks.insert(0, record);
     _persist();
@@ -1743,14 +1757,20 @@ class OrbTaskService {
   ///   (nothing owed yet), this message's text / hash, and the task's
   ///   identity facts
   ///   (orb, project, branch, the session it resumes, the caller facts, the
-  ///   toolchain). The settled record stays in the log as it is: its
-  ///   completion history and its own delivery facts (owed / fallback-sent)
-  ///   belong to the lifecycle that finished it, and its owed delivery keeps
-  ///   retrying on its own. The new record settles under exactly the rules a
-  ///   fresh dispatch has — the standard idle window, fresh window stamps (a
-  ///   fresh id carries none, so its clocks start on its first check), one
-  ///   completion delivery at the turn's real end — and carries no resume
-  ///   marker (issue #928 retired them: the lifecycle needs no resume fact).
+  ///   toolchain, and the resume fact). The settled record stays in the log
+  ///   as it is: its completion history and its own delivery facts (owed /
+  ///   fallback-sent) belong to the lifecycle that finished it, and its owed
+  ///   delivery keeps retrying on its own. The new record settles under
+  ///   exactly the rules a fresh dispatch has — the standard idle window,
+  ///   fresh window stamps (a fresh id carries none, so its clocks start on
+  ///   its first check), one completion delivery at the turn's real end —
+  ///   plus the resume fact ([OrbTask.resumedByMessage], issue #944) that
+  ///   ties its settle to its **own** turn: the session is not fresh, its
+  ///   detail keeps reporting the previous turn's outcome until the new turn
+  ///   starts, and the outcome path's turn-started gate refuses that stale
+  ///   outcome (the stale re-delivery #944 reports). The retired
+  ///   `resumed`/`resumedAt` markers (issue #673's second gap, retired by
+  ///   issue #928) stay gone — they are not this fact.
   /// - **No task** for the session: a fresh running record is written bound to
   ///   the session and caller (orb row / caller-orb lookups best-effort) —
   ///   the same fresh-lifecycle shape.
@@ -1799,6 +1819,11 @@ class OrbTaskService {
         task: text,
         toolchain: existing.toolchain,
         watch: true,
+        // The resume fact (issue #944): the session is not fresh — its
+        // detail keeps reporting the previous turn's outcome until the new
+        // turn starts — so the record's turn-started gate refuses that
+        // stale outcome until the new turn is observed started.
+        resumedByMessage: true,
       );
     }
     OrbRecord? row;
@@ -1830,6 +1855,11 @@ class OrbTaskService {
       task: text,
       toolchain: OrbEmbedded.toolchain,
       watch: true,
+      // The resume fact (issue #944), as above: this lifecycle was armed by
+      // a message on an existing session, whose detail may still report the
+      // previous turn's outcome — the gate refuses it until the new turn is
+      // observed started.
+      resumedByMessage: true,
     );
   }
 
@@ -2154,9 +2184,12 @@ class OrbTaskService {
   ///    precedence, the window arithmetic, the window bookkeeping, the
   ///    summaries.
   /// 3. Apply the [SettleDecision]: the window stamps (start = create if
-  ///    absent, clear = remove), the `died` record stamp, and — when the
-  ///    verdict settles — the task's terminal fields through [_settle] (the
-  ///    push gate #352, the persistence, the delivery).
+  ///    absent, clear = remove), the `died` record stamp, the resumed
+  ///    record's turn-start gate stamp (issue #944 — stamped AFTER the
+  ///    table answered, so an active observed on this pass can never open
+  ///    the gate for this pass's outcome), and — when the verdict settles —
+  ///    the task's terminal fields through [_settle] (the push gate #352,
+  ///    the persistence, the delivery).
   ///
   /// A detail read that fails with a non-[OpencodeServiceError] (a
   /// programming error, a torn fake) **propagates**, exactly as the original
@@ -2227,6 +2260,11 @@ class OrbTaskService {
         history: history,
         pendingPermissionsRead: permissionsRead,
         pendingPermissions: pendingPermissions,
+        // Issue #944's turn-started gate: the record's resume fact and its
+        // gate stamp — the outcome path refuses a resumed record's stale
+        // outcome until the record's own turn has been observed started.
+        resumed: target.resumedByMessage,
+        turnStartedAt: target.turnStartedAt,
         idleElapsed: _elapsedSince(_idleSince, target.id, now),
         missingElapsed: _elapsedSince(_missingSince, target.id, now),
         stalledElapsed: _elapsedSince(_stalledSince, target.id, now),
@@ -2235,6 +2273,20 @@ class OrbTaskService {
         stalledWindow: settleStalledWindow,
       ),
     );
+
+    // Issue #944's gate stamp, AFTER the table answered: the table sees the
+    // pre-pass gate state, so an active observed on THIS pass can never open
+    // the gate for this pass's outcome — the stale outcome never settles,
+    // whatever the active read says. The stamp is the resumed turn's first
+    // observed start: persisted (the gate survives a bridge restart) and a
+    // historical fact the settle keeps (like [OrbTask.lastKnown]).
+    if (detail != null &&
+        detail.active &&
+        target.resumedByMessage &&
+        target.turnStartedAt == null) {
+      target.turnStartedAt = now.millisecondsSinceEpoch;
+      _persist();
+    }
 
     // The window bookkeeping: start = create the stamp if absent, clear =
     // remove it (the table owns which window a verdict touches; the clock
