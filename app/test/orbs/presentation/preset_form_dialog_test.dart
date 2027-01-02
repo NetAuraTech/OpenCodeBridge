@@ -120,6 +120,15 @@ class _FakeOrbsRepository extends OrbsRepository {
     return catalogue;
   }
 
+  /// The eager-build status rows (issue #935): what the submit path's
+  /// `_mutate(watchBuilds: true)` rides — empty by default (no build in
+  /// flight: the poll stops on its first read, and the notifier's load's
+  /// one read answers none).
+  List<OrbPresetBuildStatus> presetBuilds = const [];
+
+  @override
+  Future<List<OrbPresetBuildStatus>> presetBuildStatus() async => presetBuilds;
+
   @override
   Future<List<OrbPresetRecord>> listPresets() async => presets;
 

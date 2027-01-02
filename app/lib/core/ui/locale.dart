@@ -228,6 +228,11 @@ enum AppStringKey {
   presetName,
   presetNameRequired,
   presetSaving,
+  // The eager build's status (issue #935): the per-preset loader / the
+  // failure badge (the reason on tap).
+  presetImageBuilding,
+  presetImageBuildFailed,
+  presetImageBuildFailedReason,
   // Invitation section (spec #846, issue #872).
   imageDefaultInvitation,
   couldNotLoadImageDefaults,
@@ -739,6 +744,9 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.presetName: 'Preset name',
   AppStringKey.presetNameRequired: 'Give the preset a name.',
   AppStringKey.presetSaving: 'Saving…',
+  AppStringKey.presetImageBuilding: 'Image build in progress…',
+  AppStringKey.presetImageBuildFailed: 'Image build failed',
+  AppStringKey.presetImageBuildFailedReason: 'Image build failed: {reason}',
   AppStringKey.imageDefaultInvitation: 'Projects without an image default',
   AppStringKey.couldNotLoadImageDefaults: 'Could not load the image defaults.',
   AppStringKey.invitationOpenWizard: 'Open the preset wizard',
@@ -1455,6 +1463,10 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.presetName: 'Nom du préréglage',
   AppStringKey.presetNameRequired: 'Donnez un nom au préréglage.',
   AppStringKey.presetSaving: 'Enregistrement…',
+  AppStringKey.presetImageBuilding: 'Construction de l’image en cours…',
+  AppStringKey.presetImageBuildFailed: 'La construction de l’image a échoué',
+  AppStringKey.presetImageBuildFailedReason:
+      'La construction de l’image a échoué : {reason}',
   AppStringKey.imageDefaultInvitation: 'Projets sans défaut d’image',
   AppStringKey.couldNotLoadImageDefaults:
       'Impossible de charger les défauts d’image.',

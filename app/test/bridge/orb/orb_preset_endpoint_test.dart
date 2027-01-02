@@ -4,10 +4,13 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
 import 'package:opencodebridge/bridge/orb/orb_build_context.dart';
+import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_default_store.dart';
 import 'package:opencodebridge/bridge/orb/orb_preset_store.dart';
 import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 import 'package:opencodebridge/core/host/host_path_join.dart';
+
+import '../../support/inert_orb_builder.dart';
 
 /// The image-preset endpoints (spec #846, issues #850/#864): `POST
 /// /api/orb/presets` creates a preset — the name is validated (globally
@@ -100,15 +103,23 @@ void main() {
     late Directory dir;
     late OrbPresetStore store;
     late BridgeServer server;
+    late OrbImageBuilder builder;
 
     setUp(() async {
       dir = await Directory.systemTemp.createTemp('oc-orb-presets');
       store = OrbPresetStore(dir: Directory('${dir.path}/presets'));
-      server = await BridgeServer.start(port: 0, presets: store);
+      // Issue #935: the create kicks the preset's eager background build —
+      // the inert seam settles it without docker, on every host.
+      builder = inertOrbBuilder(dir);
+      server = await BridgeServer.start(port: 0, presets: store, orb: builder);
     });
 
     tearDown(() async {
       await server.stop();
+      // Issue #935: the kicks are fire-and-forget — their materialize can
+      // land after the HTTP answer; settle the builder's eager window
+      // before the throwaway dir's delete (a late write would race it).
+      await settleEagerKicks(builder);
       await dir.delete(recursive: true);
     });
 
@@ -387,6 +398,7 @@ void main() {
     late OrbPresetStore store;
     late OrbImageDefaultStore imageDefaults;
     late BridgeServer server;
+    late OrbImageBuilder builder;
 
     setUp(() async {
       dir = await Directory.systemTemp.createTemp('oc-orb-presets');
@@ -397,15 +409,23 @@ void main() {
       imageDefaults = OrbImageDefaultStore(
         file: File('${dir.path}/image-defaults.json'),
       );
+      // Issue #935: the create/edit kicks the preset's eager background
+      // build — the inert seam settles it without docker, on every host.
+      builder = inertOrbBuilder(dir);
       server = await BridgeServer.start(
         port: 0,
         presets: store,
         imageDefaults: imageDefaults,
+        orb: builder,
       );
     });
 
     tearDown(() async {
       await server.stop();
+      // Issue #935: the kicks are fire-and-forget — their materialize can
+      // land after the HTTP answer; settle the builder's eager window
+      // before the throwaway dir's delete (a late write would race it).
+      await settleEagerKicks(builder);
       await dir.delete(recursive: true);
     });
 
@@ -526,6 +546,7 @@ void main() {
     late OrbPresetStore store;
     late OrbImageDefaultStore imageDefaults;
     late BridgeServer server;
+    late OrbImageBuilder builder;
 
     setUp(() async {
       dir = await Directory.systemTemp.createTemp('oc-orb-presets');
@@ -533,15 +554,23 @@ void main() {
       imageDefaults = OrbImageDefaultStore(
         file: File('${dir.path}/image-defaults.json'),
       );
+      // Issue #935: the create/edit kicks the preset's eager background
+      // build — the inert seam settles it without docker, on every host.
+      builder = inertOrbBuilder(dir);
       server = await BridgeServer.start(
         port: 0,
         presets: store,
         imageDefaults: imageDefaults,
+        orb: builder,
       );
     });
 
     tearDown(() async {
       await server.stop();
+      // Issue #935: the kicks are fire-and-forget — their materialize can
+      // land after the HTTP answer; settle the builder's eager window
+      // before the throwaway dir's delete (a late write would race it).
+      await settleEagerKicks(builder);
       await dir.delete(recursive: true);
     });
 
@@ -676,6 +705,7 @@ void main() {
     late OrbPresetStore store;
     late OrbImageDefaultStore imageDefaults;
     late BridgeServer server;
+    late OrbImageBuilder builder;
 
     setUp(() async {
       dir = await Directory.systemTemp.createTemp('oc-orb-presets');
@@ -683,15 +713,23 @@ void main() {
       imageDefaults = OrbImageDefaultStore(
         file: File('${dir.path}/image-defaults.json'),
       );
+      // Issue #935: the create/edit kicks the preset's eager background
+      // build — the inert seam settles it without docker, on every host.
+      builder = inertOrbBuilder(dir);
       server = await BridgeServer.start(
         port: 0,
         presets: store,
         imageDefaults: imageDefaults,
+        orb: builder,
       );
     });
 
     tearDown(() async {
       await server.stop();
+      // Issue #935: the kicks are fire-and-forget — their materialize can
+      // land after the HTTP answer; settle the builder's eager window
+      // before the throwaway dir's delete (a late write would race it).
+      await settleEagerKicks(builder);
       await dir.delete(recursive: true);
     });
 
@@ -776,7 +814,14 @@ void main() {
       // #848's two-tier layout) — driven here through a fake home.
       final home = await Directory.systemTemp.createTemp('oc-orb-home');
       final adapter = FakeHostPlatformAdapter(home: home.path);
-      final server = await BridgeServer.start(port: 0, hostPlatform: adapter);
+      // Issue #935: the create kicks the preset's eager background build —
+      // the inert seam settles it without docker, on every host.
+      final builder = inertOrbBuilder(home);
+      final server = await BridgeServer.start(
+        port: 0,
+        hostPlatform: adapter,
+        orb: builder,
+      );
       try {
         final (status, _) = await _postRaw(
           server.baseUri,
@@ -793,6 +838,8 @@ void main() {
         );
       } finally {
         await server.stop();
+        // Issue #935: settle the kick before the throwaway home's delete.
+        await settleEagerKicks(builder);
         await home.delete(recursive: true);
       }
     });
@@ -815,15 +862,23 @@ void main() {
     late Directory dir;
     late OrbPresetStore store;
     late BridgeServer server;
+    late OrbImageBuilder builder;
 
     setUp(() async {
       dir = await Directory.systemTemp.createTemp('oc-orb-presets-recipe-only');
       store = OrbPresetStore(dir: Directory('${dir.path}/presets'));
-      server = await BridgeServer.start(port: 0, presets: store);
+      // Issue #935: the create/edit kicks the preset's eager background
+      // build — the inert seam settles it without docker, on every host.
+      builder = inertOrbBuilder(dir);
+      server = await BridgeServer.start(port: 0, presets: store, orb: builder);
     });
 
     tearDown(() async {
       await server.stop();
+      // Issue #935: the kicks are fire-and-forget — their materialize can
+      // land after the HTTP answer; settle the builder's eager window
+      // before the throwaway dir's delete (a late write would race it).
+      await settleEagerKicks(builder);
       await dir.delete(recursive: true);
     });
 
@@ -841,6 +896,9 @@ void main() {
           dir: seamDir,
           pickSatisfiable: (pick) => pick != 'php',
         ),
+        // Issue #935: the accepted write kicks the eager build — the inert
+        // seam settles it without docker, on every host.
+        orb: inertOrbBuilder(dir),
       );
       try {
         final (status, body) = await _postRaw(
@@ -872,12 +930,16 @@ void main() {
       // onto a pick the tightening seam refuses: the refusal leaves the
       // stored descriptor as it was — the edit never half-replaces.
       final seamDir = Directory('${dir.path}/presets-seam-edit');
+      // Issue #935: the accepted write kicks the eager build — the inert
+      // seam settles it without docker, on every host.
+      final seamBuilder = inertOrbBuilder(dir);
       final seamServer = await BridgeServer.start(
         port: 0,
         presets: OrbPresetStore(
           dir: seamDir,
           pickSatisfiable: (pick) => pick != 'php',
         ),
+        orb: seamBuilder,
       );
       try {
         await _postRaw(
@@ -913,6 +975,9 @@ void main() {
           'sources': <String>[],
         });
       } finally {
+        // Issue #935: the seeded create kicked the eager build — settle it
+        // before the group tearDown deletes the dir its context roots at.
+        await settleEagerKicks(seamBuilder);
         await seamServer.stop();
       }
     });

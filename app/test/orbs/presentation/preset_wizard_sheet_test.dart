@@ -209,6 +209,15 @@ class _FakeOrbsRepository extends OrbsRepository {
   final binds = <(String, String)>[];
   Object? bindError;
 
+  // The eager-build status rows (issue #935): what the confirm's
+  // `_mutate(watchBuilds: true)` rides — empty by default (no build in
+  // flight: the poll stops on its first read, and the notifier's load's
+  // one read answers none).
+  List<OrbPresetBuildStatus> presetBuilds = const [];
+
+  @override
+  Future<List<OrbPresetBuildStatus>> presetBuildStatus() async => presetBuilds;
+
   @override
   Future<List<OrbPresetRecord>> listPresets() async {
     listPresetsCalls++;

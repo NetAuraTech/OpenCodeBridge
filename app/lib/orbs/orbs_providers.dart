@@ -49,8 +49,12 @@ class Orbs extends _$Orbs {
 
 /// The Orbs tab's Image presets section state (spec #846, issues #865 and
 /// #866): the fetched presets — the section renders each row's name, its
-/// composition summary and its references from them — the load flag, and
-/// the last error. **Tab-scoped** (auto-disposed) like the tab's other
+/// composition summary and its references from them — the load flag, the
+/// last error, and the eager-build status per preset (issue #935: the
+/// loader while a build is in flight, the failure badge when its last
+/// eager build failed — read once on load, polled **only while a build is
+/// in flight**, the event-driven read the create/edit kicks). **Tab-scoped**
+/// (auto-disposed) like the tab's other
 /// state: the tab keeps it alive with a no-op listen (the
 /// [orbCreationProvider] pattern) and kicks the load off on its mount, its
 /// re-entry re-bind, and its refresh; the section widget renders it through
@@ -72,6 +76,19 @@ class OrbPresets extends _$OrbPresets {
   /// flight — a re-issue is a safe no-op.
   bool _mutating = false;
 
+  /// True while the build-status poll runs (issue #935): the poll is
+  /// event-driven — kicked by the create/edit that started a build, stopped
+  /// when the status surface answers none in flight. A re-issue while it
+  /// runs is a safe no-op (the running poll keeps watching; a newer build
+  /// in flight is caught by its next read).
+  bool _pollingBuilds = false;
+
+  /// The build-status poll's pace (issue #935): the poll runs **only while
+  /// a build is in flight** (the create/edit's kick window — never a
+  /// standing poll, the repo's anti-polling culture); builds take minutes,
+  /// so the slow pace costs nothing and the settle is felt within one tick.
+  static const Duration _buildPollInterval = Duration(seconds: 2);
+
   @override
   OrbPresetsState build() {
     ref.onDispose(() => _disposed = true);
@@ -83,14 +100,27 @@ class OrbPresets extends _$OrbPresets {
   /// mid-load is wasted work). No bridge → nothing to fetch (the tab shows
   /// its "no bridge" state). The error is the section's own: status 0 is the
   /// unreachable bridge, anything else the load failure.
+  ///
+  /// The eager-build status rides the load (issue #935) — **one** read, not
+  /// a poll: a build kicked before this tab opened (the create/edit that
+  /// kicked it, or the agent tool's) and a failure that settled while it
+  /// was away show their loader/badge on the first render. The status read
+  /// is decoration: its failure never fails the load (the presets stand
+  /// without the indicators).
   Future<void> load() async {
     final repository = ref.read(orbsProvider);
     if (_disposed || repository == null || state.loading) return;
     state = state.copyWith(loading: true);
     try {
       final presets = await repository.listPresets();
+      final builds = await _buildStatus(repository);
       if (_disposed) return;
-      state = OrbPresetsState(presets: presets, loading: false, error: null);
+      state = OrbPresetsState(
+        presets: presets,
+        loading: false,
+        error: null,
+        builds: builds,
+      );
     } on OrbsRepositoryError catch (e) {
       if (_disposed) return;
       state = state.copyWith(
@@ -132,6 +162,7 @@ class OrbPresets extends _$OrbPresets {
       },
       AppStringKey.presetCreated,
       AppStringKey.couldNotCreatePreset,
+      watchBuilds: true,
     );
   }
 
@@ -159,6 +190,7 @@ class OrbPresets extends _$OrbPresets {
       },
       AppStringKey.presetEdited,
       AppStringKey.couldNotEditPreset,
+      watchBuilds: true,
     );
   }
 
@@ -183,11 +215,18 @@ class OrbPresets extends _$OrbPresets {
   /// named cause — a preset refusal's `details ?? code`, the wire message
   /// otherwise (status 0 is the unreachable bridge). A re-issue while a
   /// mutation is in flight is a safe no-op (`null` message).
+  ///
+  /// [watchBuilds] (issue #935 — the create/edit mutations only): the
+  /// mutation kicks the preset's eager background build, so the
+  /// build-status poll starts with it and watches the build until it
+  /// settles (the event-driven read — the delete kicks no build, so it
+  /// never starts the poll).
   Future<OrbPresetActionResult> _mutate(
     Future<String> Function(OrbsRepository) run,
     AppStringKey success,
-    AppStringKey couldNot,
-  ) async {
+    AppStringKey couldNot, {
+    bool watchBuilds = false,
+  }) async {
     final repository = ref.read(orbsProvider);
     if (_disposed || repository == null || _mutating) {
       return const OrbPresetActionResult();
@@ -198,6 +237,7 @@ class OrbPresets extends _$OrbPresets {
       _mutating = false;
       if (_disposed) return const OrbPresetActionResult();
       unawaited(load());
+      if (watchBuilds) unawaited(_pollBuildStatus());
       return OrbPresetActionResult(message: _l10n.fmt(success, {'name': name}));
     } on OrbPresetError catch (e) {
       _mutating = false;
@@ -221,19 +261,65 @@ class OrbPresets extends _$OrbPresets {
     }
   }
 
+  /// The one build-status read (issue #935): the preset name → its build
+  /// state. Decoration — a failure never breaks the caller (the section
+  /// renders the presets without the indicators), like the orb cards'
+  /// session counts. The load rides it once; the poll re-issues it per tick.
+  Future<Map<String, OrbPresetBuildStatus>> _buildStatus(
+    OrbsRepository repository,
+  ) async {
+    try {
+      final rows = await repository.presetBuildStatus();
+      return {for (final row in rows) row.preset: row};
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// The event-driven build-status poll (issue #935): runs **only while a
+  /// build is in flight** — kicked by the create/edit that started one (the
+  /// mutation's [OrbImageBuilder.kickPresetBuild] on the bridge side),
+  /// stopped when the status surface answers none in flight (the settle —
+  /// the last read carries the failure row when the build failed, so the
+  /// badge renders). The repo's anti-polling culture: never a standing poll
+  /// for the list refresh — the poll exists only to watch the builds a
+  /// mutation kicked. A re-issue while a poll runs is a safe no-op: the
+  /// running poll keeps watching, and a newer build in flight is caught by
+  /// its next read (the loop's condition re-evaluates per tick).
+  Future<void> _pollBuildStatus() async {
+    if (_disposed || _pollingBuilds) return;
+    _pollingBuilds = true;
+    try {
+      while (!_disposed) {
+        final repository = ref.read(orbsProvider);
+        if (repository == null) return;
+        final builds = await _buildStatus(repository);
+        if (_disposed) return;
+        state = state.copyWith(builds: builds);
+        if (!builds.values.any((build) => build.isBuilding)) return;
+        await Future<void>.delayed(_buildPollInterval);
+      }
+    } finally {
+      _pollingBuilds = false;
+    }
+  }
+
   AppLocalizations get _l10n => AppLocalizations(
     ref.read(appSettingsProvider)?.locale ?? AppLocale.english,
   );
 }
 
 /// The Image presets section's state (see [OrbPresets]): the fetched
-/// presets, the load flag, and the last error. Immutable — the notifier's
+/// presets, the load flag, the last error, and the eager-build status per
+/// preset (issue #935 — the section renders the loader / the failure badge
+/// from it). Immutable — the notifier's
 /// updates are plain `state = …` and the section re-renders from `ref.watch`.
 class OrbPresetsState {
   const OrbPresetsState({
     required this.presets,
     required this.loading,
     required this.error,
+    this.builds = const {},
   });
 
   /// The fetched presets, `null` until the first successful load.
@@ -245,14 +331,22 @@ class OrbPresetsState {
   /// The last load failure, if any.
   final String? error;
 
+  /// The eager-build status per preset (issue #935): the preset name → its
+  /// build state — the loader while a build is in flight, the failure badge
+  /// when its last eager build failed. Empty until the first status read;
+  /// a preset absent from the map renders no indicator.
+  final Map<String, OrbPresetBuildStatus> builds;
+
   OrbPresetsState copyWith({
     List<OrbPresetRecord>? presets,
     bool? loading,
     String? error,
+    Map<String, OrbPresetBuildStatus>? builds,
   }) => OrbPresetsState(
     presets: presets ?? this.presets,
     loading: loading ?? this.loading,
     error: error ?? this.error,
+    builds: builds ?? this.builds,
   );
 }
 

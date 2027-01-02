@@ -2,7 +2,8 @@
 /// ticket #462, ADR-0010): the routes, request handlers, and path definitions
 /// of the orb endpoints — the image rebuild retargeted to every preset
 /// (issues #92, #879), the catalogue read (issue #847), the image presets
-/// (issue #850), the per-project image defaults (issue #855), the stack
+/// (issue #850) and the eager builds they kick with their status read
+/// (issue #935), the per-project image defaults (issue #855), the stack
 /// detection (issue #867), the orb create/list (issue #93), the spawn
 /// surface (issues #99, #143), the agent-facing orb controls (issue #100),
 /// the protected deletion (issue #98), and the orb lifecycle actions
@@ -73,7 +74,12 @@ const String orbCataloguePath = '/api/orb/catalogue';
 /// the projects whose image default names it), and `GET
 /// /api/orb/presets` answers `{"presets": […]}`, the stored descriptors by
 /// name, each row carrying its `usedBy` (issue #864 — composed here from
-/// the image-default store; the descriptor files stay pure). The store
+/// the image-default store; the descriptor files stay pure). Create and
+/// edit kick the preset's image build **in the background** (issue #935 —
+/// fire-and-forget: the build takes minutes and must not block the
+/// answer; a failed build keeps the preset, the lazy path re-tries at the
+/// next spawn), and the builds' status reads through
+/// [orbPresetBuildsPath]. The store
 /// behind them ([OrbPresetStore]) validates the name
 /// (globally-unique, path-safe lowercase slug, ≤64 chars, the `base` prefix
 /// reserved for the base tag) and the picks against the Catalogue
@@ -87,6 +93,21 @@ const String orbCataloguePath = '/api/orb/catalogue';
 /// an orb-hosted caller with 403 `orb_host_only` (the host-only management
 /// boundary); the UI's calls carry none (the human is unrestricted).
 const String orbPresetsPath = '/api/orb/presets';
+
+/// The preset image builds' status (issue #935): `GET /api/orb/preset-builds`
+/// answers `{"builds": […]}` — one row per preset whose image build is in
+/// flight (`{"preset": …, "state": "building"}`) or whose last eager build
+/// failed (`{"preset": …, "state": "failed", "reason": …}`) — the eager
+/// builds the create/edit kick (fire-and-forget, [OrbImageBuilder.
+/// kickPresetBuild]) tracked by the image builder. The UI reads it once on
+/// load and polls it **only while a build is in flight** (the
+/// loader/failure indicator's event-driven read — never a standing poll).
+/// No docker CLI on the host answers the empty list: nothing can build, and
+/// the create/edit surface still stores descriptors (the lazy path stays
+/// the build route). The rows name the presets by their reference key (the
+/// tag → preset mapping the builder's slug vocabulary owns —
+/// [OrbBuildContext.presetSlugOf]).
+const String orbPresetBuildsPath = '/api/orb/preset-builds';
 
 /// The per-project image defaults (spec #846, issue #855): `POST
 /// /api/orb/image-defaults` sets one project's image default — the body is
@@ -222,7 +243,8 @@ const String orbSessionsPath = '/api/orb/sessions';
 
 /// The orb domain's route table (v1.0.0, ticket #462): the image rebuild
 /// retargeted to every preset (issues #92, #879), the catalogue read, the
-/// image presets (create/list/edit/delete, issues #850/#864), the
+/// image presets (create/list/edit/delete, issues #850/#864) with the
+/// eager builds they kick and the builds' status read (issue #935), the
 /// per-project image defaults (set/get, issue #855),
 /// the stack detection (issue #867), the orb create and list, the spawn
 /// surface (dispatch,
@@ -279,7 +301,7 @@ RouteTable orbRouteTable(
   RouteEntry.fixed(
     'POST',
     orbPresetsPath,
-    (request) => _handleOrbPresetCreate(request, presets, tasks()),
+    (request) => _handleOrbPresetCreate(request, presets, tasks(), orb),
   ),
   RouteEntry.fixed(
     'GET',
@@ -289,13 +311,23 @@ RouteTable orbRouteTable(
   RouteEntry.fixed(
     'PUT',
     orbPresetsPath,
-    (request) => _handleOrbPresetEdit(request, presets, tasks()),
+    (request) => _handleOrbPresetEdit(request, presets, tasks(), orb),
   ),
   RouteEntry.fixed(
     'DELETE',
     orbPresetsPath,
     (request) =>
         _handleOrbPresetDelete(request, presets, imageDefaults, tasks()),
+  ),
+  // The preset builds' status (issue #935): the eager builds the
+  // create/edit kick (fire-and-forget) and every other build the builder
+  // tracks, per preset — a bare fixed path, before the session matchers
+  // like the other bare paths. The UI's event-driven read (its poll runs
+  // only while a build is in flight).
+  RouteEntry.fixed(
+    'GET',
+    orbPresetBuildsPath,
+    (request) => _handleOrbPresetBuilds(request, orb),
   ),
   // The per-project image defaults (spec #846, issue #855): `POST` sets one
   // project's default — a reference the preset tier resolves before it is
@@ -800,10 +832,22 @@ Future<void> _handleOrbCatalogue(HttpRequest request) async {
 /// caller-session resolver it needs; without one wired (the bridge's start
 /// window, issue #211) the endpoint stays the always-built pure-filesystem
 /// surface.
+///
+/// Issue #935's eager build: once the descriptor is stored, the handler
+/// kicks the preset's image build **in the background**
+/// ([OrbImageBuilder.kickPresetBuild] — fire-and-forget, like the orb
+/// tasks: the build takes minutes, flutter clones its SDK, it must not
+/// block the answer) and answers immediately. A failed build keeps the
+/// preset — the descriptor is valid, the lazy path is the safety net (the
+/// next spawn re-tries [OrbImageBuilder.ensurePresetImage] and surfaces the
+/// real error); no rollback. No docker CLI on the host (the builder `null`):
+/// nothing kicks, the descriptor stands and the lazy path stays the only
+/// build route.
 Future<void> _handleOrbPresetCreate(
   HttpRequest request,
   OrbPresetStore presets,
   OrbTaskService? tasks,
+  OrbImageBuilder? orb,
 ) async {
   final response = request.response;
   final body = await _jsonBody(request);
@@ -836,6 +880,14 @@ Future<void> _handleOrbPresetCreate(
       packages: packages,
       sources: sources,
     );
+    // Issue #935: the eager background build — kicked fire-and-forget
+    // (the handler never awaits it: the build takes minutes), tracked for
+    // the status surface from the kick to the settle. A failed build keeps
+    // the preset (the descriptor is valid; the lazy path re-tries at the
+    // next spawn).
+    if (orb != null) {
+      orb.kickPresetBuild(row['name']! as String, row);
+    }
     response.statusCode = HttpStatus.created;
     response.write(jsonEncode(row));
     await response.close();
@@ -888,6 +940,55 @@ Future<void> _handleOrbPresetList(
   });
 }
 
+/// The preset builds' status read (issue #935): `GET /api/orb/preset-builds`
+/// answers 200 with `{"builds": […]}` — one row per preset whose image build
+/// is in flight (`{"preset": …, "state": "building"}` — the eager kicks the
+/// create/edit fired, the spawns' lazy ensures and the rebuild surface's
+/// sweep included, every build the image builder tracks) and one row per
+/// preset whose last eager build failed (`{"preset": …, "state": "failed",
+/// "reason": …}` — the reason the UI's red badge carries on tap). A preset
+/// with a build in flight answers `building` only — the loader supersedes
+/// its stale failure while its build runs. Sorted by preset name (the
+/// deterministic answer, the tier's order). A pure read of the image
+/// builder's trackers: no docker, no filesystem, no mutation — the error
+/// shape is the orb family's. The UI reads it once on load and polls it
+/// **only while a build is in flight** (the event-driven read — never a
+/// standing poll, the repo's anti-polling culture). No docker CLI on the
+/// host answers the empty list: nothing can build, and the create/edit
+/// surface still stores descriptors (the lazy path stays the build route).
+Future<void> _handleOrbPresetBuilds(
+  HttpRequest request,
+  OrbImageBuilder? orb,
+) async {
+  final response = request.response;
+  await _withOrbErrorMapping(response, () async {
+    response.statusCode = HttpStatus.ok;
+    response.write(jsonEncode({'builds': _presetBuildRows(orb)}));
+    await response.close();
+  });
+}
+
+/// The status rows (issue #935): the building rows and the failed rows —
+/// each `{"preset": …, "state": …}`, the failed rows carrying their
+/// `reason` — sorted by preset name. A building preset never also answers a
+/// failed row (the loader supersedes its stale failure while its build
+/// runs). No builder wired (no docker CLI on the host): no rows — nothing
+/// can build.
+List<Map<String, Object?>> _presetBuildRows(OrbImageBuilder? orb) {
+  if (orb == null) return const [];
+  final building = orb.presetsBuilding;
+  final rows = <Map<String, Object?>>[
+    for (final name in building) {'preset': name, 'state': 'building'},
+  ];
+  orb.presetBuildFailures.forEach((name, reason) {
+    if (!building.contains(name)) {
+      rows.add({'preset': name, 'state': 'failed', 'reason': reason});
+    }
+  });
+  rows.sort((a, b) => '${a['preset']}'.compareTo('${b['preset']}'));
+  return rows;
+}
+
 /// The preset edit (spec #846, issue #864): `PUT /api/orb/presets` with the
 /// body `{"name": "my-preset", "toolchains"?: […], "services"?: […],
 /// "packages"?: […], "sources"?: […], "session"?: "…"}` — a **full
@@ -910,10 +1011,18 @@ Future<void> _handleOrbPresetList(
 /// carries the caller's session in `session` — an orb-hosted caller is
 /// refused 403 `orb_host_only` before the tier is written (the #819 guard).
 /// The UI's edit carries no session: the human is unrestricted.
+///
+/// Issue #935's edit symmetry: the edit kicks the same eager background
+/// build the create kicks ([OrbImageBuilder.kickPresetBuild] — the
+/// descriptor move changes the expected tag, so the image follows without
+/// waiting for a spawn), fire-and-forget and after the descriptor is
+/// replaced. A failed build keeps the preset (the lazy path re-tries at the
+/// next spawn); no docker CLI on the host kicks nothing.
 Future<void> _handleOrbPresetEdit(
   HttpRequest request,
   OrbPresetStore presets,
   OrbTaskService? tasks,
+  OrbImageBuilder? orb,
 ) async {
   final response = request.response;
   final body = await _jsonBody(request);
@@ -946,6 +1055,14 @@ Future<void> _handleOrbPresetEdit(
       packages: packages,
       sources: sources,
     );
+    // Issue #935's edit symmetry: the same eager background build the
+    // create kicks — the descriptor move changes the expected tag, so the
+    // image follows the edit without waiting for a spawn. Fire-and-forget;
+    // a failed build keeps the preset (the lazy path re-tries at the next
+    // spawn).
+    if (orb != null) {
+      orb.kickPresetBuild(row['name']! as String, row);
+    }
     response.statusCode = HttpStatus.ok;
     response.write(jsonEncode(row));
     await response.close();

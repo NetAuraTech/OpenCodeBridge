@@ -50,6 +50,7 @@ import 'package:opencodebridge/sessions/model/message.dart';
 import 'package:opencodebridge/sessions/model/session.dart';
 import 'package:opencodebridge/sessions/model/session_detail.dart';
 
+import '../../support/inert_orb_builder.dart';
 import '../../support/orb_task_contract_fake.dart';
 
 Future<(int, String)> _postRaw(Uri base, String path, String body) async {
@@ -397,6 +398,10 @@ void main() {
   });
 
   tearDown(() async {
+    // Issue #935: the accepted preset writes kick the eager build on the
+    // pipeline's inert builder — settle its window before the throwaway
+    // dirs' delete (a late materialize would race them).
+    await settleEagerKicks(pipelineBuilder);
     await pipelineDir.delete(recursive: true);
     await temp.delete(recursive: true);
   });
@@ -433,6 +438,10 @@ void main() {
     tasks: tasks,
     presets: presets,
     imageDefaults: imageDefaults,
+    // Issue #935: the preset create/edit kicks the eager background build —
+    // the pipeline's inert builder (the inspect seam answers "present", the
+    // spawner refuses) settles the kicks without docker, on every host.
+    orb: pipelineBuilder,
   );
 
   /// The decoded body of a 403 refusal: the error code, the tool the caller

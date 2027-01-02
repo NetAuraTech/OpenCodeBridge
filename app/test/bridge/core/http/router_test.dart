@@ -280,7 +280,9 @@ void main() {
         'the entry count and forces the table to be re-read', () {
       // The pinned count is the seam: a new route (or a rename that changes a
       // fixed path) changes it, so the table — not a chain — is what a route
-      // change touches. 69 with issue #890's afk-domain removal (the
+      // change touches. 70 with issue #935's eager preset-build status read
+      // (`GET /api/orb/preset-builds`), itself the 69 of issue #890's
+      // afk-domain removal (the
       // `POST /api/afk/settings` sync gone) and issue #887's removal of the
       // synchronous wait route (`POST /api/orb/wait` — the spawn answers
       // immediately, the completion notification is the only wake path),
@@ -294,7 +296,7 @@ void main() {
       // (issue #772's compose resources listing, itself the 62 of issue #769's
       // container inspect snapshot) plus that one.
       final table = server.routes;
-      expect(table.entries.length, 69);
+      expect(table.entries.length, 70);
       // The order is load-bearing (a fixed path is matched before the
       // parameterised matchers that would read its bare path as an id, and the
       // per-session command catch-all reads the bare session subpath). The
@@ -332,6 +334,7 @@ void main() {
         ('GET', '/api/orb/presets'),
         ('PUT', '/api/orb/presets'),
         ('DELETE', '/api/orb/presets'),
+        ('GET', '/api/orb/preset-builds'),
         ('POST', '/api/orb/image-defaults'),
         ('GET', '/api/orb/image-defaults'),
         ('GET', '/api/orb/stacks'),

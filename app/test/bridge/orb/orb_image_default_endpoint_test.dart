@@ -3,10 +3,13 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opencodebridge/bridge/bridge_server.dart';
+import 'package:opencodebridge/bridge/orb/orb_image_builder.dart';
 import 'package:opencodebridge/bridge/orb/orb_image_default_store.dart';
 import 'package:opencodebridge/bridge/orb/orb_preset_store.dart';
 import 'package:opencodebridge/core/host/fake_host_platform_adapter.dart';
 import 'package:opencodebridge/core/host/host_path_join.dart';
+
+import '../../support/inert_orb_builder.dart';
 
 /// The per-project image-default endpoints (spec #846, issue #855): `POST
 /// /api/orb/image-defaults` sets a project's image default — a reference to
@@ -63,20 +66,29 @@ void main() {
   group('POST /api/orb/image-defaults (issue #855)', () {
     late Directory dir;
     late BridgeServer server;
+    late OrbImageBuilder builder;
 
     setUp(() async {
       dir = await Directory.systemTemp.createTemp('oc-orb-image-defaults');
+      // Issue #935: the preset writes kick the eager background build —
+      // the inert seam settles it without docker, on every host.
+      builder = inertOrbBuilder(dir);
       server = await BridgeServer.start(
         port: 0,
         presets: OrbPresetStore(dir: Directory('${dir.path}/presets')),
         imageDefaults: OrbImageDefaultStore(
           file: File('${dir.path}/image-defaults.json'),
         ),
+        orb: builder,
       );
     });
 
     tearDown(() async {
       await server.stop();
+      // Issue #935: the kicks are fire-and-forget — their materialize can
+      // land after the HTTP answer; settle the builder's eager window
+      // before the throwaway dir's delete (a late write would race it).
+      await settleEagerKicks(builder);
       await dir.delete(recursive: true);
     });
 
@@ -356,20 +368,29 @@ void main() {
   group('GET /api/orb/image-defaults (issue #855)', () {
     late Directory dir;
     late BridgeServer server;
+    late OrbImageBuilder builder;
 
     setUp(() async {
       dir = await Directory.systemTemp.createTemp('oc-orb-image-defaults');
+      // Issue #935: the preset writes kick the eager background build —
+      // the inert seam settles it without docker, on every host.
+      builder = inertOrbBuilder(dir);
       server = await BridgeServer.start(
         port: 0,
         presets: OrbPresetStore(dir: Directory('${dir.path}/presets')),
         imageDefaults: OrbImageDefaultStore(
           file: File('${dir.path}/image-defaults.json'),
         ),
+        orb: builder,
       );
     });
 
     tearDown(() async {
       await server.stop();
+      // Issue #935: the kicks are fire-and-forget — their materialize can
+      // land after the HTTP answer; settle the builder's eager window
+      // before the throwaway dir's delete (a late write would race it).
+      await settleEagerKicks(builder);
       await dir.delete(recursive: true);
     });
 
@@ -451,7 +472,14 @@ void main() {
       // through a fake home.
       final home = await Directory.systemTemp.createTemp('oc-orb-home');
       final adapter = FakeHostPlatformAdapter(home: home.path);
-      final server = await BridgeServer.start(port: 0, hostPlatform: adapter);
+      // Issue #935: the preset write kicks the eager background build —
+      // the inert seam settles it without docker, on every host.
+      final builder = inertOrbBuilder(home);
+      final server = await BridgeServer.start(
+        port: 0,
+        hostPlatform: adapter,
+        orb: builder,
+      );
       try {
         await _postRaw(
           server.baseUri,
@@ -479,6 +507,8 @@ void main() {
         expect(jsonDecode(file.readAsStringSync()), {'prj_1': 'dev'});
       } finally {
         await server.stop();
+        // Issue #935: settle the kick before the throwaway home's delete.
+        await settleEagerKicks(builder);
         await home.delete(recursive: true);
       }
     });
