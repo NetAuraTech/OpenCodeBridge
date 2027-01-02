@@ -236,6 +236,27 @@ class OrbImageBuildError implements Exception {
   String toString() => 'OrbImageBuildError($tag, exit $exitCode)';
 }
 
+/// The daemon refused to remove an orb image (issue #934's cleanup): the
+/// image is in use (a container — running or stopped — references it), has
+/// dependent child images, or the removal failed some other way. The
+/// refusal carries the CLI's real error output so the cleanup surfaces it
+/// instead of swallowing it (the ticket's own example: docker refusing
+/// because an image is in use). Lives in the contract so the HTTP surface
+/// maps it through the orb family's one adapter — 409
+/// `image_delete_refused` naming the tag and the reason.
+class OrbImageDeleteRefusedError implements Exception {
+  const OrbImageDeleteRefusedError(this.tag, this.detail);
+
+  /// The image tag the removal was refused on.
+  final String tag;
+
+  /// The docker CLI's error output (the real reason, verbatim).
+  final String detail;
+
+  @override
+  String toString() => 'OrbImageDeleteRefusedError($tag: $detail)';
+}
+
 /// No image was resolved for the orb's create (spec #846 contract B, issue
 /// #881; the spawn's twin, issue #880 contract A): the all-in-one build
 /// path is retired, so the refusal is the caller's typed answer (issue

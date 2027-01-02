@@ -280,21 +280,22 @@ void main() {
         'the entry count and forces the table to be re-read', () {
       // The pinned count is the seam: a new route (or a rename that changes a
       // fixed path) changes it, so the table — not a chain — is what a route
-      // change touches. 69 with issue #890's afk-domain removal (the
-      // `POST /api/afk/settings` sync gone) and issue #887's removal of the
-      // synchronous wait route (`POST /api/orb/wait` — the spawn answers
-      // immediately, the completion notification is the only wake path),
-      // itself the 71 of issue #867's stack detection (`GET
-      // /api/orb/stacks`), the 70 of issue #864's preset edit/delete (`PUT`
-      // and `DELETE /api/orb/presets`), itself the 68 of issue #855's
-      // image-default set/get (`POST` and `GET /api/orb/image-defaults`),
-      // itself the 66 of issue #850's preset
+      // change touches. 71 with issue #934's orphan-image cleanup (`GET
+      // /api/orb/image/orphans` and `POST /api/orb/image/cleanup`), itself the
+      // 69 of issue #890's afk-domain removal (the `POST /api/afk/settings`
+      // sync gone) and issue #887's removal of the synchronous wait route
+      // (`POST /api/orb/wait` — the spawn answers immediately, the completion
+      // notification is the only wake path), itself the 71 of issue #867's
+      // stack detection (`GET /api/orb/stacks`), the 70 of issue #864's preset
+      // edit/delete (`PUT` and `DELETE /api/orb/presets`), itself the 68 of
+      // issue #855's image-default set/get (`POST` and `GET
+      // /api/orb/image-defaults`), itself the 66 of issue #850's preset
       // create/list (`POST` and `GET /api/orb/presets`), itself the 64 of
       // issue #847's catalogue read (`GET /api/orb/catalogue`), itself the 63
       // (issue #772's compose resources listing, itself the 62 of issue #769's
       // container inspect snapshot) plus that one.
       final table = server.routes;
-      expect(table.entries.length, 69);
+      expect(table.entries.length, 71);
       // The order is load-bearing (a fixed path is matched before the
       // parameterised matchers that would read its bare path as an id, and the
       // per-session command catch-all reads the bare session subpath). The
@@ -327,6 +328,8 @@ void main() {
         ('GET', '/api/docker/containers'),
         ('GET', '/api/docker/compose'),
         ('POST', '/api/orb/image/rebuild'),
+        ('GET', '/api/orb/image/orphans'),
+        ('POST', '/api/orb/image/cleanup'),
         ('GET', '/api/orb/catalogue'),
         ('POST', '/api/orb/presets'),
         ('GET', '/api/orb/presets'),

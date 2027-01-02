@@ -127,6 +127,8 @@ enum AppStringKey {
   newOrb,
   rebuilding,
   rebuildImage,
+  cleanOrphanImages,
+  cleaningOrphanImages,
   noOrbsYet,
   couldNotLoadOrbList,
   couldNotListOrbs,
@@ -192,6 +194,15 @@ enum AppStringKey {
   couldNotDeleteOrbDetail,
   couldNotCleanUpOrphan,
   couldNotRebuildImage,
+  orphanImageCleanupTitle,
+  orphanImageCleanupBody,
+  noOrphanImages,
+  orphanImagesDeleted,
+  orphanCleanupNothing,
+  couldNotListOrphanImages,
+  couldNotListOrphanImagesDetail,
+  couldNotCleanOrphanImages,
+  couldNotCleanOrphanImagesDetail,
   couldNotLoadOrbSessions,
   noSessionsOnOrb,
   // Image presets section (spec #846, issue #865).
@@ -704,6 +715,8 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.newOrb: 'New orb',
   AppStringKey.rebuilding: 'Rebuilding…',
   AppStringKey.rebuildImage: 'Rebuild images',
+  AppStringKey.cleanOrphanImages: 'Clean orphan images',
+  AppStringKey.cleaningOrphanImages: 'Cleaning…',
   AppStringKey.noOrbsYet: 'No orbs yet.',
   AppStringKey.imagePresets: 'Image presets',
   AppStringKey.noImagePresets: 'No image presets yet.',
@@ -877,6 +890,22 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.couldNotDeleteOrbDetail: 'Could not delete the orb: {detail}',
   AppStringKey.couldNotCleanUpOrphan: 'Could not clean up the orphan.',
   AppStringKey.couldNotRebuildImage: 'Could not rebuild the images.',
+  AppStringKey.orphanImageCleanupTitle: 'Delete orphaned images?',
+  AppStringKey.orphanImageCleanupBody:
+      'Delete {count} orphaned images ({size})? The listed images match no '
+      'orb record, no preset, and no current base tag — this cannot be '
+      'undone.',
+  AppStringKey.noOrphanImages: 'No orphaned images.',
+  AppStringKey.orphanImagesDeleted: 'Orphaned images deleted: {tags}',
+  AppStringKey.orphanCleanupNothing:
+      'Nothing deleted — no orphaned images remain.',
+  AppStringKey.couldNotListOrphanImages: 'Could not list the orphaned images.',
+  AppStringKey.couldNotListOrphanImagesDetail:
+      'Could not list the orphaned images: {detail}',
+  AppStringKey.couldNotCleanOrphanImages:
+      'Could not delete the orphaned images.',
+  AppStringKey.couldNotCleanOrphanImagesDetail:
+      'Could not delete the orphaned images: {detail}',
   AppStringKey.couldNotLoadOrbSessions:
       'Could not load the sessions (status {status}).',
   AppStringKey.noSessionsOnOrb: 'No sessions on this orb.',
@@ -1417,6 +1446,8 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.newOrb: 'Nouvel orb',
   AppStringKey.rebuilding: 'Reconstruction…',
   AppStringKey.rebuildImage: 'Reconstruire les images',
+  AppStringKey.cleanOrphanImages: 'Nettoyer les images orphelines',
+  AppStringKey.cleaningOrphanImages: 'Nettoyage…',
   AppStringKey.noOrbsYet: 'Aucun orb pour le moment.',
   AppStringKey.imagePresets: 'Préréglages d’images',
   AppStringKey.noImagePresets: 'Aucun préréglage d’image pour le moment.',
@@ -1603,6 +1634,23 @@ const Map<AppStringKey, String> _french = {
       'Impossible de supprimer l’orb : {detail}',
   AppStringKey.couldNotCleanUpOrphan: 'Impossible de nettoyer l’orphelin.',
   AppStringKey.couldNotRebuildImage: 'Impossible de reconstruire les images.',
+  AppStringKey.orphanImageCleanupTitle: 'Supprimer les images orphelines ?',
+  AppStringKey.orphanImageCleanupBody:
+      'Supprimer {count} images orphelines ({size}) ? Les images listées ne '
+      'correspondent à aucun orb, aucun preset ni aucun tag de base actuel — '
+      'irréversible.',
+  AppStringKey.noOrphanImages: 'Aucune image orpheline.',
+  AppStringKey.orphanImagesDeleted: 'Images orphelines supprimées : {tags}',
+  AppStringKey.orphanCleanupNothing:
+      'Rien supprimé — aucune image orpheline ne reste.',
+  AppStringKey.couldNotListOrphanImages:
+      'Impossible de lister les images orphelines.',
+  AppStringKey.couldNotListOrphanImagesDetail:
+      'Impossible de lister les images orphelines : {detail}',
+  AppStringKey.couldNotCleanOrphanImages:
+      'Impossible de supprimer les images orphelines.',
+  AppStringKey.couldNotCleanOrphanImagesDetail:
+      'Impossible de supprimer les images orphelines : {detail}',
   AppStringKey.couldNotLoadOrbSessions:
       'Impossible de charger les sessions (statut {status}).',
   AppStringKey.noSessionsOnOrb: 'Aucune session sur cet orb.',

@@ -1,7 +1,8 @@
 /// The orb domain's HTTP surface (v1.0.0 domain-based rearchitecture,
 /// ticket #462, ADR-0010): the routes, request handlers, and path definitions
 /// of the orb endpoints — the image rebuild retargeted to every preset
-/// (issues #92, #879), the catalogue read (issue #847), the image presets
+/// (issues #92, #879), the orphaned orb images' read and confirmed cleanup
+/// (issue #934), the catalogue read (issue #847), the image presets
 /// (issue #850), the per-project image defaults (issue #855), the stack
 /// detection (issue #867), the orb create/list (issue #93), the spawn
 /// surface (issues #99, #143), the agent-facing orb controls (issue #100),
@@ -50,6 +51,30 @@ import '../orb_task_service.dart';
 /// Success is a 200 with `{"tags": […]}` — every rebuilt image's tag — the
 /// build logs streaming onto the unified event stream.
 const String orbImageRebuildPath = '/api/orb/image/rebuild';
+
+/// The orphan-image read (issue #934): `GET /api/orb/image/orphans` answers
+/// 200 with `{"orphans": [{"tag": …, "sizeBytes": …}]}` — every `orb:*`
+/// image that is neither the current expected base tag, nor the expected tag
+/// of a stored preset, nor referenced by a stored orb record (running **or**
+/// stopped) — the set the Orbs tab's cleanup confirmation lists **before**
+/// anything is deleted (the destructive action's two-step: read, confirm,
+/// delete — the cleanup endpoint re-validates against the current orphan set
+/// at delete time). No docker CLI on the host is 503 `docker_unavailable`; a
+/// daemon failure is 502 `docker_unreachable`.
+const String orbImageOrphansPath = '/api/orb/image/orphans';
+
+/// The orphan-image cleanup (issue #934): `POST /api/orb/image/cleanup`
+/// with the body `{"tags": […]}` deletes exactly the **confirmed** tags —
+/// the dialog's list — and answers 200 with `{"deleted": […]}`, the tags
+/// actually removed. The keep rule is absolute at delete time: each
+/// confirmed tag is re-validated against the CURRENT orphan set, and a tag
+/// that stopped being orphaned (kept, or gone) is skipped, never deleted.
+/// The first daemon refusal stops the sweep and surfaces its named error
+/// (409 `image_delete_refused` with the refused tag and the CLI's real
+/// reason — docker refusing because an image is in use — never swallowed).
+/// No docker CLI on the host is 503 `docker_unavailable`; a daemon failure
+/// is 502 `docker_unreachable`.
+const String orbImageCleanupPath = '/api/orb/image/cleanup';
 
 /// The catalogue read (spec #846, issue #847): `GET /api/orb/catalogue`
 /// answers `{"entries": [...]}` — the app's Catalogue: every installable
@@ -221,7 +246,8 @@ const String orbNotifyPath = '/api/orb/notify';
 const String orbSessionsPath = '/api/orb/sessions';
 
 /// The orb domain's route table (v1.0.0, ticket #462): the image rebuild
-/// retargeted to every preset (issues #92, #879), the catalogue read, the
+/// retargeted to every preset (issues #92, #879), the orphaned orb images'
+/// read and confirmed cleanup (issue #934), the catalogue read, the
 /// image presets (create/list/edit/delete, issues #850/#864), the
 /// per-project image defaults (set/get, issue #855),
 /// the stack detection (issue #867), the orb create and list, the spawn
@@ -258,6 +284,22 @@ RouteTable orbRouteTable(
     'POST',
     orbImageRebuildPath,
     (request) => _handleOrbImageRebuild(request, orb, presets),
+  ),
+  // The orphan-image read and the confirmed cleanup (issue #934): the
+  // cleanup action beside the rebuild control — the read answers the
+  // orphan set the confirmation dialog lists, the delete removes exactly
+  // the confirmed tags, re-validated against the current orphan set. Both
+  // ride the image builder and the preset tier (keep-case (b)), before the
+  // session matchers like the other bare paths.
+  RouteEntry.fixed(
+    'GET',
+    orbImageOrphansPath,
+    (request) => _handleOrbImageOrphans(request, orb, presets),
+  ),
+  RouteEntry.fixed(
+    'POST',
+    orbImageCleanupPath,
+    (request) => _handleOrbImageCleanup(request, orb, presets),
   ),
   // The catalogue read (spec #846, issue #847): the app's Catalogue — what
   // an image preset can pick, at which version — a bare fixed path, before
@@ -681,6 +723,16 @@ Future<void> _withOrbErrorMapping(
           '${e.exitCode}) — the streamed build log carries the reason; the '
           'next spawn retries the build',
     });
+  } on OrbImageDeleteRefusedError catch (e) {
+    // Issue #934: the daemon refused the removal (the image is in use by a
+    // container, running or stopped, or has dependent child images) — the
+    // real error surfaces, never swallowed: 409 naming the refused tag and
+    // the CLI's reason, so the cleanup's snackbar can carry it.
+    _writeOrbError(response, HttpStatus.conflict, {
+      'error': 'image_delete_refused',
+      'tag': e.tag,
+      'details': e.detail,
+    });
   } on OpencodeServiceError catch (e) {
     // The service's status code decides the mapping: a 404 from the service
     // is a 404; anything else is a 502 — the rule the service-error routes
@@ -748,6 +800,91 @@ Future<void> _handleOrbImageRebuild(
     }
     response.statusCode = HttpStatus.ok;
     response.write(jsonEncode({'tags': tags}));
+    await response.close();
+  });
+}
+
+/// The orphan-image read (issue #934): `GET /api/orb/image/orphans` answers
+/// 200 with `{"orphans": [{"tag": …, "sizeBytes": …}]}` — the orphan set
+/// by the settled rule (neither the current expected base tag, nor the
+/// expected tag of a stored preset, nor referenced by a stored orb record,
+/// running or stopped), each row carrying its size on disk. This is the
+/// confirmation dialog's list: the destructive cleanup reads before it
+/// deletes, and the human confirms what the read answers. No docker CLI on
+/// the host is 503 `docker_unavailable`; a daemon failure is 502
+/// `docker_unreachable` (the family adapter).
+Future<void> _handleOrbImageOrphans(
+  HttpRequest request,
+  OrbImageBuilder? orb,
+  OrbPresetStore presets,
+) async {
+  final response = request.response;
+  if (orb == null) {
+    _dockerUnavailable(response);
+    return;
+  }
+  await _withOrbErrorMapping(response, () async {
+    // The keep rule needs the preset tier: every stored preset's expected
+    // tag is a keep-case (the tier is read here, exactly as the rebuild's
+    // sweep reads it).
+    final descriptors = await presets.list();
+    final orphans = await orb.orphanImages(descriptors: descriptors);
+    response.statusCode = HttpStatus.ok;
+    response.write(
+      jsonEncode({
+        'orphans': [for (final orphan in orphans) orphan.toJson()],
+      }),
+    );
+    await response.close();
+  });
+}
+
+/// The orphan-image cleanup (issue #934): `POST /api/orb/image/cleanup`
+/// with the body `{"tags": […]}` — the tags the confirmation dialog
+/// confirmed — deletes exactly them and answers 200 with `{"deleted": […]}`,
+/// the tags actually removed. The keep rule is absolute at delete time: the
+/// orphan set is recomputed and each confirmed tag re-validated against it
+/// — a tag that stopped being orphaned (kept by the rule, or gone) is
+/// skipped, never deleted, so a confirm cannot race the rule into a
+/// deletion. The first daemon refusal stops the sweep and surfaces the
+/// named error through the family adapter (409 `image_delete_refused`
+/// carrying the refused tag and the CLI's real reason — docker refusing
+/// because an image is in use is never swallowed). A malformed body (no
+/// `tags` list) is 400 `invalid_body`; no docker CLI is 503
+/// `docker_unavailable`; a daemon failure is 502 `docker_unreachable`.
+Future<void> _handleOrbImageCleanup(
+  HttpRequest request,
+  OrbImageBuilder? orb,
+  OrbPresetStore presets,
+) async {
+  final response = request.response;
+  if (orb == null) {
+    _dockerUnavailable(response);
+    return;
+  }
+  final body = await _jsonBody(request);
+  final tags = _stringListField(body, 'tags');
+  if (tags == null) {
+    await _invalidBody(response);
+    return;
+  }
+  await _withOrbErrorMapping(response, () async {
+    // The re-validation: the CURRENT orphan set — a confirmed tag that is
+    // no longer orphaned (or no longer exists) is skipped, never deleted.
+    final descriptors = await presets.list();
+    final orphans = await orb.orphanImages(descriptors: descriptors);
+    final orphanTags = {for (final orphan in orphans) orphan.tag};
+    final deleted = <String>[];
+    for (final tag in tags) {
+      if (!orphanTags.contains(tag)) continue;
+      // The first refusal stops the sweep and surfaces through the family
+      // adapter (issue #934: the real error, never swallowed) — the same
+      // stop-on-first-failure posture the rebuild's sweep carries.
+      await orb.removeImage(tag);
+      deleted.add(tag);
+    }
+    response.statusCode = HttpStatus.ok;
+    response.write(jsonEncode({'deleted': deleted}));
     await response.close();
   });
 }

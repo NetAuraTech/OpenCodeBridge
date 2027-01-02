@@ -31,6 +31,8 @@ void main() {
   late List<String> deleted;
   late List<String> deleteBodies;
   late int rebuildCalls;
+  late int orphanScanCalls;
+  late List<String> cleanupBodies;
   late List<(String, String)> orbActions;
   late List<String> presetMethods;
   late List<Map<String, Object?>> presetBodies;
@@ -43,6 +45,8 @@ void main() {
     deleted = [];
     deleteBodies = [];
     rebuildCalls = 0;
+    orphanScanCalls = 0;
+    cleanupBodies = [];
     orbActions = [];
     presetMethods = [];
     presetBodies = [];
@@ -175,6 +179,38 @@ void main() {
         response.write(
           jsonEncode({
             'tags': ['orb:abc123', 'orb:def456'],
+          }),
+        );
+        await response.close();
+        return;
+      }
+      if (request.method == 'GET' && path == '/api/orb/image/orphans') {
+        orphanScanCalls++;
+        response.headers.contentType = ContentType.json;
+        response.statusCode = HttpStatus.ok;
+        // The orphan set (issue #934): the confirmation dialog's list,
+        // each row with its size on disk.
+        response.write(
+          jsonEncode({
+            'orphans': [
+              {'tag': 'orb:gone-aaa111bbb222', 'sizeBytes': 2048},
+              {'tag': 'orb:stale-bbb222ccc333', 'sizeBytes': 1024},
+            ],
+          }),
+        );
+        await response.close();
+        return;
+      }
+      if (request.method == 'POST' && path == '/api/orb/image/cleanup') {
+        cleanupBodies.add(await utf8.decodeStream(request));
+        response.headers.contentType = ContentType.json;
+        response.statusCode = HttpStatus.ok;
+        // The bridge re-validates at delete time: only part of the
+        // confirmed tags may still be orphaned — the answer names what
+        // actually went.
+        response.write(
+          jsonEncode({
+            'deleted': ['orb:gone-aaa111bbb222'],
           }),
         );
         await response.close();
@@ -588,6 +624,78 @@ void main() {
     test('returns every rebuilt preset\'s tag (issue #879)', () async {
       expect(await client.rebuildImage(), ['orb:abc123', 'orb:def456']);
       expect(rebuildCalls, 1);
+    });
+  });
+
+  group('OrbsRepository orphan images (issue #934)', () {
+    test('orphanImages decodes the orphan set with its sizes', () async {
+      final orphans = await client.orphanImages();
+      expect(
+        [for (final o in orphans) o.tag],
+        ['orb:gone-aaa111bbb222', 'orb:stale-bbb222ccc333'],
+      );
+      expect([for (final o in orphans) o.sizeBytes], [2048, 1024]);
+      expect(orphanScanCalls, 1);
+    });
+
+    test('cleanupOrphanImages posts the confirmed tags and decodes the '
+        'deleted list', () async {
+      final deleted = await client.cleanupOrphanImages([
+        'orb:gone-aaa111bbb222',
+        'orb:stale-bbb222ccc333',
+      ]);
+      expect(deleted, ['orb:gone-aaa111bbb222']);
+      expect(cleanupBodies, [
+        '{"tags":["orb:gone-aaa111bbb222","orb:stale-bbb222ccc333"]}',
+      ]);
+    });
+
+    test('the daemon refusal surfaces with the wire details, never '
+        'swallowed', () async {
+      // The failing server answers the family's 409: the refused tag and
+      // the CLI's real reason (an image in use) — the repository carries
+      // the wire `details` as its message, so the snackbar can name it.
+      final failing = await HttpServer.bind('127.0.0.1', 0);
+      try {
+        failing.listen((request) async {
+          request.response.statusCode = HttpStatus.conflict;
+          request.response.write(
+            jsonEncode({
+              'error': 'image_delete_refused',
+              'tag': 'orb:gone-aaa111bbb222',
+              'details': 'image is being used by a container',
+            }),
+          );
+          await request.response.close();
+        });
+        final repo = OrbsRepository(
+          Uri.parse('http://127.0.0.1:${failing.port}/'),
+        );
+        await expectLater(
+          repo.cleanupOrphanImages(['orb:gone-aaa111bbb222']),
+          throwsA(
+            isA<OrbsRepositoryError>()
+                .having((e) => e.statusCode, 'statusCode', HttpStatus.conflict)
+                .having(
+                  (e) => e.message,
+                  'message',
+                  contains('image is being used'),
+                ),
+          ),
+        );
+        await expectLater(
+          repo.orphanImages(),
+          throwsA(
+            isA<OrbsRepositoryError>().having(
+              (e) => e.statusCode,
+              'statusCode',
+              HttpStatus.conflict,
+            ),
+          ),
+        );
+      } finally {
+        await failing.close(force: true);
+      }
     });
   });
 
