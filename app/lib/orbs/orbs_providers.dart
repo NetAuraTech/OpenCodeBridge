@@ -361,18 +361,24 @@ class OrbPresetActionResult {
   final String? message;
 }
 
-/// The Orbs tab's **invitation section** state (spec #846, issue #872): the
-/// projects **without** an image default — the invitation names exactly
-/// those (a project with a default is not listed; when every project has
-/// one the section hides) — plus the fold state. **Persistent by
-/// construction**: no dismiss button, no snooze, no "seen" flag anywhere —
-/// the section's presence follows the data, so it re-appears whenever a
-/// project lacks a default (the human dismisses it by configuring a
-/// default, not by dismissing the section); the fold hides the rows, never
-/// the section. **Tab-scoped** (auto-disposed) like the tab's other state:
-/// the tab keeps it alive with a no-op listen and kicks the load off on its
-/// mount, its re-entry re-bind, and its refresh; the section widget renders
-/// it through `ref.watch`.
+/// The Orbs tab's **project image defaults** state (spec #846, issues #872
+/// and #931): **every project** together with its image default — the
+/// section is the single per-project image-defaults surface (issue #931
+/// shifted its identity from the invitations to the project image defaults):
+/// a project without a default keeps its invitation mini-card (the #917
+/// idiom; the #872 persistence contract holds for that state — the
+/// invitation stands until a default is set, never dismissable), a project
+/// with a default renders its current default plus a Change action that
+/// re-opens the preset wizard. **Standing while projects exist**: no
+/// dismiss button, no snooze, no "seen" flag anywhere — the section no
+/// longer disappears once every project is configured; it hides only while
+/// the first load is in flight, on a failed read, or when there are no
+/// projects at all. The fold hides the rows, never the section.
+/// **Tab-scoped** (auto-disposed) like the tab's other state: the tab keeps
+/// it alive with a no-op listen and kicks the load off on its mount, its
+/// re-entry re-bind, and its refresh; the section widget renders it through
+/// `ref.watch`. The create-orb gate (#874) reads the same state: the picked
+/// project's row carries no preset — the hint names the routing.
 ///
 /// The read: the projects the sessions API lists (the same source the
 /// create wizard's picker reads), then one image-default fetch per project —
@@ -380,7 +386,9 @@ class OrbPresetActionResult {
 /// `null`, and the absence **is** the invitation state. The project lists
 /// are small checkouts, so the per-project reads are the faithful reading
 /// of "a project without a default is one whose default preset name is
-/// null/unset".
+/// null/unset". Every row is served with its preset (issue #931): the
+/// configured card renders the current default, and the change rides the
+/// existing bind path (the wizard's confirm, #871).
 @Riverpod()
 class OrbInvitation extends _$OrbInvitation {
   /// Set once the provider disposes, so an in-flight load never writes to a
@@ -391,20 +399,21 @@ class OrbInvitation extends _$OrbInvitation {
   OrbInvitationState build() {
     ref.onDispose(() => _disposed = true);
     return const OrbInvitationState(
-      projects: null,
-      invited: [],
+      rows: null,
       loading: false,
       error: null,
       collapsed: false,
     );
   }
 
-  /// The cold fetch of the invitation (issue #872): the projects, then one
-  /// image-default read per project — the invited set is exactly the
-  /// projects whose default is `null`. A re-issue while a load is in flight
-  /// is guarded out (a refresh mid-load is wasted work). No bridge → nothing
-  /// to fetch (the tab shows its "no bridge" state). The fold state survives
-  /// every reload: folding is the human's, the data never unfolds it.
+  /// The cold fetch of the project image defaults (issues #872, #931): the
+  /// projects, then one image-default read per project — every row is
+  /// served with its preset, and the rows whose default is `null` are the
+  /// invitation state (issue #872's contract: the invitation stands until a
+  /// default is set). A re-issue while a load is in flight is guarded out (a
+  /// refresh mid-load is wasted work). No bridge → nothing to fetch (the tab
+  /// shows its "no bridge" state). The fold state survives every reload:
+  /// folding is the human's, the data never unfolds it.
   Future<void> load() async {
     final repository = ref.read(orbsProvider);
     if (_disposed || repository == null || state.loading) return;
@@ -424,11 +433,7 @@ class OrbInvitation extends _$OrbInvitation {
       ]);
       if (_disposed) return;
       state = OrbInvitationState(
-        projects: projects,
-        invited: [
-          for (final row in rows)
-            if (row.preset == null) row.project,
-        ],
+        rows: rows,
         loading: false,
         error: null,
         collapsed: state.collapsed,
@@ -458,7 +463,7 @@ class OrbInvitation extends _$OrbInvitation {
     state = state.copyWith(collapsed: !state.collapsed);
   }
 
-  /// The load failure: the error is the section's own, the projects stay
+  /// The load failure: the error is the section's own, the rows stay
   /// whatever they were (the error only renders before the first
   /// successful load — the [OrbPresets] pattern).
   void _fail(String error) {
@@ -471,24 +476,34 @@ class OrbInvitation extends _$OrbInvitation {
   );
 }
 
-/// The invitation section's state (see [OrbInvitation]): the fetched
-/// projects, the invited subset (those without an image default), the load
-/// flag, the last error, and the fold state. Immutable — the notifier's
-/// updates are plain `state = …` and the section re-renders from `ref.watch`.
+/// One project together with its image default (issue #931): the pair the
+/// project image defaults section renders per project — the project and its
+/// stored default preset name. `null` is the project **without** a default
+/// (the invitation state, issue #872): its card keeps the invitation
+/// mini-card idiom (issue #917). A name is the project's **current**
+/// default: the configured card renders it plus a Change action that
+/// re-opens the preset wizard over the project.
+typedef OrbProjectDefault = ({Project project, String? preset});
+
+/// The project image defaults section's state (see [OrbInvitation]): every
+/// fetched project together with its image default, the load flag, the last
+/// error, and the fold state. Immutable — the notifier's updates are plain
+/// `state = …` and the section re-renders from `ref.watch`.
 class OrbInvitationState {
   const OrbInvitationState({
-    required this.projects,
-    required this.invited,
+    required this.rows,
     required this.loading,
     required this.error,
     required this.collapsed,
   });
 
-  /// The fetched projects, `null` until the first successful load.
-  final List<Project>? projects;
-
-  /// The projects without an image default — exactly the invitation's rows.
-  final List<Project> invited;
+  /// Every project with its image default, `null` until the first
+  /// successful load (issue #931): the section renders one card per row —
+  /// the row whose preset is `null` keeps the invitation mini-card (the
+  /// #917 idiom, the #872 contract: the invitation stands until a default
+  /// is set), the row that carries a preset name renders the current
+  /// default and the Change action.
+  final List<OrbProjectDefault>? rows;
 
   /// True while a load is in flight.
   final bool loading;
@@ -501,14 +516,12 @@ class OrbInvitationState {
   final bool collapsed;
 
   OrbInvitationState copyWith({
-    List<Project>? projects,
-    List<Project>? invited,
+    List<OrbProjectDefault>? rows,
     bool? loading,
     String? error,
     bool? collapsed,
   }) => OrbInvitationState(
-    projects: projects ?? this.projects,
-    invited: invited ?? this.invited,
+    rows: rows ?? this.rows,
     loading: loading ?? this.loading,
     error: error ?? this.error,
     collapsed: collapsed ?? this.collapsed,
@@ -528,6 +541,23 @@ class OrbActionResult {
 
   /// The created session to open in the structured view (New session only).
   final Session? session;
+}
+
+/// The orphan-image scan outcome for the cleanup confirmation (issue #934):
+/// the orphan set with its sizes — the confirmation dialog lists the tags and
+/// their total size before anything is deleted — and, on a failed read, the
+/// user-facing [message] the tab shows in a snackbar. An empty [orphans] with
+/// no [message] is the clean case: nothing is orphaned and no dialog opens.
+class OrbOrphanScanResult {
+  const OrbOrphanScanResult({this.orphans = const [], this.message});
+
+  /// The orphaned `orb:*` images (tag + size), the dialog's list. Empty when
+  /// nothing is orphaned (or the read failed — then [message] carries why).
+  final List<OrbOrphanImage> orphans;
+
+  /// The snackbar text when the scan itself failed (the read's error detail),
+  /// `null` on a successful scan.
+  final String? message;
 }
 
 /// The Orbs tab's per-tab state (ADR-0011, tab scope): the fetched orb cards,
@@ -596,6 +626,7 @@ class OrbsTabController extends _$OrbsTabController {
       loading: hasRepository,
       loadInFlight: false,
       rebuildBusy: false,
+      cleanupBusy: false,
       stopping: const {},
       waking: const {},
       creatingSession: const {},
@@ -956,6 +987,71 @@ class OrbsTabController extends _$OrbsTabController {
     }
   }
 
+  /// The orphan-image scan for the cleanup confirmation (issue #934): the
+  /// orphan set with its sizes — the confirmation dialog lists them before
+  /// anything is deleted. A failed read answers its [message] (the tab
+  /// shows it in a snackbar); an empty set answers no orphans and no
+  /// message (the tab says nothing is orphaned and opens no dialog).
+  /// `null` is the no-op — a re-issue guarded out while a scan or cleanup
+  /// is in flight, or a disposed provider.
+  Future<OrbOrphanScanResult?> scanOrphanImages() async {
+    final repository = ref.read(orbsProvider);
+    if (repository == null || state.cleanupBusy) return null;
+    _update((s) => s.copyWith(cleanupBusy: true));
+    try {
+      final orphans = await repository.orphanImages();
+      _update((s) => s.copyWith(cleanupBusy: false));
+      if (!_alive) return null;
+      return OrbOrphanScanResult(orphans: orphans);
+    } on OrbsRepositoryError catch (e) {
+      _update((s) => s.copyWith(cleanupBusy: false));
+      if (!_alive) return null;
+      return OrbOrphanScanResult(
+        message: _l10n.fmt(AppStringKey.couldNotListOrphanImagesDetail, {
+          'detail': e.message,
+        }),
+      );
+    } catch (_) {
+      _update((s) => s.copyWith(cleanupBusy: false));
+      if (!_alive) return null;
+      return OrbOrphanScanResult(
+        message: _l10n.t(AppStringKey.couldNotListOrphanImages),
+      );
+    }
+  }
+
+  /// The confirmed orphan-image cleanup (issue #934): the confirmed tags
+  /// go to the bridge, which re-validates each against the current orphan
+  /// set and deletes exactly what is still orphaned. The snackbar names
+  /// the deleted tags; the first daemon refusal surfaces its detail —
+  /// docker's real reason (an image in use), never swallowed. Guarded
+  /// against a re-issue while the scan or cleanup is in flight.
+  Future<String?> cleanupOrphanImages(List<String> tags) async {
+    final repository = ref.read(orbsProvider);
+    if (repository == null || state.cleanupBusy) return null;
+    _update((s) => s.copyWith(cleanupBusy: true));
+    try {
+      final deleted = await repository.cleanupOrphanImages(tags);
+      _update((s) => s.copyWith(cleanupBusy: false));
+      if (!_alive) return null;
+      return deleted.isEmpty
+          ? _l10n.t(AppStringKey.orphanCleanupNothing)
+          : _l10n.fmt(AppStringKey.orphanImagesDeleted, {
+              'tags': deleted.join(', '),
+            });
+    } on OrbsRepositoryError catch (e) {
+      _update((s) => s.copyWith(cleanupBusy: false));
+      if (!_alive) return null;
+      return _l10n.fmt(AppStringKey.couldNotCleanOrphanImagesDetail, {
+        'detail': e.message,
+      });
+    } catch (_) {
+      _update((s) => s.copyWith(cleanupBusy: false));
+      if (!_alive) return null;
+      return _l10n.t(AppStringKey.couldNotCleanOrphanImages);
+    }
+  }
+
   /// Opens the create-orb wizard (issue #96, spec §9.3): a fresh
   /// [OrbCreationState] on the tab-scoped [orbCreationProvider] (the bottom
   /// sheet renders it through `ref.watch`) and a new epoch, so a create
@@ -1046,6 +1142,7 @@ class OrbsTabState {
     required this.loading,
     required this.loadInFlight,
     required this.rebuildBusy,
+    required this.cleanupBusy,
     required this.stopping,
     required this.waking,
     required this.creatingSession,
@@ -1079,6 +1176,10 @@ class OrbsTabState {
   /// True while the image rebuild is in flight.
   final bool rebuildBusy;
 
+  /// True while the orphan-image scan or cleanup is in flight (issue #934):
+  /// the cleanup button shows its busy label and a re-issue is a no-op.
+  final bool cleanupBusy;
+
   /// The orb ids whose Stop is in flight (issue #97).
   final Set<String> stopping;
 
@@ -1108,6 +1209,7 @@ class OrbsTabState {
     bool? loading,
     bool? loadInFlight,
     bool? rebuildBusy,
+    bool? cleanupBusy,
     Set<String>? stopping,
     Set<String>? waking,
     Set<String>? creatingSession,
@@ -1125,6 +1227,7 @@ class OrbsTabState {
     loading: loading ?? this.loading,
     loadInFlight: loadInFlight ?? this.loadInFlight,
     rebuildBusy: rebuildBusy ?? this.rebuildBusy,
+    cleanupBusy: cleanupBusy ?? this.cleanupBusy,
     stopping: stopping ?? this.stopping,
     waking: waking ?? this.waking,
     creatingSession: creatingSession ?? this.creatingSession,

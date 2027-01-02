@@ -127,6 +127,8 @@ enum AppStringKey {
   newOrb,
   rebuilding,
   rebuildImage,
+  cleanOrphanImages,
+  cleaningOrphanImages,
   noOrbsYet,
   couldNotLoadOrbList,
   couldNotListOrbs,
@@ -192,6 +194,15 @@ enum AppStringKey {
   couldNotDeleteOrbDetail,
   couldNotCleanUpOrphan,
   couldNotRebuildImage,
+  orphanImageCleanupTitle,
+  orphanImageCleanupBody,
+  noOrphanImages,
+  orphanImagesDeleted,
+  orphanCleanupNothing,
+  couldNotListOrphanImages,
+  couldNotListOrphanImagesDetail,
+  couldNotCleanOrphanImages,
+  couldNotCleanOrphanImagesDetail,
   couldNotLoadOrbSessions,
   noSessionsOnOrb,
   // Image presets section (spec #846, issue #865).
@@ -233,11 +244,15 @@ enum AppStringKey {
   presetImageBuilding,
   presetImageBuildFailed,
   presetImageBuildFailedReason,
-  // Invitation section (spec #846, issue #872).
-  imageDefaultInvitation,
+  // Project image defaults section (spec #846, issues #872 and #931): the
+  // section's identity — every project with its image default.
+  projectImageDefaults,
   couldNotLoadImageDefaults,
-  // Invitation's action opening the preset wizard (spec #846, issue #892).
+  // The invitation's action opening the preset wizard (spec #846, issue #892).
   invitationOpenWizard,
+  // The configured card's current-default label (issue #931): the preset
+  // name the project's image default references (GLOSSARY: Image default).
+  currentImageDefault,
   // Image preset tutorial carried by the invitation (spec #846, issue #873).
   imageDefaultInvitationParagraph,
   whatIsImagePreset,
@@ -709,6 +724,8 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.newOrb: 'New orb',
   AppStringKey.rebuilding: 'Rebuilding…',
   AppStringKey.rebuildImage: 'Rebuild images',
+  AppStringKey.cleanOrphanImages: 'Clean orphan images',
+  AppStringKey.cleaningOrphanImages: 'Cleaning…',
   AppStringKey.noOrbsYet: 'No orbs yet.',
   AppStringKey.imagePresets: 'Image presets',
   AppStringKey.noImagePresets: 'No image presets yet.',
@@ -747,9 +764,10 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.presetImageBuilding: 'Image build in progress…',
   AppStringKey.presetImageBuildFailed: 'Image build failed',
   AppStringKey.presetImageBuildFailedReason: 'Image build failed: {reason}',
-  AppStringKey.imageDefaultInvitation: 'Projects without an image default',
+  AppStringKey.projectImageDefaults: 'Project image defaults',
   AppStringKey.couldNotLoadImageDefaults: 'Could not load the image defaults.',
   AppStringKey.invitationOpenWizard: 'Open the preset wizard',
+  AppStringKey.currentImageDefault: 'Image default: {preset}',
   AppStringKey.imageDefaultInvitationParagraph:
       'These projects have no image default — the image preset a project '
       'uses when a spawn names none. The invitation stays until a default '
@@ -885,6 +903,22 @@ const Map<AppStringKey, String> _english = {
   AppStringKey.couldNotDeleteOrbDetail: 'Could not delete the orb: {detail}',
   AppStringKey.couldNotCleanUpOrphan: 'Could not clean up the orphan.',
   AppStringKey.couldNotRebuildImage: 'Could not rebuild the images.',
+  AppStringKey.orphanImageCleanupTitle: 'Delete orphaned images?',
+  AppStringKey.orphanImageCleanupBody:
+      'Delete {count} orphaned images ({size})? The listed images match no '
+      'orb record, no preset, and no current base tag — this cannot be '
+      'undone.',
+  AppStringKey.noOrphanImages: 'No orphaned images.',
+  AppStringKey.orphanImagesDeleted: 'Orphaned images deleted: {tags}',
+  AppStringKey.orphanCleanupNothing:
+      'Nothing deleted — no orphaned images remain.',
+  AppStringKey.couldNotListOrphanImages: 'Could not list the orphaned images.',
+  AppStringKey.couldNotListOrphanImagesDetail:
+      'Could not list the orphaned images: {detail}',
+  AppStringKey.couldNotCleanOrphanImages:
+      'Could not delete the orphaned images.',
+  AppStringKey.couldNotCleanOrphanImagesDetail:
+      'Could not delete the orphaned images: {detail}',
   AppStringKey.couldNotLoadOrbSessions:
       'Could not load the sessions (status {status}).',
   AppStringKey.noSessionsOnOrb: 'No sessions on this orb.',
@@ -1425,6 +1459,8 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.newOrb: 'Nouvel orb',
   AppStringKey.rebuilding: 'Reconstruction…',
   AppStringKey.rebuildImage: 'Reconstruire les images',
+  AppStringKey.cleanOrphanImages: 'Nettoyer les images orphelines',
+  AppStringKey.cleaningOrphanImages: 'Nettoyage…',
   AppStringKey.noOrbsYet: 'Aucun orb pour le moment.',
   AppStringKey.imagePresets: 'Préréglages d’images',
   AppStringKey.noImagePresets: 'Aucun préréglage d’image pour le moment.',
@@ -1467,10 +1503,11 @@ const Map<AppStringKey, String> _french = {
   AppStringKey.presetImageBuildFailed: 'La construction de l’image a échoué',
   AppStringKey.presetImageBuildFailedReason:
       'La construction de l’image a échoué : {reason}',
-  AppStringKey.imageDefaultInvitation: 'Projets sans défaut d’image',
+  AppStringKey.projectImageDefaults: 'Défauts d’image des projets',
   AppStringKey.couldNotLoadImageDefaults:
       'Impossible de charger les défauts d’image.',
   AppStringKey.invitationOpenWizard: 'Ouvrir l’assistant de préréglage d’image',
+  AppStringKey.currentImageDefault: 'Défaut d’image : {preset}',
   AppStringKey.imageDefaultInvitationParagraph:
       'Ces projets n’ont pas de défaut d’image — le préréglage d’image '
       'qu’un projet utilise lorsqu’un spawn n’en nomme aucun. '
@@ -1615,6 +1652,23 @@ const Map<AppStringKey, String> _french = {
       'Impossible de supprimer l’orb : {detail}',
   AppStringKey.couldNotCleanUpOrphan: 'Impossible de nettoyer l’orphelin.',
   AppStringKey.couldNotRebuildImage: 'Impossible de reconstruire les images.',
+  AppStringKey.orphanImageCleanupTitle: 'Supprimer les images orphelines ?',
+  AppStringKey.orphanImageCleanupBody:
+      'Supprimer {count} images orphelines ({size}) ? Les images listées ne '
+      'correspondent à aucun orb, aucun preset ni aucun tag de base actuel — '
+      'irréversible.',
+  AppStringKey.noOrphanImages: 'Aucune image orpheline.',
+  AppStringKey.orphanImagesDeleted: 'Images orphelines supprimées : {tags}',
+  AppStringKey.orphanCleanupNothing:
+      'Rien supprimé — aucune image orpheline ne reste.',
+  AppStringKey.couldNotListOrphanImages:
+      'Impossible de lister les images orphelines.',
+  AppStringKey.couldNotListOrphanImagesDetail:
+      'Impossible de lister les images orphelines : {detail}',
+  AppStringKey.couldNotCleanOrphanImages:
+      'Impossible de supprimer les images orphelines.',
+  AppStringKey.couldNotCleanOrphanImagesDetail:
+      'Impossible de supprimer les images orphelines : {detail}',
   AppStringKey.couldNotLoadOrbSessions:
       'Impossible de charger les sessions (statut {status}).',
   AppStringKey.noSessionsOnOrb: 'Aucune session sur cet orb.',

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import '../../core/host/host_path_join.dart';
 import '../docker/docker_repository_contract.dart';
@@ -255,6 +256,159 @@ class OrbImageBuilder {
     return _build(tag, dir.path);
   }
 
+  /// The orphaned orb images (issue #934): every `orb:*` image on the host
+  /// that the rule settles as orphaned — an image that is **neither**
+  ///
+  /// - (a) the current expected base tag ([expectedTag]) — the mechanism
+  ///   base the next build lands on (#932 moves the tag on every app update
+  ///   that changes the base content, stranding the old image),
+  /// - (b) the expected tag of an existing preset — [descriptors] are the
+  ///   preset tier's stored descriptors; each one's generated context is
+  ///   materialized here and its expected tag computed exactly as
+  ///   [ensurePresetImage] computes it, so a preset's image is never
+  ///   touched while the preset exists. A preset carrying a pick the app
+  ///   has no install recipe for ([OrbPresetRecipeMissingError] — the
+  ///   transitional state, spec #846 §5.1 / issue #907) has no computable
+  ///   expected tag, so **every** image of its slug is kept until the
+  ///   recipe lands — conservative, never deleting what a preset could
+  ///   need,
+  /// - (c) referenced by a stored orb record — the `ocb.image` label of the
+  ///   labeled containers, running **or** stopped (restarting an orb on a
+  ///   deleted image would fail). A legacy orb (no label) references no tag
+  ///   this way; docker's in-use refusal is the backstop for those and
+  ///   surfaces as [OrbImageDeleteRefusedError].
+  ///
+  /// The orphan volumes (no container) are not images and never ride here.
+  /// Each orphan answers with its size on disk (`docker image inspect`'s
+  /// `{{.Size}}`, bytes). A daemon failure surfaces as
+  /// [DockerUnavailableError], like every other docker call here.
+  Future<List<OrbOrphanImage>> orphanImages({
+    required List<Map<String, Object?>> descriptors,
+  }) async {
+    // The host's orb images: every listed image in the `orb` repo
+    // ([OrbBuildContext.tagPrefix]) — the client-side filter keeps the
+    // sweep to the app's own images, whatever else the daemon holds.
+    final listed = await run([
+      'image',
+      'ls',
+      '--format',
+      '{{.Repository}}:{{.Tag}}',
+    ]);
+    if (listed.exitCode != 0) {
+      throw DockerUnavailableError(listed.stderr.trim());
+    }
+    final tags = <String>{
+      for (final line in _lines(listed.stdout))
+        if (line.startsWith(OrbBuildContext.tagPrefix)) line,
+    };
+    if (tags.isEmpty) return const [];
+
+    // The keep set — the rule's keep-cases, absolute: (a) the current
+    // expected base tag, (b) every stored preset's expected tag.
+    final keep = <String>{expectedTag};
+    for (final descriptor in descriptors) {
+      final name = descriptor['name'];
+      if (name is! String || name.isEmpty) continue;
+      try {
+        // The generated context (issue #851): materialized exactly as the
+        // ensure chain does, so the tag rides the same computation — the
+        // preset's expected tag is the one [ensurePresetImage] would build.
+        final dir = await OrbPresetDockerfile.materialize(
+          context: context,
+          descriptor: descriptor,
+          satisfiable: _pickSatisfiable,
+        );
+        keep.add(context.expectedPresetTag(hostPathBasename(dir.path)));
+      } on OrbPresetRecipeMissingError {
+        // The transitional state: the preset carries a pick the app has no
+        // recipe for yet, so its expected tag cannot be computed — every
+        // image of its slug is kept until the recipe lands (the slug is
+        // the descriptor's name, #850's validation mirrored by
+        // [OrbBuildContext.presetSlugOf]).
+        for (final tag in tags) {
+          if (OrbBuildContext.presetSlugOf(tag) == name) keep.add(tag);
+        }
+      }
+    }
+    // Keep-case (c): the stored orb records' image references — the
+    // `ocb.image` label of the labeled containers, running OR stopped. A
+    // container without the label (a legacy orb) answers an empty line —
+    // skipped; docker's in-use refusal is the backstop for those.
+    final labeled = await run([
+      'ps',
+      '-a',
+      '--filter',
+      'label=ocb.orb=true',
+      '--format',
+      '{{.Label "ocb.image"}}',
+    ]);
+    if (labeled.exitCode != 0) {
+      throw DockerUnavailableError(labeled.stderr.trim());
+    }
+    for (final line in _lines(labeled.stdout)) {
+      keep.add(line);
+    }
+
+    // The orphans, sorted by tag (the answer is deterministic), each with
+    // its size on disk. An image gone between the list and the inspect
+    // (a race with another cleanup or a manual prune) is not an orphan to
+    // delete — skipped; any other inspect failure is the daemon's and
+    // surfaces.
+    final orphans = <OrbOrphanImage>[];
+    for (final tag in tags.toList()..sort()) {
+      if (keep.contains(tag)) continue;
+      final inspected = await run([
+        'image',
+        'inspect',
+        tag,
+        '--format',
+        '{{.Size}}',
+      ]);
+      if (inspected.exitCode != 0) {
+        final stderr = inspected.stderr.toLowerCase();
+        if (stderr.contains('no such image') ||
+            stderr.contains('no such object') ||
+            stderr.contains('image not found')) {
+          continue;
+        }
+        throw DockerUnavailableError(inspected.stderr.trim());
+      }
+      orphans.add(
+        OrbOrphanImage(
+          tag: tag,
+          sizeBytes: int.tryParse(inspected.stdout.trim()) ?? 0,
+        ),
+      );
+    }
+    return orphans;
+  }
+
+  /// Delete one orb image (`docker image rm`) — the cleanup's delete path
+  /// (issue #934). An image already gone answers silently (nothing to
+  /// delete — the goal state, not a refusal); a refusal (the image is in
+  /// use by a container, running or stopped, or has dependent child
+  /// images) surfaces as [OrbImageDeleteRefusedError] with the CLI's real
+  /// error — never swallowed. A daemon failure surfaces as
+  /// [DockerUnavailableError], like every other docker call here.
+  Future<void> removeImage(String tag) async {
+    final result = await run(['image', 'rm', tag]);
+    if (result.exitCode == 0) return;
+    final stderr = result.stderr.toLowerCase();
+    if (stderr.contains('no such image') ||
+        stderr.contains('no such object') ||
+        stderr.contains('image not found')) {
+      return;
+    }
+    throw OrbImageDeleteRefusedError(tag, result.stderr.trim());
+  }
+
+  /// The non-empty trimmed lines of a docker CLI's stdout — the same
+  /// reading the orb service's label reads ride.
+  List<String> _lines(String output) => [
+    for (final line in const LineSplitter().convert(output))
+      if (line.trim().isNotEmpty) line.trim(),
+  ];
+
   /// Whether the image [tag] exists on the host (`docker image inspect`). A
   /// daemon failure surfaces as [DockerUnavailableError], not as "missing".
   Future<bool> imageExists(String tag) async {
@@ -325,4 +479,21 @@ class OrbImageBuilder {
     if (code != 0) throw OrbImageBuildError(tag, code);
     return tag;
   }
+}
+
+/// One orphaned orb image (issue #934's cleanup answer row): the image tag
+/// (`orb:<…>`) and its size on disk in bytes (`docker image inspect`'s
+/// `{{.Size}}`) — the set the Orbs tab's confirmation dialog lists before
+/// the cleanup deletes anything.
+class OrbOrphanImage {
+  const OrbOrphanImage({required this.tag, required this.sizeBytes});
+
+  /// The image tag (`orb:<…>`).
+  final String tag;
+
+  /// The image's size on disk, in bytes.
+  final int sizeBytes;
+
+  /// The wire row (the orphans read's `{"tag": …, "sizeBytes": …}` entry).
+  Map<String, Object?> toJson() => {'tag': tag, 'sizeBytes': sizeBytes};
 }

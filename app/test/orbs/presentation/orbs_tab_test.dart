@@ -294,6 +294,16 @@ class _FakeOrbsRepository extends OrbsRepository {
   /// The (issue #879) rebuild script: the tags [rebuildImage] answers —
   /// every preset's expected image, rebuilt on demand.
   List<String> rebuildTags = const ['orb:abc123'];
+
+  /// The (issue #934) orphan-image scripts: the orphan set [orphanImages]
+  /// answers, the deleted tags [cleanupOrphanImages] answers, the errors
+  /// the two throw, and the calls they record (the confirmed tag lists).
+  List<OrbOrphanImage> orphanImagesResult = const [];
+  List<String> cleanupDeletedResult = const [];
+  Object? orphanScanError;
+  Object? orphanCleanupError;
+  var orphanScanCalls = 0;
+  final List<List<String>> cleanupCalls = [];
   Object? deleteError;
 
   /// The (issue #97) lifecycle scripts: errors, gates, and the wake/session
@@ -429,6 +439,22 @@ class _FakeOrbsRepository extends OrbsRepository {
     final error = rebuildError;
     if (error is Object) throw error;
     return rebuildTags;
+  }
+
+  @override
+  Future<List<OrbOrphanImage>> orphanImages() async {
+    orphanScanCalls++;
+    final error = orphanScanError;
+    if (error is Object) throw error;
+    return orphanImagesResult;
+  }
+
+  @override
+  Future<List<String>> cleanupOrphanImages(List<String> tags) async {
+    cleanupCalls.add(List.of(tags));
+    final error = orphanCleanupError;
+    if (error is Object) throw error;
+    return cleanupDeletedResult;
   }
 
   @override
@@ -862,6 +888,21 @@ Future<void> _openInvitationWizard(
   await Scrollable.ensureVisible(tester.element(wizard), alignment: 0.5);
   await tester.pump();
   await tester.tap(wizard);
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
+  await tester.pump();
+}
+
+/// The configured card's Change action (issue #931) re-opens the preset
+/// wizard over the card's project: the same fold handling as
+/// [_openInvitationWizard] — the card stands below the grid (issue #917)
+/// and can sit below the fold. The centered dialog (#901) opens over the
+/// route's default 150 ms animation — the same pattern as [_openWizard].
+Future<void> _openChangeDefault(WidgetTester tester, String projectId) async {
+  final change = find.byKey(ValueKey('image-default-change-$projectId'));
+  await Scrollable.ensureVisible(tester.element(change), alignment: 0.5);
+  await tester.pump();
+  await tester.tap(change);
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
   await tester.pump();
@@ -1709,6 +1750,141 @@ void main() {
       });
     });
 
+    group('orphan image cleanup (issue #934)', () {
+      testWidgets('the cleanup button sits beside the rebuild control', (
+        tester,
+      ) async {
+        await _pumpTab(tester, orbs: [_running]);
+
+        expect(find.text('Clean orphan images'), findsOneWidget);
+        expect(find.byKey(const ValueKey('orbs-cleanup')), findsOneWidget);
+        expect(find.byKey(const ValueKey('orbs-rebuild')), findsOneWidget);
+      });
+
+      testWidgets('a failed scan reports the failure detail', (tester) async {
+        final tab = await _pumpTab(tester, orbs: [_running]);
+        tab.orbs.orphanScanError = const OrbsRepositoryError(
+          502,
+          'Cannot connect to the Docker daemon',
+        );
+
+        await tester.tap(find.byKey(const ValueKey('orbs-cleanup')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text(
+            'Could not list the orphaned images: '
+            'Cannot connect to the Docker daemon',
+          ),
+          findsOneWidget,
+        );
+        expect(tab.orbs.cleanupCalls, isEmpty);
+      });
+
+      testWidgets('an empty orphan set says so and opens no dialog', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(tester, orbs: [_running]);
+        tab.orbs.orphanImagesResult = const [];
+
+        await tester.tap(find.byKey(const ValueKey('orbs-cleanup')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('No orphaned images.'), findsOneWidget);
+        expect(find.text('Delete orphaned images?'), findsNothing);
+        expect(tab.orbs.cleanupCalls, isEmpty);
+      });
+
+      testWidgets('the confirm lists the orphans, then deletes and reports', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(tester, orbs: [_running]);
+        tab.orbs.orphanImagesResult = const [
+          OrbOrphanImage(tag: 'orb:gone-aaa111bbb222', sizeBytes: 2048),
+          OrbOrphanImage(tag: 'orb:stale-bbb222ccc333', sizeBytes: 1024),
+        ];
+        tab.orbs.cleanupDeletedResult = const [
+          'orb:gone-aaa111bbb222',
+          'orb:stale-bbb222ccc333',
+        ];
+
+        await tester.tap(find.byKey(const ValueKey('orbs-cleanup')));
+        await tester.pumpAndSettle();
+
+        // The dialog names the count and the total size (2048 + 1024 = 3
+        // KiB), and lists exactly what will go.
+        expect(find.text('Delete orphaned images?'), findsOneWidget);
+        expect(
+          find.textContaining('Delete 2 orphaned images (3 KiB)?'),
+          findsOneWidget,
+        );
+        expect(find.text('orb:gone-aaa111bbb222'), findsOneWidget);
+        expect(find.text('orb:stale-bbb222ccc333'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey('orbs-orphan-cleanup-confirm')),
+        );
+        await tester.pumpAndSettle();
+
+        // The confirmed tags go to the bridge, and the answer names them.
+        expect(tab.orbs.cleanupCalls, [
+          ['orb:gone-aaa111bbb222', 'orb:stale-bbb222ccc333'],
+        ]);
+        expect(
+          find.text(
+            'Orphaned images deleted: '
+            'orb:gone-aaa111bbb222, orb:stale-bbb222ccc333',
+          ),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('cancelling the confirm deletes nothing', (tester) async {
+        final tab = await _pumpTab(tester, orbs: [_running]);
+        tab.orbs.orphanImagesResult = const [
+          OrbOrphanImage(tag: 'orb:gone-aaa111bbb222', sizeBytes: 2048),
+        ];
+
+        await tester.tap(find.byKey(const ValueKey('orbs-cleanup')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        expect(tab.orbs.cleanupCalls, isEmpty);
+        expect(find.text('Delete orphaned images?'), findsNothing);
+      });
+
+      testWidgets('a refused cleanup surfaces the daemon\'s real reason', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(tester, orbs: [_running]);
+        tab.orbs.orphanImagesResult = const [
+          OrbOrphanImage(tag: 'orb:gone-aaa111bbb222', sizeBytes: 2048),
+        ];
+        tab.orbs.orphanCleanupError = const OrbsRepositoryError(
+          409,
+          'image is being used by a container',
+        );
+
+        await tester.tap(find.byKey(const ValueKey('orbs-cleanup')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('orbs-orphan-cleanup-confirm')),
+        );
+        await tester.pumpAndSettle();
+
+        // The 409's wire detail — docker's real reason — is the snackbar,
+        // never swallowed.
+        expect(
+          find.text(
+            'Could not delete the orphaned images: '
+            'image is being used by a container',
+          ),
+          findsOneWidget,
+        );
+      });
+    });
+
     group('Image presets section (issue #865)', () {
       testWidgets(
         'the section lists the presets with their composition summary',
@@ -2378,7 +2554,7 @@ void main() {
     });
 
     group('invitation section (issue #872)', () {
-      testWidgets('the section lists the projects without an image default', (
+      testWidgets('the section lists every project with its image default', (
         tester,
       ) async {
         final tab = await _pumpTab(
@@ -2391,24 +2567,35 @@ void main() {
           find.byKey(const ValueKey('invitation-section')),
           findsOneWidget,
         );
-        expect(find.text('Projects without an image default'), findsOneWidget);
-        // Only the project lacking a default is listed…
+        expect(find.text('Project image defaults'), findsOneWidget);
+        // The project without a default keeps its invitation mini-card
+        // (the #917 idiom)…
         expect(
           find.byKey(const ValueKey('invitation-project-p2')),
           findsOneWidget,
         );
         expect(find.text('docs'), findsOneWidget);
         expect(find.text('/code/docs'), findsOneWidget);
-        // …a project with a default is not.
+        // …and the projects with a default render their configured cards
+        // (issue #931): the current default + the Change action, on the
+        // same name + path idiom.
+        expect(
+          find.byKey(const ValueKey('image-default-project-p1')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('image-default-project-p3')),
+          findsOneWidget,
+        );
+        expect(find.text('site'), findsOneWidget);
+        expect(find.text('Image default: web-stack'), findsNWidgets(2));
+        expect(find.text('Change'), findsNWidgets(2));
+        // No invitation card for a configured project — the invitation
+        // idiom stands for the projects without a default.
         expect(
           find.byKey(const ValueKey('invitation-project-p1')),
           findsNothing,
         );
-        expect(
-          find.byKey(const ValueKey('invitation-project-p3')),
-          findsNothing,
-        );
-        expect(find.text('site'), findsNothing);
         // The read goes through the bridge's image-defaults endpoint,
         // one read per project (the client-side read of #855's store).
         expect(tab.orbs.imageDefaultIds, ['p1', 'p2', 'p3']);
@@ -2484,20 +2671,12 @@ void main() {
                 'wizard action are the section\'s controls',
           );
 
-          // Persistence: giving the project a default hides the section on
-          // the next read (the human dismisses it by configuring a
-          // default, not by dismissing the section)…
+          // Persistence (#872's contract, the section extended by #931):
+          // giving the project a default swaps its invitation card for the
+          // configured card — the invitation card is what follows the data;
+          // the section itself is the standing surface while projects exist
+          // (it no longer disappears once the default is set).
           tab.orbs.imageDefaults['p2'] = 'web-stack';
-          await _refresh(tester);
-          expect(
-            find.byKey(const ValueKey('invitation-section')),
-            findsNothing,
-          );
-
-          // …and taking the default away brings the invitation back — it
-          // re-appears whenever a project lacks one, never snoozed and
-          // never a one-time announcement.
-          tab.orbs.imageDefaults.remove('p2');
           await _refresh(tester);
           expect(
             find.byKey(const ValueKey('invitation-section')),
@@ -2505,22 +2684,65 @@ void main() {
           );
           expect(
             find.byKey(const ValueKey('invitation-project-p2')),
+            findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey('image-default-project-p2')),
             findsOneWidget,
+          );
+
+          // …and taking the default away brings the invitation card back —
+          // it stands whenever a project lacks one, never snoozed and
+          // never a one-time announcement.
+          tab.orbs.imageDefaults.remove('p2');
+          await _refresh(tester);
+          expect(
+            find.byKey(const ValueKey('invitation-project-p2')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('image-default-project-p2')),
+            findsNothing,
           );
         },
       );
 
-      testWidgets('the section is hidden when every project has a default', (
-        tester,
-      ) async {
+      testWidgets('the section stands while projects exist — every project '
+          'configured renders its configured card', (tester) async {
         await _pumpTab(
           tester,
           projects: [_project, _projectWithDefault],
           imageDefaults: {'p1': 'web-stack', 'p3': 'web-stack'},
         );
-        // The invitation exists exactly for the projects lacking a
-        // default: with none lacking one, the section is hidden (the
-        // tab's own content stands — no empty invitation shell).
+        // The standing surface (issue #931): the section no longer hides
+        // once every project is configured — it is the single
+        // per-project image-defaults surface, and each configured card
+        // carries its current default and its Change action.
+        expect(
+          find.byKey(const ValueKey('invitation-section')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('image-default-project-p1')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('image-default-project-p3')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('invitation-project-p1')),
+          findsNothing,
+        );
+      });
+
+      testWidgets('the section hides when there are no projects at all', (
+        tester,
+      ) async {
+        // The standing surface stands while projects exist (issue #931):
+        // with no projects there is nothing to name — no empty shell, the
+        // tab's own content stands.
+        await _pumpTab(tester);
         expect(find.byKey(const ValueKey('invitation-section')), findsNothing);
       });
 
@@ -2535,29 +2757,36 @@ void main() {
         expect(find.text('Could not load the image defaults.'), findsOneWidget);
       });
 
-      testWidgets('the invitation section renders in the chosen locale (FR)', (
-        tester,
-      ) async {
-        SharedPreferences.setMockInitialValues({});
-        final settings = await SettingsRepository.load();
-        settings.locale = AppLocale.french;
-        // No orb card here (the FR card labels overflow the card's fixed
-        // height, a pre-existing card issue — the #865/#866 FR tests'
-        // note): the section lists the projects, whatever the orb list
-        // holds.
-        await _pumpTab(
-          tester,
-          projects: [_projectNoDefault],
-          settings: settings,
-        );
-        expect(find.text('Projets sans défaut d’image'), findsOneWidget);
-        expect(find.text('Projects without an image default'), findsNothing);
-        // The row's wizard action (issue #892) renders in French too.
-        expect(
-          find.text('Ouvrir l’assistant de préréglage d’image'),
-          findsOneWidget,
-        );
-      });
+      testWidgets(
+        'the image defaults section renders in the chosen locale (FR)',
+        (tester) async {
+          SharedPreferences.setMockInitialValues({});
+          final settings = await SettingsRepository.load();
+          settings.locale = AppLocale.french;
+          // No orb card here (the FR card labels overflow the card's fixed
+          // height, a pre-existing card issue — the #865/#866 FR tests'
+          // note): the section lists the projects, whatever the orb list
+          // holds.
+          await _pumpTab(
+            tester,
+            projects: [_projectNoDefault, _projectWithDefault],
+            imageDefaults: {'p3': 'web-stack'},
+            settings: settings,
+          );
+          expect(find.text('Défauts d’image des projets'), findsOneWidget);
+          expect(find.text('Project image defaults'), findsNothing);
+          // The invitation card's wizard action (issue #892) renders in
+          // French too.
+          expect(
+            find.text('Ouvrir l’assistant de préréglage d’image'),
+            findsOneWidget,
+          );
+          // The configured card renders in French too (issue #931): the
+          // current-default label and the Change action (#871's word).
+          expect(find.text('Défaut d’image : web-stack'), findsOneWidget);
+          expect(find.text('Changer'), findsOneWidget);
+        },
+      );
     });
 
     group('invitation wizard action (issue #892)', () {
@@ -2623,12 +2852,24 @@ void main() {
         );
 
         // Closing the wizard: the invitation re-reads on the return
-        // (issue #872's contract — its presence follows the data): the
-        // project now carries a default, so its row and the section
-        // behind the sheet go.
+        // (issue #872's contract — the cards follow the data): the
+        // project now carries a default, so its invitation card goes and
+        // its configured card stands (issue #931 — the section itself is
+        // the standing surface while projects exist).
         await tester.tap(find.byKey(const ValueKey('preset-wizard-close')));
         await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('invitation-section')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('invitation-section')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('invitation-project-p2')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('image-default-project-p2')),
+          findsOneWidget,
+        );
       });
 
       testWidgets('declining the row action leaves the invitation standing', (
@@ -2648,6 +2889,118 @@ void main() {
           find.byKey(const ValueKey('invitation-project-p2')),
           findsOneWidget,
         );
+      });
+    });
+
+    group('change the image default (issue #931)', () {
+      testWidgets(
+        'the configured card renders the current default and re-opens the '
+        'wizard through its Change action',
+        (tester) async {
+          final tab = await _pumpTab(
+            tester,
+            projects: [_projectWithDefault],
+            imageDefaults: {'p3': 'web-stack'},
+            presets: [_webStackPreset, _barePreset],
+          );
+
+          // The configured card stands where the invitation card used to
+          // hide (issue #931): the project's current default (the preset
+          // name) and the Change action — the change-default entry point.
+          expect(
+            find.byKey(const ValueKey('image-default-project-p3')),
+            findsOneWidget,
+          );
+          expect(find.text('Image default: web-stack'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('image-default-change-p3')),
+            findsOneWidget,
+          );
+          // A configured project carries no invitation card — the #917
+          // idiom stands for the projects without a default.
+          expect(
+            find.byKey(const ValueKey('invitation-project-p3')),
+            findsNothing,
+          );
+
+          // The Change action re-opens the SAME wizard surface (#868–#871)
+          // over the card's project — the wizard re-opens as-is, no change
+          // mode: the pick stands, and the detection read names the
+          // project (the issue #892 idiom).
+          await _openChangeDefault(tester, 'p3');
+          expect(
+            find.byKey(const ValueKey('preset-wizard-source-section')),
+            findsOneWidget,
+          );
+          expect(tab.orbs.stackProjectIds, contains('p3'));
+          // The action configures, it does not create: no orb was fired.
+          expect(tab.orbs.createdRequests, isEmpty);
+        },
+      );
+
+      testWidgets('the change-default action binds a picked existing preset', (
+        tester,
+      ) async {
+        final tab = await _pumpTab(
+          tester,
+          projects: [_projectWithDefault],
+          imageDefaults: {'p3': 'web-stack'},
+          presets: [_webStackPreset, _barePreset],
+        );
+
+        await _openChangeDefault(tester, 'p3');
+
+        // The human re-picks an existing preset and confirms: the bind
+        // rides the existing path (#871 bind-as-is — POST
+        // /api/orb/image-defaults), and the store's replacement semantics
+        // carry the change (spec #846: a default changes by being set
+        // again — there is no clear-default action).
+        await tester.tap(find.byKey(const ValueKey('preset-source-bare')));
+        await tester.pump();
+        final confirm = find.byKey(const ValueKey('preset-wizard-confirm'));
+        await tester.ensureVisible(confirm);
+        await tester.tap(confirm);
+        await tester.pumpAndSettle();
+        expect(tab.orbs.binds, [('p3', 'bare')]);
+        expect(tab.orbs.imageDefaults['p3'], 'bare');
+        expect(
+          find.byKey(const ValueKey('preset-wizard-bound')),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('the surfaces refresh after the bind', (tester) async {
+        final tab = await _pumpTab(
+          tester,
+          projects: [_projectWithDefault],
+          imageDefaults: {'p3': 'web-stack'},
+          presets: [_webStackPreset, _barePreset],
+        );
+
+        await _openChangeDefault(tester, 'p3');
+        await tester.tap(find.byKey(const ValueKey('preset-source-bare')));
+        await tester.pump();
+        final confirm = find.byKey(const ValueKey('preset-wizard-confirm'));
+        await tester.ensureVisible(confirm);
+        await tester.tap(confirm);
+        await tester.pumpAndSettle();
+
+        // Closing the wizard: the invitation provider re-reads on the
+        // return (the existing _openWizard pattern) — the changed card
+        // reflects the new default, and the configured card stands (the
+        // project exists: the section is the standing surface, #931).
+        await tester.tap(find.byKey(const ValueKey('preset-wizard-close')));
+        await tester.pumpAndSettle();
+        expect(find.text('Image default: bare'), findsOneWidget);
+        expect(find.text('Image default: web-stack'), findsNothing);
+        expect(
+          find.byKey(const ValueKey('image-default-project-p3')),
+          findsOneWidget,
+        );
+        // The refresh went through the bridge's image-defaults endpoint:
+        // the mount's read and the return's re-read each named the
+        // project (the re-read is the changed card's source).
+        expect(tab.orbs.imageDefaultIds, ['p3', 'p3']);
       });
     });
 
@@ -2843,8 +3196,10 @@ void main() {
       testWidgets('the FAB opens the form with the project chips', (
         tester,
       ) async {
-        // p1 carries an image default (issue #872): the invitation section
-        // stays quiet, so the name assertion below is about the chip alone.
+        // p1 carries an image default (issue #931): the standing
+        // image-defaults surface names the project on its configured card
+        // behind the sheet, so the name stands twice — the assertion
+        // below reads the sheet's chip alone.
         await _pumpTab(
           tester,
           projects: [_project],
@@ -2855,7 +3210,13 @@ void main() {
 
         expect(find.text('New orb'), findsOneWidget);
         expect(find.byKey(const ValueKey('orb-project-p1')), findsOneWidget);
-        expect(find.text('app'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('orb-project-p1')),
+            matching: find.text('app'),
+          ),
+          findsOneWidget,
+        );
         // The submit is disabled before a project is picked.
         expect(
           tester

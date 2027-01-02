@@ -51,9 +51,10 @@ const double emptyZoneHeight = 160;
 /// The Orbs tab (spec section 9, issue #96; the mockup layout of issue
 /// #917): a header row — the tab's title and the global rebuild control —
 /// over a grid of **workspace cards** (the card is the view of the orb,
-/// there is no detail screen), with the invitation below. At or above
-/// [twoZoneMinWidth] the cards and the Image presets panel stand side by
-/// side (cards left ~2/3, panel right ~1/3); below it the two stack.
+/// there is no detail screen), with the image defaults section below. At
+/// or above [twoZoneMinWidth] the cards and the Image presets panel stand
+/// side by side (cards left ~2/3, panel right ~1/3); below it the two
+/// stack.
 ///
 /// Now the Orbs domain's presentation, decomposed (issue #466) into the orb
 /// card ([orb_card.dart] — the status pill, the session id, the provenance ·
@@ -83,14 +84,17 @@ const double emptyZoneHeight = 160;
 /// mount, on the re-entry re-bind, and on refresh (the section widget only
 /// renders it).
 ///
-/// The **invitation section** (spec #846, issue #872) sits **below the
-/// grid** (issue #917), listing the projects without an image default: the
-/// persistent migration invitation (no dismiss, no snooze; its presence
-/// follows the data, so it re-appears whenever a project lacks a default).
-/// It reads the tab-scoped autoDispose [orbInvitationProvider], which the tab
-/// keeps alive with a no-op listen and kicks off on mount, on the re-entry
-/// re-bind, and on refresh (the section widget only renders it, and owns its
-/// padding — hidden means zero footprint).
+/// The **project image defaults** section (spec #846, issues #872, #917
+/// and #931) sits **below the grid**, listing every project with its image
+/// default: the invitation mini-cards for the projects without one (the
+/// #917 idiom — the #872 persistence contract holds for that state) and
+/// the configured cards with their Change action (#931), which re-opens the
+/// preset wizard over the project to change its default. The standing
+/// surface while projects exist (no dismiss, no snooze). It reads the
+/// tab-scoped autoDispose [orbInvitationProvider], which the tab keeps
+/// alive with a no-op listen and kicks off on mount, on the re-entry
+/// re-bind, and on refresh (the section widget only renders it, and owns
+/// its padding — hidden means zero footprint).
 ///
 /// The event stream (spec §8) is the sessions domain's shared source (issue
 /// #467): the app-level kept-alive [eventsSourceProvider] — one SSE connection
@@ -126,6 +130,13 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
 
   OrbsTabController get _controller =>
       ref.read(orbsTabControllerProvider.notifier);
+
+  /// The tab's localization (the same locale [build] reads), for the action
+  /// methods below — the cleanup dialog and its snackbars build outside the
+  /// build's scope.
+  AppLocalizations get _l10n => AppLocalizations(
+    ref.read(appSettingsProvider)?.locale ?? AppLocale.english,
+  );
 
   @override
   void initState() {
@@ -249,6 +260,82 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
     if (message != null) _snackBar(message);
   }
 
+  /// The orphan-image cleanup (issue #934): the scan lists the orphaned
+  /// `orb:*` images with their sizes, the confirmation dialog shows exactly
+  /// what will go (count, total size, the tag list), and the confirmed tags
+  /// are deleted — the daemon's real refusal (an image in use) surfaces in
+  /// the snackbar, never swallowed. A failed scan, an empty set, and a
+  /// cancelled dialog each end in their own snackbar or nothing.
+  Future<void> _cleanupOrphanImages() async {
+    final result = await _controller.scanOrphanImages();
+    // `null` is the guarded no-op (a scan or cleanup already in flight).
+    if (result == null) return;
+    if (result.message != null) {
+      _snackBar(result.message!);
+      return;
+    }
+    final orphans = result.orphans;
+    if (orphans.isEmpty) {
+      _snackBar(_l10n.t(AppStringKey.noOrphanImages));
+      return;
+    }
+    final totalBytes = orphans.fold<int>(0, (sum, o) => sum + o.sizeBytes);
+    // The scan awaited above; the dialog needs a live context.
+    if (!mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(_l10n.t(AppStringKey.orphanImageCleanupTitle)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              _l10n.fmt(AppStringKey.orphanImageCleanupBody, {
+                'count': _l10n.formatNumber(orphans.length),
+                'size': _l10n.formatBytes(totalBytes),
+              }),
+            ),
+            const SizedBox(height: mockupSpacing),
+            // The tags about to go, monospaced; a long list is scroll-
+            // constrained so the dialog never grows past the window.
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 200),
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final orphan in orphans)
+                      Text(
+                        orphan.tag,
+                        style: const TextStyle(fontFamily: 'monospace'),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text(_l10n.t(AppStringKey.cancel)),
+          ),
+          FilledButton(
+            key: const ValueKey('orbs-orphan-cleanup-confirm'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(_l10n.t(AppStringKey.cleanup)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    final message = await _controller.cleanupOrphanImages([
+      for (final orphan in orphans) orphan.tag,
+    ]);
+    if (message != null) _snackBar(message);
+  }
+
   /// Opens [session] in the structured view (the same view the Sessions tab
   /// opens); when the view closes, the list re-loads.
   Future<void> _openSession(Session session) async {
@@ -361,9 +448,9 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
           // The Image presets section re-fetches with the grid (issue
           // #865): the tier is host-global, so a refresh reads it again.
           await ref.read(orbPresetsProvider.notifier).load();
-          // The invitation section re-reads with the grid (issue #872): a
-          // project's image default may have been configured elsewhere,
-          // and the invitation's presence follows the data.
+          // The image defaults section re-reads with the grid (issue
+          // #872, #931): a project's image default may have been
+          // configured elsewhere, and the rows follow the data.
           await ref.read(orbInvitationProvider.notifier).load();
         },
         child: LayoutBuilder(
@@ -423,13 +510,19 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
             return CustomScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
-                // The header row (issue #917): the tab's title and the
-                // global rebuild control (issues #92, #879 — the sweep
-                // rebuilds every preset's expected image; its snackbar
-                // names the rebuilt tags). The "shared base image" label
-                // beside it is retired (issue #879) — it named the retired
-                // all-in-one image, and no replacement copy takes its
-                // place.
+                // The header row (issue #917): the tab's title and the two
+                // global image controls — the rebuild sweep (issues #92,
+                // #879 — its snackbar names the rebuilt tags) and the
+                // orphan-image cleanup (issue #934 — its confirmation
+                // dialog lists the orphaned `orb:*` images before the
+                // confirmed set is deleted). A Wrap, not a Row: at a narrow
+                // width the controls fold onto their own lines instead of
+                // overflowing (the FR labels alone measure ~750px at the
+                // test font), and the space-between keeps the one-line look
+                // at the widths the desktop actually runs. The "shared base
+                // image" label beside it is retired (issue #879) — it named
+                // the retired all-in-one image, and no replacement copy
+                // takes its place.
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(
@@ -438,21 +531,45 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                       pagePadding,
                       mockupSpacing,
                     ),
-                    child: Row(
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: mockupSpacing,
+                      runSpacing: mockupSpacing,
                       children: [
-                        Expanded(
-                          child: Text(
-                            l10n.t(AppStringKey.orbs),
-                            style: const TextStyle(
-                              fontSize: 28,
-                              fontWeight: FontWeight.w600,
-                            ),
+                        Text(
+                          l10n.t(AppStringKey.orbs),
+                          style: const TextStyle(
+                            fontSize: 28,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                        // The control keeps its right alignment with a small
-                        // style (issue #917): the longest label (FR
-                        // `Reconstruire les images`, 336px at the test font)
-                        // still fits a narrow window.
+                        // The cleanup keeps the compact style (issue #917's
+                        // narrow-window note applies to it too): the longest
+                        // label (FR `Nettoyer les images orphelines`) folds
+                        // the header onto two lines rather than overflows.
+                        ActionButton(
+                          buttonKey: const ValueKey('orbs-cleanup'),
+                          variant: ActionButtonVariant.outlined,
+                          icon: state.cleanupBusy
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.cleaning_services, size: 16),
+                          compact: true,
+                          onPressed: state.cleanupBusy
+                              ? null
+                              : _cleanupOrphanImages,
+                          child: Text(
+                            state.cleanupBusy
+                                ? l10n.t(AppStringKey.cleaningOrphanImages)
+                                : l10n.t(AppStringKey.cleanOrphanImages),
+                          ),
+                        ),
                         ActionButton(
                           buttonKey: const ValueKey('orbs-rebuild'),
                           variant: ActionButtonVariant.outlined,
@@ -563,10 +680,11 @@ class OrbsTabState extends ConsumerState<OrbsTab> with WidgetsBindingObserver {
                     ),
                   ),
                 ],
-                // The invitation section (spec #846, issue #872) below the
-                // grid (issue #917): the projects without an image default
-                // — the persistent migration invitation. It owns its
-                // padding (hidden means zero footprint below the zones).
+                // The project image defaults section (spec #846, issues
+                // #872 and #931) below the grid (issue #917): every
+                // project with its image default, configured or still an
+                // invitation. It owns its padding (hidden means zero
+                // footprint below the zones).
                 const SliverToBoxAdapter(child: InvitationSection()),
               ],
             );

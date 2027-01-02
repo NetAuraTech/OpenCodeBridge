@@ -11,7 +11,8 @@ import 'package:opencodebridge/sessions/model/session.dart';
 /// The app-side data layer of the bridge's orb endpoints (issue #93, #96):
 /// the orb list (with the optional PR state), the creation (which blocks
 /// for the whole boot), the image rebuild retargeted to every preset
-/// (issues #92, #879), and the explicit
+/// (issues #92, #879), the orphaned orb images' read and confirmed cleanup
+/// (issue #934), and the explicit
 /// orphan cleanup. The app talks only to the bridge (ADR-0001): in server
 /// mode that is loopback, in client mode the same API behind the tunnel.
 ///
@@ -470,6 +471,74 @@ class OrbsRepository {
     }
   }
 
+  /// The orphaned orb images (issue #934): `GET /api/orb/image/orphans`
+  /// answers `{"orphans": [{"tag": …, "sizeBytes": …}]}` — every `orb:*`
+  /// image that is neither the current expected base tag, nor the expected
+  /// tag of a stored preset, nor referenced by a stored orb record (running
+  /// or stopped). The Orbs tab's cleanup confirmation lists them before
+  /// anything is deleted. A 503 `docker_unavailable` or a 502
+  /// `docker_unreachable` is an [OrbsRepositoryError].
+  Future<List<OrbOrphanImage>> orphanImages() async {
+    try {
+      final response = await bridgeRequest(
+        sharedClientPool.forBase(_base),
+        'GET',
+        _base.replace(path: 'api/orb/image/orphans'),
+      );
+      final body = await response.transform(const Utf8Decoder()).join();
+      if (response.statusCode != HttpStatus.ok) {
+        throw OrbsRepositoryError(response.statusCode, _detail(body));
+      }
+      final decoded = jsonDecode(body);
+      final map = decoded is Map<String, Object?> ? decoded : const {};
+      final list = map['orphans'];
+      return [
+        for (final item in list is List ? list : const <Object?>[])
+          if (item is Map<String, Object?>) OrbOrphanImage.fromJson(item),
+      ];
+    } on OrbsRepositoryError {
+      rethrow;
+    } catch (error) {
+      throw OrbsRepositoryError(0, '$error');
+    }
+  }
+
+  /// The confirmed orphan-image cleanup (issue #934): `POST
+  /// /api/orb/image/cleanup` with `{"tags": […]}` — the tags the
+  /// confirmation dialog confirmed — deletes exactly them and answers
+  /// `{"deleted": […]}`, the tags actually removed. The bridge
+  /// re-validates each tag against the CURRENT orphan set (a tag that
+  /// stopped being orphaned is skipped, never deleted). The first daemon
+  /// refusal stops the sweep and surfaces as an [OrbsRepositoryError]
+  /// carrying the wire `details` — docker's real reason (an image in use),
+  /// never swallowed.
+  Future<List<String>> cleanupOrphanImages(List<String> tags) async {
+    try {
+      final response = await bridgeRequest(
+        sharedClientPool.forBase(_base),
+        'POST',
+        _base.replace(path: 'api/orb/image/cleanup'),
+        body: jsonEncode({'tags': tags}),
+        contentType: ContentType.json,
+      );
+      final body = await response.transform(const Utf8Decoder()).join();
+      if (response.statusCode != HttpStatus.ok) {
+        throw OrbsRepositoryError(response.statusCode, _detail(body));
+      }
+      final decoded = jsonDecode(body);
+      final map = decoded is Map<String, Object?> ? decoded : const {};
+      final deleted = map['deleted'];
+      return [
+        for (final item in deleted is List ? deleted : const <Object?>[])
+          if (item is String) item,
+      ];
+    } on OrbsRepositoryError {
+      rethrow;
+    } catch (error) {
+      throw OrbsRepositoryError(0, '$error');
+    }
+  }
+
   /// The protected deletion (issue #98, spec §2.7): `DELETE /api/orbs/<id>`
   /// — the bridge evaluates the deletion guard (dirty tree, unpushed
   /// commits) and refuses with a 409 `deletion_refused` (an
@@ -835,4 +904,30 @@ class OrbPresetDeleteResult {
 
   @override
   String toString() => 'OrbPresetDeleteResult(name: $name, usedBy: $usedBy)';
+}
+
+/// One orphaned orb image (issue #934): the tag (`orb:<…>`) and its size on
+/// disk in bytes — the orphan set's row, listed by the cleanup's
+/// confirmation dialog before anything is deleted.
+class OrbOrphanImage {
+  const OrbOrphanImage({required this.tag, required this.sizeBytes});
+
+  /// Decodes one wire row (`{"tag": …, "sizeBytes": …}`).
+  factory OrbOrphanImage.fromJson(Map<String, Object?> json) {
+    final tag = json['tag'];
+    final size = json['sizeBytes'];
+    return OrbOrphanImage(
+      tag: tag is String ? tag : '',
+      sizeBytes: size is int ? size : 0,
+    );
+  }
+
+  /// The image tag (`orb:<…>`).
+  final String tag;
+
+  /// The image's size on disk, in bytes.
+  final int sizeBytes;
+
+  @override
+  String toString() => 'OrbOrphanImage($tag, $sizeBytes B)';
 }

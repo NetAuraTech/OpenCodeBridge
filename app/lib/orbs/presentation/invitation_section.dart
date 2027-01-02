@@ -1,35 +1,55 @@
-/// The Orbs tab's **invitation section** (spec #846, issues #872, #873,
-/// #892 and #917): the persistent migration invitation — the projects
-/// **without** an image default (GLOSSARY: Image default, Invitation) —
-/// carrying the five-point tutorial (issue #873): an inline paragraph and
-/// the "What is an image preset?" sheet trigger, so the human understands
-/// the model (catalogue presets, the mechanism base, the per-project
-/// default) before configuring one. A project with a default is not
-/// listed; when every project has one the section hides; it has no
-/// dismiss button and no snooze (there is no "seen" flag anywhere): its
-/// presence follows the data, so it re-appears whenever a project lacks a
-/// default — the human dismisses it by configuring a default, not by
-/// dismissing the section.
+/// The Orbs tab's **project image defaults** section (spec #846, issues
+/// #872, #873, #892, #917 and #931): the single per-project
+/// image-defaults surface — **every project** carries a card, whatever its
+/// default state (issue #931 shifted the section's identity from the
+/// invitations to the project image defaults):
+///
+/// - a project **without** an image default (GLOSSARY: Image default,
+///   Invitation) keeps its invitation mini-card — the #917 idiom: name +
+///   canonical path + the wizard-open action (issue #892). The #872
+///   persistence contract holds for that state: the invitation stands until
+///   a default is set, never dismissable — the human dismisses it by
+///   configuring a default, not by dismissing the section;
+/// - a project **with** a default renders a card showing its current
+///   default (the preset name) plus a **Change** action that re-opens
+///   [PresetWizardSheet] over the project (issue #931) — the
+///   change-default entry point. The wizard re-opens as-is, no change mode:
+///   an existing pick binds and replaces (#871 bind-as-is) or a newly
+///   created one binds (also a valid change); the bind path carries the
+///   store's replacement semantics, and there is no clear-default action
+///   (spec #846: a default changes by being set again). Running orbs keep
+///   their image; the next spawn uses the new default.
+///
+/// The section is a standing surface while projects exist (issue #931): it
+/// no longer disappears once every project is configured. It hides while
+/// the first load is in flight (the tab's spinner covers the gap), on a
+/// failed read, or when there are no projects at all — no empty shell, no
+/// zero-height placeholder. It carries the five-point tutorial (issue
+/// #873): an inline paragraph and the "What is an image preset?" sheet
+/// trigger, so the human understands the model (catalogue presets, the
+/// mechanism base, the per-project default) before configuring one. It has
+/// no dismiss button and no snooze (there is no "seen" flag anywhere); the
+/// fold hides the mini-cards, never the section.
 ///
 /// The section (issue #917) stands below the card grid as its own bordered
-/// card: the invited projects wrap into mini-cards about three per row —
-/// wide enough for the name and the canonical path to read (the #917
+/// card: the project cards wrap into mini-cards about three per row — wide
+/// enough for the name and the canonical path to read (the #917
 /// follow-up, the mockup), each carrying the GLOSSARY's promise
-/// (Invitation) — the card's action opens the preset wizard over its
-/// project (issue #892). The controls are the fold toggle, the tutorial
-/// trigger and the mini-cards' actions: folding hides the mini-cards,
-/// never the section.
+/// (Invitation). The controls are the fold toggle, the tutorial trigger and
+/// the mini-cards' actions: folding hides the mini-cards, never the section.
 ///
 /// The read (issue #872): one image-default fetch per project over the
 /// sessions API's project list — the #855 store's client-side read answers
 /// the stored preset name or `null`, and the absence **is** the invitation
-/// state (a fact the UI renders, never an error).
+/// state (a fact the UI renders, never an error). Every project is served
+/// with its preset (issue #931).
 ///
 /// Riverpod (ADR-0011): the section reads the tab-scoped autoDispose
-/// [orbInvitationProvider] — the projects, the invited subset, the load
-/// flag, the last error and the fold state — which the tab keeps alive with
-/// a no-op listen and kicks off on its mount, its re-entry re-bind and its
-/// refresh (the tab owns the load timing, as it does for the orb grid).
+/// [orbInvitationProvider] — the rows (every project with its image
+/// default), the load flag, the last error and the fold state — which the
+/// tab keeps alive with a no-op listen and kicks off on its mount, its
+/// re-entry re-bind and its refresh (the tab owns the load timing, as it
+/// does for the orb grid).
 library;
 
 import 'dart:async';
@@ -58,12 +78,11 @@ class InvitationSection extends ConsumerWidget {
     final state = ref.watch(orbInvitationProvider);
     final scheme = Theme.of(context).colorScheme;
     // Hidden while the first load is in flight (the tab's spinner covers
-    // the gap) and whenever no project lacks a default: the tab's own
-    // content stands — no empty invitation shell, no zero-height
-    // placeholder.
+    // the gap) and whenever there are no projects at all: the tab's own
+    // content stands — no empty shell, no zero-height placeholder.
     if (state.loading) return const SizedBox.shrink();
-    final projects = state.projects;
-    if (projects == null) {
+    final rows = state.rows;
+    if (rows == null) {
       // Nothing was fetched: the load failed, and the section says so (the
       // tab's own retry covers the grid; the refresh re-reads the
       // defaults).
@@ -83,10 +102,11 @@ class InvitationSection extends ConsumerWidget {
               ),
             );
     }
-    final invited = state.invited;
-    if (invited.isEmpty) return const SizedBox.shrink();
-    // The section owns its padding, so hidden means zero footprint below
-    // the grid (issue #917).
+    // The standing surface (issue #931): while projects exist the section
+    // stands whatever their defaults — every project carries a card. It
+    // hides only with no projects at all, and the section owns its padding,
+    // so hidden means zero footprint below the grid (issue #917).
+    if (rows.isEmpty) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         2 * mockupPadding,
@@ -94,18 +114,19 @@ class InvitationSection extends ConsumerWidget {
         2 * mockupPadding,
         2 * mockupPadding,
       ),
-      // The bordered card (issue #917): the invitation stands in its own
+      // The bordered card (issue #917): the section stands in its own
       // surface below the card grid.
       child: AppCard(
         key: const ValueKey('invitation-section'),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // The fold toggle (no dismiss, no snooze: the invitation is
-            // persistent, issue #872). Folding hides the mini-cards; the
+            // The fold toggle (no dismiss, no snooze: the section's
+            // presence follows the data — it stands while projects exist,
+            // issues #872 and #931). Folding hides the mini-cards; the
             // header stays. The section's other controls are the tutorial
-            // trigger and the mini-cards' wizard actions below (issues
-            // #873 and #892).
+            // trigger and the mini-cards' actions below (issues #873, #892
+            // and #931).
             InkWell(
               key: const ValueKey('invitation-toggle'),
               onTap: () =>
@@ -124,7 +145,7 @@ class InvitationSection extends ConsumerWidget {
                   const SizedBox(width: 4),
                   Expanded(
                     child: Text(
-                      l10n.t(AppStringKey.imageDefaultInvitation),
+                      l10n.t(AppStringKey.projectImageDefaults),
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
@@ -167,10 +188,12 @@ class InvitationSection extends ConsumerWidget {
             ),
             if (!state.collapsed) ...[
               const SizedBox(height: mockupSpacing),
-              // The invited projects as mini-cards (issue #917's follow-up,
-              // the mockup): about three per row at most — wide enough for
-              // the project name and its canonical path to read — flowing
-              // below the section's explanation.
+              // The project cards (issue #917's follow-up, the mockup):
+              // about three per row at most — wide enough for the project
+              // name and its canonical path to read — flowing below the
+              // section's explanation. Every project carries one (issue
+              // #931): the invitation mini-card for the projects without a
+              // default, the configured card for the ones with.
               LayoutBuilder(
                 builder: (context, constraints) {
                   const spacing = mockupSpacing;
@@ -183,14 +206,15 @@ class InvitationSection extends ConsumerWidget {
                     spacing: spacing,
                     runSpacing: spacing,
                     children: [
-                      for (final project in invited)
+                      for (final row in rows)
                         SizedBox(
                           width: cardWidth,
                           child: _InvitationMiniCard(
-                            project: project,
+                            project: row.project,
+                            preset: row.preset,
                             l10n: l10n,
                             onOpenWizard: () =>
-                                _openWizard(context, ref, project.id),
+                                _openWizard(context, ref, row.project.id),
                           ),
                         ),
                     ],
@@ -204,13 +228,19 @@ class InvitationSection extends ConsumerWidget {
     );
   }
 
-  /// The mini-card's action (issue #892): the preset wizard (#868–#871)
-  /// opens over the card's project through the create-orb gate's idiom
-  /// (#874) — the same [PresetWizardSheet] surface, the same centered-dialog
-  /// route (#901), the project the card acts on. The wizard may bind the
-  /// project's image default (#871), so the invitation re-reads on the
-  /// return: its presence follows the data (issue #872) — the configured
-  /// card goes on the next read, and a declined wizard leaves it standing.
+  /// The mini-card's action (issues #892 and #931): the preset wizard
+  /// (#868–#871) opens over the card's project through the create-orb
+  /// gate's idiom (#874) — the same [PresetWizardSheet] surface, the same
+  /// centered-dialog route (#901), the project the card acts on. The
+  /// invitation card's action opens the wizard to configure the project's
+  /// image default (#871); the configured card's **Change** re-opens the
+  /// same wizard over the project to change it (#931) — the wizard re-opens
+  /// as-is, no change mode: an existing pick binds and replaces (#871
+  /// bind-as-is), a newly created one binds (also a valid change). The bind
+  /// path carries the store's replacement semantics; the wizard may bind,
+  /// so the invitation provider re-reads on the return either way: the
+  /// cards follow the data — the configured card reflects the new default
+  /// on the next read, and a declined wizard leaves the card standing.
   Future<void> _openWizard(
     BuildContext context,
     WidgetRef ref,
@@ -232,20 +262,37 @@ class InvitationSection extends ConsumerWidget {
 /// mockup's readable paths).
 const double _miniCardWidth = 240;
 
-/// One invited project's mini-card (issue #917): the project's name and its
-/// canonical path (the two-checkouts disambiguation — the same pair the
-/// wizard's project picker shows), and the card's action (issue #892,
-/// GLOSSARY: Invitation): the preset wizard opens over this project — the
-/// image default is the project's, so the card carries its own entry point
-/// (the create-orb gate's idiom, #874).
+/// One project's mini-card (issues #917 and #931): the project's name and
+/// its canonical path (the two-checkouts disambiguation — the same pair the
+/// wizard's project picker shows), then the card's action by the project's
+/// default state.
+///
+/// A project **without** an image default keeps the invitation mini-card
+/// (the #917 idiom, issue #892, GLOSSARY: Invitation): the preset wizard
+/// opens over this project to configure one — the image default is the
+/// project's, so the card carries its own entry point (the create-orb
+/// gate's idiom, #874).
+///
+/// A project **with** a default renders its current default (the preset
+/// name) plus a **Change** action (#931) that re-opens the same wizard over
+/// the project — the change-default entry point; the wizard re-opens as-is
+/// and the bind path carries the store's replacement semantics (spec #846:
+/// no clear-default action — a default changes by being set again).
 class _InvitationMiniCard extends StatelessWidget {
   const _InvitationMiniCard({
     required this.project,
+    required this.preset,
     required this.l10n,
     required this.onOpenWizard,
   });
 
   final Project project;
+
+  /// The project's image default (issue #931): the stored preset name, or
+  /// `null` when the project has none — the invitation state (issue #872),
+  /// which renders the invitation mini-card's wizard action.
+  final String? preset;
+
   final AppLocalizations l10n;
   final VoidCallback onOpenWizard;
 
@@ -253,7 +300,11 @@ class _InvitationMiniCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return AppCard(
-      key: ValueKey('invitation-project-${project.id}'),
+      key: ValueKey(
+        preset == null
+            ? 'invitation-project-${project.id}'
+            : 'image-default-project-${project.id}',
+      ),
       // The same grey as the section card around it (the #917 follow-up,
       // the mockup): the border carries the card's outline, the fill
       // blends into the section's surface. The mini-card sits a step
@@ -280,13 +331,42 @@ class _InvitationMiniCard extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 12, color: scheme.outline),
           ),
+          // The configured card's current default (issue #931): the
+          // preset name the project's image default references — the
+          // GLOSSARY's word (Image default) carries the label.
+          if (preset != null) ...[
+            const SizedBox(height: 2),
+            Text(
+              key: ValueKey('image-default-${project.id}'),
+              l10n.fmt(AppStringKey.currentImageDefault, {'preset': preset}),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: scheme.outline),
+            ),
+          ],
           const SizedBox(height: mockupSpacing),
           ActionButton(
-            buttonKey: ValueKey('invitation-wizard-${project.id}'),
+            // The invitation state keeps the #917 idiom's keys; the
+            // configured card's Change action carries the feature's
+            // (#931 — the change-default entry point).
+            buttonKey: ValueKey(
+              preset == null
+                  ? 'invitation-wizard-${project.id}'
+                  : 'image-default-change-${project.id}',
+            ),
             variant: ActionButtonVariant.outlined,
             compact: true,
             onPressed: onOpenWizard,
-            child: Text(l10n.t(AppStringKey.invitationOpenWizard)),
+            child: Text(
+              // The Change label is the wizard's own (#871's
+              // presetWizardChange): the same word, the same act —
+              // changing the default is re-picking one (no duplication).
+              l10n.t(
+                preset == null
+                    ? AppStringKey.invitationOpenWizard
+                    : AppStringKey.presetWizardChange,
+              ),
+            ),
           ),
         ],
       ),
